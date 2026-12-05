@@ -1,0 +1,507 @@
+"""Stable categories, source work groups, and reviewed user work habits."""
+from __future__ import annotations
+
+from datetime import datetime, time, timezone
+import re
+import unicodedata
+from .workspace_settings import settings_table
+
+SEED_CATEGORIES = (
+    ("학사/학생/교무", "#3B82F6"), ("사업/예산", "#16A34A"), ("시설/서무", "#D97706"),
+)
+HABIT_LABELS = {
+    "category": "업무 구분", "reminder_start": "알림 시작일", "split": "업무 분리", "default_clock": "기본 알림 시각",
+}
+
+_SCHEMA = (
+    """CREATE TABLE work_categories(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, color TEXT NOT NULL,
+        sort_order INTEGER NOT NULL, show_calendar INTEGER NOT NULL CHECK(show_calendar IN (0,1)),
+        show_board INTEGER NOT NULL CHECK(show_board IN (0,1)), archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)))""",
+    """CREATE TABLE work_category_tasks(
+        task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+        category_id INTEGER NOT NULL REFERENCES work_categories(id))""",
+    """CREATE TABLE work_groups(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)""",
+    """CREATE TABLE work_group_sources(request_id INTEGER NOT NULL REFERENCES ai_registration_requests(id),
+        scope TEXT NOT NULL, group_id INTEGER NOT NULL REFERENCES work_groups(id) ON DELETE CASCADE,
+        PRIMARY KEY(request_id,scope))""",
+    """CREATE TABLE task_work_groups(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+        group_id INTEGER NOT NULL REFERENCES work_groups(id) ON DELETE CASCADE)""",
+    """CREATE TABLE work_group_proposals(request_id INTEGER NOT NULL, position INTEGER NOT NULL,
+        scope TEXT NOT NULL, label TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY(request_id,position),
+        FOREIGN KEY(request_id,position) REFERENCES ai_registration_items(request_id,position) ON DELETE CASCADE)""",
+    """CREATE TRIGGER clear_work_group_source AFTER INSERT ON ai_deleted_sources BEGIN
+        UPDATE work_groups SET title=COALESCE((SELECT t.title FROM task_work_groups g JOIN tasks t ON t.id=g.task_id
+            WHERE g.group_id=work_groups.id ORDER BY t.id LIMIT 1),'업무 묶음')
+            WHERE id IN (SELECT group_id FROM work_group_sources WHERE request_id=NEW.request_id);
+        DELETE FROM work_group_proposals WHERE request_id=NEW.request_id;
+        DELETE FROM work_group_sources WHERE request_id=NEW.request_id;
+        END""",
+    """CREATE TABLE work_habits(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+        match_text TEXT NOT NULL, effect TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL,
+        revision INTEGER NOT NULL, category_id INTEGER REFERENCES work_categories(id))""",
+    """CREATE TABLE work_habit_history(habit_id INTEGER NOT NULL REFERENCES work_habits(id),
+        revision INTEGER NOT NULL, kind TEXT NOT NULL, match_text TEXT NOT NULL, effect TEXT NOT NULL,
+        priority INTEGER NOT NULL, enabled INTEGER NOT NULL, changed_utc TEXT NOT NULL,
+        PRIMARY KEY(habit_id,revision))""",
+    """CREATE TABLE work_habit_task_defaults(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+        start_days INTEGER CHECK(start_days BETWEEN 0 AND 366), clock TEXT)""",
+    """CREATE TABLE work_habit_source_defaults(request_id INTEGER PRIMARY KEY REFERENCES ai_registration_requests(id),
+        revision INTEGER NOT NULL, start_days INTEGER CHECK(start_days BETWEEN 0 AND 366), clock TEXT)""",
+    """CREATE TRIGGER discard_work_habit_source_defaults
+        AFTER UPDATE OF revision,state ON ai_registration_requests WHEN OLD.revision<>NEW.revision
+        OR NEW.state='dismissed' BEGIN DELETE FROM work_habit_source_defaults WHERE request_id=NEW.id; END""",
+    """CREATE TABLE work_habit_edits(task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        category_id INTEGER NOT NULL REFERENCES work_categories(id), title TEXT NOT NULL,
+        PRIMARY KEY(task_id,category_id,title))""",
+    """CREATE TABLE work_habit_suggestion_decisions(title TEXT NOT NULL, category_id INTEGER NOT NULL
+        REFERENCES work_categories(id), PRIMARY KEY(title,category_id))""",
+    """CREATE INDEX work_group_sources_group ON work_group_sources(group_id)""",
+    """CREATE INDEX task_work_groups_group ON task_work_groups(group_id)""",
+    """CREATE INDEX work_category_tasks_category ON work_category_tasks(category_id)""",
+)
+_CATEGORY_SYNC = """
+    INSERT OR IGNORE INTO work_categories(name,color,sort_order,show_calendar,show_board)
+        SELECT NEW.category,'#64748B',100,1,1 WHERE NEW.category<>'';
+    DELETE FROM work_category_tasks WHERE task_id=NEW.task_id;
+    INSERT INTO work_category_tasks(task_id,category_id) SELECT NEW.task_id,id FROM work_categories WHERE name=NEW.category;
+"""
+
+
+def has_workspace_metadata(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_categories'").fetchone() is not None
+
+
+def ensure_workspace_metadata(db):
+    """Create the additive metadata schema inside the caller's transaction."""
+    if has_workspace_metadata(db):
+        return
+    for ddl in _SCHEMA:
+        db.execute(ddl)
+    db.executemany("INSERT INTO work_categories(name,color,sort_order,show_calendar,show_board) VALUES (?,?,?,1,1)",
+                   ((name, color, order) for order, (name, color) in enumerate(SEED_CATEGORIES)))
+    settings = settings_table(db)
+    db.execute(f"""INSERT OR IGNORE INTO work_categories(name,color,sort_order,show_calendar,show_board)
+        SELECT name,'#64748B',100,1,1 FROM (
+            SELECT category AS name FROM task_board UNION SELECT category FROM annual_observations
+            UNION SELECT category FROM annual_decisions UNION SELECT category FROM habit_proposals
+            UNION SELECT substr(key,23) FROM {settings} WHERE instr(key,'notification_category:')=1
+        ) WHERE name<>'' ORDER BY name""")
+    db.execute("""INSERT INTO work_category_tasks(task_id,category_id)
+        SELECT b.task_id,c.id FROM task_board b JOIN work_categories c ON c.name=b.category""")
+    for operation, suffix in (("INSERT", "insert"), ("UPDATE OF category", "update")):
+        db.execute(f"CREATE TRIGGER sync_workspace_category_{suffix} AFTER {operation} ON task_board BEGIN {_CATEGORY_SYNC} END")
+    db.execute(f"""CREATE TRIGGER sync_workspace_category_setting AFTER INSERT ON {settings}
+        WHEN instr(NEW.key,'notification_category:')=1 AND substr(NEW.key,23)<>'' BEGIN
+        INSERT OR IGNORE INTO work_categories(name,color,sort_order,show_calendar,show_board)
+            VALUES(substr(NEW.key,23),'#64748B',100,1,1); END""")
+    db.execute(f"""CREATE TRIGGER redact_extracted_group_title AFTER UPDATE OF state ON ai_registration_requests
+        WHEN NEW.state IN ('approved','dismissed') AND OLD.state<>NEW.state
+            AND (SELECT value FROM {settings} WHERE key='source_retention')='extracted'
+        BEGIN
+        UPDATE work_groups SET title=COALESCE((SELECT t.title FROM task_work_groups g JOIN tasks t ON t.id=g.task_id
+            WHERE g.group_id=work_groups.id ORDER BY t.id LIMIT 1),'업무 묶음')
+            WHERE id IN (SELECT group_id FROM work_group_sources WHERE request_id=NEW.id);
+        END""")
+    # A historical link alone is enough to reconstruct a group. If several sources
+    # already link to one task, keep them under the first deterministically.
+    for task_id, source_id in db.execute("SELECT task_id,request_id FROM ai_task_sources ORDER BY task_id,request_id").fetchall():
+        _attach(db, source_id, task_id, strict=False)
+
+
+def _source_group_title(db, source_id):
+    row = db.execute("SELECT input FROM ai_registration_requests WHERE id=?", (source_id,)).fetchone()
+    if row is None:
+        raise ValueError("원본 자료를 찾을 수 없습니다.")
+    lines = [line.strip() for line in row[0].splitlines() if line.strip()]
+    title = next((line for line in lines if not line.startswith(("공문번호:", "발신처:", "시행일:", "[원본 미보관"))), "")
+    if not title:
+        file = db.execute("SELECT file_name FROM ai_registration_documents WHERE request_id=? ORDER BY position LIMIT 1",
+                          (source_id,)).fetchone()
+        title = file[0] if file else f"원본 자료 {source_id}"
+    return " ".join(title.split())[:200]
+
+
+def _attach(db, source_id, task_id, *, position=None, strict=True):
+    proposal = db.execute("SELECT scope,label FROM work_group_proposals WHERE request_id=? AND position=?",
+                          (source_id, position)).fetchone() if position is not None else None
+    scope = proposal["scope"] if proposal else ""
+    source = db.execute("SELECT group_id FROM work_group_sources WHERE request_id=? AND scope=?", (source_id, scope)).fetchone()
+    task = db.execute("SELECT group_id FROM task_work_groups WHERE task_id=?", (task_id,)).fetchone() if task_id is not None else None
+    if source and task and source[0] != task[0]:
+        if strict:
+            raise ValueError("자료와 업무가 서로 다른 묶음에 연결되어 있습니다.")
+        return source[0]
+    group_id = (source or task)[0] if source or task else db.execute(
+        "INSERT INTO work_groups(title) VALUES (?)", (proposal["label"] if proposal else _source_group_title(db, source_id),),
+    ).lastrowid
+    db.execute("INSERT OR IGNORE INTO work_group_sources(request_id,scope,group_id) VALUES (?,?,?)", (source_id, scope, group_id))
+    if task_id is not None:
+        db.execute("INSERT OR IGNORE INTO task_work_groups(task_id,group_id) VALUES (?,?)", (task_id, group_id))
+    return group_id
+
+
+def attach_work_group(db, source_id, task_id=None, *, position=None):
+    """Bind a source and/or task to one group without merging two approved groups."""
+    ensure_workspace_metadata(db)
+    return _attach(db, source_id, task_id, position=position)
+
+
+def group_proposal_fields(label, evidence):
+    if label is None and evidence is None:
+        return None
+    label = _name(label)
+    if (not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 300
+            or any(char not in "\t\r\n" and unicodedata.category(char) in {"Cc", "Cf", "Cs"} for char in evidence)):
+        raise ValueError("업무 묶음의 원문 인용을 확인하세요.")
+    return label, " ".join(evidence.split())
+
+
+def store_group_proposals(db, source_id, sections, originals):
+    """Use a unique original heading, with its quoted context, as the local scope."""
+    ensure_workspace_metadata(db)
+    headings = {" ".join(section[0].split()) for _, section in sections if section}
+    materials = [[" ".join(line.split()) for line in text.splitlines()] for text in originals]
+    boundaries = [[index for index, line in enumerate(lines)
+                   if line.startswith("제목:") or line in headings or line.startswith("제목 ") and line[3:] in headings]
+                  for lines in materials]
+    for position, (title, section) in enumerate(sections):
+        if section is None:
+            continue
+        label, evidence = section
+        heading = " ".join(label.split())
+        candidates = [(part, line) for part, lines in enumerate(materials)
+                      for line in boundaries[part] for value in (lines[line],)
+                      if " ".join(value.split()) in {heading, f"제목: {heading}", f"제목 {heading}"}
+                      and heading in evidence]
+        if len(candidates) == 1:
+            part, line = candidates[0]
+            stop = next((end for end in boundaries[part] if end > line), len(materials[part]))
+            text = " ".join(value for value in materials[part][line:stop] if value)
+            if evidence in text and title in text:
+                db.execute("INSERT INTO work_group_proposals VALUES (?,?,?,?,?)",
+                           (source_id, position, f"{part}:{line}", label, evidence))
+
+
+def _category(db, category_id):
+    row = db.execute("SELECT * FROM work_categories WHERE id=?", (category_id,)).fetchone()
+    if row is None or row["archived"]:
+        raise ValueError("사용 가능한 업무 구분을 선택하세요.")
+    return row
+
+
+def set_task_category(db, task_id, category_id):
+    ensure_workspace_metadata(db)
+    if db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
+        raise ValueError("업무를 찾을 수 없습니다.")
+    name = _category(db, category_id)["name"] if category_id is not None else ""
+    db.execute("""INSERT INTO task_board(task_id,state,category) VALUES (?,'할 일',?)
+        ON CONFLICT(task_id) DO UPDATE SET category=excluded.category""", (task_id, name))
+
+
+def _fold(value):
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def _name(value):
+    if (not isinstance(value, str) or not value.strip() or len(value) > 100
+            or any(unicodedata.category(char) in {"Cc", "Cf", "Cs"} for char in value)):
+        raise ValueError("업무 구분 이름을 확인하세요.")
+    return value.strip()
+
+
+def _registered_names(db):
+    return {row[0] for row in db.execute("SELECT name FROM work_categories")}
+
+
+def _habits(db, material):
+    effects, conflicts = {}, []
+    if not has_workspace_metadata(db) or not material:
+        return {"effects": effects, "conflicts": (), "rules": []}
+    selected = {}
+    text = _fold(material)
+    for row in db.execute("""SELECT h.*,c.name AS category_name FROM work_habits h
+            LEFT JOIN work_categories c ON c.id=h.category_id WHERE h.enabled=1
+            AND (h.category_id IS NULL OR c.archived=0) ORDER BY h.priority DESC,h.id"""):
+        if _fold(row["match_text"]) not in text:
+            continue
+        kind = row["kind"]
+        current = selected.setdefault(kind, [])
+        if not current or current[0]["priority"] == row["priority"]:
+            current.append(row)
+    rules = []
+    for kind, matched in selected.items():
+        if len({row["effect"] for row in matched}) > 1:
+            conflicts.append(kind)
+            continue
+        row = matched[0]
+        effects[kind] = row["effect"]
+        rules.append({"kind": kind, "effect": row["category_name"] if kind == "category" else row["effect"]})
+    return {"effects": effects, "conflicts": tuple(sorted(conflicts)), "rules": rules}
+
+
+def store_habit_defaults(db, task_id, source_id):
+    db.execute("""INSERT INTO work_habit_task_defaults
+        SELECT ?,h.start_days,h.clock FROM work_habit_source_defaults h JOIN ai_registration_requests r ON r.id=h.request_id
+        WHERE r.id=? AND h.revision=r.revision AND r.state='ready'""", (task_id, source_id))
+
+
+def save_habit_request(db, source_id, defaults):
+    if not (defaults or has_workspace_metadata(db)):
+        return
+    ensure_workspace_metadata(db)
+    db.execute("DELETE FROM work_habit_source_defaults WHERE request_id=?", (source_id,))
+    if not defaults:
+        return
+    days, clock = defaults
+    if (days is not None and (type(days) is not int or not 0 <= days <= 366)
+            or clock is not None and (not isinstance(clock, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock))):
+        raise ValueError("AI 요청의 습관 알림 설정을 확인하세요.")
+    if days is not None or clock is not None:
+        db.execute("""INSERT INTO work_habit_source_defaults
+            SELECT request_id,revision,?,? FROM ai_registration_receipts WHERE request_id=?""", (days, clock, source_id))
+
+
+def observe_category_edit(db, task_id, title, previous, current):
+    if previous == current or not current or not has_workspace_metadata(db):
+        return
+    row = db.execute("SELECT id FROM work_categories WHERE name=? AND archived=0", (current,)).fetchone()
+    if row:
+        db.execute("INSERT OR IGNORE INTO work_habit_edits VALUES (?,?,?)", (task_id, row[0], title))
+
+
+def save_category_in_transaction(db, name, color=None, *, category_id=None, sort_order=None,
+                                 show_calendar=None, show_board=None, notification=None):
+    ensure_workspace_metadata(db)
+    existing = db.execute("SELECT * FROM work_categories WHERE id=?", (category_id,)).fetchone() if category_id is not None else None
+    if category_id is not None and existing is None:
+        raise ValueError("업무 구분을 찾을 수 없습니다.")
+    color = color if color is not None else existing["color"] if existing else "#64748B"
+    sort_order = sort_order if sort_order is not None else existing["sort_order"] if existing else 100
+    show_calendar = show_calendar if show_calendar is not None else existing["show_calendar"] if existing else True
+    show_board = show_board if show_board is not None else existing["show_board"] if existing else True
+    name = _name(name)
+    if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        raise ValueError("색상을 #RRGGBB 형식으로 입력하세요.")
+    if type(sort_order) is not int or not 0 <= sort_order <= 9999 or notification not in (None, -1, 0, 1, 2, 3):
+        raise ValueError("업무 구분의 정렬과 알림 설정을 확인하세요.")
+    if any(row[0] != category_id and _fold(row[1]) == _fold(name)
+           for row in db.execute("SELECT id,name FROM work_categories")):
+        raise ValueError("이미 같은 이름의 업무 구분이 있습니다.")
+    values = (name, color.upper(), sort_order, int(bool(show_calendar)), int(bool(show_board)))
+    if category_id is None:
+        category_id = db.execute("""INSERT INTO work_categories(name,color,sort_order,show_calendar,show_board)
+            VALUES (?,?,?,?,?)""", values).lastrowid
+    else:
+        old_name = existing["name"]
+        db.execute("UPDATE work_categories SET name=?,color=?,sort_order=?,show_calendar=?,show_board=? WHERE id=?",
+                   (*values, category_id))
+        if name != old_name:
+            for table in ("task_board", "annual_observations", "annual_decisions", "habit_proposals"):
+                db.execute(f"UPDATE {table} SET category=? WHERE category=?", (name, old_name))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='ai_registration_categories'").fetchone():
+                db.execute("UPDATE ai_registration_categories SET category=? WHERE category=?", (name, old_name))
+            db.execute(f"UPDATE {settings_table(db)} SET key=? WHERE key=?",
+                       ("notification_category:" + name, "notification_category:" + old_name))
+    if notification == -1:
+        db.execute(f"DELETE FROM {settings_table(db)} WHERE key=?", ("notification_category:" + name,))
+    elif notification is not None:
+        db.execute(f"INSERT OR REPLACE INTO {settings_table(db)}(key,value) VALUES (?,?)",
+                   ("notification_category:" + name, str(notification)))
+    return category_id
+
+
+def disable_habit_in_transaction(db, habit_id, expected_revision):
+    ensure_workspace_metadata(db)
+    row = db.execute("SELECT * FROM work_habits WHERE id=?", (habit_id,)).fetchone()
+    if row is None or row["revision"] != expected_revision or not row["enabled"]:
+        raise ValueError("습관이 변경되었습니다. 다시 확인하세요.")
+    revision = row["revision"] + 1
+    db.execute("UPDATE work_habits SET enabled=0,revision=? WHERE id=?", (revision, habit_id))
+    db.execute("INSERT INTO work_habit_history VALUES (?,?,?,?,?,?,?,?)", (
+        habit_id, revision, row["kind"], row["match_text"], row["effect"], row["priority"], 0,
+        datetime.now(timezone.utc).isoformat(),
+    ))
+    return revision
+
+
+class WorkspaceMetadata:
+    def initialize_metadata(self):
+        if not has_workspace_metadata(self._connection):
+            with self._write() as db:
+                ensure_workspace_metadata(db)
+
+    def categories(self, *, include_archived=False):
+        self.initialize_metadata()
+        return [dict(row) for row in self._connection.execute(
+            "SELECT * FROM work_categories WHERE archived=0 OR ? ORDER BY sort_order,id", (include_archived,),
+        )]
+
+    def save_category(self, name, color=None, *, category_id=None, sort_order=None, show_calendar=None,
+                      show_board=None, notification=None):
+        with self._write() as db:
+            return save_category_in_transaction(db, name, color, category_id=category_id, sort_order=sort_order,
+                                                show_calendar=show_calendar, show_board=show_board,
+                                                notification=notification)
+
+    def restore_category(self, category_id):
+        with self._write() as db:
+            ensure_workspace_metadata(db)
+            return db.execute("UPDATE work_categories SET archived=0 WHERE id=? AND archived=1", (category_id,)).rowcount == 1
+
+    def delete_category(self, category_id, *, archive=False):
+        with self._write() as db:
+            ensure_workspace_metadata(db)
+            row = db.execute("SELECT name FROM work_categories WHERE id=?", (category_id,)).fetchone()
+            if row is None:
+                return False
+            if archive:
+                db.execute("UPDATE work_categories SET archived=1 WHERE id=?", (category_id,))
+                return True
+            used = any(db.execute(f"SELECT 1 FROM {table} WHERE category=? LIMIT 1", (row[0],)).fetchone()
+                       for table in ("annual_observations", "annual_decisions", "habit_proposals"))
+            used |= db.execute("""SELECT 1 FROM work_category_tasks WHERE category_id=?
+                UNION ALL SELECT 1 FROM work_habits WHERE category_id=?
+                UNION ALL SELECT 1 FROM work_habit_edits WHERE category_id=?
+                UNION ALL SELECT 1 FROM work_habit_suggestion_decisions WHERE category_id=? LIMIT 1""",
+                               (category_id,) * 4).fetchone() is not None
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='ai_registration_categories'").fetchone():
+                used |= db.execute("SELECT 1 FROM ai_registration_categories WHERE category=? LIMIT 1", (row[0],)).fetchone() is not None
+            if used:
+                raise ValueError("연결된 업무나 규칙이 있습니다. 구분을 보관하거나 연결을 이전하세요.")
+            db.execute(f"DELETE FROM {settings_table(db)} WHERE key=?", ("notification_category:" + row[0],))
+            db.execute("DELETE FROM work_categories WHERE id=?", (category_id,))
+            return True
+
+    def assign_category(self, task_id, category_id):
+        with self._write() as db:
+            set_task_category(db, task_id, category_id)
+
+    def move_category_tasks(self, source_id, target_id):
+        if source_id == target_id:
+            raise ValueError("다른 업무 구분을 선택하세요.")
+        with self._write() as db:
+            ensure_workspace_metadata(db)
+            if not db.execute("SELECT 1 FROM work_categories WHERE id=?", (source_id,)).fetchone():
+                raise ValueError("업무 구분을 찾을 수 없습니다.")
+            name = _category(db, target_id)["name"]
+            return db.execute("""UPDATE task_board SET category=? WHERE task_id IN (
+                SELECT task_id FROM work_category_tasks WHERE category_id=?)""", (name, source_id)).rowcount
+
+    def work_group_for_source(self, source_id):
+        groups = self.work_groups_for_source(source_id)
+        return groups[0] if len(groups) == 1 else None
+
+    def work_groups_for_source(self, source_id):
+        if not has_workspace_metadata(self._connection):
+            return []
+        return [row[0] for row in self._connection.execute(
+            "SELECT DISTINCT group_id FROM work_group_sources WHERE request_id=? ORDER BY group_id", (source_id,),
+        )]
+
+    def work_group(self, group_id):
+        if not has_workspace_metadata(self._connection):
+            return None
+        db = self._connection
+        group = db.execute("SELECT * FROM work_groups WHERE id=?", (group_id,)).fetchone()
+        if not group:
+            return None
+        tasks = [dict(row) for row in db.execute("""SELECT t.id,t.title,d.due_date AS due,
+            CASE WHEN x.task_id IS NOT NULL OR a.annual_cancellation=1 THEN '취소' WHEN t.completed_at IS NOT NULL THEN '끝남'
+            ELSE COALESCE(b.state,'할 일') END AS status
+            FROM task_work_groups g JOIN tasks t ON t.id=g.task_id LEFT JOIN task_board b ON b.task_id=t.id
+            LEFT JOIN task_deadlines d ON d.task_id=t.id LEFT JOIN workspace_cancelled x ON x.task_id=t.id
+            LEFT JOIN task_archive a ON a.task_id=t.id
+            WHERE g.group_id=? ORDER BY t.id""", (group_id,))]
+        done = sum(row["status"] == "끝남" for row in tasks)
+        cancelled = sum(row["status"] == "취소" for row in tasks)
+        opened = len(tasks) - done - cancelled
+        sources = [row[0] for row in db.execute("""SELECT DISTINCT g.request_id FROM work_group_sources g
+            WHERE g.group_id=? AND NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=g.request_id)
+            ORDER BY g.request_id""", (group_id,))]
+        state = "진행 중" if opened else "끝남" if done else "취소" if cancelled else "등록 전"
+        return {**dict(group), "tasks": tasks, "sources": sources, "state": state, "progress": (done, opened, cancelled)}
+
+    def work_group_progress(self):
+        if not has_workspace_metadata(self._connection):
+            return {}
+        return {group: (done, count - cancelled) for group, done, count, cancelled in self._connection.execute(
+            """SELECT g.group_id,SUM(t.completed_at IS NOT NULL AND x.task_id IS NULL AND COALESCE(a.annual_cancellation,0)=0),
+                COUNT(*),SUM(x.task_id IS NOT NULL OR COALESCE(a.annual_cancellation,0)=1)
+                FROM task_work_groups g JOIN tasks t ON t.id=g.task_id
+                LEFT JOIN task_archive a ON a.task_id=t.id
+                LEFT JOIN workspace_cancelled x ON x.task_id=t.id GROUP BY g.group_id""",
+        )}
+
+    def work_habits(self):
+        self.initialize_metadata()
+        return [dict(row) for row in self._connection.execute("SELECT * FROM work_habits ORDER BY id")]
+
+    def habits_for(self, material):
+        return _habits(self._connection, material)
+
+    def save_habit(self, kind, match_text, effect, *, priority=None, habit_id=None, expected_revision=None, enabled=None):
+        match_text = _name(match_text)
+        if (kind not in HABIT_LABELS or not isinstance(effect, str)
+                or priority is not None and (type(priority) is not int or not 0 <= priority <= 100)):
+            raise ValueError("습관의 동작과 우선순위를 확인하세요.")
+        with self._write() as db:
+            ensure_workspace_metadata(db)
+            category_id = None
+            if kind in {"category", "reminder_start"}:
+                if not re.fullmatch(r"[0-9]{1,12}", effect):
+                    raise ValueError("업무 구분 또는 시작일을 확인하세요.")
+                number = int(effect)
+                if kind == "category":
+                    category_id = _category(db, number)["id"]
+                elif number > 366:
+                    raise ValueError("알림 시작일은 0–366일 사이로 입력하세요.")
+                effect = str(number)
+            elif kind == "split" and effect not in {"combine", "separate"}:
+                raise ValueError("업무 분리 방법을 선택하세요.")
+            elif kind == "default_clock":
+                try:
+                    if time.fromisoformat(effect).isoformat(timespec="minutes") != effect:
+                        raise ValueError
+                except ValueError:
+                    raise ValueError("기본 시각을 HH:MM으로 입력하세요.") from None
+            revision = 1
+            if habit_id is None:
+                priority = 0 if priority is None else priority
+                enabled = enabled is None or enabled
+                habit_id = db.execute("""INSERT INTO work_habits(kind,match_text,effect,priority,enabled,revision,category_id)
+                    VALUES (?,?,?,?,?,?,?)""", (kind, match_text, effect, priority, int(bool(enabled)), revision, category_id)).lastrowid
+            else:
+                row = db.execute("SELECT revision,priority,enabled FROM work_habits WHERE id=?", (habit_id,)).fetchone()
+                if not row or row["revision"] != expected_revision:
+                    raise ValueError("습관이 변경되었습니다. 다시 선택하세요.")
+                revision = row["revision"] + 1
+                priority = row["priority"] if priority is None else priority
+                enabled = row["enabled"] if enabled is None else enabled
+                db.execute("""UPDATE work_habits SET kind=?,match_text=?,effect=?,priority=?,enabled=?,revision=?,category_id=?
+                    WHERE id=?""", (kind, match_text, effect, priority, int(bool(enabled)), revision, category_id, habit_id))
+            db.execute("INSERT INTO work_habit_history VALUES (?,?,?,?,?,?,?,?)", (
+                habit_id, revision, kind, match_text, effect, priority, int(bool(enabled)), datetime.now(timezone.utc).isoformat(),
+            ))
+            return habit_id
+
+    def undo_habit(self, habit_id, expected_revision):
+        row = self._connection.execute("SELECT * FROM work_habit_history WHERE habit_id=? AND revision=?",
+                                       (habit_id, expected_revision - 1)).fetchone()
+        if not row:
+            raise ValueError("돌아갈 이전 습관 기록이 없습니다.")
+        return self.save_habit(row["kind"], row["match_text"], row["effect"], priority=row["priority"],
+                               enabled=bool(row["enabled"]), habit_id=habit_id, expected_revision=expected_revision)
+
+    def habit_suggestions(self):
+        self.initialize_metadata()
+        return [dict(row) for row in self._connection.execute("""SELECT e.title,e.category_id,c.name,COUNT(*) AS count
+            FROM work_habit_edits e JOIN work_categories c ON c.id=e.category_id
+            JOIN work_category_tasks k ON k.task_id=e.task_id AND k.category_id=e.category_id
+            WHERE c.archived=0 AND NOT EXISTS (SELECT 1 FROM work_habit_suggestion_decisions d
+                WHERE d.title=e.title AND d.category_id=e.category_id)
+            GROUP BY e.title,e.category_id HAVING COUNT(*)>=3 ORDER BY e.title""")]
+
+    def dismiss_habit_suggestion(self, title, category_id):
+        with self._write() as db:
+            db.execute("INSERT OR IGNORE INTO work_habit_suggestion_decisions VALUES (?,?)", (title, category_id))

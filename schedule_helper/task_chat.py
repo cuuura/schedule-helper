@@ -4,6 +4,10 @@ from datetime import date, datetime, timezone
 import re
 from uuid import uuid4
 
+from .command_intent import explicitly_completed
+
+from .workspace_settings import settings_table
+
 CONTEXT_TURNS = 6
 CONTEXT_CHARS = 2400
 _DATE_IN_QUESTION = re.compile(r"(?<!\d)([0-9]{4})\s*[-./년]\s*([0-9]{1,2})\s*[-./월]\s*([0-9]{1,2})\s*일?(?!\d)")
@@ -53,7 +57,7 @@ def _session_key(target):
 def _current_session(connection, target):
     key = _session_key(target)
     row = connection.execute(
-        "SELECT value FROM sample_settings WHERE key IN (?,'chat_session') "
+        f"SELECT value FROM {settings_table(connection)} WHERE key IN (?,'chat_session') "
         "ORDER BY CASE key WHEN ? THEN 0 ELSE 1 END LIMIT 1", (key, key),
     ).fetchone()
     return row[0] if row else "initial"
@@ -113,7 +117,7 @@ class TaskChatStore:
                 "UPDATE workspace_chat SET state='dismissed' WHERE task_id=? AND instance=? "
                 "AND session=? AND state IN ('pending','review')", (task_id, target["instance"], current),
             )
-            connection.execute("INSERT OR REPLACE INTO sample_settings(key,value) VALUES (?,?)",
+            connection.execute(f"INSERT OR REPLACE INTO {settings_table(connection)}(key,value) VALUES (?,?)",
                                (_session_key(target), uuid4().hex))
 
     def current_task_chat_rows(self, task_id, *, limit=20):
@@ -174,6 +178,8 @@ class TaskChatStore:
             if action == "DEADLINE" and day not in requested_deadlines(row["question"], row["original_due"]):
                 # A date supplied only by the model cannot become actionable.
                 action, day, answer = "NONE", None, "요청에 변경할 마감일을 연도와 함께 적어 주세요."
+            if action == "COMPLETE" and not explicitly_completed(row["question"]):
+                action, day, answer = "NONE", None, "완료 상태는 명시적으로 요청하거나 완료했다고 알려 주세요."
             connection.execute(
                 "UPDATE workspace_chat SET answer=?,action=?,new_due=?,state=? WHERE id=?",
                 (answer, action, day, "answered" if action == "NONE" else "review", chat_id),
@@ -202,6 +208,8 @@ class TaskChatStore:
                 raise ValueError("대상 업무가 변경되었습니다. 현재 상태를 확인하세요.")
             now = _stamp()
             if action == "COMPLETE":
+                if not explicitly_completed(chat["question"]):
+                    raise ValueError("요청에서 명시한 완료를 확인할 수 없습니다.")
                 connection.execute("UPDATE tasks SET completed_at=? WHERE id=?", (now, chat["task_id"]))
                 event = "대화에서 완료 확인"
             else:

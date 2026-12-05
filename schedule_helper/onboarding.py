@@ -1,5 +1,6 @@
 """First-run setup for the native desktop workspace."""
 import re
+from datetime import datetime, timezone
 
 from PySide6.QtWidgets import (
     QComboBox, QFormLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWizard, QWizardPage,
@@ -67,7 +68,13 @@ class SetupWizard(QWizard):
         self.error = QLabel()
         last.addWidget(self.error)
         step = self.store.get_setting("setup_step", "0")
-        self.setStartId(int(step) if step in ("0","1","2","3","4") else 0)
+        self._resume_step = int(step) if step in ("0","1","2","3","4") else 0
+        with self.store._write() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS onboarding_state(
+                id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, step INTEGER NOT NULL,
+                disposition TEXT NOT NULL, notice_ack_utc TEXT, completed_utc TEXT)""")
+            db.execute("INSERT OR IGNORE INTO onboarding_state VALUES(1,1,?,'started',NULL,NULL)",
+                       (self._resume_step,))
         self.currentIdChanged.connect(self._remember_step)
 
     def page_layout(self, title, description):
@@ -78,9 +85,25 @@ class SetupWizard(QWizard):
         self.addPage(page)
         return layout
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._resume_step:
+            step, self._resume_step = self._resume_step, 0
+            while self.currentId() < step:
+                self.next()
+
+    def reject(self):
+        with self.store._write() as db:
+            db.execute("UPDATE onboarding_state SET disposition='deferred' WHERE id=1 AND completed_utc IS NULL")
+        super().reject()
+
     def _remember_step(self, step):
         if step >= 0:
-            self.store.set_setting("setup_step", str(step))
+            with self.store._write() as db:
+                self.store.set_setting("setup_step", str(step))
+                db.execute("""UPDATE onboarding_state SET step=?, disposition='started',
+                    notice_ack_utc=COALESCE(notice_ack_utc,?) WHERE id=1""",
+                    (step, datetime.now(timezone.utc).isoformat() if step > 0 else None))
 
     def finish_setup(self):
         value = self.end_time.text().strip()
@@ -88,10 +111,13 @@ class SetupWizard(QWizard):
             self.error.setText("평소 근무 종료 시각을 24시간 형식 HH:MM으로 입력해 주세요.")
             self.end_time.setFocus()
             return False
-        for key, setting in (("work_end", value), ("overlay_placement", str(self.placement.currentIndex())),
-                             ("notification_mode", str(self.intensity.currentIndex())), ("first_run_notice","1"),
-                             ("setup_step","0"), ("setup_completed_version","1")):
-            self.store.set_setting(key, setting)
+        with self.store._write() as db:
+            for key, setting in (("work_end", value), ("overlay_placement", str(self.placement.currentIndex())),
+                                 ("notification_mode", str(self.intensity.currentIndex())), ("first_run_notice","1"),
+                                 ("setup_step","0"), ("setup_completed_version","1")):
+                self.store.set_setting(key, setting)
+            db.execute("UPDATE onboarding_state SET step=4, disposition='completed', completed_utc=? WHERE id=1",
+                       (datetime.now(timezone.utc).isoformat(),))
         self.workspace.refresh()
         if self.workspace.overlay:
             self.workspace.overlay.configure(OverlaySettings.read(self.store))

@@ -69,7 +69,9 @@ class DeadlineAndRecoveryTests(TestCase):
         self.assertIn("오늘 마감", captions[today_task])
         self.assertNotIn("경과", captions[today_task])
         self.assertIn("경과", captions[prior_task])
-        self.assertIn("마감 초과 · 휴무일 업무", days[self.now.date() - timedelta(days=1)].accessibleDescription())
+        prior_day = days[self.now.date() - timedelta(days=1)].accessibleDescription()
+        self.assertIn("기한 날짜 지남 · 휴무일 · 휴무일 업무", prior_day)
+        self.assertNotIn("마감 초과", prior_day)
         self.assertNotIn("마감 초과 · 오늘 업무", days[self.now.date()].accessibleDescription())
         old_cell = days[self.now.date()]
 
@@ -107,7 +109,7 @@ class DeadlineAndRecoveryTests(TestCase):
         def acknowledge(box):
             self.assertIn("3일 중단", box.windowTitle())
             self.assertIn("놓친 알림 0건", box.text())
-            self.assertIn("새로 마감 초과 0건", box.text())
+            self.assertIn("새로 기한 지남 0건", box.text())
             next(control for control in box.buttons() if control.text() == "요약 확인").click()
             return box.result()
 

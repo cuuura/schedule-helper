@@ -5,12 +5,13 @@ from threading import Thread
 
 from PySide6.QtCore import QUrl, Signal, Slot, Qt
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QLabel, QFormLayout, QGroupBox, QHBoxLayout, QMessageBox, QToolButton, QWidget
+from PySide6.QtWidgets import QComboBox, QLabel, QFormLayout, QGroupBox, QHBoxLayout, QMessageBox, QToolButton, QWidget
 
 from .claude import ClaudeError
 from .codex import ISOLATION_MESSAGE
 from .operations import undo_auto
 from .qt_input import button
+from .transmission import POLICIES, set_policy
 
 _SETUP_GUIDE = "https://code.claude.com/docs/en/setup"
 
@@ -56,6 +57,13 @@ class AiSettings(QGroupBox):
         actions.addStretch()
         form.addRow(actions)
         form.addRow(_line("연결 확인은 공문이나 캡처를 전송하지 않습니다. 분석을 선택하면 지정한 원본이 외부 서비스로 전송됩니다."))
+        self.transmission_policy = QComboBox()
+        for label, value in POLICIES:
+            self.transmission_policy.addItem(label, value)
+        self.transmission_policy.setCurrentIndex(self.transmission_policy.findData(store.get_setting("transmission_policy", "plain")))
+        self.transmission_policy.currentIndexChanged.connect(self._save_transmission_policy)
+        form.addRow("AI 전송 정책", self.transmission_policy)
+        form.addRow(_line("가림은 감지한 텍스트에 적용합니다. 가림이 켜져 있으면 캡처가 포함된 분석은 중단합니다. 기관이 전송을 금지하면 ‘외부 AI 전송 금지’를 선택하세요."))
         form.addRow("Codex", _line("설치·ChatGPT 로그인 확인 전용 · 자료 분석 보류"))
 
         self.advanced_toggle = QToolButton()
@@ -76,6 +84,11 @@ class AiSettings(QGroupBox):
 
         form.addRow("자동 등록", button("자동 등록 취소…", self.undo))
         self.connection_checked.connect(self._display_connection)
+
+    def _save_transmission_policy(self):
+        value = self.transmission_policy.currentData()
+        if value is not None:
+            set_policy(self.store, value)
 
     def _show_advanced(self, shown):
         self.advanced_toggle.setArrowType(Qt.DownArrow if shown else Qt.RightArrow)

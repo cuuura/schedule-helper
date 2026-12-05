@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .claude import ClaudeError, disable_ai_for_session, propose_task_update, session_block_reason
+from .claude import ClaudeError, disable_ai_for_session, propose_task_commands, session_block_reason
+from .command_store import CommandService, command_requested
 
 
 class ChatInput(QPlainTextEdit):
@@ -48,7 +49,10 @@ class TaskChat(QWidget):
         super().__init__(parent)
         self.store = store
         self.register = register
-        self.engine = engine or propose_task_update
+        self.engine = engine
+        self.commands = CommandService(store)
+        self.command_review_id = None
+        self.command_pending = None
         self.task_id = None
         self.job = None
         self.pending = None
@@ -143,7 +147,12 @@ class TaskChat(QWidget):
         self._refresh()
 
     def show_review(self, request_id):
+        self.command_review_id = None
         self.review_id = request_id
+        self._refresh()
+
+    def show_command_review(self, request_id):
+        self.command_review_id = request_id
         self._refresh()
 
     def _target(self):
@@ -155,13 +164,15 @@ class TaskChat(QWidget):
         if not hasattr(self, "send_button"):
             return
         active = self.task_id is not None and getattr(self, "available", False) and session_block_reason() is None
+        conversational = self.engine is None and command_requested(self.question.text())
         self.question.setEnabled((active or self.register is not None) and self.job is None)
-        self.send_button.setEnabled(active and self.job is None and bool(self.question.text().strip()))
+        self.send_button.setEnabled((active or conversational) and self.job is None and bool(self.question.text().strip()))
         self.attach_button.setVisible(self.register is not None)
         self.attach_button.setEnabled(self.job is None)
         self.register_button.setVisible(self.register is not None)
         self.register_button.setEnabled(self.job is None)
-        self.send_button.setVisible(active)
+        self.send_button.setVisible(active or conversational)
+        self.send_button.setText("대화 실행" if conversational else "Claude에 보내기")
         self.cancel_button.setVisible(self.job is not None)
         self.cancel_button.setEnabled(self.job is not None and not self.job[1].is_set())
 
@@ -194,11 +205,15 @@ class TaskChat(QWidget):
         bar = self.history.verticalScrollBar()
         bar.setValue(bar.maximum())
         self.pending = self.store.pending_chat_review(self.task_id, self.review_id) if target else None
-        self.review.setVisible(self.pending is not None)
-        if self.pending is not None:
+        self.command_pending = self.commands.review(self.command_review_id) if self.command_review_id else None
+        self.review.setVisible(self.command_pending is not None or self.pending is not None)
+        if self.command_pending is not None:
+            self.change.setText(self.command_pending["summary"])
+        elif self.pending is not None:
             self.change.setText(self._change_text(self.pending))
         self.applied = self.store.last_task_chat_update(self.task_id) if target else None
-        self.undo_button.setVisible(self.applied is not None)
+        self.command_applied = self.commands.last_applied()
+        self.undo_button.setVisible(self.applied is not None or self.command_applied is not None)
         self._enable()
         if not self.notice.text() and session_block_reason():
             self.notice.setText(session_block_reason())
@@ -212,7 +227,12 @@ class TaskChat(QWidget):
 
     @Slot()
     def send(self):
+        from .transmission import TransmissionError, authorize
+
         question = self.question.text().strip()
+        if self.engine is None and question and self.job is None and (self.task_id is not None or command_requested(question)):
+            self._send_operations(question)
+            return
         if not self.available and self.register is not None:
             self.open_registration()
             return
@@ -227,6 +247,14 @@ class TaskChat(QWidget):
                 self.notice.setText("Codex 자료 분석은 보류 중입니다. 업무를 직접 수정하거나 설정의 AI 연결·등록에서 Claude Code로 전환하세요.")
                 return
             request = self.store.start_task_chat(self.task_id, question)
+            try:
+                safe, _, guard = authorize(self.store, self, {key: request[key] for key in ("title", "question", "context", "due_date")},
+                                           scope=f"업무 #{request['task_id']}의 질문과 최근 대화",
+                                           still_current=lambda: self.task_id == request["task_id"], include_guard=True)
+            except TransmissionError as error:
+                self.store.finish_task_chat_without_response(request["id"], str(error))
+                self.notice.setText(str(error))
+                return
         except (ValueError, OSError, sqlite3.Error) as error:
             self.notice.setText(str(error))
             return
@@ -239,10 +267,11 @@ class TaskChat(QWidget):
 
         def run():
             try:
-                proposal = self.engine(request["title"], request["question"], request["due_date"],
-                                       context=request["context"], cancel=event)
+                guard()
+                proposal = self.engine(safe["title"], safe["question"], safe["due_date"],
+                                       context=safe["context"], cancel=event)
                 error = None if not event.is_set() else "대화를 취소했습니다."
-            except ClaudeError as failure:
+            except (ClaudeError, TransmissionError) as failure:
                 proposal, error = None, str(failure)
             except Exception:
                 proposal, error = None, "대화에 실패했습니다. 업무는 직접 수정할 수 있습니다."
@@ -252,6 +281,63 @@ class TaskChat(QWidget):
                 pass  # The application has closed its widget tree.
 
         Thread(target=run, name="ScheduleHelper task chat", daemon=True).start()
+
+    def _send_operations(self, question):
+        from PySide6.QtWidgets import QInputDialog
+        from .transmission import TransmissionError, authorize
+
+        local = self.commands.local_read(question)
+        if local is not None:
+            self.question.clear()
+            self.notice.setText(local)
+            return
+        if session_block_reason():
+            self.notice.setText(session_block_reason())
+            return
+        if self.store.get_setting("ai_engine", "claude-code").lower() == "codex":
+            self.notice.setText("업무 대화에는 Claude Code 연결이 필요합니다. 직접 수정도 가능합니다.")
+            return
+        target = self._target()
+        targets = [target] if target else self.commands.candidates(question)
+        if not targets:
+            self.notice.setText("대상을 확인할 수 없습니다. 업무를 선택하거나 정확한 업무명을 입력하세요.")
+            return
+        if len(targets) > 1:
+            labels = [f"{row['title']} · {row['due'] or '기한 없음'} · {row['status']} · #{row['id']}" for row in targets]
+            chosen, ok = QInputDialog.getItem(self, "대상 업무 확인", "어느 업무에 요청을 적용할까요?", labels, 0, False)
+            if not ok:
+                return
+            targets = [targets[labels.index(chosen)]]
+        request = None
+        try:
+            request = self.commands.begin(question, [target["id"] for target in targets])
+            safe, _, guard = authorize(self.store, self, {key: value for key, value in request.items() if key != "id"},
+                                       scope=f"업무 명령 요청 #{request['id']}의 질문·선택 업무·업무 규칙", include_guard=True)
+        except (ValueError, OSError, sqlite3.Error) as error:
+            if request:
+                self.commands.dismiss(request["id"], failed=True)
+            self.notice.setText(str(error))
+            return
+        cancel = Event()
+        self.job = (request["id"], cancel, self.task_id, "operations")
+        self.question.clear()
+        self.notice.setText("구독과 도구 격리를 확인한 뒤 업무 명령을 제안합니다.")
+        self._refresh()
+
+        def run():
+            try:
+                proposal = propose_task_commands(safe, cancel=cancel, transmission_guard=guard)
+                error = None
+            except (ClaudeError, TransmissionError) as failure:
+                proposal, error = None, str(failure)
+            except (ValueError, OSError):
+                proposal, error = None, "업무 명령 응답을 읽지 못했습니다."
+            try:
+                self.finished.emit(request["id"], proposal, error)
+            except RuntimeError:
+                pass
+
+        Thread(target=run, name="ScheduleHelper command", daemon=True).start()
 
     @Slot()
     def cancel(self):
@@ -265,9 +351,13 @@ class TaskChat(QWidget):
         if not self.job or self.job[0] != request_id:
             return
         same_target = self.job[2] == self.task_id
+        command = len(self.job) == 4
         if self.job[1].is_set():
             error = "대화를 취소했습니다."
         self.job = None
+        if command:
+            self._receive_operations(request_id, proposal, error)
+            return
         message = ""
         try:
             if error:
@@ -286,6 +376,22 @@ class TaskChat(QWidget):
         self.notice.setText(message if same_target else "")
         self._refresh()
 
+    def _receive_operations(self, request_id, proposal, error):
+        try:
+            if error:
+                self.commands.dismiss(request_id, failed=True)
+                self.notice.setText(error)
+            else:
+                result = self.commands.save(request_id, proposal)
+                self.command_review_id = request_id if self.commands.review(request_id) else None
+                self.notice.setText(f"{result['applied']}건 적용 · {result['pending']}건 확인 대기"
+                                    if result["applied"] else result["summary"])
+        except (ValueError, OSError, sqlite3.Error) as problem:
+            self.commands.dismiss(request_id, failed=True)
+            self.notice.setText(str(problem))
+        self._refresh()
+        self.updated.emit()
+
     @Slot()
     def open_registration(self, action=None):
         if self.register is not None and self.job is None:
@@ -294,13 +400,14 @@ class TaskChat(QWidget):
 
     @Slot()
     def undo(self):
-        if self.applied is None:
+        if self.applied is None and self.command_applied is None:
             return
-        row = self.applied
+        command = self.command_applied is not None
+        row = self.command_applied if command else self.applied
         dialog = QMessageBox(self)
         dialog.setWindowTitle("업무 변경 취소")
         dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText(self._change_text(row) + "\n이 변경을 되돌릴까요?")
+        dialog.setText((row["summary"] if command else self._change_text(row)) + "\n이 변경을 되돌릴까요?")
         dialog.setIcon(QMessageBox.Icon.Question)
         dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         dialog.setDefaultButton(QMessageBox.StandardButton.No)
@@ -309,7 +416,8 @@ class TaskChat(QWidget):
         if dialog.exec() != QMessageBox.StandardButton.Yes:
             return
         try:
-            changed = self.store.undo_task_chat(row["id"], expected_action=row["action"], expected_date=row["new_due"])
+            changed = (self.commands.undo(row["id"]) if command else
+                       self.store.undo_task_chat(row["id"], expected_action=row["action"], expected_date=row["new_due"]))
             self.notice.setText("업무 변경을 되돌렸습니다." if changed else "이미 처리한 변경입니다.")
             self._refresh()
             if changed:
@@ -319,13 +427,14 @@ class TaskChat(QWidget):
 
     @Slot()
     def confirm(self):
-        if self.pending is None:
+        if self.pending is None and self.command_pending is None:
             return
-        row = self.pending
+        command = self.command_pending is not None
+        row = self.command_pending if command else self.pending
         dialog = QMessageBox(self)
         dialog.setWindowTitle("업무 변경 확인")
         dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText(self._change_text(row))
+        dialog.setText(row["summary"] if command else self._change_text(row))
         dialog.setIcon(QMessageBox.Icon.Question)
         dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         dialog.setDefaultButton(QMessageBox.StandardButton.No)
@@ -333,12 +442,32 @@ class TaskChat(QWidget):
         dialog.button(QMessageBox.StandardButton.No).setText("취소")
         if dialog.exec() != QMessageBox.StandardButton.Yes:
             return
-        self._resolve(row, approve=True)
+        if command:
+            self._resolve_commands(row, approve=True)
+        else:
+            self._resolve(row, approve=True)
 
     @Slot()
     def discard(self):
-        if self.pending is not None:
+        if self.command_pending is not None:
+            self._resolve_commands(self.command_pending, approve=False)
+        elif self.pending is not None:
             self._resolve(self.pending, approve=False)
+
+    def _resolve_commands(self, row, *, approve):
+        try:
+            if approve:
+                applied = self.commands.apply(row["id"], row["fingerprint"])
+                self.notice.setText(f"{applied}건을 반영했습니다." if applied else "이미 처리한 명령입니다.")
+            else:
+                self.commands.dismiss(row["id"])
+                self.notice.setText("명령 제안을 제외했습니다.")
+        except (ValueError, OSError, sqlite3.Error) as error:
+            self.notice.setText(str(error))
+            return
+        self.command_review_id = None
+        self._refresh()
+        self.updated.emit()
 
     def _resolve(self, row, *, approve):
         try:

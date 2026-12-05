@@ -18,13 +18,15 @@ from PySide6.QtWidgets import (
     QSpinBox, QTimeEdit, QVBoxLayout, QWidget,
 )
 
+from .workspace_settings import settings_table
 from .desktop_timing import KST, MODE_LABELS, NotificationPreferences, reminder_stages
 from .korean_holidays import KOREAN_HOLIDAYS
 from .overlay_placement import DEFAULT_HOTKEY, FILTERS, PLACEMENTS, OverlaySettings, hotkey_text, parse_hotkey
 
 
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-_RUN_NAME = "ScheduleHelperSample"
+_RUN_NAME = "ScheduleHelper"
+_LEGACY_RUN_NAME = "ScheduleHelperSample"
 _REVIEW_MODE_LABELS = ("모두 확인 후 등록", "원문에 명시된 마감만 자동", "기한 없는 명시 업무도 자동")
 
 
@@ -52,6 +54,25 @@ def _read_login() -> str | None:
             return value if isinstance(value, str) else None
     except FileNotFoundError:
         return None
+
+
+def _migrate_login() -> None:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+            previous, _ = winreg.QueryValueEx(key, _LEGACY_RUN_NAME)
+            command = _launch_command()
+            if not isinstance(previous, str) or previous.casefold() != command.casefold():
+                return
+            current = _read_login()
+            if current is None:
+                winreg.SetValueEx(key, _RUN_NAME, 0, winreg.REG_SZ, command)
+                current = _read_login()
+            if current and current.casefold() == command.casefold():
+                winreg.DeleteValue(key, _LEGACY_RUN_NAME)
+    except FileNotFoundError:
+        return
 
 
 def _set_login(enabled: bool) -> None:
@@ -126,6 +147,11 @@ class PreferencesPanel(QWidget):
         end_enabled.toggled.connect(end.setEnabled)
         form.addRow("일반 근무 종료", _line(end_enabled, end, _button("저장", lambda: self._save(
             "work_end", end.time().toString("HH:mm") if end_enabled.isChecked() else None))))
+        date_only = _clock(NotificationPreferences(store).date_only_alert.strftime("%H:%M"), "17:00")
+        date_only.setAccessibleName("시각 미명시 마감 알림 기준")
+        date_only.setToolTip("날짜만 명시된 마감의 내부 알림 시각입니다. 근무 종료가 이보다 이르면 근무 종료에 알립니다.")
+        form.addRow("시각 미명시 마감 알림", _line(date_only, _button("저장", lambda: self._save(
+            "notification_date_only_time", date_only.time().toString("HH:mm")))))
         from datetime import datetime
         today = datetime.now(KST).date()
         day = QDateEdit(QDate(today.year, today.month, today.day))
@@ -162,6 +188,17 @@ class PreferencesPanel(QWidget):
 
         alerts = QGroupBox("알림")
         alert_form = QFormLayout(alerts)
+        grouping = QComboBox()
+        for text, value in (("개별", "individual"), ("통합", "combined"), ("혼합", "mixed")):
+            grouping.addItem(text, value)
+        grouping.setCurrentIndex(max(0, grouping.findData(store.get_setting("notification_grouping", "mixed"))))
+        grouping.activated.connect(lambda _: self._save("notification_grouping", grouping.currentData()))
+        minutes = QSpinBox()
+        minutes.setRange(1, 99)
+        minutes.setSuffix("분")
+        minutes.setValue(NotificationPreferences(store).group_minutes)
+        minutes.editingFinished.connect(lambda: self._save("notification_group_minutes", str(minutes.value())))
+        alert_form.addRow("여러 업무의 알림", _line(grouping, minutes))
         stages = QLineEdit(", ".join(map(str, NotificationPreferences(store).aggressive_minutes)))
         stages.setAccessibleName("적극적 알림 마감 전 분")
         stages.setToolTip("마감 전에 알릴 시간을 분으로 입력하세요. 쉼표로 나눈 각 값마다 한 번 알립니다.")
@@ -207,6 +244,7 @@ class PreferencesPanel(QWidget):
         startup.toggled.connect(lambda enabled: self._save_login(startup, enabled))
         if startup.isEnabled():
             try:
+                _migrate_login()
                 current_command = _read_login() or ""
                 startup.blockSignals(True)
                 startup.setChecked(current_command.casefold() == _launch_command().casefold())
@@ -256,11 +294,23 @@ class PreferencesPanel(QWidget):
         option("AI 등록 검토 방식", _REVIEW_MODE_LABELS,
                lambda: saved_index("ai_review_mode", len(_REVIEW_MODE_LABELS), 0),
                lambda index: self._save("ai_review_mode", str(index)))
+        from .command_store import MODES
+
+        option("AI 대화 처리 방식", ("확인 우선", "자동 처리 우선", "위험도 기반"),
+               lambda: MODES.index(self.store.get_setting("command_review_mode", "risk"))
+               if self.store.get_setting("command_review_mode", "risk") in MODES else MODES.index("risk"),
+               lambda index: self._save("command_review_mode", MODES[index]))
         layout.addWidget(group)
 
     def _panel_settings(self, overlay: Callable[[], Any] | None) -> QGroupBox:
         group = QGroupBox("상시 패널 세부 설정")
         form = QFormLayout(group)
+        limit = QSpinBox()
+        limit.setRange(0, 99)
+        limit.setValue(OverlaySettings.read(self.store).preparation_limit)
+        limit.setAccessibleName("일반 준비 업무 최대 건수")
+        limit.editingFinished.connect(lambda: self._save_panel(overlay, preparation_limit=limit.value()))
+        form.addRow("일반 준비 업무 최대 건수", limit)
         side = QComboBox()
         side.addItem("오른쪽", "right")
         side.addItem("왼쪽", "left")
@@ -313,7 +363,7 @@ class PreferencesPanel(QWidget):
             try:
                 with self.store._write() as connection:
                     connection.executemany(
-                        "INSERT INTO sample_settings(key,value) VALUES (?,?) "
+                        f"INSERT INTO {settings_table(connection)}(key,value) VALUES (?,?) "
                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                         ((f"overlay_{name}", str(value)) for name, value in changes.items()),
                     )
@@ -355,7 +405,7 @@ class PreferencesPanel(QWidget):
     @staticmethod
     def _is_default_database(store: Any) -> bool:
         root = Path(os.environ.get("LOCALAPPDATA", Path.home()))
-        target = root / "ScheduleHelperSample" / "tasks.sqlite3"
+        target = root / "ScheduleHelper" / "data" / "schedule.db"
         return Path(store.path).resolve() == target.resolve()
 
     def _save(self, key: str, value: str | None) -> bool:

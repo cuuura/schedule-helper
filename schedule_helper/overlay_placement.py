@@ -59,6 +59,7 @@ class OverlaySettings:
     side: str = "right"
     hotkey: int = DEFAULT_HOTKEY
     hover_transparency: int = 85
+    preparation_limit: int = 5
 
     @classmethod
     def read(cls, store):
@@ -79,24 +80,34 @@ class OverlaySettings:
             transparency = int(raw_transparency)
         except (TypeError, ValueError):
             transparency = 85
+        limit = store.get_setting("overlay_preparation_limit", "5")
+        limit = int(limit) if limit.isascii() and limit.isdigit() and len(limit) <= 2 else 5
         return cls(int(placement) if placement in ("0", "1", "2") else 0,
                    int(content) if content in ("0", "1", "2", "3") else 3,
                    side if side in ("left", "right") else "right", hotkey,
-                   transparency if 0 <= transparency <= 100 else 85)
+                   transparency if 0 <= transparency <= 100 else 85, limit)
 
 
-def select_tasks(tasks: tuple, mode: int, group) -> list:
-    """Match the native v7 deadline/priority/mixed policy, retaining stable order."""
-    ordered = sorted(tasks, key=lambda item: (group(item[2], item[3]), -item[4], item[2] or "9999-12-31", item[0]))
+def select_tasks(tasks: tuple, mode: int, group, preparation_limit=5) -> list:
+    def due_group(task):
+        return group(task[2], task[3])
+
+    ordered = sorted(tasks, key=lambda task: (due_group(task), task[2] or "9999", -task[4], task[0]))
+    urgent = [task for task in ordered if due_group(task) <= 2]
     if mode == 0:
-        return [task for task in ordered if task[2]]
+        return urgent
+    if mode == 1:
+        return ordered
+    regular = [task for task in ordered if due_group(task) > 2]
+    def preparation_key(task):
+        start = task[5] if len(task) > 5 else ""
+        return (start or "9999", -task[4], task[2] or "9999", task[0])
     if mode == 2:
-        return [task for task in ordered if task[4] > 0]
-    if mode == 3:
-        primary = [task for task in ordered if group(task[2], task[3]) <= 2 or task[4] > 0]
-        other = [task for task in ordered if group(task[2], task[3]) > 2 and task[4] == 0]
-        return primary + other[:5]
-    return ordered
+        regular = [task for task in regular if task[4] > 0 or task[2] or (len(task) > 5 and task[5])]
+        regular.sort(key=preparation_key)
+    else:
+        regular.sort(key=lambda task: (due_group(task), preparation_key(task)))
+    return urgent + regular[:preparation_limit]
 
 
 class _MonitorInfo(ctypes.Structure):

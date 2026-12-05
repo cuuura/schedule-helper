@@ -108,6 +108,12 @@ COLUMNS = {
     'missed_reminders': ('id', 'task_id', 'title', 'reminder_utc', 'acknowledged'),
     'task_deadlines': ('task_id', 'due_date'),
     'sample_settings': ('key', 'value'),
+    'workspace_settings': ('key', 'value'),
+    'attachment_storage_format': ('id', 'version', 'embedded_utc'),
+    'attachment_objects': ('sha256', 'size_bytes'),
+    'source_attachment_files': ('request_id', 'kind', 'position', 'mode', 'original_name', 'object_sha256',
+                                'external_locator', 'expected_sha256', 'discard_after_review'),
+    'source_retention_choices': ('request_id', 'discard_text'),
     'recurrence_rules': ('id', 'title', 'first_date', 'interval_days', 'is_active'),
     'recurrence_occurrences': ('rule_id', 'occurrence_date', 'task_id'),
     'ai_registration_requests': ('id', 'input', 'state', 'memo', 'created_utc', 'revision', 'failed'),
@@ -178,6 +184,8 @@ def workspace_schema_plan(connection):
     ))
     if existing and existing.get("tasks") != "table":
         raise ValueError("스케쥴 헬퍼 업무 데이터베이스를 선택하세요.")
+    if "workspace_settings" in existing and "sample_settings" in existing:
+        raise ValueError("업무 DB에 새 설정과 이전 설정이 모두 있습니다.")
 
     alterations = []
     for table, required in COLUMNS.items():
@@ -196,6 +204,10 @@ def workspace_schema_plan(connection):
 
     new_schema = []
     for kind, name, sql in SCHEMA:
+        if "workspace_settings" in existing:
+            if name == "sample_settings":
+                continue
+            sql = sql.replace("sample_settings", "workspace_settings")
         if name not in existing:
             new_schema.append(sql)
         elif existing[name] != kind:

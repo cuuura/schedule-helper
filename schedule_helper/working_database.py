@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time
 import json
+import hashlib
 import os
 from pathlib import Path
 import sqlite3
@@ -15,9 +16,12 @@ from typing import Callable, Iterator
 from ._desktop_schema import workspace_schema_plan
 from .desktop_lock import database_lock
 from .waiting import recheck_clock
+from .workspace_settings import settings_table
+from . import attachments
 
 _PROFILE_FILE = "working-database.json"
 _PROFILE_LOCK = "working-database-profile"
+_MIGRATION_FILE = "profile-migration.json"
 
 
 @dataclass(frozen=True)
@@ -53,11 +57,11 @@ def _validate_selected(candidate: Path) -> None:
 
 
 def _validate_schedule_settings(database: sqlite3.Connection) -> None:
-    for key, value in database.execute("""
-        SELECT key,value FROM sample_settings
-        WHERE key IN ('work_end','notification_quiet_hours') OR key GLOB 'workday_override:*'
+    for key, value in database.execute(f"""
+        SELECT key,value FROM {settings_table(database)}
+        WHERE key IN ('work_end','notification_quiet_hours','notification_date_only_time') OR key GLOB 'workday_override:*'
     """):
-        if key == "work_end":
+        if key in {"work_end", "notification_date_only_time"}:
             recheck_clock(value)
         elif key == "notification_quiet_hours":
             if value:
@@ -73,6 +77,7 @@ def _validate_schedule_settings(database: sqlite3.Connection) -> None:
 
 
 def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = False) -> None:
+    from .recurrence_schedule import validate_schema as validate_recurrences
     pragma = "PRAGMA integrity_check" if full else "PRAGMA quick_check"
     if database.execute(pragma).fetchall() != [("ok",)]:
         raise ValueError("SQLite 무결성을 확인하지 못했습니다.")
@@ -82,7 +87,9 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
     if "tasks" not in objects:
         raise ValueError("스케쥴 헬퍼 업무 데이터베이스를 선택하세요.")
     try:
-        if "sample_settings" in objects:
+        attachments.validate(database)
+        validate_recurrences(database, objects)
+        if "sample_settings" in objects or "workspace_settings" in objects:
             _validate_schedule_settings(database)
         for (_, title, created, reminder, completed) in database.execute(
             "SELECT id,title,created_at,reminder_at,completed_at FROM tasks"
@@ -141,12 +148,16 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
 
 
 def _write_choice(pointer: Path, candidate: Path) -> None:
+    _write_profile_state(pointer, {"database": str(candidate)})
+
+
+def _write_profile_state(pointer: Path, state: dict) -> None:
     with tempfile.NamedTemporaryFile(
         dir=pointer.parent, prefix=".working-database-", suffix=".tmp", delete=False, mode="w", encoding="utf-8"
     ) as stream:
         staged = Path(stream.name)
         try:
-            json.dump({"database": str(candidate)}, stream, ensure_ascii=False)
+            json.dump(state, stream, ensure_ascii=False)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
@@ -160,8 +171,68 @@ def _write_choice(pointer: Path, candidate: Path) -> None:
         staged.unlink(missing_ok=True)
 
 
+def _migrate_legacy_profile(legacy: Path, target: Path) -> None:
+    from .desktop_store import DesktopStore
+
+    with database_lock(legacy.parent / _PROFILE_LOCK):
+        pointer = legacy.parent / _PROFILE_FILE
+        source = _selected_path(legacy, pointer)
+        if not source.exists():
+            return
+        if source == target:
+            return
+        journal = target.parent / _MIGRATION_FILE
+        state = {"version": 1, "source": str(source), "state": "copying"}
+        _write_profile_state(journal, state)
+        with database_lock(source), database_lock(target):
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".profile-migration-",
+                                             suffix=".db", delete=False) as staged:
+                temporary = Path(staged.name)
+            previous = None
+            try:
+                with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as original:
+                    with closing(sqlite3.connect(temporary)) as copied:
+                        original.backup(copied)
+                        copied.execute("PRAGMA journal_mode=DELETE")
+                        attachments.snapshot_bytes(copied, source)
+                        validate_workspace_snapshot(copied, full=True)
+                with DesktopStore(temporary, product_profile=True, file_attachments=False) as migrated:
+                    previous = migrated.migration_backup
+                with closing(sqlite3.connect(temporary.as_uri() + "?mode=ro", uri=True)) as checked:
+                    validate_workspace_snapshot(checked, full=True)
+                with temporary.open("rb") as raw:
+                    state["sha256"] = hashlib.file_digest(raw, "sha256").hexdigest()
+                state["state"] = "verified"
+                _write_profile_state(journal, state)
+                if os.name == "nt":
+                    temporary.rename(target)
+                else:
+                    os.link(temporary, target)
+                _write_profile_state(journal, dict(state, state="published"))
+            finally:
+                temporary.unlink(missing_ok=True)
+                if previous is not None:
+                    previous.unlink(missing_ok=True)
+
+
+def _finish_interrupted_migration(target: Path) -> None:
+    journal = target.parent / _MIGRATION_FILE
+    if not journal.exists():
+        return
+    state = json.loads(journal.read_text(encoding="utf-8"))
+    if state.get("state") == "published":
+        return
+    if state.get("state") != "verified":
+        raise ValueError("이전 중 나타난 새 업무 DB를 자동으로 선택할 수 없습니다.")
+    with database_lock(target), target.open("rb") as raw:
+        if hashlib.file_digest(raw, "sha256").hexdigest() != state.get("sha256"):
+            raise ValueError("이전을 재개하기 전에 새 DB와 검증한 사본이 일치하는지 확인하세요.")
+        _validate_selected(target)
+        _write_profile_state(journal, dict(state, state="published"))
+
+
 @contextmanager
-def working_database(default: Path, explicit: Path | None = None) -> Iterator[WorkingDatabase]:
+def working_database(default: Path, explicit: Path | None = None, *, legacy: Path | None = None) -> Iterator[WorkingDatabase]:
     """Hold the native application lock across the full use of the selected DB.
 
     Ordinary launches also take a profile lock, preventing concurrent selection
@@ -179,6 +250,12 @@ def working_database(default: Path, explicit: Path | None = None) -> Iterator[Wo
     default.parent.mkdir(parents=True, exist_ok=True)
     pointer = default.parent / _PROFILE_FILE
     with database_lock(default.parent / _PROFILE_LOCK):
+        if legacy is not None and not pointer.exists() and not default.exists():
+            legacy = legacy.expanduser().resolve()
+            if legacy.parent != default.parent and legacy.parent.is_dir():
+                _migrate_legacy_profile(legacy, default)
+        if legacy is not None and not pointer.exists() and default.exists():
+            _finish_interrupted_migration(default)
         path = _selected_path(default, pointer)
         with database_lock(path):
             def adopt_restored(candidate: Path) -> None:

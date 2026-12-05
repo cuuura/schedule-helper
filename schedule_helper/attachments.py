@@ -1,0 +1,326 @@
+"""Immutable copied originals, verified linked paths and portable SQLite snapshots."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+from datetime import datetime, timezone
+from tempfile import NamedTemporaryFile
+
+from .desktop_lock import database_lock
+
+_LIMIT = 20 * 1024 * 1024
+_SHA = re.compile(r"[0-9a-f]{64}")
+_MAINTAINED = {"image": "ai_registration_images", "document": "ai_registration_documents"}
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS attachment_storage_format (
+        id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL CHECK(version=1), embedded_utc TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS attachment_objects (
+        sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+        size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 20971520)
+    )""",
+    """CREATE TABLE IF NOT EXISTS source_attachment_files (
+        request_id INTEGER NOT NULL REFERENCES ai_registration_requests(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK(kind IN ('image','document')), position INTEGER NOT NULL CHECK(position>=0),
+        mode TEXT NOT NULL CHECK(mode IN ('copy','path','extracted')), original_name TEXT NOT NULL,
+        object_sha256 TEXT REFERENCES attachment_objects(sha256), external_locator TEXT, expected_sha256 TEXT,
+        discard_after_review INTEGER NOT NULL DEFAULT 0 CHECK(discard_after_review IN (0,1)),
+        PRIMARY KEY(request_id,kind,position),
+        CHECK((mode='copy' AND object_sha256 IS NOT NULL AND external_locator IS NULL AND expected_sha256 IS NULL)
+            OR (mode='path' AND object_sha256 IS NULL AND external_locator IS NOT NULL
+                AND length(expected_sha256)=64 AND expected_sha256 NOT GLOB '*[^0-9a-f]*')
+            OR (mode='extracted' AND object_sha256 IS NULL AND external_locator IS NULL AND expected_sha256 IS NULL))
+    )""",
+    """CREATE TABLE IF NOT EXISTS source_retention_choices (
+        request_id INTEGER PRIMARY KEY REFERENCES ai_registration_requests(id) ON DELETE CASCADE,
+        discard_text INTEGER NOT NULL CHECK(discard_text IN (0,1))
+    )""",
+    """CREATE INDEX IF NOT EXISTS attachment_files_by_object ON source_attachment_files(object_sha256)""",
+)
+
+
+def enabled(connection):
+    return connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='source_attachment_files' AND type='table'"
+    ).fetchone() is not None
+
+
+def has_embedded(connection):
+    return any(connection.execute(f"SELECT 1 FROM {table} WHERE length(data)>0 LIMIT 1").fetchone()
+               for table in _MAINTAINED.values())
+
+
+def _relative_to_root(db, digest):
+    if not isinstance(digest, str) or not _SHA.fullmatch(digest):
+        raise ValueError("원본 저장소의 해시 형식이 올바르지 않습니다.")
+    root = db.parent / "attachments" / db.name
+    return root / digest[:2] / digest
+
+
+def _reparse(path):
+    info = path.lstat()
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def _read(path):
+    for candidate in (path, *path.parents):
+        if _reparse(candidate):
+            raise OSError("원본 경로에 링크 또는 재분석 지점이 있습니다.")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= _LIMIT:
+            raise ValueError("원본 파일의 크기 또는 종류를 확인하세요.")
+        data = stream.read(_LIMIT + 1)
+    if len(data) != info.st_size:
+        raise ValueError("원본 파일의 크기가 변경되었습니다.")
+    return data
+
+
+def _digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _verified(data, digest, size=None):
+    if (not data or len(data) > _LIMIT or (size is not None and len(data) != size) or _digest(data) != digest):
+        raise ValueError("원본 파일의 해시 또는 크기가 일치하지 않습니다.")
+    return data
+
+
+def _publish(db, data, digest):
+    path = _relative_to_root(db, digest)
+    for directory in (path.parent.parent.parent, path.parent.parent, path.parent):
+        if os.path.lexists(directory) and _reparse(directory):
+            raise OSError("원본 저장소에 연결된 폴더를 사용할 수 없습니다.")
+        directory.mkdir(exist_ok=True)
+        if _reparse(directory):
+            raise OSError("원본 저장소에 연결된 폴더를 사용할 수 없습니다.")
+    if os.path.lexists(path):
+        _verified(_read(path), digest, len(data))
+        return
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, prefix=".attachment-", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            if os.name == "nt":
+                temporary.rename(path)
+            else:
+                os.link(temporary, path)
+        except FileExistsError:
+            pass
+        _verified(_read(path), digest, len(data))
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def add(connection, db, source_id, kind, position, name, data, external=None, *, discard=False):
+    digest = _digest(data)
+    if external is not None:
+        locator = Path(external).expanduser().absolute()
+        _verified(_read(locator), digest, len(data))
+        mode, object_id, expected = "path", None, digest
+    else:
+        _publish(db, data, digest)
+        connection.execute("INSERT OR IGNORE INTO attachment_objects(sha256,size_bytes) VALUES (?,?)",
+                           (digest, len(data)))
+        mode, object_id, locator, expected = "copy", digest, None, None
+    connection.execute("""
+        INSERT INTO source_attachment_files(request_id,kind,position,mode,original_name,object_sha256,
+            external_locator,expected_sha256,discard_after_review) VALUES (?,?,?,?,?,?,?,?,?)
+    """, (source_id, kind, position, mode, name, object_id, str(locator) if locator else None, expected, int(discard)))
+
+
+def _object_rows(connection, table, kind):
+    return connection.execute(f"""
+        SELECT a.request_id,a.position,f.mode,f.object_sha256,f.expected_sha256,o.size_bytes
+        FROM {table} a LEFT JOIN source_attachment_files f ON
+            f.request_id=a.request_id AND f.position=a.position AND f.kind=?
+        LEFT JOIN attachment_objects o ON o.sha256=f.object_sha256
+        WHERE length(a.data)>0 ORDER BY a.request_id,a.position
+    """, (kind,))
+
+
+def install(connection, db):
+    for statement in _SCHEMA:
+        connection.execute(statement)
+    connection.execute("INSERT OR IGNORE INTO attachment_storage_format(id,version) VALUES (1,1)")
+    if connection.execute("SELECT version FROM attachment_storage_format WHERE id=1").fetchone()[0] != 1:
+        raise ValueError("이 버전에서는 원본 저장소 형식을 열 수 없습니다.")
+    for kind, table in _MAINTAINED.items():
+        connection.execute(f"""
+            CREATE TRIGGER IF NOT EXISTS clear_attachment_file_{kind} AFTER DELETE ON {table}
+            BEGIN DELETE FROM source_attachment_files
+                WHERE request_id=OLD.request_id AND kind='{kind}' AND position=OLD.position; END
+        """)
+        for source_id, position, mode, digest, _expected, size in _object_rows(connection, table, kind).fetchall():
+            caption = "file_name" if kind == "document" else "media_type"
+            name, data = connection.execute(
+                f"SELECT {caption},data FROM {table} WHERE request_id=? AND position=?", (source_id, position)
+            ).fetchone()
+            if mode is None:
+                add(connection, db, source_id, kind, position, name, data)
+            elif mode == "copy":
+                _publish(db, _verified(data, digest, size), digest)
+            else:
+                raise ValueError("저장한 원본의 파일 모드를 확인할 수 없습니다.")
+            connection.execute(f"UPDATE {table} SET data=X'' WHERE request_id=? AND position=?",
+                               (source_id, position))
+    connection.execute("UPDATE attachment_storage_format SET embedded_utc=NULL WHERE id=1")
+
+
+def load(connection, db, source_id, images, documents):
+    rows = connection.execute("""
+        SELECT f.*,o.size_bytes FROM source_attachment_files f
+        LEFT JOIN attachment_objects o ON o.sha256=f.object_sha256
+        WHERE f.request_id=? ORDER BY f.kind,f.position
+    """, (source_id,))
+    files = []
+    for stored in rows:
+        row = dict(stored)
+        kind, position, mode = row["kind"], row["position"], row["mode"]
+        entries = images if kind == "image" else documents
+        item = entries.get(position)
+        if item is None:
+            raise ValueError("저장한 원본의 위치를 찾을 수 없습니다.")
+        data = item["data"]
+        state = "available"
+        try:
+            if mode == "copy":
+                digest = row["object_sha256"]
+                data = _verified(data or _read(_relative_to_root(db, digest)), digest, row["size_bytes"])
+            elif mode == "path":
+                data = _verified(_read(Path(row["external_locator"])), row["expected_sha256"])
+            else:
+                data, state = b"", "extracted"
+        except OSError:
+            data, state = b"", "unavailable"
+        except ValueError:
+            data, state = b"", "changed"
+        item["data"] = data
+        item["attachment_state"] = state
+        item["attachment_mode"] = mode
+        files.append({"kind": kind, "position": position, "state": state, "mode": mode,
+                      "name": row["original_name"], "data": data})
+    return files
+
+
+def relink(connection, source_id, kind, position, external):
+    row = connection.execute("""
+        SELECT expected_sha256 FROM source_attachment_files
+        WHERE request_id=? AND kind=? AND position=? AND mode='path'
+    """, (source_id, kind, position)).fetchone()
+    if row is None:
+        return False
+    locator = Path(external).expanduser().absolute()
+    _verified(_read(locator), row[0])
+    connection.execute("""
+        UPDATE source_attachment_files SET external_locator=?
+        WHERE request_id=? AND kind=? AND position=?
+    """, (str(locator), source_id, kind, position))
+    return True
+
+
+def install_retention(connection):
+    connection.execute("DROP TRIGGER IF EXISTS keep_extracted_only")
+    connection.execute("""
+        CREATE TRIGGER keep_extracted_only AFTER UPDATE OF state ON ai_registration_requests
+        WHEN NEW.state IN ('approved','dismissed') AND OLD.state<>NEW.state
+        BEGIN
+            UPDATE source_attachment_files SET mode='extracted',object_sha256=NULL,
+                external_locator=NULL,expected_sha256=NULL WHERE request_id=NEW.id AND discard_after_review=1;
+            UPDATE ai_registration_requests SET input='[원본 미보관 · 추출 결과만 저장]',memo=''
+                WHERE id=NEW.id AND EXISTS (
+                    SELECT 1 FROM source_retention_choices WHERE request_id=NEW.id AND discard_text=1);
+        END
+    """)
+
+
+def snapshot_bytes(connection, db):
+    """Materialize verified copies inside a self-contained SQLite backup."""
+    if not enabled(connection):
+        return
+    for kind, table in _MAINTAINED.items():
+        rows = connection.execute(f"""
+            SELECT f.request_id,f.position,f.object_sha256,o.size_bytes,length(a.data)
+            FROM source_attachment_files f JOIN attachment_objects o ON o.sha256=f.object_sha256
+            LEFT JOIN {table} a ON a.request_id=f.request_id AND a.position=f.position
+            WHERE f.kind=? AND f.mode='copy'
+        """, (kind,)).fetchall()
+        for source, position, digest, size, embedded in rows:
+            if embedded:
+                data = connection.execute(f"SELECT data FROM {table} WHERE request_id=? AND position=?",
+                                          (source, position)).fetchone()[0]
+            else:
+                data = _read(_relative_to_root(db, digest))
+            checked = _verified(data, digest, size)
+            if not connection.execute(f"UPDATE {table} SET data=? WHERE request_id=? AND position=?",
+                                      (checked, source, position)).rowcount:
+                raise ValueError("백업과 연결된 원본 항목이 없습니다.")
+    connection.execute("UPDATE attachment_storage_format SET embedded_utc=? WHERE id=1",
+                       (datetime.now(timezone.utc).isoformat(timespec="seconds"),))
+    connection.commit()
+
+
+def validate(connection):
+    if not enabled(connection):
+        return
+    info = connection.execute("SELECT version,embedded_utc FROM attachment_storage_format WHERE id=1").fetchone()
+    if info is None or info[0] != 1:
+        raise ValueError("원본 저장소 형식을 확인할 수 없습니다.")
+    snapshot = info[1] is not None
+    for kind, table in _MAINTAINED.items():
+        references = connection.execute(f"""
+            SELECT f.mode,f.object_sha256,f.external_locator,f.expected_sha256,o.size_bytes,length(a.data),
+                f.request_id,f.position
+            FROM source_attachment_files f LEFT JOIN attachment_objects o ON o.sha256=f.object_sha256
+            LEFT JOIN {table} a ON a.request_id=f.request_id AND a.position=f.position
+            WHERE f.kind=?
+        """, (kind,)).fetchall()
+        for mode, digest, locator, expected, size, embedded, source, position in references:
+            if embedded is None:
+                raise ValueError("백업과 연결된 원본 항목이 없습니다.")
+            if mode == "copy":
+                if not isinstance(digest, str) or not _SHA.fullmatch(digest) or not isinstance(size, int) or not 0 < size <= _LIMIT:
+                    raise ValueError("원본 파일의 해시 또는 크기가 일치하지 않습니다.")
+                if snapshot and embedded != size:
+                    raise ValueError("백업에서 원본 파일 사본을 찾을 수 없습니다.")
+                if embedded:
+                    data = connection.execute(f"SELECT data FROM {table} WHERE request_id=? AND position=?",
+                                              (source, position)).fetchone()[0]
+                    _verified(data, digest, size)
+            elif mode == "path":
+                if embedded or not isinstance(locator, str) or not Path(locator).is_absolute() or not _SHA.fullmatch(expected or ""):
+                    raise ValueError("연결한 원본 경로 정보를 읽을 수 없습니다.")
+            elif mode != "extracted" or embedded:
+                raise ValueError("백업의 원본 보관 방식을 확인할 수 없습니다.")
+
+
+def storage_lock(path):
+    return database_lock(path.with_name(path.name + ".objects"))
+
+
+def collect(store):
+    """Collect unreferenced objects independently from the committed logical deletion."""
+    if not enabled(store._connection):
+        return
+    db = store.path
+    candidates = """
+            SELECT sha256 FROM attachment_objects o WHERE NOT EXISTS
+                (SELECT 1 FROM source_attachment_files f WHERE f.object_sha256=o.sha256)
+    """
+    if store._connection.execute(candidates + " LIMIT 1").fetchone() is None:
+        return
+    with storage_lock(db), store._write() as connection:
+        rows = connection.execute(candidates).fetchall()
+        for (digest,) in rows:
+            path = _relative_to_root(db, digest)
+            if path.parent.is_dir() and path.parent.resolve() != path.parent:
+                raise OSError("원본 저장소 폴더가 변경되었습니다.")
+            path.unlink(missing_ok=True)
+            connection.execute("DELETE FROM attachment_objects WHERE sha256=?", (digest,))

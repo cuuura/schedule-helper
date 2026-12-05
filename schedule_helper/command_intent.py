@@ -1,0 +1,25 @@
+"""The current user's explicit statement is the authority for completion."""
+
+import re
+
+_QUOTED = re.compile(r'“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|\x27[^\x27]*\x27')
+_NON_COMMAND = re.compile(
+    r"[?？]|하지\s*(?:마|말|않|못)|말고|아니|않았|했(?:나요|습니까|는지|을까)|했는[지가]|"
+    r"(?:완료|제출)(?:하|했|했을)?(?:면|다면)|(?:완료|제출)할\s*(?:예정|계획)|됐(?:나요|는지)|"
+    r"(?:라고|란)\s*(?:적|쓰|나와)|완료\s*조건|라고\s*가정|는\s*가정|해야\s*하"
+)
+_DONE = re.compile(
+    r"(?:완료(?:\s*처리)?\s*(?:해\s*(?:줘|주세요|주십시오)|했습니다|했어요|했어|함)|"
+    r"완료(?:로|로\s*바꿔)\s*(?:처리|바꿔)\s*(?:해\s*)?(?:줘|주세요)|"
+    r"(?:마쳤|끝냈|제출했)(?:습니다|어요|어)|완료|마침)\s*[.!。]*$"
+)
+
+
+def explicit_user_text(text):
+    """Drop quoted material and decline uncertain, conditional or negative speech."""
+    content = _QUOTED.sub(" ", text).strip()
+    return "" if _NON_COMMAND.search(content) else content
+
+
+def explicitly_completed(text):
+    return bool(_DONE.search(explicit_user_text(text)))

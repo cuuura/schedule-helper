@@ -5,7 +5,7 @@ import shutil
 import sys
 
 target = Path(sys.argv[1])
-for name in ("PySide6-Essentials","shiboken6","pypdf","pyinstaller"):
+for name in ("PySide6-Essentials","shiboken6","pypdf","olefile","xlrd","pyinstaller"):
     dist = distribution(name)
     folder = target / name
     folder.mkdir(exist_ok=True)

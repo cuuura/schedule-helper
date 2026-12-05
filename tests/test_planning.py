@@ -1,4 +1,5 @@
 import csv
+import errno
 import tempfile
 import unittest
 import zipfile
@@ -76,7 +77,7 @@ class PlanningTests(unittest.TestCase):
             self.assertIsNone(entry["reminder_utc"])
             self.assertEqual(entry["annual_preparation"], "2027-04-04")
             events = calendar_entries(reopened, PlanningStore(reopened), 2027, [entry], date(2027, 4, 1))
-            self.assertEqual(events["2027-04-06"], [("권장 착수", "교재 계획 · 기준 2027-04-04", task)])
+            self.assertEqual(events["2027-04-02"], [("학사", "개강", None), ("권장 착수", "교재 계획 · 기준 2027-04-04", task)])
             self.assertFalse(any(kind in ("마감", "예상") for items in events.values() for kind, _, _ in items))
 
     def test_legacy_annual_conversion_uses_current_evidence_for_missing_preparation_once(self):
@@ -261,6 +262,41 @@ class PlanningTests(unittest.TestCase):
         self.assertIsNone(self.planner.daily_backup(start + timedelta(days=31)))
         self.assertFalse(kept.exists())
         self.assertTrue(manual.exists())
+
+    def test_daily_backup_preserves_last_good_snapshot_if_new_snapshot_runs_out_of_space(self):
+        old = self.planner.daily_backup(date(2026, 10, 1))
+        original = old.read_bytes()
+        with patch.object(self.planner, "backup", side_effect=OSError(errno.ENOSPC, "test disk full")):
+            with self.assertRaises(OSError) as caught:
+                self.planner.daily_backup(date(2026, 12, 5))
+        self.assertEqual(caught.exception.errno, errno.ENOSPC)
+        self.assertEqual(old.read_bytes(), original)
+        self.assertFalse((self.planner.backup_directory / "automatic-2026-12-05.sqlite3").exists())
+
+    def test_additional_backup_failure_keeps_local_and_previous_extra_snapshot(self):
+        root = self.path.parent / "removable"
+        root.mkdir()
+        self.planner.set_additional_backup(root)
+        first_date = date(2026, 10, 1)
+        today = date(2026, 12, 5)
+        self.planner.daily_backup(first_date)
+        previous = self.planner.additional_backup_directory / "automatic-2026-10-01.sqlite3"
+        old_bytes = previous.read_bytes()
+        real_copy = self.planner.copy_database
+
+        def copy(source, target):
+            if root in target.parents:
+                raise OSError(errno.ENOSPC, "test extra disk full")
+            return real_copy(source, target)
+
+        with patch.object(self.planner, "copy_database", side_effect=copy):
+            with self.assertRaisesRegex(OSError, "추가 자동 백업"):
+                self.planner.daily_backup(today)
+        self.assertEqual(previous.read_bytes(), old_bytes)
+        self.assertTrue((self.planner.backup_directory / "automatic-2026-12-05.sqlite3").is_file())
+        self.planner.daily_backup(today)
+        self.assertFalse(previous.exists())
+        self.assertTrue((self.planner.additional_backup_directory / "automatic-2026-12-05.sqlite3").is_file())
 
     def test_extraction_only_preserves_evidence_and_unprocessed_drafts_keep_original(self):
         self.store.set_setting("source_retention", "extracted")

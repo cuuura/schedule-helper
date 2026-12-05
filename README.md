@@ -4,6 +4,8 @@
 
 Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc5/ScheduleHelper-Python-Setup.exe) · [후보 무설치판과 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc5) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
 
+첫 실행 마법사에서 평소 근무 종료 시각을 직접 입력합니다. 음성 확인과 기존 자료 가져오기는 건너뛸 수 있습니다. 업무 기록은 상단 **업무 기록** 탭에서 열고, 달력은 월간과 주간 보기를 전환할 수 있습니다.
+
 **설정 → AI 연결·등록**에서 **Claude 구독 로그인…**을 누르면 공식 Windows CLI의 로그인 창이 열립니다. CLI가 없다면 **Claude 설치 안내…**를 엽니다. 로그인 창을 마치면 앱이 연결을 확인하며, **Claude 연결 확인**으로 다시 검사할 수 있습니다. 시험 분석은 **고급 연결 진단 → Claude 구독 검증…**에서 실행합니다. 합성 공문 1건 등록 검사는 로그인한 Claude CLI의 구독 사용량을 사용하며, 별도 임시 데이터베이스에 결과를 저장하고 다시 열어 확인합니다.
 
 앱은 기본 설치 폴더와 Windows `PATH`에서 공식 네이티브 `claude.exe`를 찾습니다. 명령 스크립트만 설치되어 있으면 공식 네이티브 설치 안내가 표시됩니다.
@@ -34,9 +36,9 @@ Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `Schedul
 
 ### 데이터와 업데이트
 
-기본 업무 파일은 `%LOCALAPPDATA%\ScheduleHelperSample\tasks.sqlite3`입니다. **연간 업무·기록 → 보관·백업**에서 복원 사본을 검증한 뒤 다음 실행에 사용할 DB로 선택할 수 있습니다. 설치형 업데이트는 새 설치 EXE를 실행합니다. 음성은 설치형에서 별도의 서명된 Windows 헬퍼를 선택 설치한 뒤 사용할 수 있습니다. [음성 설정](windows_voice/README.md)
+기본 업무 파일은 `%LOCALAPPDATA%\ScheduleHelper\data\schedule.db`입니다. **업무 기록 → 보관·백업**에서 복원 사본을 검증한 뒤 다음 실행에 사용할 DB로 선택할 수 있습니다. 설치형 업데이트는 새 설치 EXE를 실행합니다. 음성은 설치형에서 별도의 서명된 Windows 헬퍼를 선택 설치한 뒤 사용할 수 있습니다. [음성 설정](windows_voice/README.md)
 
-**연간 업무·기록 → 문서에서 일지 검토…**에서 읽은 문서는 **저장한 초안…**에서 다시 열 수 있습니다. 가져오기를 마치기 전에는 **원본 사본 저장…**으로 선택한 파일의 사본을 저장할 수 있습니다. 검토한 행을 가져오면 작업 DB는 초안용 파일 사본을 정리합니다. 이미 생성된 사본은 기존 백업의 보관 기간을 따릅니다.
+**연간 업무 → 문서에서 일지 검토…**에서 읽은 문서는 **저장한 초안…**에서 다시 열 수 있습니다. 가져오기를 마치기 전에는 **원본 사본 저장…**으로 선택한 파일의 사본을 저장할 수 있습니다. 검토한 행을 가져오면 작업 DB는 초안용 파일 사본을 정리합니다. 이미 생성된 사본은 기존 백업의 보관 기간을 따릅니다.
 
 ### 소스에서 실행
 
@@ -51,7 +53,7 @@ Python 구현별 검증과 실제 구독·기관 장비에서 확인할 항목�
 
 공개한 0.7.1은 WinForms 기반 기술 샘플입니다. 아래는 해당 계열의 사용 설명입니다. [0.7.1 릴리스](https://github.com/cuuura/schedule-helper/releases/tag/v0.7.1-sample)
 
-실행하면 상시 패널과 알림 영역 아이콘이 표시됩니다. 패널 오른쪽 메뉴 또는 알림 영역의 **대시보드 열기**로 전체 화면을 열 수 있습니다. 헤더를 클릭하면 패널 조작 모드로 들어가고 `Esc`로 이전 작업 창에 돌아갑니다. 기본 `Ctrl+Alt+H`로 패널을 숨기거나 다시 표시하며, **설정 → 패널 숨김 단축키…**에서 바꿀 수 있습니다. 기본 SQLite 파일은 `%LOCALAPPDATA%\ScheduleHelperSample\tasks.sqlite3`에 있습니다.
+실행하면 상시 패널과 알림 영역 아이콘이 표시됩니다. 패널 오른쪽 메뉴 또는 알림 영역의 **대시보드 열기**로 전체 화면을 열 수 있습니다. 헤더를 클릭하면 패널 조작 모드로 들어가고 `Esc`로 이전 작업 창에 돌아갑니다. 기본 `Ctrl+Alt+H`로 패널을 숨기거나 다시 표시하며, **설정 → 패널 숨김 단축키…**에서 바꿀 수 있습니다. 기본 SQLite 파일은 `%LOCALAPPDATA%\ScheduleHelper\data\schedule.db`에 있습니다.
 
 ### 빠른 입력과 AI 분석
 

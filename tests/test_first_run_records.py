@@ -37,6 +37,20 @@ class FirstRunRecordsTests(unittest.TestCase):
             self.assertFalse(setup_needed(reopened))
             self.assertEqual(reopened.get_setting("work_end"), "16:45")
 
+    def test_resuming_optional_steps_preserves_back_navigation(self):
+        from schedule_helper.onboarding import SetupWizard
+        first = SetupWizard(self.window)
+        first.show()
+        first.next()
+        first.next()
+        first.reject()
+        second = SetupWizard(self.window)
+        second.show()
+        self.assertEqual(second.currentId(), 2)
+        second.back()
+        self.assertEqual(second.currentId(), 1)
+        second.reject()
+
     def test_records_navigation_preserves_shared_search_and_annual_selection(self):
         self.window.show()
         self.window.plan_panel.tabs.setCurrentIndex(2)

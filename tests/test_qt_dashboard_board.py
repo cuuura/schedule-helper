@@ -50,6 +50,19 @@ class DashboardCalendarBoardTests(TestCase):
                 return cell
         raise AssertionError(f"No calendar cell for {day}")
 
+    def test_week_navigation_shows_monday_to_sunday_then_advances_seven_days(self):
+        window = self.workspace()
+        window.navigate("달력")
+        window.calendar_period.setCurrentIndex(1)
+        self.assertEqual(window.grid.count(), 14)
+        self.day_cell(window, date(2026, 8, 3))
+        self.day_cell(window, date(2026, 8, 9))
+        window.move(1)
+        self.day_cell(window, date(2026, 8, 10))
+        self.day_cell(window, date(2026, 8, 16))
+        window.go_today()
+        self.day_cell(window, self.current)
+
     def test_compact_calendar_keeps_all_events_and_opens_focused_day(self):
         for title in ("보고서 1차 제출", "보고서 2차 제출", "수강 내용 <온라인> 확인", "참여자 명단 제출"):
             self.store.add_manual(title, self.current.isoformat())

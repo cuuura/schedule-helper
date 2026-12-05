@@ -212,7 +212,7 @@ class DesktopStoreTests(unittest.TestCase):
         with DesktopStore(self.path) as store:
             store.set_setting("notification_category:학사", "default")
             store.set_setting("notification_category:시설", "default")
-            self.assertEqual(store.ai_categories(), ["시설", "학사"])
+            self.assertEqual(store.ai_categories(), ["학사/학생/교무", "사업/예산", "시설/서무", "학사", "시설"])
             source = store.create_source("출석부 제출\n시설 점검")
             items = [dict(proposal("출석부 제출"), category="학사", category_evidence="출석부  제출"),
                      dict(proposal("시설 점검"), category="시설", category_evidence="시설 점검")]
@@ -222,7 +222,8 @@ class DesktopStoreTests(unittest.TestCase):
             self.assertEqual((first["category"], first["category_evidence"], first["category_grounded"]),
                              ("학사", "출석부 제출", True))
             self.assertTrue(second["category_grounded"])
-            store._connection.execute("DELETE FROM sample_settings WHERE key='notification_category:시설'")
+            category = next(row for row in store.categories() if row["name"] == "시설")
+            store.delete_category(category["id"], archive=True)
             with self.assertRaises(ValueError):
                 store.approve(source, [0, 1], confirmed_categories={0: "학사", 1: "시설"})
             self.assertFalse(store.tasks())

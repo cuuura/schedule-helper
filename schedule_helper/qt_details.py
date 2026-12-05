@@ -1,8 +1,9 @@
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QIODevice, QSaveFile, Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QScrollArea, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 from .operations import deadline_change, save_details, task_plan
 from .qt_input import button, heading
@@ -15,7 +16,7 @@ def confirm_completion(parent, question):
     return dialog.exec() == QMessageBox.Yes
 
 
-def source_view(record):
+def source_view(record, store=None, *, on_relink=None):
     box = QWidget()
     layout = QVBoxLayout(box)
     text = QTextEdit()
@@ -26,6 +27,38 @@ def source_view(record):
     parts.extend(p["title"]+"\n"+(p["date_evidence"] or "기한 근거 없음") for p in record["proposals"])
     text.setPlainText("\n\n".join(s for s in parts if s))
     layout.addWidget(text)
+    statuses = {"available": "열람 가능", "unavailable": "연결할 수 없음",
+                "changed": "원본 내용 변경", "extracted": "추출 정보만 보관"}
+    for item in record.get("attachment_files", ()):
+        if store is not None or item["mode"] != "copy" or item["state"] != "available":
+            row = QHBoxLayout()
+            name = item["name"]
+            if name in ("image/png", "image/jpeg"):
+                name = f"캡처 {item['position'] + 1}." + ("png" if name.endswith("png") else "jpg")
+            status = QLabel(f"{name} · {statuses[item['state']]}")
+            status.setTextFormat(Qt.PlainText)
+            status.setWordWrap(True)
+            row.addWidget(status, 1)
+            if store is not None and item["mode"] == "path":
+                def relink(*, file=item, status_label=status):
+                    path, _ = QFileDialog.getOpenFileName(box, "같은 원본 파일 다시 연결")
+                    if not path:
+                        return
+                    try:
+                        if not store.relink_attachment(record["id"], file["kind"], file["position"], path):
+                            raise ValueError("다시 연결할 자료를 찾을 수 없습니다.")
+                    except (OSError, ValueError) as error:
+                        QMessageBox.information(box, "원본 다시 연결", str(error))
+                        return
+                    if on_relink:
+                        on_relink()
+                    else:
+                        status_label.setText(f"{file['name']} · 다시 연결됨")
+                row.addWidget(button("원본 다시 연결…", relink))
+            if store is not None and item["state"] == "available":
+                row.addWidget(button("원본 사본 저장…", lambda _, file=item, title=name: _save_source_file(
+                    box, store, record["id"], file, title)))
+            layout.addLayout(row)
     for i,(_,data) in enumerate(record["images"],1):
         image = QPixmap()
         if image.loadFromData(data):
@@ -39,7 +72,33 @@ def source_view(record):
     return area
 
 
+def _save_source_file(parent, store, source_id, item, name):
+    filename, _ = QFileDialog.getSaveFileName(parent, "원본 사본 저장", name)
+    if not filename:
+        return
+    try:
+        if Path(filename).resolve() == store.path:
+            raise ValueError("업무 DB와 다른 위치에 사본을 저장하세요.")
+        known = store.source(source_id)
+        current = next((file for file in (known or {}).get("attachment_files", ())
+                        if (file["kind"], file["position"]) == (item["kind"], item["position"])), None)
+        if not current or current["state"] != "available":
+            raise ValueError("원본을 다시 확인한 뒤 사본을 저장하세요.")
+        output = QSaveFile(filename)
+        if not output.open(QIODevice.OpenModeFlag.WriteOnly):
+            raise OSError(output.errorString())
+        if output.write(current["data"]) != len(current["data"]):
+            output.cancelWriting()
+            raise OSError(output.errorString())
+        if not output.commit():
+            raise OSError(output.errorString())
+    except (ValueError, OSError) as error:
+        QMessageBox.information(parent, "원본 사본 저장", str(error))
+
+
 def show_task(parent,store,task):
+    from .task_semantics import DEADLINE_LABELS, IMPORTANCE_LABELS
+
     dialog=QDialog(parent)
     dialog.setWindowTitle("업무 상세")
     dialog.resize(650,640)
@@ -50,6 +109,10 @@ def show_task(parent,store,task):
     page=QWidget()
     form=QFormLayout(page)
     tabs.addTab(page,"일정·상태")
+    if task.get("group_id"):
+        from .qt_workspace_metadata import show_work_groups
+
+        form.addRow(button("업무 묶음 보기…", lambda: show_work_groups(dialog, store, [task["group_id"]])))
     plan=task_plan(store,task["id"])
     def entry(label,value="",hint=""):
         field=QLineEdit(value or "")
@@ -57,8 +120,30 @@ def show_task(parent,store,task):
         form.addRow(label,field)
         return field
     name=entry("업무명",task["title"])
-    category=entry("구분",task["category"])
+    category=QComboBox()
+    category.setAccessibleName("업무 구분")
+    category.addItem("미분류", "")
+    for row in store.categories():
+        category.addItem(row["name"], row["name"])
+    if task["category"] and category.findData(task["category"]) < 0:
+        category.addItem(task["category"] + " · 보관", task["category"])
+    category.setCurrentIndex(max(0, category.findData(task["category"])))
+    form.addRow("구분", category)
     due=entry("실제 마감",task["due"],"YYYY-MM-DD")
+    annotations = []
+    if label := DEADLINE_LABELS.get(task.get("deadline_source")):
+        annotations.append(label + (" · 날짜·시각" if task.get("deadline_precision") == "datetime" else " · 날짜만"))
+    if task.get("estimated_due") and task["estimated_due"] != task["due"]:
+        annotations.append("추정 기한 " + task["estimated_due"])
+    if task.get("estimate_status") == "unreadable":
+        annotations.append("원문 날짜 판독 불가")
+    if task.get("deadline_raw"):
+        annotations.append(task["deadline_raw"])
+    if annotations:
+        evidence = QLabel(" · ".join(annotations))
+        evidence.setWordWrap(True)
+        evidence.setTextFormat(Qt.TextFormat.PlainText)
+        form.addRow("마감 근거", evidence)
     cutoff=entry("명시 마감 시각",plan.get("due_time"),"HH:MM")
     internal=entry("내부 취합 마감",plan.get("internal_due"),"YYYY-MM-DD")
     condition=entry("마감 조건",plan.get("condition"))
@@ -68,17 +153,26 @@ def show_task(parent,store,task):
     if task["reminder_utc"]:
         reminder.setText(datetime.fromisoformat(task["reminder_utc"]).astimezone(kst).strftime("%Y-%m-%d %H:%M"))
     priority=QComboBox()
-    priority.addItems(["보통","중요","긴급"])
-    priority.setCurrentIndex(plan.get("priority",0))
-    form.addRow("우선순위",priority)
+    priority.addItems(IMPORTANCE_LABELS)
+    priority.setCurrentIndex(task.get("importance", plan.get("priority", 0)))
+    form.addRow("중요도",priority)
     anchor=QComboBox()
     anchor.addItem("이 업무의 마감",None)
     for other in store.tasks():
         if other["id"]!=task["id"]:
             anchor.addItem(other["title"],other["id"])
-    for row in store._connection.execute("SELECT DISTINCT name FROM academic_events ORDER BY name"):
-        anchor.addItem("학사 · "+row[0],row[0])
-    anchor.setCurrentIndex(max(0,anchor.findData(plan.get("anchor_task") or plan.get("anchor_event"))))
+    from .planning import PlanningStore
+    for event in PlanningStore(store).repeat_academic_events():
+        anchor.addItem(f"학사 · {event['day']} · {event['name']}", f"academic:{event['id']}")
+    legacy = plan.get("anchor_event")
+    if legacy:
+        anchor.addItem(f"이전 학사 일정 · {legacy}", f"legacy:{legacy}")
+    selected_anchor = plan.get("anchor_task")
+    if plan.get("anchor_event_id"):
+        selected_anchor = f"academic:{plan['anchor_event_id']}"
+    elif legacy:
+        selected_anchor = f"legacy:{legacy}"
+    anchor.setCurrentIndex(max(0,anchor.findData(selected_anchor)))
     form.addRow("착수 기준",anchor)
     days=QSpinBox()
     days.setRange(0,366)
@@ -100,7 +194,7 @@ def show_task(parent,store,task):
     originals=QTabWidget()
     for src in store.linked_sources(task["id"]):
         record=store.source(src["id"])
-        if record: originals.addTab(source_view(record),src.get("number") or f"자료 {src['id']}")
+        if record: originals.addTab(source_view(record, store),src.get("number") or f"자료 {src['id']}")
     tabs.addTab(originals if originals.count() else QLabel("연결된 원본이 없습니다."),"연결 원본·근거")
     def save():
         try:
@@ -108,10 +202,13 @@ def show_task(parent,store,task):
             rtc=datetime.strptime(now,"%Y-%m-%d %H:%M").replace(tzinfo=kst).astimezone(timezone.utc) if now else None
             instant=rtc.strftime("%Y-%m-%dT%H:%M:%S.%f")+"0Z" if rtc else None
             anchor_value=anchor.currentData()
+            academic_id = int(anchor_value.split(":", 1)[1]) if isinstance(anchor_value,str) and anchor_value.startswith("academic:") else None
+            legacy_name = anchor_value.split(":", 1)[1] if isinstance(anchor_value,str) and anchor_value.startswith("legacy:") else None
             updated={"internal_due":internal.text(),"due_time":cutoff.text().strip(),"condition":condition.text(),
-                     "completion_check":completion.text(),"priority":priority.currentIndex(),"lead_days":days.value(),
+                     "completion_check":completion.text(),"priority":priority.currentIndex() if priority.currentIndex()<3 else 0,
+                     "importance":priority.currentIndex(),"lead_days":days.value(),
                      "anchor_task":anchor_value if isinstance(anchor_value,int) else None,
-                     "anchor_event":anchor_value if isinstance(anchor_value,str) else None}
+                     "anchor_event":legacy_name,"anchor_event_id":academic_id}
             if (status.currentText() == "끝남" and task["status"] != "끝남"
                     and not confirm_completion(dialog, completion.text())):
                 return
@@ -120,10 +217,23 @@ def show_task(parent,store,task):
                     dialog, "실제 마감 변경", f"{change}\n실제 마감을 변경할까요?",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
-            save_details(store,task,name.text(),due.text(),updated,category.text(),recheck.text(),instant,
+            save_details(store,task,name.text(),due.text(),updated,category.currentData(),recheck.text(),instant,
                          status=status.currentText(), recheck_time=check_clock.text().strip())
             dialog.accept()
         except (ValueError,RuntimeError) as exc:
             QMessageBox.warning(dialog,"입력 확인",str(exc))
-    root.addWidget(button("변경 저장",save,True))
+    def cancel_task():
+        from .planning import PlanningStore
+
+        if QMessageBox.question(dialog, "업무 취소", "이 업무를 취소할까요? 업무와 원본은 기록에 남습니다.",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        if PlanningStore(store).archive_task(task["id"], cancel=True):
+            dialog.accept()
+
+    actions = QHBoxLayout()
+    actions.addWidget(button("업무 취소…", cancel_task))
+    actions.addStretch()
+    actions.addWidget(button("변경 저장", save, True))
+    root.addLayout(actions)
     return dialog.exec()

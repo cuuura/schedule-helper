@@ -41,20 +41,33 @@ def wait_for_intro(process):
     raise RuntimeError(f"First-run notice missing. Exit={process.poll()}, windows={seen!r}")
 
 
-def verify(executable, profile, pdf, expected_tasks=()):
+def verify(executable, profile, pdf, expected_tasks=(), *, legacy=False):
     profile.mkdir(exist_ok=True)
     log = profile / "startup.log"
     env = dict(os.environ, LOCALAPPDATA=str(profile), SCHEDULEHELPER_SNAPSHOT_LOG=str(log))
     result = subprocess.run([executable, "--local-pdf-worker"], input=pdf, capture_output=True,
                             env=env, cwd=profile, check=True, timeout=45)
     assert json.loads(result.stdout) == {"text": "Packaged 2028-05-12", "partial": False}, result.stdout
+    if not legacy:
+        spreadsheet = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "legacy-schedule.xls"
+        decoded = subprocess.run([executable, "--local-document-worker", ".xls"], input=spreadsheet.read_bytes(),
+                                capture_output=True, env=env, cwd=profile, check=True, timeout=45)
+        assert "구형 표 제출\t2028-05-12" in json.loads(decoded.stdout)["text"], decoded.stdout
     child = subprocess.Popen([executable], env=env, cwd=profile)
     try:
         wait_for_intro(child)
-        db = profile / "ScheduleHelperSample" / "tasks.sqlite3"
+        db = (profile / "ScheduleHelperSample" / "tasks.sqlite3" if legacy
+              else profile / "ScheduleHelper" / "data" / "schedule.db")
         with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as connection:
             assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
             assert connection.execute("SELECT id,title FROM tasks ORDER BY id").fetchall() == list(expected_tasks)
+            if not legacy:
+                assert connection.execute("SELECT COUNT(*) FROM workspace_settings").fetchone() is not None
+            if expected_tasks and not legacy:
+                ident = expected_tasks[0][0]
+                assert connection.execute("SELECT due_date FROM task_deadlines WHERE task_id=?",(ident,)).fetchone() == ("2029-03-02",)
+                assert connection.execute("SELECT value FROM workspace_settings WHERE key='work_end'").fetchone() == ("16:45",)
+
     finally:
         if child.poll() is None:
             child.terminate()
@@ -76,6 +89,12 @@ def check_installed_upgrade(previous, current, install, profile, expected, pdf, 
     subprocess.run([previous, *silent, "/SP-", f"/DIR={install}"], check=True, timeout=180)
     try:
         assert registered_version() == "0.8.5"
+        # Let the installed 0.8.5 executable create its real desktop schema before upgrading.
+        verify(install / "ScheduleHelper.exe", profile, pdf, expected_tasks=expected, legacy=True)
+        legacy_db = profile / "ScheduleHelperSample" / "tasks.sqlite3"
+        with sqlite3.connect(legacy_db) as old:
+            old.execute("INSERT INTO task_deadlines(task_id,due_date) VALUES (?,?)", (expected[0][0], "2029-03-02"))
+            old.execute("INSERT OR REPLACE INTO sample_settings(key,value) VALUES ('work_end','16:45')")
         # Inno should recover the previous installation path from the shared AppId.
         subprocess.run([current, *silent, "/SP-"], check=True, timeout=180)
         from schedule_helper import __version__

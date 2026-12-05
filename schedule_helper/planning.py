@@ -15,11 +15,15 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 from xml.etree import ElementTree as ET
 
 from ._desktop_schema import HISTORY_IMPORT_FILES_SCHEMA
+from . import attachments
 from .annual_preparation import has_annual_preparations, save_annual_preparation
 from .desktop_store import DesktopStore, _date, _documents, _title, _utc_now
+from .desktop_timing import read_workday_calendar
+from . import recurrence_schedule as repeats
 from .waiting import recheck_clock, recheck_moment, recheck_text, set_recheck_clock, waiting_join
 from .working_database import validate_workspace_snapshot
 
@@ -62,14 +66,16 @@ def _has_history_import_files(connection):
     ).fetchone() is not None
 
 
-def parse_annual_tsv(text: str, academic: bool = False) -> list[tuple[str, ...]]:
+def parse_annual_tsv(text: str, academic: bool = False, *, delimiter="\t") -> list[tuple[str, ...]]:
     if len(text.encode("utf-8")) > 4 * 1024 * 1024 or "\0" in text:
-        raise ValueError("탭 구분 파일은 최대 4MB입니다.")
+        raise ValueError("표준 CSV·TSV 파일은 최대 4MB입니다.")
+    if delimiter not in ("\t", ","):
+        raise ValueError("CSV 또는 TSV로 가져오세요.")
     header = _HEADERS[academic]
     rows = []
     with io.StringIO(text.removeprefix("\ufeff"), newline="") as source:
         try:
-            for fields in csv.reader(source, delimiter="\t", strict=True):
+            for fields in csv.reader(source, delimiter=delimiter, strict=True):
                 if not any(item.strip() for item in fields):
                     continue
                 if not rows and tuple(fields) == header:
@@ -82,7 +88,7 @@ def parse_annual_tsv(text: str, academic: bool = False) -> list[tuple[str, ...]]
                 _day(data[1])
                 rows.append(data)
         except csv.Error as exc:
-            raise ValueError("탭 구분 파일의 따옴표와 줄바꿈을 확인하세요.") from exc
+            raise ValueError("표준 파일의 구분 문자, 따옴표와 줄바꿈을 확인하세요.") from exc
     return rows
 
 
@@ -93,14 +99,16 @@ class PlanningStore:
     def rows(self, sql, values=()):
         return [dict(row) for row in self.store._connection.execute(sql, values)]
 
-    def import_annual(self, text: str, academic: bool = False) -> int:
-        rows = parse_annual_tsv(text, academic)
+    def import_annual(self, text: str, academic: bool = False, *, delimiter="\t") -> int:
+        rows = parse_annual_tsv(text, academic, delimiter=delimiter)
         with self.store._write() as db:
             statement = (
                 "INSERT OR IGNORE INTO academic_events(name,day) VALUES (?,?)" if academic
                 else "INSERT OR REPLACE INTO annual_observations(title,observed,category,anchor) VALUES (?,?,?,?)"
             )
             db.executemany(statement, rows)
+            if academic and repeats.has_schema(db):
+                db.execute("INSERT OR IGNORE INTO academic_event_ids(name,day) SELECT name,day FROM academic_events")
         return len(rows)
 
     def start_history_draft(self, original: str, *, document=None) -> int:
@@ -283,27 +291,33 @@ class PlanningStore:
 
     def archive_task(self, task_id: int, *, cancel: bool = False) -> bool:
         with self.store._write() as db:
-            annual = cancel and db.execute(
-                "SELECT 1 FROM annual_decisions WHERE task_id=? AND state='올해도 진행'", (task_id,)
-            ).fetchone() is not None
-            inserted = db.execute(
-                "INSERT OR IGNORE INTO task_archive(task_id,archived_utc,annual_cancellation) "
-                "SELECT id,?,? FROM tasks WHERE id=?",
-                (_utc_now(), int(annual), task_id),
-            ).rowcount == 1
-            if not inserted:
-                return False
-            if annual:
-                db.execute("INSERT INTO annual_cancellation_checks(task_id,requested_utc) VALUES (?,?)", (task_id, _utc_now()))
-            elif cancel:
-                db.execute("INSERT INTO workspace_cancelled(task_id,at_utc) VALUES (?,?)", (task_id, _utc_now()))
-            db.execute("UPDATE missed_reminders SET acknowledged=1 WHERE task_id=? AND acknowledged=0", (task_id,))
-            _event(db, task_id, "연간 전환 업무 취소" if annual else "업무 취소" if cancel else "보관")
-            return True
+            return self.archive_in_transaction(db, task_id, cancel=cancel)
+
+    @staticmethod
+    def archive_in_transaction(db, task_id: int, *, cancel: bool = False) -> bool:
+        annual = cancel and db.execute(
+            "SELECT 1 FROM annual_decisions WHERE task_id=? AND state='올해도 진행'", (task_id,)
+        ).fetchone() is not None
+        inserted = db.execute(
+            "INSERT OR IGNORE INTO task_archive(task_id,archived_utc,annual_cancellation) "
+            "SELECT id,?,? FROM tasks WHERE id=?",
+            (_utc_now(), int(annual), task_id),
+        ).rowcount == 1
+        if not inserted:
+            return False
+        if annual:
+            db.execute("INSERT INTO annual_cancellation_checks(task_id,requested_utc) VALUES (?,?)", (task_id, _utc_now()))
+        elif cancel:
+            db.execute("INSERT INTO workspace_cancelled(task_id,at_utc) VALUES (?,?)", (task_id, _utc_now()))
+        db.execute("UPDATE missed_reminders SET acknowledged=1 WHERE task_id=? AND acknowledged=0", (task_id,))
+        _event(db, task_id, "연간 전환 업무 취소" if annual else "업무 취소" if cancel else "보관")
+        return True
 
     def archived(self) -> list[dict]:
-        return self.rows("SELECT a.task_id AS id,t.title,a.archived_utc,a.annual_cancellation "
-                         "FROM task_archive a JOIN tasks t ON t.id=a.task_id ORDER BY a.archived_utc DESC")
+        return self.rows("SELECT a.task_id AS id,t.title,a.archived_utc,a.annual_cancellation,"
+                         "CASE WHEN a.annual_cancellation=1 THEN '연간 전환 취소' WHEN c.task_id IS NOT NULL "
+                         "THEN '취소' ELSE '보관' END AS status FROM task_archive a JOIN tasks t ON t.id=a.task_id "
+                         "LEFT JOIN workspace_cancelled c ON c.task_id=a.task_id ORDER BY a.archived_utc DESC")
 
     def restore_task(self, task_id: int) -> bool:
         with self.store._write() as db:
@@ -349,7 +363,9 @@ class PlanningStore:
             if entries:
                 db.execute("DELETE FROM ai_task_sources WHERE task_id=?", (task_id,))
                 _event(db, task_id, "원본 삭제 또는 연결 해제")
-            return counts
+        if counts[0]:
+            attachments.collect(self.store)
+        return counts
 
     def annual_cancellations(self) -> list[dict]:
         return self.rows(
@@ -370,7 +386,7 @@ class PlanningStore:
             _event(db, task_id, outcome)
             return True
 
-    def set_waiting(self, task_id: int, recheck: date, *, recheck_time: str | None = None) -> bool:
+    def set_waiting(self, task_id: int, recheck: date, *, recheck_time: str | None = None, auto_return=False) -> bool:
         if type(recheck) is not date:
             raise ValueError("재확인 날짜를 선택하세요.")
         day, clock = recheck.isoformat(), recheck_clock(recheck_time)
@@ -391,6 +407,8 @@ class PlanningStore:
                 """, (task_id, day, prior or "할 일")
             )
             set_recheck_clock(db, task_id, clock)
+            from .waiting import set_auto_return
+            set_auto_return(db, task_id, auto_return)
             _event(db, task_id, "대기 재확인 설정 · " + recheck_text(day, clock))
             return True
 
@@ -435,7 +453,126 @@ class PlanningStore:
             return True
 
     def recurrences(self) -> list[dict]:
-        return self.rows("SELECT * FROM recurrence_rules ORDER BY is_active DESC,id DESC")
+        existing = self.rows("SELECT * FROM recurrence_rules ORDER BY is_active DESC,id DESC")
+        schedules = {r["rule_id"]: r for r in self.rows("SELECT * FROM recurrence_schedules")} if repeats.has_schema(
+            self.store._connection
+        ) else {}
+        for item in existing:
+            detail = schedules.get(item["id"], {})
+            encoded = detail.get("schedule")
+            item["schedule"] = encoded
+            item["revision"] = detail.get("revision", 0)
+            if encoded:
+                rule = repeats.RecurrenceRule.decode(encoded)
+                item["frequency"] = rule.frequency
+                if item["is_active"] and rule.frequency == "academic" and repeats._academic_day(
+                    self.store._connection, rule
+                ) is None:
+                    item["pending"] = True
+            else:
+                item["frequency"] = "daily" if item["interval_days"] == 1 else "weekly"
+        return existing
+
+    def _prepare_repeat_schema(self, db) -> None:
+        if not repeats.has_schema(db):
+            self.store.migration_backup = self.store._snapshot_before_migration()
+            repeats.prepare_schema(db)
+
+    def repeat_academic_events(self) -> list[dict]:
+        if not self.store._connection.execute("SELECT 1 FROM academic_events LIMIT 1").fetchone():
+            return []
+        with self.store._write() as db:
+            self._prepare_repeat_schema(db)
+            return [dict(row) for row in db.execute("SELECT * FROM academic_event_ids ORDER BY day,name")]
+
+    def move_academic_event(self, event_id: int, expected: date, scheduled: date) -> bool:
+        with self.store._write() as db:
+            self._prepare_repeat_schema(db)
+            current = db.execute("SELECT day FROM academic_event_ids WHERE id=?", (event_id,)).fetchone()
+            if current is None or current[0] != expected.isoformat():
+                return False
+            if scheduled == expected:
+                return True
+            repeats.freeze_academic_preparations(db, event_id, expected, read_workday_calendar(self.store))
+            return db.execute("""
+                UPDATE academic_events SET day=? WHERE day=? AND (name,day)=(
+                    SELECT name,day FROM academic_event_ids WHERE id=?
+                )
+                """, (scheduled.isoformat(), expected.isoformat(), event_id)).rowcount == 1
+
+    def add_repeat(self, title: str, rule: repeats.RecurrenceRule, *, through: date | None = None) -> int:
+        title = _title(title)
+        with self.store._write() as db:
+            self._prepare_repeat_schema(db)
+            rule_id = db.execute(
+                "INSERT INTO recurrence_rules(title,first_date,interval_days) VALUES (?,?,?)",
+                (title, rule.first.isoformat(), 1 if rule.frequency == "daily" else 7),
+            ).lastrowid
+            db.execute("INSERT INTO recurrence_schedules(rule_id,schedule) VALUES (?,?)", (rule_id, rule.encode()))
+            self._materialize_recurrences(db, through or today(), rule_id)
+            return rule_id
+
+    def update_repeat(self, rule_id: int, revision: int, title: str, rule: repeats.RecurrenceRule, *,
+                      through: date | None = None, scope: str = "future") -> bool:
+        effective = through or today()
+        if scope not in {"future", "whole"}:
+            raise ValueError("반복 규칙의 적용 범위를 확인하세요.")
+        with self.store._write() as db:
+            self._prepare_repeat_schema(db)
+            current = db.execute("""
+                SELECT COALESCE(s.revision,0),r.title,r.first_date,r.interval_days,s.schedule,s.effective_date
+                FROM recurrence_rules r
+                LEFT JOIN recurrence_schedules s ON s.rule_id=r.id WHERE r.id=? AND r.is_active=1
+                """, (rule_id,)).fetchone()
+            if current is None or current[0] != revision:
+                return False
+            self._materialize_recurrences(db, effective, rule_id)
+            previous = current[4] or repeats.RecurrenceRule(_day(current[2]), "daily" if current[3] == 1 else "weekly").encode()
+            db.execute("INSERT INTO recurrence_schedule_history VALUES(?,?,?,?,?)",
+                       (rule_id, revision, current[1], previous, current[5]))
+            db.execute("UPDATE recurrence_rules SET title=?,first_date=? WHERE id=?",
+                       (_title(title), rule.first.isoformat(), rule_id))
+            boundary = max(rule.first, effective + timedelta(days=1)) if effective < date.max else date.max
+            db.execute("""
+                INSERT INTO recurrence_schedules(rule_id,schedule,effective_date,revision) VALUES (?,?,?,?)
+                ON CONFLICT(rule_id) DO UPDATE SET schedule=excluded.schedule,effective_date=excluded.effective_date,
+                revision=excluded.revision
+                """, (rule_id, rule.encode(), boundary.isoformat(), revision + 1))
+            return True
+
+    def preview_recurrences(self, start: date, end: date) -> list[repeats.Occurrence]:
+        if not 0 <= (end - start).days <= 366:
+            raise ValueError("반복 미리보기는 한 번에 1년 범위까지 볼 수 있습니다.")
+        return repeats.preview(self.store._connection, read_workday_calendar(self.store), start, end)
+
+    def skip_repeat_occurrence(self, occurrence: repeats.Occurrence) -> bool:
+        return self._change_repeat_occurrence(occurrence)
+
+    def update_repeat_occurrence(self, occurrence: repeats.Occurrence, title: str, due: date) -> bool:
+        return self._change_repeat_occurrence(occurrence, title=_title(title), due=due)
+
+    def _change_repeat_occurrence(self, occurrence: repeats.Occurrence, *,
+                                  title: str | None = None, due: date | None = None) -> bool:
+        with self.store._write() as db:
+            self._prepare_repeat_schema(db)
+            if occurrence not in self.preview_recurrences(occurrence.due, occurrence.due):
+                return False
+            if not db.execute("SELECT 1 FROM recurrence_schedules WHERE rule_id=?", (occurrence.rule_id,)).fetchone():
+                row = db.execute("SELECT first_date,interval_days FROM recurrence_rules WHERE id=?",
+                                 (occurrence.rule_id,)).fetchone()
+                rule = repeats.RecurrenceRule(_day(row[0]), "daily" if row[1] == 1 else "weekly")
+                db.execute("INSERT INTO recurrence_schedules(rule_id,schedule) VALUES (?,?)",
+                           (occurrence.rule_id, rule.encode()))
+            if title is not None and due is not None:
+                return db.execute("""
+                    INSERT INTO recurrence_overrides(rule_id,slot,nominal_date,due_date,title) VALUES (?,?,?,?,?)
+                    ON CONFLICT(rule_id,slot) DO UPDATE SET due_date=excluded.due_date,title=excluded.title
+                    """, (occurrence.rule_id, occurrence.slot, occurrence.nominal.isoformat(), due.isoformat(), title),
+                ).rowcount == 1
+            return db.execute(
+                "INSERT OR IGNORE INTO recurrence_slots(rule_id,slot,nominal_date) VALUES (?,?,?)",
+                (occurrence.rule_id, occurrence.slot, occurrence.nominal.isoformat()),
+            ).rowcount == 1
 
     def add_recurrence(self, title: str, first: date, interval_days: int) -> int:
         if interval_days not in (1, 7):
@@ -448,12 +585,15 @@ class PlanningStore:
 
     def _materialize_recurrences(self, db, through: date, only_rule: int | None = None) -> int:
         added = 0
+        advanced = {row[0] for row in repeats.schedules(db, only_rule)}
         rules = db.execute(
             "SELECT r.*,MAX(o.occurrence_date) AS last FROM recurrence_rules r "
             "LEFT JOIN recurrence_occurrences o ON o.rule_id=r.id WHERE r.is_active=1 AND (? IS NULL OR r.id=?) "
             "GROUP BY r.id", (only_rule, only_rule)
         ).fetchall()
         for rule in rules:
+            if rule["id"] in advanced:
+                continue
             offset = timedelta(days=rule["interval_days"])
             next_day = _day(rule["first_date"])
             if rule["last"]:
@@ -470,7 +610,8 @@ class PlanningStore:
                 if (through - next_day).days < rule["interval_days"]:
                     break
                 next_day += offset
-        return added
+        return added + (repeats.materialize(db, self.store._insert_task, through, read_workday_calendar(self.store), only_rule)
+                        if advanced else 0)
 
     def stop_recurrence(self, rule_id: int, through: date | None = None) -> bool:
         with self.store._write() as db:
@@ -586,6 +727,8 @@ class PlanningStore:
         now = local_now or datetime.now(KST)
         local = now.astimezone(KST).replace(tzinfo=None) if now.tzinfo is not None else now
         with self.store._write() as db:
+            from .waiting import wake_timed_tasks
+            wake_timed_tasks(db, local)
             self._fill_legacy_annual_preparations(db)
             return self._materialize_recurrences(db, local.date()), self._materialize_habits(db, local)
 
@@ -611,28 +754,65 @@ class PlanningStore:
             """, (query, query, query)
         )
 
-    def search(self, query: str) -> list[dict]:
+    def search(self, query: str, *, category=None, status=None, priority=None, first=None, last=None,
+               date_field="created") -> list[dict]:
+        from .search_filters import validate_filters
+        from .task_semantics import task_semantics_query
+
+        validate_filters(query, category, status, priority, first, last, date_field)
         term = query.strip()
-        if not term:
+        filtered = any(value is not None for value in (category, status, priority, first, last))
+        if not term and not filtered:
             return []
-        if len(term) > 200 or "\0" in term:
-            raise ValueError("검색어를 200자 이내로 입력하세요.")
+        _, extra_joins, importance = task_semantics_query(self.store._connection)
         return self.rows(
-            """
+            f"""
+            WITH task_rows AS (
+                SELECT t.id,t.title,COALESCE(b.category,'') category,t.created_at,t.completed_at,
+                    {importance} priority,d.due_date,
+                    CASE WHEN c.task_id IS NOT NULL OR a.annual_cancellation=1 THEN '취소'
+                         WHEN a.task_id IS NOT NULL THEN '보관' WHEN t.completed_at IS NOT NULL THEN '끝남'
+                         ELSE COALESCE(b.state,'할 일') END status
+                FROM tasks t LEFT JOIN task_board b ON b.task_id=t.id
+                LEFT JOIN task_archive a ON a.task_id=t.id LEFT JOIN workspace_cancelled c ON c.task_id=t.id
+                LEFT JOIN task_plan p ON p.task_id=t.id LEFT JOIN task_deadlines d ON d.task_id=t.id
+                {extra_joins}
+            ), dated AS (
+                SELECT *, CASE :field WHEN 'due' THEN due_date WHEN 'completed' THEN date(completed_at,'+9 hours')
+                                    ELSE date(created_at,'+9 hours') END filter_day FROM task_rows
+            ), scoped AS (
+                SELECT * FROM dated WHERE (:category IS NULL OR category=:category)
+                    AND (:status IS NULL OR status=:status) AND (:priority IS NULL OR priority=:priority)
+                    AND (
+                        (:field <> 'received' AND (:first IS NULL OR filter_day>=:first) AND (:last IS NULL OR filter_day<=:last))
+                        OR (:field='received' AND (
+                            (:first IS NULL AND :last IS NULL) OR EXISTS (
+                                SELECT 1 FROM ai_task_sources l JOIN ai_registration_requests r ON r.id=l.request_id
+                                WHERE l.task_id=dated.id AND NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=r.id)
+                                    AND (:first IS NULL OR date(r.created_utc,'+9 hours')>=:first)
+                                    AND (:last IS NULL OR date(r.created_utc,'+9 hours')<=:last)
+                            )
+                        ))
+                    )
+            )
             SELECT * FROM (
-                SELECT '업무' AS kind,t.id,t.title,COALESCE(b.category,'') ||
-                    CASE WHEN a.task_id IS NULL THEN '' ELSE ' · 보관' END AS detail,t.created_at AS at
-                FROM tasks t LEFT JOIN task_board b ON b.task_id=t.id LEFT JOIN task_archive a ON a.task_id=t.id
-                WHERE instr(lower(t.title),lower(?1))>0 OR instr(lower(COALESCE(b.category,'')),lower(?1))>0
-                UNION ALL SELECT '기록',task_id,title,event,at_utc FROM task_history
-                    WHERE instr(lower(title),lower(?1))>0 OR instr(lower(event),lower(?1))>0
+                SELECT '업무' kind,id,title,category || ' · ' || status detail,created_at at FROM scoped
+                WHERE :term='' OR instr(lower(title),lower(:term))>0 OR instr(lower(category),lower(:term))>0
+                UNION ALL SELECT '기록',h.task_id,h.title,h.event,h.at_utc FROM task_history h
+                    WHERE (NOT :filtered OR EXISTS (SELECT 1 FROM scoped s WHERE s.id=h.task_id))
+                    AND (:term='' OR instr(lower(h.title),lower(:term))>0 OR instr(lower(h.event),lower(:term))>0)
                 UNION ALL SELECT '원본',r.id,'자료 #'||r.id,substr(r.input,1,140),COALESCE(r.created_utc,'')
                 FROM ai_registration_requests r WHERE NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=r.id)
-                    AND (instr(lower(r.input),lower(?1))>0 OR instr(lower(r.memo),lower(?1))>0 OR EXISTS (
+                    AND (:field <> 'received' OR ((:first IS NULL OR date(r.created_utc,'+9 hours')>=:first)
+                                               AND (:last IS NULL OR date(r.created_utc,'+9 hours')<=:last)))
+                    AND (:field='received' AND :category IS NULL AND :status IS NULL AND :priority IS NULL OR NOT :filtered
+                         OR EXISTS (SELECT 1 FROM ai_task_sources l JOIN scoped s ON s.id=l.task_id WHERE l.request_id=r.id))
+                    AND (:term='' OR instr(lower(r.input),lower(:term))>0 OR instr(lower(r.memo),lower(:term))>0 OR EXISTS (
                     SELECT 1 FROM ai_registration_documents d WHERE d.request_id=r.id AND
-                    (instr(lower(d.file_name),lower(?1))>0 OR instr(lower(d.extracted_text),lower(?1))>0)))
-            ) ORDER BY at DESC LIMIT 500
-            """, (term,)
+                    (instr(lower(d.file_name),lower(:term))>0 OR instr(lower(d.extracted_text),lower(:term))>0)))
+            ) ORDER BY at DESC,id DESC LIMIT 500
+            """, dict(term=term, category=category, status=status, priority=priority, first=first, last=last,
+                      field=date_field, filtered=filtered),
         )
 
     def report(self, first: date, last: date) -> list[dict]:
@@ -650,17 +830,20 @@ class PlanningStore:
         return bool(timestamp and first <= datetime.fromisoformat(timestamp).astimezone(KST).date() <= last)
 
     def _report_tasks(self, first: date | None = None, last: date | None = None) -> list[dict]:
+        from .task_semantics import task_semantics_query
+
         if (first is None) != (last is None) or (first is not None and first > last):
             raise ValueError("기간의 시작일과 종료일을 확인하세요.")
+        fields, joins, _ = task_semantics_query(self.store._connection)
         items = self.rows(
-            """
+            f"""
             SELECT t.id,t.title,t.created_at,t.reminder_at,t.completed_at,b.category,d.due_date,p.due_time,p.internal_due,
                 a.archived_utc,CASE WHEN c.task_id IS NOT NULL OR a.annual_cancellation=1 THEN '취소'
                     WHEN a.task_id IS NOT NULL THEN '보관' WHEN t.completed_at IS NOT NULL THEN '끝남'
-                    ELSE COALESCE(b.state,'할 일') END AS status
+                    ELSE COALESCE(b.state,'할 일') END AS status, {fields}
             FROM tasks t LEFT JOIN task_board b ON b.task_id=t.id LEFT JOIN task_deadlines d ON d.task_id=t.id
             LEFT JOIN task_plan p ON p.task_id=t.id LEFT JOIN task_archive a ON a.task_id=t.id
-            LEFT JOIN workspace_cancelled c ON c.task_id=t.id ORDER BY t.id
+            LEFT JOIN workspace_cancelled c ON c.task_id=t.id {joins} ORDER BY t.id
             """
         )
         if first is None:
@@ -673,13 +856,18 @@ class PlanningStore:
         return datetime.fromisoformat(timestamp).astimezone(KST).strftime("%Y-%m-%d %H:%M:%S") if timestamp else ""
 
     def export_tasks(self, destination: str | Path, first: date | None = None, last: date | None = None) -> Path:
+        from .task_semantics import DEADLINE_LABELS, IMPORTANCE_LABELS
+
         destination = Path(destination)
         rows = [("번호", "업무명", "분류", "상태", "등록 시각 (KST)", "마감일", "마감 시각", "내부 마감",
-                 "알림 (KST)", "완료 (KST)", "보관 (KST)")]
+                 "알림 (KST)", "완료 (KST)", "보관 (KST)", "중요도", "마감 출처", "마감 정확도", "추정 기한", "마감 원문 표현")]
         rows.extend((str(t["id"]), t["title"], t["category"] or "", t["status"],
                      self._display_timestamp(t["created_at"]), t["due_date"] or "", t["due_time"] or "",
                      t["internal_due"] or "", self._display_timestamp(t["reminder_at"]),
-                     self._display_timestamp(t["completed_at"]), self._display_timestamp(t["archived_utc"]))
+                     self._display_timestamp(t["completed_at"]), self._display_timestamp(t["archived_utc"]),
+                     IMPORTANCE_LABELS[t["importance"]], DEADLINE_LABELS.get(t["deadline_source"], ""),
+                     {"date": "날짜", "datetime": "날짜·시각"}.get(t["deadline_precision"], ""),
+                     t["estimated_due"] or "", t["deadline_raw"] or "")
                     for t in self._report_tasks(first, last))
         if destination.suffix.lower() == ".csv":
             with destination.open("x", encoding="utf-8-sig", newline="") as stream:
@@ -691,21 +879,86 @@ class PlanningStore:
         return destination
 
     def backup(self, destination: str | Path) -> Path:
-        return self.copy_database(self.store.path, destination)
+        with attachments.storage_lock(self.store.path):
+            return self.copy_database(self.store.path, destination)
 
     @property
     def backup_directory(self) -> Path:
         return self.store.path.parent / (self.store.path.stem + "-automatic-backups")
 
+    @property
+    def additional_backup_directory(self) -> Path | None:
+        location = self.store.get_setting("additional_backup_root")
+        if location is None:
+            return None
+        ident = self.store.get_setting("backup_workspace_id", "")
+        if not Path(location).is_absolute() or not re.fullmatch(r"[0-9a-f]{32}", ident):
+            raise ValueError("추가 자동 백업 위치 설정을 확인하세요.")
+        return Path(location) / ("ScheduleHelper-" + ident)
+
+    def set_additional_backup(self, directory):
+        with self.store._write():
+            if directory is None:
+                self.store.set_setting("additional_backup_root", None)
+                self.store.set_setting("additional_backup_device", None)
+                return
+            root = Path(directory).expanduser().resolve(strict=True)
+            if not root.is_dir() or root.is_relative_to(self.backup_directory.resolve()):
+                raise ValueError("로컬 자동 백업과 별개의 기존 폴더를 고르세요.")
+            self.store.set_setting("backup_workspace_id", self.store.get_setting("backup_workspace_id") or uuid4().hex)
+            self.store.set_setting("additional_backup_root", str(root))
+            self.store.set_setting("additional_backup_device", str(root.stat().st_dev))
+
+    def _extra_backup(self, current, source):
+        directory = self.additional_backup_directory
+        if directory is None:
+            return
+        try:
+            root = directory.parent
+            if (not root.is_dir() or root.resolve() != root
+                    or str(root.stat().st_dev) != self.store.get_setting("additional_backup_device")):
+                raise OSError("선택한 장치 또는 폴더가 연결되어 있지 않습니다.")
+            directory.mkdir(exist_ok=True)
+            self._publish_daily(current, directory, lambda path: self.copy_database(source, path))
+            self._prune_backups(directory, current)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            raise OSError(f"추가 자동 백업 확인 필요 · {error}") from error
+
     def daily_backup(self, local_day: date | None = None) -> Path | None:
         """Keep distinct automatic daily snapshots for at most 30 calendar days."""
-        if self.store.get_setting("automatic_backup", "on") == "off" and not self.backup_directory.exists():
+        enabled = self.store.get_setting("automatic_backup", "on") != "off"
+        if not enabled and not self.backup_directory.exists():
             return None
         current = local_day or today()
         directory = self.backup_directory
-        if directory.is_symlink():
-            raise OSError("자동 백업 폴더는 실제 폴더 경로여야 합니다.")
         directory.mkdir(exist_ok=True)
+        destination = self._publish_daily(current, directory, self.backup) if enabled else None
+        self._prune_backups(directory, current)
+        if destination:
+            self._extra_backup(current, destination)
+        return destination
+
+    @staticmethod
+    def _publish_daily(current, directory, copy):
+        if directory.resolve() != directory:
+            raise OSError("자동 백업 폴더에 링크나 재분석 경로가 있습니다.")
+        destination = directory / f"automatic-{current.isoformat()}.sqlite3"
+        if destination.is_symlink():
+            raise OSError("자동 백업 대상은 실제 파일이어야 합니다.")
+        if not destination.exists():
+            try:
+                copy(destination)
+            except FileExistsError:
+                if not destination.is_file() or destination.is_symlink():
+                    raise
+        with closing(sqlite3.connect(destination.as_uri() + "?mode=ro", uri=True)) as verified:
+            validate_workspace_snapshot(verified, full=True)
+        return destination
+
+    @staticmethod
+    def _prune_backups(directory, current):
+        if directory.resolve() != directory:
+            raise OSError("자동 백업 폴더에 링크나 재분석 경로가 있습니다.")
         threshold = current - timedelta(days=min(29, (current - date.min).days))
         for path in directory.iterdir():
             match = re.fullmatch(r"automatic-(\d{4}-\d{2}-\d{2})\.sqlite3", path.name)
@@ -716,16 +969,6 @@ class PlanningStore:
                     continue
                 if snapshot_date < threshold:
                     path.unlink()
-        if self.store.get_setting("automatic_backup", "on") == "off":
-            return None
-        destination = directory / f"automatic-{current.isoformat()}.sqlite3"
-        if not destination.exists():
-            try:
-                self.backup(destination)
-            except FileExistsError:
-                if not destination.is_file():
-                    raise
-        return destination
 
     @staticmethod
     def copy_database(source: str | Path, destination: str | Path) -> Path:
@@ -740,6 +983,7 @@ class PlanningStore:
                 with closing(sqlite3.connect(temporary, timeout=5)) as backup:
                     original.backup(backup)
                     backup.execute("PRAGMA journal_mode=DELETE")
+                    attachments.snapshot_bytes(backup, source)
                     validate_workspace_snapshot(backup, full=True)
             # SQLite has closed the fully checked snapshot. Publish it in one step.
             # On Windows rename rejects existing destinations; on POSIX use a hard link.

@@ -132,10 +132,14 @@ class Workspace(QMainWindow):
         self.habit_signature = None
         self.backup_day = None
         self.backup_failure = ""
+        self.backup_job = None
+        self.backup_retry_at = None
+        self.backup_plan = None
         self.task_selection = None
         self.view_month = today().replace(day=1)
         self.section = "통합 현황"
         self.selected_day = None
+        self.week_anchor = today()
         self.dialog = self.overlay = self.tray = None
         self.setWindowTitle("업무 비서 · ScheduleHelper")
         self.resize(1240, 820)
@@ -193,6 +197,13 @@ class Workspace(QMainWindow):
         self.summary.setSizePolicy(summary_size)
         bar.addSpacing(6)
         bar.addWidget(self.summary, 1)
+        from .reference_notices import edit_notices
+        self.reference_settings = button("브리핑·학사 알림…", lambda: edit_notices(self))
+        bar.addWidget(self.reference_settings)
+        self.reference_button = button("", self.open_reference_notice)
+        self.reference_button.hide()
+        self.reference_queue = []
+        bar.addWidget(self.reference_button)
         self.recovery_button = button("복구 요약…", self.open_reminder_recovery)
         self.recovery_button.hide()
         bar.addWidget(self.recovery_button)
@@ -214,6 +225,11 @@ class Workspace(QMainWindow):
             control.setToolTip(accessible_name)
         for control in (self.month_title,self.prev,self.nxt,self.current):
             tools.addWidget(control)
+        self.calendar_period = QComboBox()
+        self.calendar_period.setAccessibleName("달력 보기")
+        self.calendar_period.addItems(["월간", "주간"])
+        self.calendar_period.currentIndexChanged.connect(self.change_calendar_period)
+        tools.addWidget(self.calendar_period)
         tools.addStretch()
         self.search = QLineEdit()
         self.search.setPlaceholderText("업무 검색")
@@ -278,6 +294,12 @@ class Workspace(QMainWindow):
         ai_layout.addStretch()
         ai.setWidget(ai_options)
         self.settings_page.addTab(ai,"AI 연결·등록")
+        from .qt_workspace_metadata import WorkspaceMetadataPanel
+        metadata = QScrollArea()
+        metadata.setWidgetResizable(True)
+        self.metadata_settings = WorkspaceMetadataPanel(store, self.refresh)
+        metadata.setWidget(self.metadata_settings)
+        self.settings_page.addTab(metadata, "업무 구분·습관")
         layout.addWidget(self.settings_page, 1)
         self.chat_layout = root
         self.entries.itemClicked.connect(lambda item: self.select_task(item.data(Qt.UserRole)) if self.section in ("일자별 업무","브리핑") else None)
@@ -367,7 +389,20 @@ class Workspace(QMainWindow):
         self.section = section
         self.refresh()
 
+    def change_calendar_period(self):
+        if self.calendar_period.currentIndex() == 1:
+            if self.selected_day and self.selected_day.replace(day=1) == self.view_month:
+                self.week_anchor = self.selected_day
+            elif self.week_anchor.replace(day=1) != self.view_month:
+                self.week_anchor = self.view_month
+        self.refresh()
+
     def move(self, amount):
+        if self.section == "달력" and self.calendar_period.currentIndex() == 1:
+            self.week_anchor += timedelta(weeks=amount)
+            self.view_month = self.week_anchor.replace(day=1)
+            self.refresh()
+            return
         month = self.view_month.year*12 + self.view_month.month-1 + amount
         self.view_month = date(month//12,month%12+1,1)
         self.refresh()
@@ -389,11 +424,14 @@ class Workspace(QMainWindow):
         QMessageBox.information(self,"버전·저장소 진단","\n\n".join(details))
 
     def go_today(self):
+        self.week_anchor = today()
         self.view_month = today().replace(day=1)
         self.selected_day = today()
         self.refresh()
 
     def refresh(self, *_):
+        if self.store.closed:
+            return
         now = datetime.now(KST)
         occurrences = self.planning.refresh_today() if self.runtime else (0, 0)
         tasks = self.store.tasks()
@@ -401,18 +439,14 @@ class Workspace(QMainWindow):
         if self.runtime and signature != self.habit_signature:
             self.planning.refresh_habits()
             self.habit_signature = signature
-        if self.runtime and self.backup_day != today():
-            try:
-                self.planning.daily_backup()
-                self.backup_failure = ""
-                self.backup_day = today()
-            except (OSError, ValueError, RuntimeError) as error:
-                self.backup_failure = "자동 백업 확인 필요 · " + str(error)
+        if self.runtime:
+            self._schedule_backup(now)
         show_inbox = self.section == "미처리 자료함"
         sources = self.store.sources(include_dismissed=show_inbox)
         active = [t for t in tasks if t["status"] not in ("완료","끝남")]
         term = self.search.text().strip().casefold()
-        categories = sorted({t["category"] for t in tasks if t["category"]})
+        categories = [row["name"] for row in self.store.categories()]
+        categories.extend(sorted({t["category"] for t in tasks if t["category"]} - set(categories) - {""}))
         current_category = self.category.currentData()
         if categories != [self.category.itemData(i) for i in range(1, self.category.count())]:
             self.category.blockSignals(True)
@@ -426,14 +460,19 @@ class Workspace(QMainWindow):
                    (not self.category.currentData() or t["category"] == self.category.currentData())]
         panel_tasks = (self.runtime.refresh(tasks, new_occurrences=sum(occurrences)) if self.runtime else
                        decorate_tasks(tasks, read_workday_calendar(self.store), now))
-        overdue = {task["id"] for task in panel_tasks if task["deadline_overdue"]}
+        overdue = {task["id"]: task["deadline_status"] for task in panel_tasks if task["deadline_overdue"]}
         from .operations import calendar_entries
-        dates = calendar_entries(self.store, self.planning, self.view_month.year, tasks, today())
+        dates = calendar_entries(self.store, self.planning, self.view_month.year, tasks, today(),
+                                 preview_month=self.view_month.month)
         visible_ids = {task["id"] for task in visible}
         self.dates = {day: [entry for entry in entries if entry[2] is None or entry[2] in visible_ids]
                       for day, entries in dates.items()}
         starts = {ident: day for day, entries in dates.items()
                   for kind, _, ident in entries if kind == "권장 착수"}
+        for day, entries in dates.items():
+            for kind, _, ident in entries:
+                if kind == "습관 착수":
+                    starts.setdefault(ident, day)
         from .confirmations import entries
         self.review_items = entries(self.store)
         review_count = len(self.review_items)
@@ -448,8 +487,24 @@ class Workspace(QMainWindow):
         if self.backup_failure:
             summary = "    ·    ".join(filter(None, (summary, self.backup_failure)))
         self.summary.setText(summary)
+        self.reference_settings.setVisible(self.section in ("브리핑","달력"))
+        if self.runtime and self.tray:
+            from .reference_notices import claim_notices
+            notices = claim_notices(self.store, now)
+            if notices:
+                self.reference_queue.extend(notices)
+                self.update_reference_button()
+                message = " · ".join(name or "오늘 브리핑" for _,name,_ in notices)
+                self.tray.showMessage("업무 비서", message)
         self.month_title.setText(f"{self.view_month.year}년 {self.view_month.month}월")
         show_cal = self.section in ("달력","통합 현황")
+        weekly = self.section == "달력" and self.calendar_period.currentIndex() == 1
+        self.calendar_period.setVisible(self.section == "달력")
+        self.prev.setAccessibleName("이전 주" if weekly else "이전 달")
+        self.nxt.setAccessibleName("다음 주" if weekly else "다음 달")
+        if weekly:
+            monday = self.week_anchor - timedelta(days=self.week_anchor.weekday())
+            self.month_title.setText(f"{monday:%Y.%m.%d} – {monday + timedelta(days=6):%m.%d}")
         show_board = self.section in ("업무 진행판","통합 현황")
         self.cal.setVisible(show_cal)
         self.board.setVisible(show_board)
@@ -474,18 +529,23 @@ class Workspace(QMainWindow):
         if self.entries.isVisible() or not (show_cal or show_board):
             self.entries.clear()
             if self.section == "일자별 업무":
+                from .task_semantics import deadline_note
+
                 if self.selected_day:
                     self.title.setText(f"{self.selected_day:%m월 %d일} 업무")
                 if self.selected_day:
                     for kind, caption, ident in self.dates.get(self.selected_day.isoformat(), ()):
-                        self.add_row(self.entries, caption+"\n"+kind, ident if ident is not None else "tab/0")
+                        action = "tab/2" if kind == "반복 예정" else "tab/0"
+                        self.add_row(self.entries, caption+"\n"+kind, ident if ident is not None else action)
                 else:
                     for task in visible:
-                        self.add_row(self.entries,task["title"]+"\n"+(task["due"] or "기한 없음"),task["id"])
+                        self.add_row(self.entries,task["title"]+"\n"+deadline_note(task),task["id"])
             elif self.section == "브리핑":
+                from .task_semantics import deadline_note
+
                 for task in sorted(active, key=lambda t: (t["due"] or "9999", t["id"])):
                     if term in task["title"].casefold():
-                        self.add_row(self.entries,task["title"]+"\n"+(task["due"] or "기한 미정")+"  ·  "+task["status"],task["id"])
+                        self.add_row(self.entries,task["title"]+"\n"+deadline_note(task)+"  ·  "+task["status"],task["id"])
             else:
                 if self.section == "확인함":
                     for idx, row in enumerate(self.review_items):
@@ -509,7 +569,10 @@ class Workspace(QMainWindow):
         focused = QApplication.focusWidget()
         focused_day = focused.day if isinstance(focused, CalendarDay) and focused.parent() is self.cal else None
         reset(self.grid)
-        cells = fill_calendar(self.grid, self.view_month, today(), self.selected_day, self.dates, overdue, self.day)
+        hidden = {task["id"] for task in self.store.tasks() if not task.get("category_calendar", True)}
+        calendar_dates = {day: [entry for entry in entries if entry[2] not in hidden] for day, entries in self.dates.items()}
+        cells = fill_calendar(self.grid, self.view_month, today(), self.selected_day, calendar_dates, overdue, self.day,
+                              week_anchor=self.week_anchor if self.section == "달력" and self.calendar_period.currentIndex() == 1 else None)
         if focused_day in cells:
             cell = cells[focused_day]
             cell.show()
@@ -528,6 +591,9 @@ class Workspace(QMainWindow):
         positions = {state: (rows.verticalScrollBar().value(), rows.hasFocus()) for state, rows in previous.items()}
         self._dashboard_board_rows = {}
         reset(self.board_grid)
+        progress = self.store.work_group_progress()
+        tasks = [dict(task, group_progress=progress.get(task.get("group_id")))
+                 for task in tasks if task.get("category_board", True)]
         for state in STATES:
             group = [task for task in tasks if ("끝남" if task["status"] == "완료" else task["status"]) == state]
             if state == "끝남":
@@ -562,6 +628,10 @@ class Workspace(QMainWindow):
                 if not self.chat or not self.chat.isVisible():
                     self.toggle_chat()
                 self.chat.show_review(review["position"])
+            elif kind == "command":
+                if not self.chat or not self.chat.isVisible():
+                    self.toggle_chat()
+                self.chat.show_command_review(review["target"])
             elif kind == "annual":
                 self.navigate("연간 업무")
                 self.plan_panel.select_annual_review(review)
@@ -677,6 +747,61 @@ class Workspace(QMainWindow):
             self.store.set_status(ident,"끝남")
             self.refresh()
 
+    def _schedule_backup(self, now):
+        if self.backup_job is not None:
+            return
+        plan = (self.store.get_setting("automatic_backup"), self.store.get_setting("additional_backup_root"))
+        if plan != self.backup_plan:
+            self.backup_day = self.backup_retry_at = None
+            self.backup_plan = plan
+        if self.backup_day == now.date() or (self.backup_retry_at is not None and now < self.backup_retry_at):
+            return
+        from .attachments import collect
+        from .qt_backups import BackupJob
+
+        job = self.backup_job = BackupJob(self)
+        local_day = now.date()
+
+        def finished(_, error):
+            self.backup_job = None
+            job.deleteLater()
+            if self.store.closed:
+                return
+            if error:
+                self.backup_failure = "자동 백업 확인 필요 · " + error
+                self.backup_retry_at = datetime.now(KST) + timedelta(minutes=5)
+            else:
+                self.backup_failure = ""
+                self.backup_day = local_day
+            try:
+                collect(self.store)
+            except (OSError, ValueError, RuntimeError) as failure:
+                if not self.backup_failure:
+                    self.backup_failure = "원본 저장소 확인 필요 · " + str(failure)
+            self.refresh()
+
+        job.completed.connect(finished, Qt.QueuedConnection)
+        job.start(self.store.path, lambda planning: planning.daily_backup(local_day))
+
+    def update_reference_button(self):
+        self.reference_button.setVisible(bool(self.reference_queue))
+        if self.reference_queue:
+            kind, title, _ = self.reference_queue[0]
+            caption = "브리핑 확인" if kind == "브리핑" else title
+            self.reference_button.setText(caption if len(self.reference_queue) == 1
+                                          else f"브리핑·학사 알림 {len(self.reference_queue)}건")
+
+    def open_reference_notice(self):
+        if not self.reference_queue:
+            return
+        kind, _, day = self.reference_queue.pop(0)
+        self.update_reference_button()
+        if kind == "학사":
+            self.day(date.fromisoformat(day))
+        else:
+            self.navigate("브리핑")
+        self.open_dashboard()
+
     def open_dashboard(self):
         self.showNormal()
         self.raise_()
@@ -697,14 +822,18 @@ class Workspace(QMainWindow):
 
 
 def default_path():
-    return Path(os.environ.get("LOCALAPPDATA",Path.home()))/"ScheduleHelperSample"/"tasks.sqlite3"
+    return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ScheduleHelper" / "data" / "schedule.db"
+
+
+def legacy_default_path():
+    return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ScheduleHelperSample" / "tasks.sqlite3"
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path)
     parser.add_argument("--dashboard",action="store_true")
-    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","advanced","planning","chat","inbox","reminder","connection","subscription","duplicate","materials","unverified","omitted","history"))
+    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","advanced","planning","chat","inbox","reminder","connection","subscription","duplicate","materials","unverified","omitted","history","setup","records"))
     parser.add_argument("--output",type=Path)
     args = parser.parse_args(argv)
     if args.snapshot and (not args.output or args.db is None or args.db.resolve() == default_path().resolve()):
@@ -718,7 +847,8 @@ def main(argv=None):
         seed_dark_host(app)
     apply_theme(app)
     from .qt_overlay import OverlayController
-    with working_database(default_path(), args.db) as selected, DesktopStore(selected.path) as store:
+    with working_database(default_path(), args.db, legacy=legacy_default_path()) as selected, \
+            DesktopStore(selected.path, product_profile=not args.snapshot) as store:
         from .operations import resume_analyses
         resume_analyses(store)
         window = Workspace(store, adopt_restored=selected.adopt)
@@ -744,6 +874,8 @@ def main(argv=None):
             if QMessageBox.question(window,"업무 비서 종료","종료하면 업무 알림이 멈춥니다. 종료할까요?")==QMessageBox.Yes:
                 app.quit()
         menu.addAction("종료",quit_app)
+        window.tray = tray
+        tray.messageClicked.connect(window.open_reference_notice)
         tray.setContextMenu(menu)
         tray.activated.connect(lambda reason: window.open_dashboard() if reason==QSystemTrayIcon.DoubleClick else None)
         tray.show()
@@ -769,6 +901,14 @@ def main(argv=None):
                     source = next(s for s in sources if s["state"] == "ready" and review_kind(s) == kind)
                 window.open_input(source["id"])
                 target = window.dialog
+            elif args.snapshot == "records":
+                window.navigate("업무 기록")
+                window.plan_panel.record_kind.setCurrentText("업무 기록")
+            elif args.snapshot == "setup":
+                from .onboarding import SetupWizard
+                target = SetupWizard(window)
+                target.setStartId(target.pageIds()[-1])
+                target.show()
             elif args.snapshot == "history":
                 from .qt_log_import import HistoricalDraftDialog
                 window.navigate("연간 업무")

@@ -71,6 +71,21 @@ class ClaudeTransportTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         self.assertIn("수동", claude.session_block_reason())
 
+    def test_policy_change_during_isolation_preflight_stops_source(self):
+        from schedule_helper.transmission import TransmissionError
+
+        checks = []
+
+        def guard():
+            checks.append(None)
+            if len(checks) == 2:
+                raise TransmissionError("fixture policy revision changed")
+
+        with self.assertRaises(TransmissionError):
+            self.call("ok", transmission_guard=guard)
+        self.assertEqual(len(checks), 2)
+        self.assertFalse(self.marker.exists())
+
     def test_active_schema_failure_blocks_later_workflow(self):
         with patch.object(claude, "analyze_receipt", return_value="{malformed"):
             with self.assertRaises(claude.ClaudeError) as error:

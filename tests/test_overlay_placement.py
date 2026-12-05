@@ -54,15 +54,16 @@ class OverlayPlacementTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_hotkey(invalid)
 
-    def test_filters_follow_v7_order_and_priority(self):
+    def test_filters_keep_imminent_items_even_with_low_priority(self):
         tasks = tuple((idx, "일반", "", "할 일", 0) for idx in range(1, 9)) + (
             (10, "높은 우선순위", "", "할 일", 2),
             (11, "마감 업무", "2030-01-01", "마감 초과", 0),
         )
         group = lambda due, status: 0 if "초과" in status else 5
         self.assertEqual([task[0] for task in select_tasks(tasks, 0, group)], [11])
-        self.assertEqual([task[0] for task in select_tasks(tasks, 2, group)], [10])
-        self.assertEqual([task[0] for task in select_tasks(tasks, 3, group)], [11, 10, 1, 2, 3, 4, 5])
+        self.assertEqual([task[0] for task in select_tasks(tasks, 2, group)], [11, 10])
+        self.assertEqual(select_tasks(((12,"먼 마감","2031-02-04","할 일",0),), 0, group), [])
+        self.assertEqual([task[0] for task in select_tasks(tasks, 3, group)], [11, 10, 1, 2, 3, 4])
         self.assertEqual(len(select_tasks(tasks, 1, group)), 10)
 
     def test_appbar_reserves_native_pixels_and_removes_registration(self):

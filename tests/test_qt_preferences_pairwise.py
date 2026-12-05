@@ -74,7 +74,7 @@ class PreferencesIntegrationTests(unittest.TestCase):
         )
         tasks = ((1, "마감", date, "할 일", 0), (2, "중요", "", "할 일", 1),
                  *((index, "일반 업무", "", "할 일", 0) for index in range(3, 10)))
-        visible_ids = [{1}, set(range(1, 10)), {2}, set(range(1, 8))]
+        visible_ids = [{1}, set(range(1, 10)), {1, 2}, set(range(1, 7))]
 
         with TemporaryDirectory() as directory, patch("schedule_helper.qt_input.session_block_reason", return_value=None):
             for number, values in enumerate(CASES):

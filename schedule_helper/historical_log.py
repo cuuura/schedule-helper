@@ -52,11 +52,11 @@ def draft_to_tsv(original, response):
     return result.getvalue()
 
 
-def draft_history(original, *, timeout=150.0, cancel=None):
+def draft_history(original, *, timeout=150.0, cancel=None, transmission_guard=None):
     """Return an editable TSV proposal. Applying rows is a separate reviewed transaction."""
     if not isinstance(original, str) or not original.strip() or "\0" in original or len(original) > 8000:
         raise ValueError("읽을 수 있는 업무일지 본문을 8,000자 이내로 선택하세요.")
-    response = _run_request(original, (), timeout, cancel, INSTRUCTIONS)
+    response = _run_request(original, (), timeout, cancel, INSTRUCTIONS, transmission_guard=transmission_guard)
     try:
         return draft_to_tsv(original, response)
     except ClaudeError as error:

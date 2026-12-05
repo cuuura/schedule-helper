@@ -1,0 +1,109 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from schedule_helper.desktop_store import DesktopStore
+from schedule_helper.planning import PlanningStore
+
+
+class WorkspaceMetadataTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "workspace.sqlite"
+        self.store = DesktopStore(self.path)
+        self.addCleanup(self.store.close)
+
+    def test_categories_seed_rename_preserves_id_and_referenced_delete_is_rejected(self):
+        self.assertEqual([row["name"] for row in self.store.categories()],
+                         ["학사/학생/교무", "사업/예산", "시설/서무"])
+        task = self.store.add_manual("예산 자료 정리")
+        category = self.store.save_category("장부", "#337755")
+        self.store.assign_category(task, category)
+        self.store.set_setting("notification_category:장부", "2")
+        self.store.save_category("회계 장부", "#337755", category_id=category)
+        self.assertEqual(self.store.tasks()[0]["category"], "회계 장부")
+        self.assertEqual(self.store.tasks()[0]["category_id"], category)
+        self.assertEqual(self.store.get_setting("notification_category:회계 장부"), "2")
+        with self.assertRaises(ValueError):
+            self.store.delete_category(category)
+        self.assertEqual(self.store.tasks()[0]["category_id"], category)
+        self.store.delete_category(category, archive=True)
+        self.assertEqual(self.store.tasks()[0]["category_id"], category)
+        self.assertNotIn("회계 장부", self.store.ai_categories())
+
+    def test_legacy_category_strings_are_retained_and_registered(self):
+        task = self.store.add_manual("기존 업무")
+        self.store._connection.execute("INSERT INTO task_board(task_id,state,category) VALUES (?,'할 일','옛 구분')", (task,))
+        with DesktopStore(self.path) as reopened:
+            category = next(row for row in reopened.categories() if row["name"] == "옛 구분")
+            self.assertEqual(reopened.tasks()[0]["category_id"], category["id"])
+
+    def test_group_progress_separates_done_open_and_cancelled_and_reuses_source(self):
+        source = self.store.create_source("교재 개발 사업 지시")
+        second = self.store.create_source("별개 공문")
+        proposals = [dict(title=title, due_date=None, date_status="none", date_evidence=None)
+                     for title in ("교수 7명 확인서 취합", "결과보고서 제출", "수당 정산")]
+        self.store.save_proposals(source, proposals)
+        self.assertEqual(self.store.approve(source, [0, 1]), 2)
+        self.assertEqual(self.store.approve(source, [2]), 1)
+        self.store.register_source_manually(second, "독립 업무")
+        self.assertNotEqual(self.store.work_group_for_source(source), self.store.work_group_for_source(second))
+        task_a, task_b, task_c, _ = self.store.tasks()
+        self.store.set_status(task_a["id"], "끝남")
+        self.assertTrue(PlanningStore(self.store).archive_task(task_b["id"], cancel=True))
+        group_id = self.store.work_group_for_source(source)
+        self.assertEqual(self.store.work_group(group_id)["progress"], (1, 1, 1))
+        self.assertTrue(PlanningStore(self.store).archive_task(task_c["id"], cancel=True))
+        self.assertEqual(self.store.work_group(group_id)["state"], "끝남")
+        self.assertEqual(len(self.store.work_group(group_id)["tasks"]), 3)
+
+    def test_rule_conflicts_are_visible_and_unrelated_scope_is_omitted(self):
+        category = self.store.categories()[0]["id"]
+        first = self.store.save_habit("category", "회의록", str(category), priority=1)
+        self.store.save_habit("split", "결산", "separate", priority=1)
+        self.assertEqual(self.store.habits_for("회의록 등록")["effects"], {"category": str(category)})
+        revision = self.store.work_habits()[0]["revision"]
+        self.store.save_habit("category", "회의록", str(category), habit_id=first, expected_revision=revision)
+        with self.assertRaises(ValueError):
+            self.store.save_habit("category", "회의록", str(category), habit_id=first, expected_revision=revision)
+        self.store.save_habit("category", "회의록", str(self.store.categories()[1]["id"]), priority=1)
+        selected = self.store.habits_for("회의록 등록")
+        self.assertEqual(selected["effects"], {})
+        self.assertEqual(selected["conflicts"], ("category",))
+        self.assertEqual(self.store.get_setting("rule_auto_learning", "0"), "0")
+
+    def test_one_input_can_link_distinct_verified_sections_without_cross_group_guess(self):
+        source = self.store.create_source(
+            "제목: 정산 안내\n예산 보고서 제출\n\n제목: 장비 확인\n점검표 회신\n"
+        )
+        proposals = [dict(title=title, due_date=None, date_status="none", date_evidence=None,
+                          group_label=heading, group_evidence=quote) for title, heading, quote in (
+            ("예산 보고서 제출", "정산 안내", "제목: 정산 안내 예산 보고서 제출"),
+            ("점검표 회신", "장비 확인", "제목: 장비 확인 점검표 회신"),
+            ("실험실 확인", "정산 안내", "제목: 정산 안내 예산 보고서 제출"),
+        )]
+        self.store.save_proposals(source, proposals)
+        record = self.store.source(source)
+        self.assertEqual([item.get("group_label") for item in record["proposals"]], ["정산 안내", "장비 확인", None])
+        self.assertEqual(self.store.approve(source, [0, 1]), 2)
+        groups = [self.store.work_group(group_id) for group_id in self.store.work_groups_for_source(source)]
+        self.assertEqual([(g["title"], [item["title"] for item in g["tasks"]], g["sources"]) for g in groups],
+                         [("정산 안내", ["예산 보고서 제출"], [source]), ("장비 확인", ["점검표 회신"], [source])])
+
+    def test_receipt_habit_defaults_are_bound_before_restart_and_do_not_change_actual_deadline(self):
+        import json
+
+        source = self.store.create_source("교재 결과보고서 제출 마감 2030-12-31")
+        first = self.store.save_habit("reminder_start", "교재", "2")
+        self.store.save_habit("default_clock", "교재", "09:30")
+        raw = json.dumps({"tasks": [dict(title="교재 결과보고서 제출", due_date="2030-12-31",
+                                        date_status="explicit", date_evidence="마감 2030-12-31")]})
+        self.assertTrue(self.store.save_receipt(source, raw, expected_revision=0, habit_defaults=(2, "09:30")))
+        self.store.save_habit("reminder_start", "교재", "4", habit_id=first, expected_revision=1)
+        with DesktopStore(self.path) as reopened:
+            self.assertEqual(reopened.replay_receipt(source), "applied")
+            self.assertEqual(reopened.approve(source, [0]), 1)
+            task = reopened.tasks()[0]
+            self.assertEqual((task["due"], task["due_time"], task["habit_start_days"], task["habit_clock"]),
+                             ("2030-12-31", None, 2, "09:30"))

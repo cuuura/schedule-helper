@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import re
+import csv
 import stat
 import sys
 import unicodedata
@@ -15,7 +16,7 @@ import zipfile
 
 from ._claude_process import CliProcess, Deadline, ProcessInterrupted
 
-DOCUMENT_SUFFIXES = frozenset({".docx", ".hwpx", ".xlsx", ".pdf", ".hwp", ".txt", ".tsv"})
+DOCUMENT_SUFFIXES = frozenset({".docx", ".hwpx", ".xlsx", ".pdf", ".hwp", ".txt", ".tsv", ".xls", ".doc", ".csv", ".md"})
 MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 MAX_TEXT = 7500
 MAX_XML_ENTRY = 4 * 1024 * 1024
@@ -332,10 +333,10 @@ def _decode_plain(data):
         return data.decode("cp949")
 
 
-def _read_pdf(data):
+def _read_binary_document(data, extension):
     worker = Path(__file__).with_name("_pdf_worker.py").resolve()
-    command = [sys.executable, "--local-pdf-worker"] if getattr(sys, "frozen", False) else [
-        sys.executable, "-I", "-B", str(worker),
+    command = [sys.executable, "--local-document-worker", extension] if getattr(sys, "frozen", False) else [
+        sys.executable, "-I", "-B", str(worker), extension,
     ]
     env_names = ("SystemRoot", "WINDIR", "SystemDrive", "TEMP", "TMP") if os.name == "nt" else ("LANG", "LC_ALL")
     env = {name: os.environ[name] for name in env_names if name in os.environ}
@@ -352,6 +353,27 @@ def _read_pdf(data):
         or not isinstance(result["partial"], bool)):
         return "", False
     return result["text"], result["partial"]
+
+
+def _csv_text(data, capture):
+    from io import StringIO
+
+    decoded = _decode_plain(data)
+    if not _valid_text(decoded):
+        raise ValueError("Invalid CSV character")
+    width = None
+    for index, fields in enumerate(csv.reader(StringIO(decoded, newline=""), strict=True)):
+        if not fields:
+            continue
+        if width is None:
+            width = len(fields)
+        if len(fields) != width or len(fields) > 128 or any(len(field) > 7500 for field in fields):
+            raise ValueError("Invalid CSV row")
+        if index >= 4096 or capture.full():
+            capture.partial = True
+            break
+        capture.add("\t".join(" ".join(field.split()) for field in fields))
+        capture.line()
 
 
 def read_document(path):
@@ -374,20 +396,20 @@ def read_document(path):
     detail = "읽을 수 있는 본문을 찾지 못했습니다. 필요한 부분을 캡처해 추가하세요."
     extracted, partial = "", False
     try:
-        if suffix == ".hwp":
-            detail = "구형 HWP 원본을 보관했습니다. 필요한 부분을 캡처해 추가하세요."
-        elif suffix == ".pdf":
-            extracted, partial = _read_pdf(data)
-            detail = "PDF 원본을 보관했습니다. 텍스트가 없는 페이지를 캡처해 추가하세요."
+        if suffix in {".hwp", ".xls", ".doc", ".pdf"}:
+            extracted, partial = _read_binary_document(data, suffix)
+            detail = f"{suffix[1:].upper()} 원본을 보관했습니다. 암호·지원하지 않는 형식·읽을 수 없는 페이지는 캡처해 추가하세요."
         else:
             capture = _Text()
-            if suffix in {".txt", ".tsv"}:
+            if suffix in {".txt", ".tsv", ".md"}:
                 capture.add(_decode_plain(data))
+            elif suffix == ".csv":
+                _csv_text(data, capture)
             else:
                 with zipfile.ZipFile(BytesIO(data)) as zipped:
                     {".docx": _word, ".hwpx": _hancom, ".xlsx": _workbook}[suffix](_OfficeZip(zipped), capture)
             extracted, partial = capture.result()
-    except (OSError, ValueError, ET.ParseError, RuntimeError, zipfile.BadZipFile, ProcessInterrupted):
+    except (OSError, ValueError, ET.ParseError, RuntimeError, csv.Error, zipfile.BadZipFile, ProcessInterrupted):
         detail = "본문 읽기에 실패해 원본을 보관했습니다. 필요한 부분을 캡처해 추가하세요."
     status = "unprocessed"
     if extracted.strip():

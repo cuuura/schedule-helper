@@ -99,6 +99,8 @@ class HistoricalDraftDialog(QDialog):
 
     @Slot()
     def start_draft(self):
+        from .transmission import TransmissionError, authorize
+
         if self.attempt is not None:
             return
         if session_block_reason():
@@ -107,12 +109,11 @@ class HistoricalDraftDialog(QDialog):
         if self.planning.store.get_setting("ai_engine", "claude-code").lower() == "codex":
             self.notice.setText("Codex 자료 분석은 보류 중입니다. 초안을 직접 편집하거나 설정의 AI 연결·등록에서 Claude Code로 전환하세요.")
             return
-        button = QMessageBox.question(
-            self, "업무일지 원문 전송",
-            "표시된 원문을 Claude Code로 전송할까요? 초안을 받으면 편집 칸에 제안된 행을 표시합니다.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
-        )
-        if button != QMessageBox.StandardButton.Yes:
+        try:
+            outbound, _, guard = authorize(self.planning.store, self, self.item["original"], confirm_plain=True,
+                                           scope=f"업무일지 초안 #{self.item['id']}의 추출문", include_guard=True)
+        except TransmissionError as error:
+            self.notice.setText(str(error))
             return
         event = self.attempt = Event()
         self.notice.setText("원문을 보관했습니다. 구독과 도구 격리를 확인한 뒤 초안을 요청합니다.")
@@ -120,7 +121,11 @@ class HistoricalDraftDialog(QDialog):
 
         def generate():
             try:
-                text = self.engine(self.item["original"], cancel=event)
+                if self.engine is draft_history:
+                    text = self.engine(outbound, cancel=event, transmission_guard=guard)
+                else:
+                    guard()
+                    text = self.engine(outbound, cancel=event)
                 problem = None
             except ClaudeError as error:
                 text, problem = None, str(error)

@@ -1,0 +1,105 @@
+"""Date evidence and four-level importance alongside the legacy task schema."""
+
+from datetime import date
+
+
+IMPORTANCE_LABELS = ("일반", "중요", "매우 중요", "낮음")
+DEADLINE_LABELS = {"document": "원문 명시", "user": "사용자 지정", "recurrence": "반복 규칙", "legacy": "출처 미확인"}
+_DEADLINE_SCHEMA = """CREATE TABLE IF NOT EXISTS task_deadline_data (
+    task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    source_kind TEXT CHECK(source_kind IN ('document','user','recurrence')),
+    raw_expression TEXT CHECK(length(raw_expression)<=300),
+    source_id INTEGER REFERENCES ai_registration_requests(id), source_position INTEGER,
+    estimated_due TEXT, estimate_status TEXT CHECK(estimate_status IN ('inferred','unverified','unreadable')),
+    CHECK((estimated_due IS NOT NULL) = COALESCE(estimate_status IN ('inferred','unverified'),0)),
+    CHECK(source_position IS NULL OR (source_id IS NOT NULL AND source_position>=0))
+)"""
+_IMPORTANCE_SCHEMA = """CREATE TABLE IF NOT EXISTS task_importance (
+    task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    level INTEGER NOT NULL CHECK(level BETWEEN 0 AND 3)
+)"""
+
+
+def has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def task_semantics_query(db):
+    deadline = has_table(db, "task_deadline_data")
+    importance = has_table(db, "task_importance")
+    joins = (
+        (" LEFT JOIN task_deadline_data dd ON dd.task_id=t.id" if deadline else "") +
+        (" LEFT JOIN task_importance tii ON tii.task_id=t.id" if importance else "")
+    )
+    rule = "EXISTS(SELECT 1 FROM recurrence_occurrences ro WHERE ro.task_id=t.id)"
+    if has_table(db, "recurrence_slots"):
+        rule = f"({rule} OR EXISTS(SELECT 1 FROM recurrence_slots rs WHERE rs.task_id=t.id))"
+    legacy = f"CASE WHEN d.due_date IS NULL THEN NULL WHEN {rule} THEN 'recurrence' ELSE 'legacy' END"
+    source = f"COALESCE(dd.source_kind,{legacy})" if deadline else legacy
+    importance_value = "COALESCE(tii.level,p.priority,0)" if importance else "COALESCE(p.priority,0)"
+    fields = (f"{source} AS deadline_source, {importance_value} AS importance, "
+              "CASE WHEN d.due_date IS NULL THEN NULL WHEN p.due_time IS NULL THEN 'date' ELSE 'datetime' END AS deadline_precision, " +
+              ("dd.raw_expression AS deadline_raw,dd.estimated_due,dd.estimate_status" if deadline else
+               "NULL AS deadline_raw,NULL AS estimated_due,NULL AS estimate_status"))
+    return fields, joins, importance_value
+
+
+def save_importance(db, task_id, level):
+    if type(level) is not int or level not in range(4):
+        raise ValueError("일반·중요·매우 중요·낮음 중에서 선택하세요.")
+    if level == 3:
+        db.execute(_IMPORTANCE_SCHEMA)
+        db.execute("INSERT INTO task_importance VALUES (?,?) ON CONFLICT(task_id) DO UPDATE SET level=excluded.level",
+                   (task_id, level))
+    elif has_table(db, "task_importance"):
+        db.execute("DELETE FROM task_importance WHERE task_id=?", (task_id,))
+
+
+def save_deadline(db, task_id, origin=None, *, expression=None, source_id=None, position=None,
+                  estimate=None, estimate_status=None, retain_estimate=False):
+    present = has_table(db, "task_deadline_data")
+    if retain_estimate and present:
+        old = db.execute("SELECT * FROM task_deadline_data WHERE task_id=?", (task_id,)).fetchone()
+        if old and old["estimate_status"]:
+            estimate, estimate_status = old["estimated_due"], old["estimate_status"]
+            expression, source_id, position = old["raw_expression"], old["source_id"], old["source_position"]
+    if origin is None and estimate_status is None:
+        if present:
+            db.execute("DELETE FROM task_deadline_data WHERE task_id=?", (task_id,))
+        return
+    if estimate is not None and date.fromisoformat(estimate).isoformat() != estimate:
+        raise ValueError("추정 마감 날짜를 확인하세요.")
+    if not present:
+        db.execute(_DEADLINE_SCHEMA)
+        db.execute("""CREATE TRIGGER IF NOT EXISTS discard_task_deadline_quote AFTER INSERT ON ai_deleted_sources
+            BEGIN UPDATE task_deadline_data SET raw_expression=NULL,source_id=NULL,source_position=NULL
+            WHERE source_id=NEW.request_id; END""")
+    db.execute("""INSERT INTO task_deadline_data(task_id,source_kind,raw_expression,source_id,source_position,estimated_due,estimate_status)
+        VALUES (?,?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET source_kind=excluded.source_kind,
+            raw_expression=excluded.raw_expression,source_id=excluded.source_id,source_position=excluded.source_position,
+            estimated_due=excluded.estimated_due,estimate_status=excluded.estimate_status""",
+        (task_id, origin, expression, source_id, position, estimate, estimate_status))
+
+
+def proposal_deadline(db, task_id, source_id, item, actual, *, corrected=False, clock=None):
+    candidate = item.get("due_date")
+    evidence = item.get("date_evidence")
+    status = item.get("date_status")
+    weak_date = status == "inferred" or (status == "explicit" and not item.get("date_grounded"))
+    classification = ("inferred" if status == "inferred" else "unverified") if weak_date else status if status == "unreadable" else None
+    grounded = status == "explicit" and item.get("date_grounded") and (clock is None or item.get("time_grounded"))
+    origin = ("document" if grounded and not corrected else "user") if actual else None
+    save_deadline(db, task_id, origin, expression=evidence, source_id=source_id, position=item.get("position"),
+                  estimate=candidate if weak_date else None, estimate_status=classification)
+
+
+def deadline_note(task):
+    day, clock = task.get("due", task.get("due_date")), task.get("due_time")
+    if day:
+        label = DEADLINE_LABELS.get(task.get("deadline_source"))
+        return " · ".join(part for part in ((f"{day} {clock}" if clock else day), label) if part)
+    if task.get("estimated_due"):
+        return f"추정 {task['estimated_due']}"
+    if task.get("estimate_status") == "unreadable":
+        return "기한 판독 불가"
+    return "기한 미정"

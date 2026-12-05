@@ -1,0 +1,345 @@
+"""Native controls for managed work categories, work habits, and work groups."""
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
+)
+from sqlite3 import Error as DatabaseError
+
+from .desktop_timing import MODE_LABELS
+from .workspace_metadata import HABIT_LABELS
+
+
+def _button(text, action):
+    button = QPushButton(text)
+    button.clicked.connect(action)
+    return button
+
+
+def _label(text=""):
+    label = QLabel(text)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setWordWrap(True)
+    return label
+
+
+def _actions(layout, *controls):
+    row = QHBoxLayout()
+    for control in controls:
+        row.addWidget(control)
+    row.addStretch()
+    layout.addLayout(row)
+
+
+def _choice(values):
+    field = QComboBox()
+    for label, value in values:
+        field.addItem(label, value)
+    return field
+
+
+def _save_dialog(dialog, layout, operation):
+    status = _label()
+    layout.addWidget(status)
+    actions = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+    actions.button(QDialogButtonBox.Save).setText("저장")
+    actions.button(QDialogButtonBox.Cancel).setText("취소")
+    layout.addWidget(actions)
+
+    def accept():
+        try:
+            operation()
+        except (ValueError, DatabaseError) as error:
+            status.setText(str(error))
+            return
+        dialog.accept()
+
+    actions.accepted.connect(accept)
+    actions.rejected.connect(dialog.reject)
+    return dialog.exec() == QDialog.Accepted
+
+
+def _category_editor(parent, store, row):
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("업무 구분 편집")
+    root = QVBoxLayout(dialog)
+    form = QFormLayout()
+    root.addLayout(form)
+    name = QLineEdit(row.get("name", ""))
+    name.setMinimumWidth(200)
+    color = QLineEdit(row.get("color", "#64748B"))
+    color.setMaxLength(7)
+
+    def choose_color():
+        selected = QColorDialog.getColor(QColor(color.text()), dialog, "업무 구분 색상")
+        if selected.isValid():
+            color.setText(selected.name().upper())
+
+    colors = QHBoxLayout()
+    colors.addWidget(color)
+    colors.addWidget(_button("색상 선택…", choose_color))
+    order = QSpinBox()
+    order.setRange(0, 9999)
+    order.setValue(row.get("sort_order", 100))
+    notice = _choice((("전역 설정 사용", -1), *((label, i) for i, label in enumerate(MODE_LABELS))))
+    recorded = store.get_setting("notification_category:" + name.text())
+    notice.setCurrentIndex(int(recorded) + 1 if recorded in {"0", "1", "2", "3"} else 0)
+    calendar, board = QCheckBox("달력 표시"), QCheckBox("진행판 표시")
+    calendar.setChecked(bool(row.get("show_calendar", True)))
+    board.setChecked(bool(row.get("show_board", True)))
+    form.addRow("이름", name)
+    form.addRow("색상", colors)
+    form.addRow("표시 순서", order)
+    form.addRow("알림 강도", notice)
+    form.addRow(calendar)
+    form.addRow(board)
+    return _save_dialog(dialog, root, lambda: store.save_category(
+        name.text(), color.text(), category_id=row.get("id"), sort_order=order.value(),
+        show_calendar=calendar.isChecked(), show_board=board.isChecked(), notification=notice.currentData(),
+    ))
+
+
+def _habit_editor(parent, store, row):
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("업무 습관 편집")
+    root = QVBoxLayout(dialog)
+    form = QFormLayout()
+    root.addLayout(form)
+    match = QLineEdit(row.get("match_text", ""))
+    match.setPlaceholderText("예: 연말 정산")
+    match.setMinimumWidth(240)
+    kind = _choice(((label, value) for value, label in HABIT_LABELS.items()))
+    kind.setCurrentIndex(max(0, kind.findData(row.get("kind"))))
+    category = _choice((item["name"], str(item["id"])) for item in store.categories())
+    days = QSpinBox()
+    days.setRange(0, 366)
+    days.setSuffix("일 전")
+    split = _choice((("한 업무로 묶기", "combine"), ("독립 결과물 분리", "separate")))
+    clock = QLineEdit()
+    clock.setPlaceholderText("HH:MM")
+    value_control = QStackedWidget()
+    fields = {"category": category, "reminder_start": days, "split": split, "default_clock": clock}
+    for field in fields.values():
+        value_control.addWidget(field)
+    for field in (category, split):
+        field.setCurrentIndex(max(0, field.findData(row.get("effect"))))
+    if row.get("kind") == "reminder_start":
+        days.setValue(int(row["effect"]))
+    if row.get("kind") == "default_clock":
+        clock.setText(row["effect"])
+    kind.currentIndexChanged.connect(lambda: value_control.setCurrentWidget(fields[kind.currentData()]))
+    value_control.setCurrentWidget(fields[kind.currentData()])
+    priority = QSpinBox()
+    priority.setRange(0, 100)
+    priority.setValue(row.get("priority", 0))
+    enabled = QCheckBox("사용")
+    enabled.setChecked(bool(row.get("enabled", True)))
+    form.addRow("입력에 포함된 문구", match)
+    form.addRow("동작", kind)
+    form.addRow("적용 값", value_control)
+    form.addRow("우선순위", priority)
+    form.addRow(enabled)
+
+    def save():
+        selected = kind.currentData()
+        effect = {"category": category.currentData(), "reminder_start": str(days.value()),
+                  "split": split.currentData(), "default_clock": clock.text().strip()}[selected]
+        store.save_habit(selected, match.text(), effect, priority=priority.value(), enabled=enabled.isChecked(),
+                         habit_id=row.get("id"), expected_revision=row.get("revision"))
+
+    return _save_dialog(dialog, root, save)
+
+
+class WorkspaceMetadataPanel(QWidget):
+    def __init__(self, store, changed):
+        super().__init__()
+        self.store = store
+        self.changed = changed
+        layout = QVBoxLayout(self)
+        self.notice = _label()
+        categories, self.category_rows = self._group(layout, "업무 구분")
+        self.category_rows.setAccessibleName("등록된 업무 구분")
+        _actions(categories, _button("구분 추가…", lambda: self._category()),
+                 _button("선택 구분 편집…", lambda: self._edit_selected(self.category_rows, self._category)),
+                 _button("소속 업무 이동…", self._move_category),
+                 _button("구분 보관", lambda: self._remove_category(True)),
+                 _button("사용 재개", self._restore_category), _button("구분 삭제…", lambda: self._remove_category(False)))
+        habits, self.habit_rows = self._group(layout, "AI 업무 습관")
+        self.habit_rows.setAccessibleName("등록된 업무 습관")
+        _actions(habits, _button("습관 추가…", lambda: self._habit()),
+                 _button("선택 습관 편집…", lambda: self._edit_selected(self.habit_rows, self._habit)),
+                 _button("습관 중지", self._stop_habit), _button("변경 되돌리기", self._undo_habit))
+        auto = QCheckBox("반복 수정에서 자동으로 습관 제안")
+        auto.setChecked(store.get_setting("rule_auto_learning", "0") == "1")
+        auto.toggled.connect(lambda enabled: self._run(lambda: store.set_setting("rule_auto_learning", str(int(enabled)))))
+        habits.addWidget(auto)
+        habits.addWidget(self.notice)
+        self.suggestion_rows = QListWidget()
+        self.suggestion_rows.setMaximumHeight(120)
+        self.suggestion_rows.setAccessibleName("반복 수정 기반 습관 제안")
+        self.suggestion_rows.hide()
+        habits.addWidget(self.suggestion_rows)
+        _actions(habits, _button("반복 수정 검토", self._load_suggestions),
+                 _button("선택 제안 검토…", self._review_suggestion), _button("제안 제외", self._dismiss_suggestion))
+        layout.addStretch()
+        self.refresh()
+
+    @staticmethod
+    def _group(layout, title):
+        group = QGroupBox(title)
+        body = QVBoxLayout(group)
+        listing = QListWidget()
+        listing.setMinimumHeight(95)
+        listing.setMaximumHeight(175)
+        body.addWidget(listing)
+        layout.addWidget(group)
+        return body, listing
+
+    @staticmethod
+    def _selected(listing):
+        item = listing.currentItem()
+        return item.data(Qt.UserRole) if item else None
+
+    @staticmethod
+    def _row(listing, title, data):
+        item = QListWidgetItem(title)
+        item.setData(Qt.UserRole, data)
+        listing.addItem(item)
+        return item
+
+    def refresh(self):
+        self.category_rows.clear()
+        self.habit_rows.clear()
+        rows = self.store.categories(include_archived=True)
+        names = {str(row["id"]): row["name"] for row in rows}
+        for row in rows:
+            state = " · 보관" if row["archived"] else ""
+            self._row(self.category_rows, row["name"] + state, row).setToolTip(f"표시 순서 {row['sort_order']} · {row['color']}")
+        for row in self.store.work_habits():
+            value = row["effect"]
+            if row["kind"] == "category":
+                value = names.get(value, "보관한 구분")
+            elif row["kind"] == "reminder_start":
+                value += "일 전"
+            elif row["kind"] == "split":
+                value = "한 업무로 묶기" if value == "combine" else "독립 결과물 분리"
+            state = " · 중지" if not row["enabled"] else ""
+            self._row(self.habit_rows, f"‘{row['match_text']}’ 자료는 {HABIT_LABELS[row['kind']]} {value}{state}", row)
+        if self.store.get_setting("rule_auto_learning", "0") == "1" or self.suggestion_rows.isVisible():
+            self._load_suggestions()
+
+    def _run(self, operation):
+        try:
+            operation()
+            self.notice.setText("저장했습니다.")
+            self.refresh()
+            self.changed()
+        except (ValueError, DatabaseError) as error:
+            self.notice.setText(str(error))
+
+    def _edit_selected(self, listing, edit):
+        row = self._selected(listing)
+        if row:
+            edit(row)
+
+    def _category(self, row=None):
+        if _category_editor(self, self.store, row or {}):
+            self.refresh()
+            self.changed()
+
+    def _remove_category(self, archive):
+        row = self._selected(self.category_rows)
+        if row is None:
+            return
+        if not archive and QMessageBox.question(self, "업무 구분 삭제", f"‘{row['name']}’ 구분을 삭제할까요?",
+                                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self._run(lambda: self.store.delete_category(row["id"], archive=archive))
+
+    def _restore_category(self):
+        row = self._selected(self.category_rows)
+        if row:
+            self._run(lambda: self.store.restore_category(row["id"]))
+
+    def _move_category(self):
+        row = self._selected(self.category_rows)
+        if not row:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("소속 업무 이동")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(_label(f"‘{row['name']}’에 속한 업무의 새 구분을 선택하세요."))
+        choices = _choice((item["name"], item["id"]) for item in self.store.categories() if item["id"] != row["id"])
+        choices.setAccessibleName("이동 대상 업무 구분")
+        layout.addWidget(choices)
+        if _save_dialog(dialog, layout, lambda: self.store.move_category_tasks(row["id"], choices.currentData())):
+            self.refresh()
+            self.changed()
+
+    def _habit(self, row=None):
+        if _habit_editor(self, self.store, row or {}):
+            self.refresh()
+            self.changed()
+            return True
+        return False
+
+    def _stop_habit(self):
+        row = self._selected(self.habit_rows)
+        if row and row["enabled"]:
+            self._run(lambda: self.store.save_habit(row["kind"], row["match_text"], row["effect"], enabled=False,
+                                                  habit_id=row["id"], expected_revision=row["revision"]))
+
+    def _undo_habit(self):
+        row = self._selected(self.habit_rows)
+        if row:
+            self._run(lambda: self.store.undo_habit(row["id"], row["revision"]))
+
+    def _load_suggestions(self):
+        self.suggestion_rows.show()
+        self.suggestion_rows.clear()
+        for row in self.store.habit_suggestions():
+            self._row(self.suggestion_rows, f"‘{row['title']}’에 {row['name']} 구분 · {row['count']}건 수정", row)
+        if not self.suggestion_rows.count():
+            self._row(self.suggestion_rows, "검토할 반복 수정 제안이 없습니다.", None)
+
+    def _review_suggestion(self):
+        row = self._selected(self.suggestion_rows)
+        if row and self._habit({"kind": "category", "match_text": row["title"], "effect": str(row["category_id"])}):
+            self._run(lambda: self.store.dismiss_habit_suggestion(row["title"], row["category_id"]))
+
+    def _dismiss_suggestion(self):
+        row = self._selected(self.suggestion_rows)
+        if row:
+            self._run(lambda: self.store.dismiss_habit_suggestion(row["title"], row["category_id"]))
+
+
+def show_work_groups(parent, store, identifiers):
+    groups = [group for identifier in identifiers if (group := store.work_group(identifier))]
+    if not groups:
+        return
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("업무 묶음")
+    dialog.resize(520, 390)
+    layout = QVBoxLayout(dialog)
+    choices = _choice((group["title"], group["id"]) for group in groups)
+    choices.setAccessibleName("업무 묶음 선택")
+    layout.addWidget(choices)
+    progress = _label()
+    layout.addWidget(progress)
+    tasks = QListWidget()
+    tasks.setAccessibleName("묶음의 개별 업무")
+    layout.addWidget(tasks, 1)
+
+    def refresh():
+        group = next(item for item in groups if choices.currentData() == item["id"])
+        done, opened, cancelled = group["progress"]
+        progress.setText(f"{group['state']} · 완료 {done}/{done + opened}건 · 취소 {cancelled}건 · 연결 원본 {len(group['sources'])}건")
+        tasks.clear()
+        for task in group["tasks"]:
+            tasks.addItem(" · ".join(filter(None, (task["title"], task["status"], task["due"]))))
+
+    choices.currentIndexChanged.connect(refresh)
+    refresh()
+    layout.addWidget(_button("닫기", dialog.accept), alignment=Qt.AlignRight)
+    dialog.exec()

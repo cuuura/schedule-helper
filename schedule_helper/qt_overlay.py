@@ -679,11 +679,11 @@ class OverlayController(QObject):
 
     @staticmethod
     def _group(due: str, status: str, recommended_start: str = "") -> int:
-        if "초과" in status:
+        if "초과" in status or "기한 날짜 지남" in status:
             return 0
         if "알림 도달" in status:
             return 1
-        if any(word in status for word in ("임박", "24시간", "1시간", "사전 경고")):
+        if any(word in status for word in ("임박", "24시간", "1시간", "사전 경고", "알림 기준 경과", "오늘 마감", "내일 마감")):
             return 2
         if "대기" in status or "기다리는" in status:
             return 4
@@ -698,7 +698,7 @@ class OverlayController(QObject):
             if item.widget() is not None:
                 item.widget().hide()
                 item.widget().deleteLater()
-        shown = select_tasks(self._snapshot, self._preferences.content, self._group)
+        shown = select_tasks(self._snapshot, self._preferences.content, self._group, self._preferences.preparation_limit)
         groups: list[list[tuple[Any, str, str, str, int, str, str]]] = [[] for _ in _GROUPS]
         for task in shown:
             groups[self._group(task[2], task[3], task[5])].append(task)
@@ -811,7 +811,7 @@ class OverlayController(QObject):
         missed, unknown, rechecks, occurrences = self._recovery
         acknowledge = self._acknowledge
         summary = (f"놓친 알림 {missed}건 · 표시 여부 미상 {unknown}건\n"
-                   f"새로 마감 초과 {self._recovery_overdue}건\n"
+                   f"새로 기한 지남 {self._recovery_overdue}건\n"
                    f"대기 재확인 {rechecks}건 · 새 반복 회차 {occurrences}건")
         title = "알림 복구 요약"
         if self._inactive_interval is not None:

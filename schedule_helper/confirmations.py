@@ -29,6 +29,10 @@ def install(store):
 
 def entries(store, *, current: date | datetime | None = None):
     rows = [dict(row) for row in store._connection.execute("SELECT * FROM confirmations")]
+    from .command_store import CommandService
+
+    rows.extend(dict(kind="command", target=item["id"], position=None, title=item["question"],
+                     caption="대화 명령 확인", category=None) for item in CommandService(store).pending())
     planning = PlanningStore(store)
     for item in planning.waiting_reviews(current):
         moment = recheck_text(item["recheck_date"], item["recheck_time"])

@@ -1,0 +1,157 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from schedule_helper.desktop_store import DesktopStore
+from schedule_helper.command_contract import parse_operations
+from schedule_helper.command_store import CommandService
+
+
+def response(request, *operations):
+    return dict(schema_version=1, request_id=request["request_key"], operations=list(operations))
+
+
+class CommandOperationTests(TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "workspace.db"
+        self.store = DesktopStore(self.path)
+        self.addCleanup(self.store.close)
+        self.commands = CommandService(self.store)
+        self.store.set_setting("command_review_mode", "confirm")
+
+    def test_document_cannot_request_live_changes_and_dependents_must_be_acyclic(self):
+        completion = dict(id="op1", action="SET_STATUS", target="t1", payload={"status": "DONE"})
+        with self.assertRaises(ValueError):
+            parse_operations(dict(schema_version=1, request_id="req", operations=[completion]),
+                             request_key="req", zone="source_analysis")
+        operations = [dict(completion, depends_on=["op2"]), dict(completion, id="op2", depends_on=["op1"])]
+        with self.assertRaises(ValueError):
+            parse_operations(dict(schema_version=1, request_id="req", operations=operations), request_key="req")
+
+    def test_ambiguous_local_match_does_not_create_a_command(self):
+        first = self.store.add_manual("성적표 제출", "2028-03-01")
+        second = self.store.add_manual("성적표 제출", "2028-04-01")
+        self.assertEqual([row["id"] for row in self.commands.candidates("성적표 제출 완료해 줘")], [first, second])
+        self.assertFalse(self.commands.pending())
+
+    def test_exact_deadline_review_and_idempotent_atomic_multiple_changes(self):
+        task = self.store.add_manual("성적표 제출", "2028-03-01")
+        request = self.commands.begin("2028-03-17로 성적표 제출 마감 변경 후 완료", [task])
+        self.commands.save(request["id"], response(request,
+            dict(id="date", action="RESCHEDULE_TASK", target="t1", payload={"date": "2028-03-17"}),
+            dict(id="finish", action="SET_STATUS", target="t1", payload={"status": "DONE"}, depends_on=["date"])))
+        review = self.commands.review(request["id"])
+        self.assertIn("2028-03-01", review["summary"])
+        self.assertIn("2028-03-17", review["summary"])
+        self.assertEqual(self.store.tasks()[0]["due"], "2028-03-01")
+        with self.assertRaises(ValueError):
+            self.commands.apply(request["id"], "incorrect")
+        self.assertEqual(self.commands.apply(request["id"], review["fingerprint"]), 2)
+        self.assertEqual((self.store.tasks()[0]["due"], self.store.tasks()[0]["status"]), ("2028-03-17", "끝남"))
+        self.assertEqual(self.commands.apply(request["id"], review["fingerprint"]), 0)
+        self.assertEqual(self.commands.undo(request["id"]), 2)
+        self.assertEqual((self.store.tasks()[0]["due"], self.store.tasks()[0]["status"]), ("2028-03-01", "할 일"))
+
+    def test_change_then_revert_invalidates_pending_review(self):
+        task = self.store.add_manual("안전표 제출", "2028-03-01")
+        request = self.commands.begin("안전표 제출 완료", [task])
+        self.commands.save(request["id"], response(request,
+            dict(id="done", action="SET_STATUS", target="t1", payload={"status": "DONE"})))
+        fingerprint = self.commands.review(request["id"])["fingerprint"]
+        self.store.set_status(task, "하는 중")
+        self.store.set_status(task, "할 일")
+        with self.assertRaises(ValueError):
+            self.commands.apply(request["id"], fingerprint)
+        self.assertEqual(self.store.tasks()[0]["status"], "할 일")
+
+    def test_risk_default_only_auto_applies_clear_user_instruction(self):
+        self.store.set_setting("command_review_mode", None)
+        task = self.store.add_manual("안전표 제출", "2028-03-01")
+        request = self.commands.begin("안전표 제출 완료하지 마세요", [task])
+        self.commands.save(request["id"], response(request,
+            dict(id="done", action="SET_STATUS", target="t1", payload={"status": "DONE"})))
+        self.assertEqual(self.store.tasks()[0]["status"], "할 일")
+        with self.assertRaises(ValueError):
+            self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"])
+        request = self.commands.begin("안전표 제출 완료", [task])
+        result = self.commands.save(request["id"], response(request,
+            dict(id="done", action="SET_STATUS", target="t1", payload={"status": "DONE"})))
+        self.assertEqual(result["applied"], 1)
+        self.assertEqual(self.store.tasks()[0]["status"], "끝남")
+
+    def test_questions_conditions_and_quotes_can_never_complete_even_on_approval(self):
+        task = self.store.add_manual("안전표 제출")
+        self.store.set_setting("command_review_mode", None)
+        for statement in ("안전표 제출 완료했나요?", "안전표 제출을 완료하면 알려줘",
+                          "안전표 제출은 완료할 예정이야", "공문에 ‘안전표 제출 완료해 주세요’라고 적혀 있어",
+                          "안전표 제출 완료로 처리하지 말아 주세요", "안전표 제출 완료했는지 확인해 줘"):
+            with self.subTest(statement=statement):
+                request = self.commands.begin(statement, [task])
+                result = self.commands.save(request["id"], response(request,
+                    dict(id="done", action="SET_STATUS", target="t1", payload={"status": "DONE"})))
+                self.assertEqual(result["applied"], 0)
+                with self.assertRaises(ValueError):
+                    self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"])
+                self.assertEqual(self.store.tasks()[0]["status"], "할 일")
+
+    def test_annual_cancellation_enters_recheck_and_can_undo_before_answer(self):
+        from schedule_helper.planning import PlanningStore
+
+        planning = PlanningStore(self.store)
+        planning.import_annual("장학 추천\t2025-03-14\t학사\t")
+        task = planning.decide_annual(planning.annual_candidates(2026)[0], "올해도 진행")
+        request = self.commands.begin("장학 추천 업무 취소해 줘", [task])
+        self.commands.save(request["id"], response(request,
+            dict(id="cancel", action="SET_STATUS", target="t1", payload={"status": "CANCELLED"})))
+        self.assertEqual(self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"]), 1)
+        self.assertEqual([row["id"] for row in planning.annual_cancellations()], [task])
+        self.assertEqual(self.commands.undo(request["id"]), 1)
+        self.assertEqual(self.store.tasks()[0]["id"], task)
+        self.assertFalse(planning.annual_cancellations())
+
+    def test_raw_receipt_survives_restart_before_review_without_provider(self):
+        from schedule_helper.operations import resume_analyses
+
+        task = self.store.add_manual("성적표 제출", "2028-03-01")
+        request = self.commands.begin("2028-03-15로 성적표 제출 마감 변경", [task])
+        self.assertTrue(self.commands.record_receipt(request["id"], response(request,
+            dict(id="change", action="RESCHEDULE_TASK", target="t1", payload={"date": "2028-03-15"}))))
+        self.assertFalse(self.commands.pending())
+        with DesktopStore(self.path) as reopened:
+            resume_analyses(reopened)
+            commands = CommandService(reopened)
+            pending = commands.review(request["id"])
+            self.assertIn("2028-03-15", pending["summary"])
+            self.assertEqual(reopened.tasks()[0]["due"], "2028-03-01")
+            self.assertEqual(commands.apply(request["id"], pending["fingerprint"]), 1)
+            resume_analyses(reopened)
+            self.assertEqual(commands.apply(request["id"], pending["fingerprint"]), 0)
+
+    def test_estimated_and_actual_deadlines_survive_restart_as_distinct_fields(self):
+        source = self.store.create_source("회의 결과를 다음 주까지 준비하세요.")
+        self.assertTrue(self.store.save_proposals(source, [dict(title="회의 결과 준비", due_date="2028-04-07",
+                         date_status="inferred", date_evidence="다음 주까지")]))
+        self.assertEqual(self.store.approve(source, [0], {0: None}), 1)
+        manual = self.store.add_manual("회의 준비 확인", "2028-04-08")
+        with DesktopStore(self.path) as restored:
+            first, second = restored.tasks()
+            self.assertIsNone(first["due"])
+            self.assertEqual(first["estimated_due"], "2028-04-07")
+            self.assertEqual(first["deadline_raw"], "다음 주까지")
+            self.assertEqual(second["id"], manual)
+            self.assertEqual((second["due"], second["deadline_source"], second["deadline_precision"]),
+                             ("2028-04-08", "user", "date"))
+
+    def test_low_importance_is_distinct_from_actual_deadline_and_survives_restart(self):
+        from schedule_helper.operations import save_details
+
+        task = self.store.add_manual("시설 제출", "2028-04-07")
+        original = self.store.tasks()[0]
+        self.assertEqual(original["importance"], 0)
+        save_details(self.store, original, original["title"], original["due"],
+                     dict(condition="", completion_check="", priority=0, importance=3, lead_days=0), "")
+        with DesktopStore(self.path) as restored:
+            row = restored.tasks()[0]
+            self.assertEqual((row["id"], row["importance"], row["due"]), (task, 3, "2028-04-07"))

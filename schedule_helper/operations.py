@@ -6,6 +6,7 @@ import unicodedata
 from .desktop_store import _utc_now, completion_question
 from .deadline_evidence import requires_date_confirmation
 from .waiting import recheck_clock, set_recheck_clock
+from .workspace_metadata import attach_work_group, observe_category_edit
 
 DATE_TOKEN = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?(?!\d)")
 _DOCUMENT_HEADER_LENGTH = 2048
@@ -20,7 +21,15 @@ _DOCUMENT_FIELDS = ("number", "sender", "issued")
 
 def task_plan(store, task_id):
     row = store._connection.execute("SELECT * FROM task_plan WHERE task_id=?",(task_id,)).fetchone()
-    return dict(row) if row else {}
+    result = dict(row) if row else {}
+    from .recurrence_schedule import has_schema as has_repeat_schema
+    if has_repeat_schema(store._connection):
+        anchor = store._connection.execute(
+            "SELECT event_id FROM task_academic_anchors WHERE task_id=?", (task_id,)
+        ).fetchone()
+        if anchor:
+            result["anchor_event_id"] = anchor[0]
+    return result
 
 
 def iso_day(value):
@@ -43,6 +52,9 @@ def deadline_change(original, due, cutoff):
 
 
 def save_details(store,original,title,due,details,category,recheck=None,reminder=None,status=None, *, recheck_time=None):
+    from .task_semantics import save_deadline, save_importance
+
+    from .recurrence_schedule import has_schema as has_repeat_schema
     title=title.strip()
     if not title or len(title)>200 or len(category)>100 or any(ord(c)<32 for c in title):
         raise ValueError("업무명과 분류 길이를 확인하세요.")
@@ -84,12 +96,27 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
                 WHEN ? AND (recheck_date IS NOT ? OR ? OR waiting_revision IS NULL) THEN hex(randomblob(16))
                 ELSE waiting_revision END WHERE task_id=?
             """, (category, check_day, waiting, check_day, original.get("recheck_time") != clock, task_id))
+        observe_category_edit(db, task_id, title, original["category"], category)
         set_recheck_clock(db, task_id, clock)
         db.execute("""INSERT OR REPLACE INTO task_plan(task_id,internal_due,due_time,condition,completion_check,priority,
                     lead_days,anchor_task,anchor_event) VALUES(?,?,?,?,?,?,?,?,?)""",
                    (task_id,internal,cutoff,details["condition"][:500],details["completion_check"][:500],
                     details["priority"],details["lead_days"],details.get("anchor_task"),details.get("anchor_event")))
+        if "anchor_event_id" in details and has_repeat_schema(db):
+            event_id = details["anchor_event_id"]
+            if event_id is None:
+                db.execute("DELETE FROM task_academic_anchors WHERE task_id=?", (task_id,))
+            else:
+                db.execute("""
+                    INSERT INTO task_academic_anchors(task_id,event_id) VALUES(?,?)
+                    ON CONFLICT(task_id) DO UPDATE SET event_id=excluded.event_id,frozen_preparation=NULL
+                    WHERE event_id<>excluded.event_id OR ?
+                    """, (task_id, event_id, bool(status and status != "끝남" and original["completed_utc"])))
         event = f"마감 {change} · 사용자 지정" if change else "업무 상세 변경"
+        if change:
+            save_deadline(db, task_id, "user" if due else None, retain_estimate=True)
+        if "importance" in details:
+            save_importance(db, task_id, details["importance"])
         db.execute("INSERT INTO task_history(task_id,title,event,at_utc) VALUES(?,?,?,?)",
                    (task_id,title,event,_utc_now()))
 
@@ -207,6 +234,7 @@ def link_source(store, source, task, position):
         items=store._proposals(db,source)
         if items and (type(position) is not int or position<0 or position>=len(items) or items[position]["approved"]):
             raise ValueError("연결할 미등록 제안을 선택하세요.")
+        attach_work_group(db, source, task, position=position)
         db.execute("INSERT OR IGNORE INTO ai_task_sources(task_id,request_id) VALUES(?,?)",(task,source))
         if items: store._mark_approved(db,source,position)
         store._finish_source(db,source)
@@ -237,6 +265,8 @@ def grounded(text,p,mode):
 
 
 def apply_auto(store,source):
+    from .task_semantics import proposal_deadline
+
     with store._write() as db:
         row=db.execute("""SELECT p.mode,r.input FROM ai_registration_policy p JOIN ai_registration_requests r
             ON r.id=p.request_id WHERE r.id=? AND r.state='ready' AND p.applied_utc IS NULL""",(source,)).fetchone()
@@ -252,7 +282,8 @@ def apply_auto(store,source):
                     or p.get("due_time") or p.get("condition") or p.get("category") or p.get("category_needs_review")
                     or not grounded(text,p,row["mode"])):
                 continue
-            task = store._add_source_task(db, source, p["title"], p["due_date"])
+            task = store._add_source_task(db, source, p["title"], p["due_date"], position=p["position"])
+            proposal_deadline(db, task, source, p, p["due_date"])
             db.execute("""INSERT INTO ai_registration_auto_tasks(request_id,position,task_id,created_utc)
                 SELECT ?,?,id,created_at FROM tasks WHERE id=?""",(source,p["position"],task))
             store._mark_approved(db,source,p["position"])
@@ -263,6 +294,9 @@ def apply_auto(store,source):
 
 def resume_analyses(store):
     """Replay committed local responses before opening the desktop."""
+    from .command_store import CommandService
+
+    CommandService(store).resume()
     store.restore_inconclusive_reviews()
     replayed = store.replay_pending_receipts()
     for record in store.sources():
@@ -311,10 +345,12 @@ def undo_auto(store, source):
         return len(rows)
 
 
-def calendar_entries(store, planning, year, tasks, current_day):
+def calendar_entries(store, planning, year, tasks, current_day, *, preview_month=None):
     """Keep actual deadlines distinct from local planning dates and forecasts."""
     from collections import defaultdict
-    from .desktop_timing import read_workday_calendar
+    from calendar import monthrange
+    from .desktop_timing import habit_preparation_day, read_workday_calendar
+    from .recurrence_schedule import has_schema as has_repeat_schema
     result = defaultdict(list)
     def add(day, caption, kind, task=None):
         if day:
@@ -328,33 +364,58 @@ def calendar_entries(store, planning, year, tasks, current_day):
         add(value, name, "학사")
     for task in tasks:
         add(task["due"], task["title"], "마감", task["id"])
+        if task.get("estimated_due") and task["estimated_due"] != task["due"]:
+            add(task["estimated_due"], task["title"], "추정 기한", task["id"])
         add(task["recheck_date"], task["title"], "재확인", task["id"])
+        if not task.get("reminder_utc") and not task.get("completed_utc"):
+            add(habit_preparation_day(task, calendar), task["title"], "습관 착수", task["id"])
         if nominal := task.get("annual_preparation"):
             preparation = calendar.preparation_day(date.fromisoformat(nominal))
             caption = task["title"]
             if preparation is not None and preparation.isoformat() != nominal:
                 caption += f" · 기준 {nominal}"
             add(preparation, caption, "권장 착수", task["id"])
+    explicit_anchors = {}
+    if has_repeat_schema(store._connection):
+        for task_id, preparation in store._connection.execute(
+            "SELECT task_id,preparation_date FROM recurrence_slots WHERE task_id IS NOT NULL"
+        ):
+            if task_id in by_id:
+                add(preparation, by_id[task_id]["title"], "권장 착수", task_id)
+        explicit_anchors = {task_id: (event_day, frozen) for task_id, event_day, frozen in store._connection.execute("""
+            SELECT a.task_id,e.day,a.frozen_preparation FROM task_academic_anchors a
+            JOIN academic_event_ids e ON e.id=a.event_id
+            """)}
     for row in store._connection.execute("SELECT * FROM task_plan"):
         ident = row["task_id"]
         if ident not in by_id:
             continue
         task = by_id[ident]
         add(row["internal_due"], task["title"], "내부 취합", ident)
-        if not (row["lead_days"] or row["anchor_task"] or row["anchor_event"]):
+        if not (row["lead_days"] or row["anchor_task"] or row["anchor_event"] or ident in explicit_anchors):
             continue
         anchor = iso_day(deadlines.get(row["anchor_task"] or ident))
-        basis = date.fromisoformat(anchor) if anchor else current_day
-        if row["anchor_event"]:
+        if ident in explicit_anchors:
+            anchor, frozen = explicit_anchors[ident]
+            if frozen and task["completed_utc"]:
+                add(frozen, task["title"], "권장 착수", ident)
+                continue
+        elif row["anchor_event"]:
             available = academic.get(row["anchor_event"], [])
-            anchor = min(available, key=lambda day: abs(day-basis)).isoformat() if available else None
+            anchor = available[0].isoformat() if len(available) == 1 else None
         if anchor:
             try:
-                start = calendar.subtract_workdays(date.fromisoformat(anchor), row["lead_days"])
+                start = calendar.preparation_day(calendar.subtract_workdays(date.fromisoformat(anchor), row["lead_days"]))
             except OverflowError:
                 continue
             add(start, task["title"], "권장 착수", ident)
     for item in planning.annual_candidates(year):
         if item["state"] == "확인 대기":
-            add(item["preparation"], item["title"], "예상")
+            add(calendar.preparation_day(date.fromisoformat(item["preparation"])), item["title"], "예상")
+    beginning = date(year, preview_month or 1, 1)
+    final_month = preview_month or 12
+    end = date(year, final_month, monthrange(year, final_month)[1])
+    if max(beginning, current_day) <= end:
+        for occurrence in planning.preview_recurrences(max(beginning, current_day), end):
+            add(occurrence.due, occurrence.title, "반복 예정")
     return result

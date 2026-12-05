@@ -69,3 +69,32 @@ def set_recheck_clock(db, task_id: int, clock: str | None) -> None:
         WHERE task_id=? AND state='기다리는 중' AND recheck_date IS NOT NULL
         ON CONFLICT(task_id) DO UPDATE SET revision=excluded.revision,local_time=excluded.local_time,archived=excluded.archived
         """, (recheck_clock(clock), task_id))
+
+
+def set_auto_return(db, task_id, enabled):
+    if not enabled and not db.execute("SELECT 1 FROM sqlite_master WHERE name='waiting_auto_returns'").fetchone():
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS waiting_auto_returns(
+        task_id INTEGER PRIMARY KEY REFERENCES task_board(task_id) ON DELETE CASCADE, revision TEXT NOT NULL)""")
+    db.execute("DELETE FROM waiting_auto_returns WHERE task_id=?", (task_id,))
+    if enabled:
+        db.execute("INSERT INTO waiting_auto_returns SELECT task_id,waiting_revision FROM task_board WHERE task_id=?",
+                   (task_id,))
+
+
+def wake_timed_tasks(db, now):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='waiting_auto_returns'").fetchone():
+        return
+    clock, joins = waiting_join(db)
+    rows = db.execute(f"""SELECT b.task_id,t.title,b.waiting_prior_state FROM waiting_auto_returns a
+        JOIN task_board b ON a.task_id=b.task_id AND a.revision=b.waiting_revision
+        JOIN tasks t ON t.id=b.task_id {joins}
+        WHERE t.completed_at IS NULL AND b.state='기다리는 중'
+        AND NOT EXISTS(SELECT 1 FROM task_archive ar WHERE ar.task_id=b.task_id)
+        AND b.recheck_date || ' ' || COALESCE({clock},'00:00')<=?""", (now.strftime("%Y-%m-%d %H:%M"),)).fetchall()
+    for ident, title, prior in rows:
+        db.execute("UPDATE task_board SET state=?,recheck_date=NULL,waiting_revision=NULL,waiting_prior_state=NULL WHERE task_id=?",
+                   (prior or "할 일", ident))
+        db.execute("DELETE FROM waiting_auto_returns WHERE task_id=?", (ident,))
+        db.execute("""INSERT INTO task_history(task_id,title,event,at_utc)
+                   VALUES(?,?,'지정 시각에 대기에서 복귀',strftime('%Y-%m-%dT%H:%M:%fZ','now'))""", (ident,title))

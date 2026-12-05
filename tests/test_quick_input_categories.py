@@ -77,7 +77,7 @@ class CategoryReviewTests(unittest.TestCase):
                     QTest.mouseClick(dialog.analyze_button, Qt.MouseButton.LeftButton)
                     self.wait(lambda: dialog.attempt is None)
                     self.assertEqual(transmitted, [{"user_instruction": "", "materials": [ORIGINAL],
-                                                    "candidate_categories": ["교무"]}])
+                                                    "candidate_categories": ["학사/학생/교무", "사업/예산", "시설/서무", "교무"]}])
                     self.assertEqual(dialog.results.count(), 1)
                     self.assertIn("분류 제안 · 교무 · 본문 일치", dialog.results.item(0).text())
                     self.assertIn(EVIDENCE, dialog.results.item(0).text())

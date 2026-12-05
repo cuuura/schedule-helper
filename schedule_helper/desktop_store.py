@@ -17,6 +17,12 @@ from ._desktop_schema import (
 )
 from .deadline_evidence import date_grounded, ground_details, normalize_details, omitted_deadline_cue, requires_date_confirmation
 from .task_chat import TaskChatStore
+from .workspace_settings import settings_table
+from . import attachments
+from .workspace_metadata import (
+    SEED_CATEGORIES, WorkspaceMetadata, attach_work_group, ensure_workspace_metadata, group_proposal_fields,
+    has_workspace_metadata, save_habit_request, store_group_proposals, store_habit_defaults,
+)
 from .waiting import waiting_join
 
 MAX_IMAGES = 5
@@ -106,11 +112,13 @@ def _images(values: Iterable[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
     return results
 
 
-class DesktopStore(TaskChatStore):
+class DesktopStore(TaskChatStore, WorkspaceMetadata):
     """Open a native desktop database without changing the legacy verification CLI."""
 
-    def __init__(self, path: str | Path, *, read_only: bool = False):
+    def __init__(self, path: str | Path, *, read_only: bool = False, product_profile: bool = False,
+                 file_attachments: bool | None = None):
         self.path = Path(path).expanduser().resolve()
+        self.closed = False
         self.migration_backup: Path | None = None
         if not read_only:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -125,7 +133,8 @@ class DesktopStore(TaskChatStore):
             self._connection.execute("PRAGMA foreign_keys=ON")
             if not read_only:
                 self._connection.execute("PRAGMA secure_delete=ON")
-                self._ensure_schema()
+                self._ensure_schema(product_profile=product_profile,
+                                    file_attachments=product_profile if file_attachments is None else file_attachments)
         except BaseException:
             self.close()
             raise
@@ -137,7 +146,9 @@ class DesktopStore(TaskChatStore):
         self.close()
 
     def close(self) -> None:
-        self._connection.close()
+        if not self.closed:
+            self.closed = True
+            self._connection.close()
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
@@ -149,11 +160,17 @@ class DesktopStore(TaskChatStore):
             self._connection.rollback()
             raise
 
-    def _ensure_schema(self) -> None:
+    def _ensure_schema(self, *, product_profile=False, file_attachments=False) -> None:
+        from .recurrence_schedule import has_schema as has_repeat_schema, prepare_schema as prepare_repeat_schema
+
         with self._write() as connection:
             existing, alterations, new_schema = workspace_schema_plan(connection)
 
-            if not alterations and not new_schema:
+            rename_settings = product_profile and "workspace_settings" not in existing
+            metadata_upgrade = (product_profile or not existing) and not has_workspace_metadata(connection)
+            migrate_files = file_attachments and (not attachments.enabled(connection) or attachments.has_embedded(connection))
+            extend_recurrences = product_profile and not has_repeat_schema(connection)
+            if not (alterations or new_schema or rename_settings or metadata_upgrade or migrate_files or extend_recurrences):
                 return
             if existing:
                 self.migration_backup = self._snapshot_before_migration()
@@ -162,6 +179,13 @@ class DesktopStore(TaskChatStore):
                 connection.execute(statement)
             for statement in new_schema:
                 connection.execute(statement)
+            if rename_settings:
+                connection.execute("ALTER TABLE sample_settings RENAME TO workspace_settings")
+            if extend_recurrences:
+                prepare_repeat_schema(connection)
+            if migrate_files:
+                attachments.install(connection, self.path)
+                attachments.install_retention(connection)
 
             connection.execute(
                 "INSERT OR IGNORE INTO task_instances(task_id,instance) SELECT id,hex(randomblob(16)) FROM tasks"
@@ -185,6 +209,8 @@ class DesktopStore(TaskChatStore):
                 SELECT task_id,request_id FROM ai_registration_auto_tasks WHERE task_id IS NOT NULL
                 """
             ) if "ai_task_sources" not in existing else None
+            if metadata_upgrade:
+                ensure_workspace_metadata(connection)
 
     def _snapshot_before_migration(self) -> Path:
         # The writer holds RESERVED. A separate read-only connection can take a
@@ -201,6 +227,7 @@ class DesktopStore(TaskChatStore):
                 with closing(sqlite3.connect(path, timeout=5)) as target:
                     source.backup(target)
                     target.execute("PRAGMA journal_mode=DELETE")
+                    attachments.snapshot_bytes(target, self.path)
                     if target.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                         raise OSError("업그레이드 전 백업 무결성을 확인하지 못했습니다.")
         except BaseException:
@@ -210,11 +237,27 @@ class DesktopStore(TaskChatStore):
 
     def tasks(self) -> list[dict]:
         from .annual_preparation import has_annual_preparations
+        from .task_semantics import task_semantics_query
 
         recheck_clock, recheck_join = waiting_join(self._connection)
         has_preparation = has_annual_preparations(self._connection)
         preparation_date = "ap.preparation_date" if has_preparation else "NULL"
         preparation_join = "LEFT JOIN annual_preparations ap ON ap.task_id=t.id" if has_preparation else ""
+        metadata = has_workspace_metadata(self._connection)
+        metadata_fields = (
+            "wc.id AS category_id,wc.color AS category_color,COALESCE(wc.show_calendar,1) AS category_calendar,"
+            "COALESCE(wc.show_board,1) AS category_board,g.group_id,wg.title AS group_title,"
+            "h.start_days AS habit_start_days,h.clock AS habit_clock"
+            if metadata else
+            "NULL AS category_id,NULL AS category_color,1 AS category_calendar,1 AS category_board,"
+            "NULL AS group_id,NULL AS group_title,NULL AS habit_start_days,NULL AS habit_clock"
+        )
+        metadata_joins = """
+            LEFT JOIN work_category_tasks ct ON ct.task_id=t.id LEFT JOIN work_categories wc ON wc.id=ct.category_id
+            LEFT JOIN task_work_groups g ON g.task_id=t.id LEFT JOIN work_groups wg ON wg.id=g.group_id
+            LEFT JOIN work_habit_task_defaults h ON h.task_id=t.id
+        """ if metadata else ""
+        deadline_fields, deadline_joins, _ = task_semantics_query(self._connection)
         return [dict(row) for row in self._connection.execute(
             f"""
             SELECT t.id,t.title,d.due_date AS due,
@@ -222,26 +265,29 @@ class DesktopStore(TaskChatStore):
                 COALESCE(b.category,'') AS category,t.reminder_at AS reminder_utc,t.completed_at AS completed_utc,
                 t.created_at AS created_utc,b.recheck_date,
                 CASE WHEN t.completed_at IS NULL THEN {recheck_clock} ELSE NULL END AS recheck_time,
-                p.due_time,p.internal_due,p.priority,p.completion_check,{preparation_date} AS annual_preparation
+                p.due_time,p.internal_due,p.priority,p.completion_check,{preparation_date} AS annual_preparation,
+                {metadata_fields}, {deadline_fields}
             FROM tasks t LEFT JOIN task_deadlines d ON d.task_id=t.id
             LEFT JOIN task_board b ON b.task_id=t.id LEFT JOIN task_plan p ON p.task_id=t.id
             {recheck_join}
             {preparation_join}
+            {metadata_joins}
+            {deadline_joins}
             WHERE NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)
             ORDER BY t.id
             """
         )]
 
     def get_setting(self, key: str, default: str | None = None) -> str | None:
-        row = self._connection.execute("SELECT value FROM sample_settings WHERE key=?", (key,)).fetchone()
+        row = self._connection.execute(f"SELECT value FROM {settings_table(self._connection)} WHERE key=?", (key,)).fetchone()
         return row[0] if row is not None else default
 
     def set_setting(self, key: str, value: str | None) -> None:
         if value is None:
-            self._connection.execute("DELETE FROM sample_settings WHERE key=?", (key,))
+            self._connection.execute(f"DELETE FROM {settings_table(self._connection)} WHERE key=?", (key,))
         else:
             self._connection.execute(
-                "INSERT INTO sample_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                f"INSERT INTO {settings_table(self._connection)}(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (key, value),
             )
 
@@ -259,9 +305,14 @@ class DesktopStore(TaskChatStore):
         return task_id
 
     def add_manual(self, title: str, due: str | None = None) -> int:
+        from .task_semantics import save_deadline
+
         title, due = _title(title), _date(due)
         with self._write() as connection:
-            return self._insert_task(connection, title, due)
+            task_id = self._insert_task(connection, title, due)
+            if due:
+                save_deadline(connection, task_id, "user")
+            return task_id
 
     def set_status(self, task_id: int, status: str) -> bool:
         if status == "완료":
@@ -308,7 +359,7 @@ class DesktopStore(TaskChatStore):
             return True
 
     def create_source(self, text: str = "", images: Iterable[tuple[str, bytes]] = (), memo: str = "",
-                      *, documents: Iterable[Mapping] = ()) -> int:
+                      *, documents: Iterable[Mapping] = (), attachment_paths: Mapping | None = None) -> int:
         text = _bounded(text, MAX_SOURCE_TEXT, "원문")
         memo = _bounded(memo, MAX_MEMO, "메모")
         images = _images(images)
@@ -320,26 +371,44 @@ class DesktopStore(TaskChatStore):
                 "INSERT INTO ai_registration_requests(input,state,memo,created_utc) VALUES (?,'pending',?,?)",
                 (text, memo, _utc_now()),
             ).lastrowid
-            self._insert_attachments(connection, source_id, images, documents)
+            if attachments.enabled(connection):
+                connection.execute("INSERT INTO source_retention_choices(request_id,discard_text) VALUES (?,?)",
+                                   (source_id, int(self.get_setting("source_retention") == "extracted")))
+            self._insert_attachments(connection, source_id, images, documents, attachment_paths=attachment_paths)
             return source_id
 
-    @staticmethod
-    def _insert_attachments(connection, source_id, images, documents, image_offset=0, document_offset=0):
+    def _insert_attachments(self, connection, source_id, images, documents, image_offset=0, document_offset=0,
+                            *, attachment_paths=None):
+        file_format = attachments.enabled(connection)
+        link_path = file_format and self.get_setting("source_retention") == "path"
+        paths = attachment_paths if link_path and attachment_paths else {}
+        if file_format:
+            discard = self.get_setting("source_retention") == "extracted"
+            for index, (mime, data) in enumerate(images):
+                path = paths.get(("image", index))
+                name = Path(path).name if path else mime
+                attachments.add(connection, self.path, source_id, "image", index + image_offset,
+                                name, data, path, discard=discard)
+            for index, doc in enumerate(documents):
+                attachments.add(connection, self.path, source_id, "document", index + document_offset,
+                                doc["file_name"], doc["data"], paths.get(("document", index)), discard=discard)
         connection.executemany(
             "INSERT INTO ai_registration_images(request_id,position,media_type,data) VALUES (?,?,?,?)",
-            ((source_id, index, media, data) for index, (media, data) in enumerate(images, image_offset)),
+            ((source_id, index, media, b"" if file_format else data)
+             for index, (media, data) in enumerate(images, image_offset)),
         )
         connection.executemany(
             """
             INSERT INTO ai_registration_documents(request_id,position,file_name,data,extracted_text,status,detail)
             VALUES (?,?,?,?,?,?,?)
             """,
-            ((source_id, index, doc["file_name"], doc["data"], doc["extracted_text"], doc["status"], doc["detail"])
+            ((source_id, index, doc["file_name"], b"" if file_format else doc["data"],
+              doc["extracted_text"], doc["status"], doc["detail"])
              for index, doc in enumerate(documents, document_offset)),
         )
 
     def append_source(self, source_id: int, text: str = "", images: Iterable[tuple[str, bytes]] = (),
-                      *, documents: Iterable[Mapping] = ()) -> bool:
+                      *, documents: Iterable[Mapping] = (), attachment_paths: Mapping | None = None) -> bool:
         text = _bounded(text, MAX_SOURCE_TEXT, "원문")
         images = _images(images)
         documents = _documents(documents)
@@ -361,12 +430,17 @@ class DesktopStore(TaskChatStore):
             _bounded(original, MAX_SOURCE_TEXT, "원문")
             if row[1] + len(images) > MAX_IMAGES or row[2] + len(documents) > MAX_DOCUMENTS:
                 raise ValueError("자료마다 캡처 5장과 문서 4개까지 저장할 수 있습니다.")
-            self._insert_attachments(connection, source_id, images, documents, row[1], row[2])
+            self._insert_attachments(connection, source_id, images, documents, row[1], row[2],
+                                     attachment_paths=attachment_paths)
             connection.execute(
                 "UPDATE ai_registration_requests SET input=?,revision=revision+1,failed=0 WHERE id=?",
                 (original, source_id),
             )
             return True
+
+    def relink_attachment(self, source_id, kind, position, path):
+        with self._write() as connection:
+            return attachments.relink(connection, source_id, kind, position, path)
 
     def set_source_memo(self, source_id: int, memo: str) -> bool:
         memo = _bounded(memo, MAX_MEMO, "메모")
@@ -398,20 +472,24 @@ class DesktopStore(TaskChatStore):
         """Offer existing active-task and configured category names for review."""
         prefix = "notification_category:"
         rows = self._connection.execute(
-            """
+            "SELECT name FROM work_categories WHERE archived=0 ORDER BY sort_order,id"
+        ) if has_workspace_metadata(self._connection) else self._connection.execute(
+            f"""
             SELECT b.category AS name FROM task_board b JOIN tasks t ON t.id=b.task_id
             WHERE t.completed_at IS NULL AND b.category<>''
                 AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)
                 AND NOT EXISTS (SELECT 1 FROM workspace_cancelled c WHERE c.task_id=t.id)
             UNION
-            SELECT substr(key,length(?1)+1) AS name FROM sample_settings WHERE instr(key,?1)=1
+            SELECT substr(key,length(?1)+1) AS name FROM {settings_table(self._connection)} WHERE instr(key,?1)=1
             ORDER BY name COLLATE BINARY
             """, (prefix,),
         )
-        categories = []
+        categories = [] if has_workspace_metadata(self._connection) else [name for name, _ in SEED_CATEGORIES]
         for (name,) in rows:
             try:
-                categories.append(_category_name(name))
+                candidate = _category_name(name)
+                if candidate not in categories:
+                    categories.append(candidate)
             except ValueError:
                 continue
             if len(categories) >= MAX_AI_CATEGORIES:
@@ -439,13 +517,18 @@ class DesktopStore(TaskChatStore):
             if row is None:
                 return None
             result = dict(row)
-            result["images"] = [tuple(r) for r in self._connection.execute(
-                "SELECT media_type,data FROM ai_registration_images WHERE request_id=? ORDER BY position", (source_id,)
-            )]
-            result["documents"] = [dict(r) for r in self._connection.execute(
-                "SELECT file_name,data,extracted_text,status,detail FROM ai_registration_documents "
+            images = {r["position"]: dict(r) for r in self._connection.execute(
+                "SELECT position,media_type,data FROM ai_registration_images WHERE request_id=? ORDER BY position", (source_id,)
+            )}
+            documents = {r["position"]: dict(r) for r in self._connection.execute(
+                "SELECT position,file_name,data,extracted_text,status,detail FROM ai_registration_documents "
                 "WHERE request_id=? ORDER BY position", (source_id,)
-            )]
+            )}
+            result["attachment_files"] = (attachments.load(self._connection, self.path, source_id, images, documents)
+                                          if attachments.enabled(self._connection) else [])
+            result["images"] = [(item["media_type"], item["data"]) for item in images.values() if item["data"]]
+            result["documents"] = [{key: value for key, value in item.items() if key != "position"}
+                                   for item in documents.values()]
             result["proposals"] = self._proposals(self._connection, source_id)
             return result
         finally:
@@ -547,6 +630,14 @@ class DesktopStore(TaskChatStore):
                     if not (grounded or has_images):
                         continue
                 proposal.update(category=fields[0], category_evidence=fields[1], category_grounded=bool(grounded))
+        if proposals and has_workspace_metadata(connection):
+            for position, label, evidence in connection.execute(
+                "SELECT position,label,evidence FROM work_group_proposals WHERE request_id=?", (source_id,),
+            ):
+                if type(position) is not int or not 0 <= position < len(proposals):
+                    raise ValueError("업무 묶음의 제안 위치를 확인하세요.")
+                label, evidence = group_proposal_fields(label, evidence)
+                proposals[position].update(group_label=label, group_evidence=evidence)
         return proposals
 
     def linked_sources(self, task_id: int) -> list[dict]:
@@ -561,14 +652,14 @@ class DesktopStore(TaskChatStore):
         )]
 
     def save_receipt(self, source_id: int, response: str, expected_revision: int | None = None,
-                     review_mode: int = 0) -> bool:
+                     review_mode: int = 0, *, habit_defaults=None) -> bool:
         if review_mode not in (0, 1, 2):
             raise ValueError("AI 등록 확인 방식을 선택하세요.")
         if not isinstance(response, str) or "\0" in response or len(response.encode("utf-8")) > MAX_RECEIPT_BYTES:
             raise ValueError("AI 응답 저장 한도를 넘었습니다.")
         with self._write() as connection:
             self._discard_stale_receipt(connection, source_id)
-            return connection.execute(
+            stored = connection.execute(
                 """
                 INSERT INTO ai_registration_receipts(request_id,revision,review_mode,response)
                 SELECT id,revision,?,? FROM ai_registration_requests r
@@ -576,6 +667,9 @@ class DesktopStore(TaskChatStore):
                     AND NOT EXISTS (SELECT 1 FROM ai_registration_receipts a WHERE a.request_id=r.id)
                 """, (review_mode, response, source_id, expected_revision, expected_revision)
             ).rowcount == 1
+            if stored:
+                save_habit_request(connection, source_id, habit_defaults)
+            return stored
 
     @staticmethod
     def _discard_stale_receipt(connection, source_id: int) -> None:
@@ -621,6 +715,7 @@ class DesktopStore(TaskChatStore):
                 disposition = "no_proposals"
             connection.execute("UPDATE ai_registration_requests SET failed=1 WHERE id=?", (source_id,))
             connection.execute("DELETE FROM ai_registration_receipts WHERE request_id=?", (source_id,))
+            save_habit_request(connection, source_id, None)
             return disposition
 
     def replay_pending_receipts(self) -> dict[int, str]:
@@ -658,16 +753,20 @@ class DesktopStore(TaskChatStore):
             "INSERT INTO ai_registration_items(request_id,position,title,due_date,date_status,date_evidence) "
             "VALUES (?,?,?,?,?,?)",
             ((source_id, index, title, due, status, evidence)
-             for index, (title, due, status, evidence, _, _) in enumerate(proposals)),
+             for index, (title, due, status, evidence, _, _, _) in enumerate(proposals)),
         )
-        has_details = any(details is not None for _, _, _, _, details, _ in proposals)
-        has_categories = any(category is not None for _, _, _, _, _, category in proposals)
-        if has_details or has_categories:
+        has_details = any(details is not None for _, _, _, _, details, _, _ in proposals)
+        has_categories = any(category is not None for _, _, _, _, _, category, _ in proposals)
+        sections = [(title, section) for title, *_, section in proposals]
+        has_sections = any(section for _, section in sections)
+        if has_details or has_categories or has_sections:
             originals, has_images = self._source_evidence(connection, source_id)
+        if has_sections:
+            store_group_proposals(connection, source_id, sections, originals)
         if has_details:
             connection.execute(DEADLINE_DETAILS_SCHEMA)
             connection.execute(DEADLINE_DETAILS_PURGE)
-            for index, (title, due, _, _, details, _) in enumerate(proposals):
+            for index, (title, due, _, _, details, _, _) in enumerate(proposals):
                 if details is not None:
                     verified = ground_details(details, due, originals, has_images, title=title)
                     connection.execute(
@@ -680,7 +779,7 @@ class DesktopStore(TaskChatStore):
             categories = set(self.ai_categories())
             normalized_sources = [" ".join(text.split()) for text in originals if text]
             retained = []
-            for index, (_, _, _, _, _, candidate) in enumerate(proposals):
+            for index, (_, _, _, _, _, candidate, _) in enumerate(proposals):
                 if candidate is None or candidate[0] not in categories:
                     continue
                 name, quote = candidate
@@ -724,8 +823,9 @@ class DesktopStore(TaskChatStore):
 
     def _add_source_task(self, connection, source_id: int, title: str, due: str | None,
                          *, due_time: str | None = None, condition: str | None = None,
-                         category: str | None = None) -> int:
+                         category: str | None = None, position: int | None = None) -> int:
         task_id = self._insert_task(connection, title, due)
+        attach_work_group(connection, source_id, task_id, position=position)
         connection.execute("INSERT INTO ai_task_sources(task_id,request_id) VALUES (?,?)", (task_id, source_id))
         if category is not None:
             connection.execute(
@@ -736,12 +836,16 @@ class DesktopStore(TaskChatStore):
                 "UPDATE task_plan SET due_time=?,condition=? WHERE task_id=?",
                 (due_time, condition or "", task_id),
             )
+        if due is not None:
+            store_habit_defaults(connection, task_id, source_id)
         return task_id
 
     def approve(self, source_id: int, indices: Iterable[int],
                 confirmed_dates: Mapping[int, str | None] | None = None, *,
                 confirmed_details: Mapping[int, tuple[str | None, str | None]] | None = None,
                 confirmed_categories: Mapping[int, str | None] | None = None) -> int:
+        from .task_semantics import proposal_deadline
+
         selected = set()
         for position in indices:
             if type(position) is not int or position < 0:
@@ -785,8 +889,10 @@ class DesktopStore(TaskChatStore):
                 if category is not None and (not isinstance(category, str) or category != item.get("category")
                                              or category not in categories):
                     raise ValueError("확인한 분류가 원본 제안이나 현재 업무 분류와 일치하지 않습니다.")
-                self._add_source_task(connection, source_id, item["title"], due, due_time=due_time, condition=condition,
-                                      category=category)
+                task_id = self._add_source_task(connection, source_id, item["title"], due, due_time=due_time,
+                                                condition=condition, category=category, position=position)
+                proposal_deadline(connection, task_id, source_id, item, due, corrected=position in confirmed,
+                                  clock=due_time)
                 self._mark_approved(connection, source_id, position)
                 approved += 1
             if approved:
@@ -795,6 +901,8 @@ class DesktopStore(TaskChatStore):
 
     def register_source_manually(self, source_id: int, title: str, due: str | None = None,
                                  position: int | None = None) -> bool:
+        from .task_semantics import proposal_deadline
+
         title, due = _title(title), _date(due)
         with self._write() as connection:
             state = connection.execute(
@@ -810,7 +918,9 @@ class DesktopStore(TaskChatStore):
                 raise ValueError("직접 등록할 AI 제안을 선택하세요.")
             elif proposals[position]["approved"]:
                 return False
-            self._add_source_task(connection, source_id, title, due)
+            task_id = self._add_source_task(connection, source_id, title, due, position=position)
+            proposal_deadline(connection, task_id, source_id, proposals[position] if position is not None else {},
+                              due, corrected=True)
             if position is not None:
                 self._mark_approved(connection, source_id, position)
             self._finish_source(connection, source_id)
@@ -824,7 +934,7 @@ class DesktopStore(TaskChatStore):
 
 
 def _normalize_proposals(proposals: Iterable[Mapping]) -> list[
-    tuple[str, str | None, int, str | None, dict | None, tuple[str, str] | None]
+    tuple[str, str | None, int, str | None, dict | None, tuple[str, str] | None, tuple[str, str] | None]
 ]:
     results = []
     seen = set()
@@ -848,7 +958,8 @@ def _normalize_proposals(proposals: Iterable[Mapping]) -> list[
         seen.add((title, due))
         details = normalize_details(dict(proposal, due_date=due, date_status=raw_status))
         category = _category_fields(proposal.get("category"), proposal.get("category_evidence"))
-        results.append((title, due, status, evidence, details, category))
+        section = group_proposal_fields(proposal.get("group_label"), proposal.get("group_evidence"))
+        results.append((title, due, status, evidence, details, category, section))
     return results
 
 

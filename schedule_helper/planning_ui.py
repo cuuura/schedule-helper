@@ -5,15 +5,18 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
+from threading import Thread
 
-from PySide6.QtCore import QDate, QDateTime, QSignalBlocker, Qt
+from PySide6.QtCore import QDate, QDateTime, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
-    QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
+    QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
+    QFileDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
     QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from .planning import PlanningStore, parse_annual_tsv, today
+from .qt_recurrence import RepeatOccurrenceDialog, RepeatRuleDialog
+from .recurrence_schedule import FREQUENCIES, RecurrenceRule
 from .waiting import recheck_text
 
 
@@ -85,6 +88,7 @@ def _selected(table):
 
 
 class PlanningPanel(QWidget):
+    search_finished = Signal(object, str)
     def __init__(self, store, changed, parent=None, *, adopt_restored=None):
         super().__init__(parent)
         self.store = store
@@ -201,7 +205,10 @@ class PlanningPanel(QWidget):
         self.repeats = _table(["업무", "시작일", "반복", "상태"], "반복 규칙")
         layout.addWidget(self.repeats, 1)
         layout.addLayout(_row(_button("반복 규칙 추가…", self._add_repeat),
+                              _button("규칙 수정…", self._edit_repeat),
+                              _button("예정 회차…", self._edit_occurrence),
                               _button("선택 반복 중단", self._stop_repeat)))
+        layout.addLayout(_row(_button("학사 기준 일정 변경…", self._edit_academic_event)))
         layout.addWidget(QLabel("완료 기록에서 찾은 준비 알림"))
         self.habits = _table(["업무", "완료 근거", "반복", "상태", "첫 알림"], "습관 제안")
         layout.addWidget(self.habits, 1)
@@ -219,12 +226,13 @@ class PlanningPanel(QWidget):
                               _button("연결 원본 삭제…", self._delete_archive_sources),
                               _button("백업 저장…", self._backup), _button("새 파일로 복원…", self._restore_db)))
         self.retention = QComboBox()
-        self.retention.addItem("원본과 추출 결과", "all")
+        self.retention.addItem("원본 복사 보관", "all")
+        self.retention.addItem("원본 파일 경로 연결", "path")
         self.retention.addItem("추출 결과만", "extracted")
-        self.retention.setCurrentIndex(1 if self.store.get_setting("source_retention") == "extracted" else 0)
+        self.retention.setCurrentIndex(max(0, self.retention.findData(self.store.get_setting("source_retention"))))
         self.retention.currentIndexChanged.connect(
             lambda *_: self._run(lambda: self.store.set_setting("source_retention", self.retention.currentData()),
-                                 "선택한 방식은 다음에 처리하는 자료부터 적용합니다.")
+                                 "선택한 방식은 다음에 접수하는 원본부터 적용합니다.")
         )
         self.automatic = QComboBox()
         self.automatic.addItem("자동 백업 사용", "on")
@@ -233,14 +241,24 @@ class PlanningPanel(QWidget):
         self.automatic.currentIndexChanged.connect(
             lambda *_: self._run(lambda: self.store.set_setting("automatic_backup", self.automatic.currentData()))
         )
-        layout.addLayout(_row(QLabel("처리 후 자료 보관"), self.retention, self.automatic,
-                              _button("오늘 자동 백업", lambda: self._run(self.planning.daily_backup))))
-        notice = QLabel("자동 백업은 최대 30일 보관합니다. 직접 저장한 백업은 파일을 관리해 주세요.")
+        layout.addLayout(_row(QLabel("새 자료 보관"), self.retention, self.automatic,
+                              _button("오늘 자동 백업", lambda: self._backup_job(
+                                  lambda planning: planning.daily_backup(), "오늘 자동 백업을 확인했습니다."))))
+        self.extra_backup_label = QLabel()
+        self.extra_backup_label.setTextFormat(Qt.PlainText)
+        self.extra_backup_label.setWordWrap(True)
+        self.extra_backup_label.setText(self.store.get_setting("additional_backup_root") or "추가 자동 백업 폴더 없음")
+        layout.addWidget(self.extra_backup_label)
+        layout.addLayout(_row(_button("추가 자동 백업 폴더…", self._choose_extra_backup),
+                              _button("추가 대상 해제", lambda: self._save_extra_backup(None))))
+        notice = QLabel("자동 백업은 기본 30일입니다. 장치가 분리되거나 백업이 실패하면 정리가 지연될 수 있습니다.")
         notice.setWordWrap(True)
         notice.setObjectName("muted")
         layout.addWidget(notice)
 
     def _records_page(self):
+        from .search_filters import DATE_FIELDS, STATUS_CHOICES
+
         layout = self._page("검색·기록·보고")
         self.record_kind = QComboBox()
         self.record_kind.addItems(["업무 자료 검색", "업무 기록", "기간 보고"])
@@ -251,8 +269,29 @@ class PlanningPanel(QWidget):
         self.term.returnPressed.connect(self.refresh)
         self.earliest = _day_input(today() - timedelta(days=29))
         self.latest = _day_input(today())
-        layout.addLayout(_row(self.record_kind, self.term, QLabel("기간"), self.earliest, self.latest,
-                              _button("조회", self.refresh), _button("내보내기…", self._export)))
+        self.natural_search = _button("AI 자연어 검색…", self._start_natural_search)
+        self.search_finished.connect(self._show_natural_search)
+        layout.addLayout(_row(self.record_kind, self.term, _button("조회", self.refresh), self.natural_search))
+        self.search_category = QComboBox()
+        self.search_status = QComboBox()
+        self.search_status.addItem("모든 상태", None)
+        for value in STATUS_CHOICES:
+            self.search_status.addItem(value, value)
+        self.search_priority = QComboBox()
+        self.search_priority.addItem("모든 중요도", None)
+        for value, label in enumerate(("일반", "중요", "매우 중요", "낮음")):
+            self.search_priority.addItem(label, value)
+        self.search_field = QComboBox()
+        for key, title in DATE_FIELDS.items():
+            self.search_field.addItem(title, key)
+        self.search_period = QCheckBox("기간 제한")
+        self.search_range = QComboBox()
+        self.search_range.addItem("시작일과 종료일", "both")
+        self.search_range.addItem("시작일 이후", "first")
+        self.search_range.addItem("종료일 이전", "last")
+        layout.addLayout(_row(self.search_category, self.search_status, self.search_priority, self.search_field))
+        layout.addLayout(_row(self.search_period, self.search_range, self.earliest, self.latest,
+                              _button("내보내기…", self._export)))
         self.records = _table(["종류", "제목", "내용", "시각"], "업무 기록 검색과 보고")
         self.records.cellDoubleClicked.connect(self._open_record)
         layout.addWidget(self.records, 1)
@@ -275,24 +314,32 @@ class PlanningPanel(QWidget):
                 _fill(self.waiting, self.planning.waiting_reviews(), (
                     "title", lambda r: recheck_text(r["recheck_date"], r["recheck_time"]), "waiting_prior_state"))
             elif mode == 2:
+                selected = _selected(self.repeats)
                 _fill(self.repeats, self.planning.recurrences(),
-                      ("title", "first_date", lambda r: "매일" if r["interval_days"] == 1 else "매주",
-                       lambda r: "사용 중" if r["is_active"] else "중단"))
+                      ("title", "first_date", lambda r: FREQUENCIES[r["frequency"]],
+                       lambda r: "기준일 확인 필요" if r.get("pending") else "사용 중" if r["is_active"] else "중단"))
+                if selected:
+                    for row in range(self.repeats.rowCount()):
+                        if self.repeats.item(row, 0).data(Qt.UserRole)["id"] == selected["id"]:
+                            self.repeats.selectRow(row)
+                            break
                 statuses = {"pending": "확인 대기", "active": "알림 사용 중", "dismissed": "제외", "stopped": "중단"}
                 _fill(self.habits, self.planning.list_habits(), ("title", lambda r: " · ".join(r["evidence"]),
                       lambda r: "매일" if r["interval_days"] == 1 else "매주",
                       lambda r: statuses[r["state"]], "first_local"))
             elif mode == 3:
                 _fill(self.archive, self.planning.archived(), ("title", "archived_utc",
-                      lambda r: "연간 전환 취소" if r["annual_cancellation"] else "보관"))
+                      "status"))
             elif mode == 4:
                 self._refresh_records()
         except (ValueError, OSError, DatabaseError) as exc:
             self.feedback.setText(str(exc))
 
-    def _run(self, action, message="저장했습니다."):
+    def _run(self, action, message="저장했습니다.", *, no_change_if_none=False):
         try:
             value = action()
+            if no_change_if_none and value is None:
+                return
             self.feedback.setText("이미 처리되었거나 선택 상태가 바뀌었습니다." if value is False else message)
             self.refresh()
             self.changed()
@@ -300,15 +347,16 @@ class PlanningPanel(QWidget):
             self.feedback.setText(str(exc))
 
     def _import(self, academic):
-        filename, _ = QFileDialog.getOpenFileName(self, "표준 TSV 가져오기", "", "탭 구분 파일 (*.tsv *.txt);;모든 파일 (*)")
+        filename, _ = QFileDialog.getOpenFileName(self, "표준 CSV·TSV 가져오기", "", "표준 구분 파일 (*.csv *.tsv *.txt)")
         if not filename:
             return
+        path = Path(filename)
+        delimiter = "," if path.suffix.lower() == ".csv" else "\t"
         try:
-            path = Path(filename)
             if path.stat().st_size > 4 * 1024 * 1024:
                 raise ValueError("탭 구분 파일은 최대 4MB입니다.")
             text = path.read_text(encoding="utf-8-sig")
-            rows = parse_annual_tsv(text, academic)
+            rows = parse_annual_tsv(text, academic, delimiter=delimiter)
             if not rows:
                 raise ValueError("가져올 행이 없습니다.")
             dialog = QDialog(self)
@@ -323,9 +371,19 @@ class PlanningPanel(QWidget):
             buttons.rejected.connect(dialog.reject)
             layout.addWidget(buttons)
             if dialog.exec():
-                self._run(lambda: self.planning.import_annual(text, academic), f"{len(rows)}개 행을 가져왔습니다.")
+                self._run(lambda: self.planning.import_annual(text, academic, delimiter=delimiter), f"{len(rows)}개 행을 가져왔습니다.")
         except (ValueError, OSError) as exc:
             self.feedback.setText(str(exc))
+            if path.suffix.lower() == ".csv":
+                from .documents import read_document
+
+                try:
+                    original = self.store.create_source(documents=[read_document(path)])
+                    self.store.mark_analysis_failed(original)
+                    self.changed()
+                    self.feedback.setText(f"{exc} 원본을 미처리 자료함에 보관했습니다.")
+                except (ValueError, OSError, DatabaseError):
+                    pass
 
     def _annual_template(self):
         academic = QMessageBox.question(self, "가져오기 양식",
@@ -346,9 +404,10 @@ class PlanningPanel(QWidget):
     def _import_mixed(self):
         from .documents import read_document
 
-        filename, _ = QFileDialog.getOpenFileName(
-            self, "참고할 업무일지 열기", "", "업무일지 (*.txt *.tsv *.docx *.hwpx *.xlsx *.pdf *.hwp)"
-        )
+        from .documents import DOCUMENT_SUFFIXES
+
+        patterns = " ".join(f"*{suffix}" for suffix in sorted(DOCUMENT_SUFFIXES))
+        filename, _ = QFileDialog.getOpenFileName(self, "참고할 업무일지 열기", "", f"업무일지 ({patterns})")
         if not filename:
             return
         try:
@@ -483,39 +542,98 @@ class PlanningPanel(QWidget):
         layout.addRow("업무", select)
         day = _day_input(today() + timedelta(days=1))
         clock = _clock_input()
+        kind = QComboBox()
+        kind.addItems(["회신·결재 대기 (재확인)", "지정 시각까지 대기 (자동 복귀)"])
         if title != "업무 보관":
-            layout.addRow("재확인 날짜", day)
+            layout.addRow("대기 방식", kind)
+            layout.addRow("재확인 또는 복귀 날짜", day)
             layout.addRow("재확인 시각 (한국 시각)", clock)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addRow(buttons)
-        return (select.currentData(), day.date().toPython(), clock.text().strip()) if (
-            select.count() and dialog.exec()) else (None, None, None)
+        return (select.currentData(), day.date().toPython(), clock.text().strip(), kind.currentIndex() == 1) if (
+            select.count() and dialog.exec()) else (None, None, None, False)
 
     def _set_waiting(self):
-        task, day, clock = self._choose_task("업무를 대기로 전환")
+        task, day, clock, auto_return = self._choose_task("업무를 대기로 전환")
         if task is not None:
-            self._run(lambda: self.planning.set_waiting(task, day, recheck_time=clock))
+            self._run(lambda: self.planning.set_waiting(task, day, recheck_time=clock, auto_return=auto_return))
 
     def _add_repeat(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("반복 규칙 추가")
-        layout = QFormLayout(dialog)
-        title = QLineEdit()
-        starts = _day_input(today())
-        interval = QComboBox()
-        interval.addItem("매일", 1)
-        interval.addItem("매주", 7)
-        layout.addRow("업무명", title)
-        layout.addRow("첫 날짜", starts)
-        layout.addRow("반복", interval)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addRow(buttons)
-        if dialog.exec():
-            self._run(lambda: self.planning.add_recurrence(title.text(), starts.date().toPython(), interval.currentData()))
+        self._open_repeat_rule()
+
+    def _edit_repeat(self):
+        item = _selected(self.repeats)
+        if item and item["is_active"]:
+            self._open_repeat_rule(item)
+
+    def _open_repeat_rule(self, item=None):
+        def change():
+            initial = None
+            if item:
+                initial = (RecurrenceRule.decode(item["schedule"]) if item["schedule"]
+                           else RecurrenceRule(date.fromisoformat(item["first_date"]), item["frequency"]))
+            dialog = RepeatRuleDialog(self, self.planning.repeat_academic_events(),
+                                      title=item["title"] if item else "", initial=initial)
+            if dialog.exec():
+                title, rule, scope = dialog.result_rule
+                if item:
+                    if not self.planning.update_repeat(item["id"], item["revision"], title, rule, scope=scope):
+                        raise ValueError("반복 규칙이 변경되었습니다. 다시 선택하세요.")
+                else:
+                    self.planning.add_repeat(title, rule)
+                return True
+        self._run(change, no_change_if_none=True)
+
+    def _edit_occurrence(self):
+        def change():
+            start = today()
+            item = _selected(self.repeats)
+            preview = self.planning.preview_recurrences(start, start + timedelta(days=365))
+            if item:
+                preview = [entry for entry in preview if entry.rule_id == item["id"]]
+            if not preview:
+                raise ValueError("앞으로 1년 안에 변경할 예정 회차가 없습니다.")
+            dialog = RepeatOccurrenceDialog(self, preview)
+            if not dialog.exec():
+                return
+            occurrence, action, title, due = dialog.result_occurrence
+            if action == "skip":
+                changed = self.planning.skip_repeat_occurrence(occurrence)
+            else:
+                changed = self.planning.update_repeat_occurrence(occurrence, title, due)
+            if not changed:
+                raise ValueError("예정 회차가 변경되었습니다. 다시 선택하세요.")
+            return True
+        self._run(change, no_change_if_none=True)
+
+    def _edit_academic_event(self):
+        def change():
+            events = self.planning.repeat_academic_events()
+            if not events:
+                raise ValueError("먼저 학사 일정을 가져오세요.")
+            dialog = QDialog(self)
+            dialog.setWindowTitle("학사 기준 일정 변경")
+            layout = QFormLayout(dialog)
+            select = QComboBox()
+            for event in events:
+                select.addItem(f"{event['day']} · {event['name']}", event)
+            old_day = lambda: date.fromisoformat(select.currentData()["day"])
+            moved = _day_input(old_day())
+            select.currentIndexChanged.connect(lambda *_: moved.setDate(QDate(old_day().year, old_day().month, old_day().day)))
+            layout.addRow("학사 일정", select)
+            layout.addRow("변경 날짜", moved)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addRow(buttons)
+            if not dialog.exec():
+                return
+            if not self.planning.move_academic_event(select.currentData()["id"], old_day(), moved.date().toPython()):
+                raise ValueError("일정이 변경되었습니다. 다시 선택하세요.")
+            return True
+        self._run(change, no_change_if_none=True)
 
     def _stop_repeat(self):
         item = _selected(self.repeats)
@@ -554,7 +672,7 @@ class PlanningPanel(QWidget):
             self._run(lambda: self.planning.stop_habit(item["id"]))
 
     def _choose_archive(self):
-        task, _, _ = self._choose_task("업무 보관")
+        task, _, _, _ = self._choose_task("업무 보관")
         if task is not None:
             self._run(lambda: self.planning.archive_task(task))
 
@@ -577,14 +695,49 @@ class PlanningPanel(QWidget):
             self.feedback.setText("연결된 원본이 없습니다.")
             return
         message = (f"{item['title']}의 원본 {removable}건을 삭제하고 공유 원본 {shared}건의 연결을 해제할까요?\n"
-                   "자동 백업에는 최대 30일 동안 남습니다. 별도로 저장한 수동 백업은 직접 관리해야 합니다.")
+                   "자동 백업은 기본 30일입니다. 장치 분리나 백업 실패로 정리가 지연될 수 있습니다. "
+                   "직접 저장한 백업은 별도로 관리해 주세요.")
         if self._confirm("원본 영구 삭제", message):
             self._run(lambda: self.planning.delete_archive_sources(item["id"], counts), "선택한 원본을 정리했습니다.")
 
     def _backup(self):
         path, _ = QFileDialog.getSaveFileName(self, "새 백업 파일 저장", "schedule-backup.sqlite3", "SQLite (*.sqlite3)")
         if path:
-            self._run(lambda: self.planning.backup(path), f"백업 파일을 저장했습니다. {path}")
+            self._backup_job(lambda planning: planning.backup(path), f"백업 파일을 저장했습니다. {path}")
+
+    def _choose_extra_backup(self):
+        root = self.store.get_setting("additional_backup_root") or ""
+        path = QFileDialog.getExistingDirectory(self, "추가 자동 백업 폴더 선택", root)
+        if path:
+            self._save_extra_backup(path)
+
+    def _save_extra_backup(self, path):
+        self._run(lambda: self.planning.set_additional_backup(path))
+        self.extra_backup_label.setText(self.store.get_setting("additional_backup_root") or "추가 자동 백업 폴더 없음")
+
+    def _backup_job(self, action, message, *, success=None):
+        from .qt_backups import BackupJob
+
+        if getattr(self, "_snapshot_job", None) is not None:
+            self.feedback.setText("진행 중인 백업 또는 복원이 있습니다.")
+            return
+        job = self._snapshot_job = BackupJob(self)
+        self.feedback.setText("백업 파일을 검사하고 있습니다.")
+
+        def finished(value, error):
+            self._snapshot_job = None
+            job.deleteLater()
+            if self.store.closed:
+                return
+            if error:
+                self.feedback.setText(error)
+            elif success is not None:
+                success(value)
+            else:
+                self.feedback.setText(message)
+
+        job.completed.connect(finished, Qt.QueuedConnection)
+        job.start(self.store.path, action)
 
     def _restore_db(self):
         path, _ = QFileDialog.getOpenFileName(self, "SQLite 백업 선택", "", "SQLite (*.sqlite3 *.db)")
@@ -595,11 +748,10 @@ class PlanningPanel(QWidget):
             return
         if not Path(destination).suffix:
             destination += ".sqlite3"
-        try:
-            restored = self.planning.copy_database(path, destination)
-        except (ValueError, OSError, DatabaseError) as error:
-            self.feedback.setText(str(error))
-            return
+        self._backup_job(lambda planning: planning.copy_database(path, destination), "",
+                         success=self._adopt_restore_result)
+
+    def _adopt_restore_result(self, restored):
         if self.adopt_restored is None:
             self.feedback.setText(f"복원 파일을 저장했습니다. {restored}")
             return
@@ -620,6 +772,7 @@ class PlanningPanel(QWidget):
 
     def _refresh_records(self):
         kind = self.record_kind.currentText()
+        self._refresh_search_categories()
         if kind == "기간 보고":
             self.records.setHorizontalHeaderLabels(["분류", "등록", "완료", "보관"])
             _fill(self.records, self.planning.report(self.earliest.date().toPython(), self.latest.date().toPython()),
@@ -629,11 +782,100 @@ class PlanningPanel(QWidget):
             _fill(self.records, self.planning.history(self.term.text()), ("at_utc", "title", "event", "task_id"))
         else:
             self.records.setHorizontalHeaderLabels(["종류", "제목", "내용", "시각"])
-            _fill(self.records, self.planning.search(self.term.text()), ("kind", "title", "detail", "at"))
+            first = last = None
+            if self.search_period.isChecked():
+                limit = self.search_range.currentData()
+                first = self.earliest.date().toPython().isoformat() if limit != "last" else None
+                last = self.latest.date().toPython().isoformat() if limit != "first" else None
+            rows = self.planning.search(self.term.text(), category=self.search_category.currentData(),
+                                        status=self.search_status.currentData(), priority=self.search_priority.currentData(),
+                                        first=first, last=last, date_field=self.search_field.currentData())
+            _fill(self.records, rows, ("kind", "title", "detail", "at"))
+
+    def _refresh_search_categories(self):
+        names = sorted({row[0] for row in self.store._connection.execute(
+            "SELECT DISTINCT category FROM task_board WHERE category<>''")})
+        if hasattr(self.store, "categories"):
+            names = sorted(set(names) | {row["name"] for row in self.store.categories()})
+        selected = self.search_category.currentData()
+        with QSignalBlocker(self.search_category):
+            self.search_category.clear()
+            self.search_category.addItem("모든 구분", None)
+            for name in names:
+                self.search_category.addItem(name, name)
+            self.search_category.setCurrentIndex(max(0, self.search_category.findData(selected)))
+        return names
+
+    def _start_natural_search(self):
+        from .search_filters import propose_filters
+        from .transmission import TransmissionError, authorize
+
+        if self.store.get_setting("ai_engine", "claude-code").lower() == "codex":
+            self.feedback.setText("Codex는 연결 확인만 지원합니다. 로컬 검색을 사용하세요.")
+            return
+        question, accepted = QInputDialog.getText(self, "AI 자연어 검색", "업무 검색 조건을 입력하세요. 질문과 구분 이름만 전송합니다.")
+        if not accepted or not question.strip():
+            return
+        if len(question) > 200:
+            self.feedback.setText("검색 질문을 200자 이내로 입력하세요.")
+            return
+        names = self._refresh_search_categories()[:32]
+        try:
+            data, _, guard = authorize(self.store, self, {"question": question, "categories": names},
+                                       scope="검색 질문과 구분 이름", include_guard=True)
+        except TransmissionError as error:
+            self.feedback.setText(str(error))
+            return
+        names = [name for name, sent in zip(names, data["categories"]) if name == sent]
+        self.natural_search.setEnabled(False)
+        self.feedback.setText("AI 검색 조건을 확인하고 있습니다. 로컬 검색은 계속 사용할 수 있습니다.")
+
+        def run():
+            try:
+                filters = propose_filters(data["question"], names, transmission_guard=guard)
+                notice = ""
+            except (ValueError, OSError, RuntimeError) as error:
+                filters, notice = None, str(error)
+            try:
+                self.search_finished.emit(filters, notice)
+            except RuntimeError:
+                pass
+
+        Thread(target=run, name="ScheduleHelper local search filters", daemon=True).start()
+
+    def _show_natural_search(self, filters, notice):
+        self.natural_search.setEnabled(True)
+        if filters is None or filters["clarification"]:
+            self.feedback.setText(notice if filters is None else filters["clarification"])
+            return
+        self.record_kind.setCurrentText("업무 자료 검색")
+        self.term.setText(filters["query"])
+        for field, key in ((self.search_category, "category"), (self.search_status, "status"),
+                           (self.search_priority, "priority"), (self.search_field, "date_field")):
+            field.setCurrentIndex(max(0, field.findData(filters[key])))
+        first, last = filters["first"], filters["last"]
+        for field, value in ((self.earliest, first), (self.latest, last)):
+            if value:
+                field.setDate(QDate.fromString(value, Qt.ISODate))
+        self.search_period.setChecked(bool(first or last))
+        limit = "both" if first and last else "first" if first else "last"
+        self.search_range.setCurrentIndex(self.search_range.findData(limit))
+        self.refresh()
+        self.feedback.setText("AI가 제안한 검색 조건을 적용했습니다. 화면에서 조건을 수정할 수 있습니다.")
 
     def _open_record(self, *_):
         item = _selected(self.records)
-        if not item or item.get("kind") != "원본":
+        if not item:
+            return
+        if item.get("kind") in ("업무", "기록"):
+            from .qt_details import show_task
+
+            task = next((row for row in self.store.tasks() if row["id"] == item["id"]), None)
+            if task:
+                show_task(self, self.store, task)
+                self.changed()
+            return
+        if item.get("kind") != "원본":
             return
         source = self.store.source(item["id"])
         if source is None:
@@ -642,10 +884,9 @@ class PlanningPanel(QWidget):
         dialog.setWindowTitle("저장된 원본 · 자료 #" + str(item["id"]))
         dialog.resize(620, 430)
         layout = QVBoxLayout(dialog)
-        original = QTextBrowser()
-        original.setPlainText("\n\n".join(filter(None, [source["input"], source["memo"],
-                                                         *(doc["extracted_text"] for doc in source["documents"])])))
-        layout.addWidget(original)
+        from .qt_details import source_view
+
+        layout.addWidget(source_view(source))
         layout.addWidget(_button("닫기", dialog.accept))
         dialog.exec()
 

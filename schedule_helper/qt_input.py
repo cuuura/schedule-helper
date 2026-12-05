@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import json
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from .claude import ClaudeError, build_source_prompt, disable_ai_for_session, session_block_reason
 from .deadline_evidence import requires_date_confirmation
+from .transmission import TransmissionError, authorize
 from .codex import ISOLATION_MESSAGE
 
 
@@ -190,6 +192,7 @@ class _AnalysisAttempt:
     revision: int
     review_mode: int
     cancel: threading.Event
+    habit_defaults: tuple[int | None, str | None] | None = None
 
 
 class QuickInput(QDialog):
@@ -261,6 +264,8 @@ class QuickInput(QDialog):
         self.source_metadata = self._source_label(source, "quickSourceMeta")
         self.source_identity = self._source_label(source, "quickSourceMeta")
         self.source_evidence = self._source_label(source, "quickEvidence")
+        self.work_groups_button = button("업무 묶음 보기…", self.show_work_groups)
+        source.addWidget(self.work_groups_button, alignment=Qt.AlignLeft)
 
         self.previews = QScrollArea()
         self.previews.setObjectName("quickImages")
@@ -507,6 +512,9 @@ class QuickInput(QDialog):
             unresolved = needs_date and pos not in self.confirmed
             deadline = f"{'AI 날짜 제안' if unresolved else '마감'} {due} · {status}" if due else status
             details = []
+            if proposal.get("group_label"):
+                details.append(("업무 묶음 · " + proposal["group_label"], False))
+                details.append(("묶음 근거 · " + proposal["group_evidence"], True))
             if proposal.get("deadline_omitted"):
                 cue = proposal.get("omission_evidence")
                 details.append((f"원문 날짜 단서 · {cue}" if cue else "날짜가 있는지 캡처·첨부 원본을 확인하세요.", True))
@@ -583,6 +591,13 @@ class QuickInput(QDialog):
         self.source_identity.setVisible(bool(identity))
         self.source_evidence.setText(evidence)
         self.source_evidence.setVisible(bool(evidence))
+        self.work_groups_button.setVisible(bool(record and self.store.work_groups_for_source(record["id"])))
+
+    def show_work_groups(self):
+        if self.source_id:
+            from .qt_workspace_metadata import show_work_groups
+
+            show_work_groups(self, self.store, self.store.work_groups_for_source(self.source_id))
 
     def save_memo(self):
         if self.source_id and not self.memo.isReadOnly() and not self.cancel:
@@ -596,7 +611,7 @@ class QuickInput(QDialog):
     def receive_voice(self, text):
         self.add(text=text)
 
-    def add(self, text="", images=(), documents=()):
+    def add(self, text="", images=(), documents=(), *, attachment_paths=None):
         if self.cancel:
             self.message.setText("분석이 끝난 뒤 자료를 추가하세요.")
             return False
@@ -606,10 +621,12 @@ class QuickInput(QDialog):
                 raise ValueError("현재 자료 검토를 마친 뒤 새 빠른 입력에서 추가하세요.")
             if self.source_id:
                 self.save_memo()
-                if not self.store.append_source(self.source_id, text, images, documents=documents):
+                if not self.store.append_source(self.source_id, text, images, documents=documents,
+                                                attachment_paths=attachment_paths):
                     raise ValueError("자료가 변경되었습니다. 다시 여세요.")
             else:
-                self.source_id = self.store.create_source(text, images, self.memo.text(), documents=documents)
+                self.source_id = self.store.create_source(text, images, self.memo.text(), documents=documents,
+                                                          attachment_paths=attachment_paths)
         except DatabaseError:
             self.message.setText("자료를 저장하지 못했습니다. 데이터베이스 상태를 확인하세요.")
             return False
@@ -651,7 +668,10 @@ class QuickInput(QDialog):
         from .documents import read_document
         from .desktop_store import MAX_IMAGE_BYTES
 
-        paths, _ = QFileDialog.getOpenFileNames(self, "원본 선택", "", "공문과 캡처 (*.pdf *.hwpx *.hwp *.docx *.xlsx *.txt *.tsv *.png *.jpg *.jpeg)")
+        from .documents import DOCUMENT_SUFFIXES
+
+        patterns = " ".join(f"*{suffix}" for suffix in sorted(DOCUMENT_SUFFIXES | {".png", ".jpg", ".jpeg"}))
+        paths, _ = QFileDialog.getOpenFileNames(self, "원본 선택", "", f"공문과 캡처 ({patterns})")
         if not paths:
             return
         saved = 0
@@ -660,7 +680,7 @@ class QuickInput(QDialog):
             try:
                 if path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
                     document = read_document(path)
-                    added = self.add(documents=[document])
+                    added = self.add(documents=[document], attachment_paths={("document", 0): path})
                     if added and document["status"] != "extracted":
                         notices.append(f"{path.name} · {document['detail']}")
                 else:
@@ -673,7 +693,7 @@ class QuickInput(QDialog):
                     if QImage.fromData(data).isNull():
                         raise ValueError("이미지를 읽을 수 없습니다.")
                     media = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
-                    added = self.add(images=[(media, data)])
+                    added = self.add(images=[(media, data)], attachment_paths={("image", 0): path})
             except (ValueError, OSError) as exc:
                 added = False
                 error = str(exc)
@@ -715,7 +735,7 @@ class QuickInput(QDialog):
         dialog.resize(630, 600)
         dialog.setWindowTitle("원본·공문 정보")
         layout = QVBoxLayout(dialog)
-        layout.addWidget(source_view(record), 1)
+        layout.addWidget(source_view(record, self.store, on_relink=lambda: (self.reload(), dialog.reject())), 1)
         key = self.store._connection.execute("SELECT number,sender,issued FROM source_document_keys WHERE request_id=?", (self.source_id,)).fetchone()
         fields = QFormLayout()
         inputs = []
@@ -809,6 +829,9 @@ class QuickInput(QDialog):
                 return
         if not record or record["state"] != "pending":
             return
+        if any(item["state"] in ("changed", "unavailable") for item in record.get("attachment_files", ())):
+            self.message.setText("원본·공문 정보에서 변경되었거나 연결이 끊긴 파일을 확인하세요.")
+            return
         if session_block_reason():
             self.reload()
             return
@@ -819,10 +842,36 @@ class QuickInput(QDialog):
         if not materials and not record["images"] and not record["memo"].strip():
             self.message.setText("읽을 수 있는 본문이 없습니다. 필요한 부분을 캡처해 추가하세요.")
             return
-        body = build_source_prompt(record["memo"], materials, self.store.ai_categories())
+        habits = self.store.habits_for("\n".join(materials))
+        if habits["conflicts"] and QMessageBox.question(
+            self, "AI 업무 습관 확인", "같은 범위에 서로 다른 습관이 있습니다. 이번 분석에서 충돌한 습관을 빼고 계속할까요?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        body = build_source_prompt(record["memo"], materials, self.store.ai_categories(), habit_rules=habits["rules"])
+        original_id, original_revision = self.source_id, record["revision"]
+        def original_is_current():
+            latest = self.store.source(original_id)
+            return (self.source_id == original_id and latest is not None and latest["state"] == "pending"
+                    and latest["revision"] == original_revision
+                    and not any(item["state"] in ("changed", "unavailable")
+                                for item in latest.get("attachment_files", ())))
+        try:
+            safe_payload, safe_images, guard = authorize(self.store, self, json.loads(body), record["images"],
+                                                          scope=f"자료 #{original_id}의 본문·메모·캡처",
+                                                          source_id=original_id, source_revision=original_revision,
+                                                          still_current=original_is_current, include_guard=True)
+        except TransmissionError as error:
+            self.message.setText(str(error))
+            return
+        body = json.dumps(safe_payload, ensure_ascii=False, separators=(",", ":"))
+        approved_rules = {row["kind"]: row["effect"] for row in safe_payload.get("application_habits", [])
+                          if row in habits["rules"]} if isinstance(safe_payload, dict) else {}
+        days, clock = approved_rules.get("reminder_start"), approved_rules.get("default_clock")
+        defaults = (int(days) if days is not None else None, clock) if not record["memo"].strip() else None
         self.cancel = threading.Event()
         attempt = self.attempt = _AnalysisAttempt(self.source_id, record["revision"],
-                                                  int(self.store.get_setting("ai_review_mode", "0")), self.cancel)
+                                                  int(self.store.get_setting("ai_review_mode", "0")), self.cancel, defaults)
         self.analyze_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.cancel_button.show()
@@ -835,7 +884,11 @@ class QuickInput(QDialog):
         def run():
             try:
                 from .claude import analyze_receipt
-                raw = (self.engine or analyze_receipt)(body, record["images"], cancel=attempt.cancel)
+                if self.engine is None:
+                    raw = analyze_receipt(body, safe_images, cancel=attempt.cancel, transmission_guard=guard)
+                else:
+                    guard()
+                    raw = self.engine(body, list(safe_images), cancel=attempt.cancel)
                 message = None
             except (ClaudeError, ValueError) as error:
                 raw, message = None, str(error)
@@ -873,7 +926,8 @@ class QuickInput(QDialog):
                 return
             source = attempt.source_id
             review_mode = attempt.review_mode if session_block_reason() is None else 0
-            if not self.store.save_receipt(source, raw, expected_revision=attempt.revision, review_mode=review_mode):
+            if not self.store.save_receipt(source, raw, expected_revision=attempt.revision, review_mode=review_mode,
+                                           habit_defaults=attempt.habit_defaults):
                 raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
             replay = self.store.replay_receipt(source)
             if replay == "no_proposals":

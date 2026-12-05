@@ -22,3 +22,25 @@ Root: HKCU; Subkey: "Software\ScheduleHelper"; ValueType: string; ValueName: "In
 Name: "{group}\업무 비서"; Filename: "{app}\ScheduleHelper.exe"
 [Run]
 Filename: "{app}\ScheduleHelper.exe"; Flags: postinstall nowait skipifsilent; Description: "ScheduleHelper 실행"
+[Code]
+procedure ClearOwnStartupValue(const ValueName: String);
+var
+  Value: String;
+  Expected: String;
+  Key: String;
+begin
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  Expected := ExpandConstant('{app}\ScheduleHelper.exe');
+  if RegQueryStringValue(HKCU, Key, ValueName, Value) then
+    if (CompareText(Value, Expected) = 0) or (CompareText(Value, '"' + Expected + '"') = 0) then
+      RegDeleteValue(HKCU, Key, ValueName);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    ClearOwnStartupValue('ScheduleHelper');
+    ClearOwnStartupValue('ScheduleHelperSample');
+  end;
+end;
