@@ -81,6 +81,7 @@ if os.name == "nt":
             ("delta_priority", wt.LONG), ("flags", wt.DWORD),
         ]
 
+    _wait_handle = _function("WaitForSingleObject", wt.DWORD, wt.HANDLE, wt.DWORD)
     _close = _function("CloseHandle", wt.BOOL, wt.HANDLE)
     _create_job = _function("CreateJobObjectW", wt.HANDLE, wt.LPVOID, wt.LPCWSTR)
     _set_job = _function("SetInformationJobObject", wt.BOOL, wt.HANDLE, ctypes.c_int, wt.LPVOID, wt.DWORD)
@@ -281,10 +282,13 @@ class CliProcess:
         elif self.process.poll() is None:
             # Also covers attach failure before the process entered the job.
             self.process.kill()
-        try:
-            self.process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            return
+        if os.name == "nt":
+            # TerminateProcess and closing a kill-on-close Job are asynchronous.
+            # Wait on the actual kernel object before reporting a finished cancellation.
+            result = _wait_handle(int(self.process._handle), 5000)
+            if result != 0:
+                raise OSError("Windows CLI process termination could not be confirmed.")
+        self.process.wait(timeout=2)
         # Never acquire a buffered stream's lock while its worker is blocked.
         for worker, pipe in ((self.writer, self.process.stdin), (self.reader, self.process.stdout)):
             if worker is not None:
