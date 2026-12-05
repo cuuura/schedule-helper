@@ -27,6 +27,7 @@ namespace ScheduleHelperSample
         private readonly Queue<Signal[]> balloons = new Queue<Signal[]>();
         private readonly Dictionary<long, DateTime> snoozes = new Dictionary<long, DateTime>();
         private Dictionary<long, SampleTask> openTasks = new Dictionary<long, SampleTask>();
+        private IReadOnlyDictionary<long, TaskPlanDetail> taskPlans;
         private DateTime? observedThrough;
         private DateTime? batchUntil;
         private NotifyIcon balloonIcon;
@@ -67,10 +68,12 @@ namespace ScheduleHelperSample
 
         internal void Update(IReadOnlyList<SampleTask> tasks, IReadOnlyDictionary<long, DateTime> deadlines,
             TimeSpan? workEnd, DateTime nowUtc, bool recovering, WorkdayCalendar calendar = null,
-            NotificationPreferences preferences = null, IReadOnlyDictionary<long, DateTime> rechecks = null)
+            NotificationPreferences preferences = null, IReadOnlyDictionary<long, DateTime> rechecks = null,
+            IReadOnlyDictionary<long, TaskPlanDetail> plans = null)
         {
             openTasks = tasks.Where(task => !task.CompletedUtc.HasValue).ToDictionary(task => task.Id);
-            quiet = preferences != null && preferences.IsQuiet(nowUtc.ToLocalTime());
+            taskPlans = plans;
+            quiet = preferences != null && preferences.IsQuiet(nowUtc.ToKoreanTime());
             if (recovering || !observedThrough.HasValue)
             {
                 if (!observedThrough.HasValue || nowUtc > observedThrough.Value)
@@ -121,7 +124,9 @@ namespace ScheduleHelperSample
                 DateTime date;
                 if (!deadlines.TryGetValue(task.Id, out date))
                     continue;
-                TimeSpan? end = calendar == null ? workEnd : calendar.EndOn(date);
+                TaskPlanDetail plan = PlanFor(task.Id);
+                TimeSpan? explicitTime = plan == null ? null : plan.DueTime;
+                TimeSpan? end = explicitTime ?? (calendar == null ? workEnd : calendar.EndOn(date));
                 if (!end.HasValue)
                     continue;
 
@@ -132,8 +137,10 @@ namespace ScheduleHelperSample
                 if (taskMode == NativeNotificationMode.Normal)
                 {
                     DateTime warning = date.Date.AddHours(17);
-                    DateTime? point = warning < localDeadline ? ToUtc(warning) : deadline;
-                    Collect(due, task.Id, point, previous, nowUtc, warning < localDeadline ? "오늘 마감 · 사전 경고" : "마감 시각 도달", warning >= localDeadline, taskMode);
+                    bool advance = !explicitTime.HasValue && warning < localDeadline;
+                    DateTime? point = advance ? ToUtc(warning) : deadline;
+                    Collect(due, task.Id, point, previous, nowUtc, advance ? "오늘 마감 · 사전 경고" : "마감 시각 도달",
+                        !advance || (plan != null && plan.Priority == 2), taskMode);
                 }
                 else
                 {
@@ -148,7 +155,7 @@ namespace ScheduleHelperSample
             }
             setOverlayEmphasis(emphasize);
             if (preferences != null)
-                due.RemoveAll(item => preferences.IsQuiet(item.At.ToLocalTime()));
+                due.RemoveAll(item => preferences.IsQuiet(item.At.ToKoreanTime()));
 
             var latest = due.GroupBy(item => item.TaskId).Select(group => group.OrderByDescending(item => item.At)
                 .ThenByDescending(item => item.Urgent).First()).OrderByDescending(item => item.Urgent).ThenBy(item => item.At);
@@ -176,10 +183,16 @@ namespace ScheduleHelperSample
             ShowNextPersistent();
         }
 
+        private TaskPlanDetail PlanFor(long taskId)
+        {
+            TaskPlanDetail plan;
+            return taskPlans != null && taskPlans.TryGetValue(taskId, out plan) ? plan : null;
+        }
+
         private static DateTime? ToUtc(DateTime local)
         {
             DateTime neutral = DateTime.SpecifyKind(local, DateTimeKind.Unspecified);
-            TimeZoneInfo zone = TimeZoneInfo.Local;
+            TimeZoneInfo zone = ScheduleClock.Zone;
             return zone.IsInvalidTime(neutral) ? (DateTime?)null : TimeZoneInfo.ConvertTimeToUtc(neutral, zone);
         }
 
@@ -258,6 +271,11 @@ namespace ScheduleHelperSample
                     icon.Visible = true;
                     string title = accepted.Count == 1 ? accepted[0].Label : "챙길 업무 " + accepted.Count + "건";
                     string body = string.Join("\n", accepted.Take(3).Select(item => openTasks[item.TaskId].Title));
+                    TaskPlanDetail plan = accepted.Count == 1 ? PlanFor(accepted[0].TaskId) : null;
+                    if (plan != null && !string.IsNullOrWhiteSpace(plan.CompletionCheck))
+                        body += "\n" + plan.CompletionCheck;
+                    if (body.Length > 220)
+                        body = body.Substring(0, Char.IsHighSurrogate(body[218]) ? 218 : 219) + "…";
                     icon.ShowBalloonTip(5000, title, body, ToolTipIcon.Info);
                     balloonExpiry.Start();
                     return;
@@ -315,7 +333,9 @@ namespace ScheduleHelperSample
             SampleTask task;
             if (card != null || !openTasks.TryGetValue(item.TaskId, out task))
                 return;
-            var next = new NotificationCard(item.Label, task.Title, keepOpen, item.Mode == NativeNotificationMode.Normal ? 60 : 10);
+            TaskPlanDetail plan = PlanFor(task.Id);
+            var next = new NotificationCard(item.Label, task.Title, plan == null ? "" : plan.CompletionCheck,
+                keepOpen, item.Mode == NativeNotificationMode.Normal ? 60 : 10);
             card = next;
             cardTaskId = item.TaskId;
             bool displayed = false;
@@ -398,7 +418,7 @@ namespace ScheduleHelperSample
             internal readonly int SnoozeMinutes;
             private IntPtr showingFrom;
 
-            internal NotificationCard(string label, string title, bool persistent, int snoozeMinutes)
+            internal NotificationCard(string label, string title, string completionCheck, bool persistent, int snoozeMinutes)
             {
                 SnoozeMinutes = snoozeMinutes;
                 Snooze.Text = snoozeMinutes == 60 ? "1시간 뒤" : "10분 뒤";
@@ -408,7 +428,8 @@ namespace ScheduleHelperSample
                 ShowInTaskbar = false;
                 StartPosition = FormStartPosition.Manual;
                 AutoScaleMode = AutoScaleMode.Dpi;
-                ClientSize = new Size(395, 155);
+                bool hasCheck = !string.IsNullOrWhiteSpace(completionCheck);
+                ClientSize = new Size(395, hasCheck ? 205 : 155);
                 Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
                 Location = new Point(Math.Max(area.Left, area.Right - Width - 14), Math.Max(area.Top, area.Bottom - Height - 14));
                 var layout = new TableLayoutPanel { ColumnCount = 1, RowCount = 3, Dock = DockStyle.Fill, Padding = new Padding(12) };
@@ -416,7 +437,12 @@ namespace ScheduleHelperSample
                 layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
                 layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 layout.Controls.Add(new Label { Text = label, ForeColor = Color.Maroon, AutoSize = true }, 0, 0);
-                layout.Controls.Add(new Label { Text = title, Dock = DockStyle.Fill, AutoEllipsis = true }, 0, 1);
+                layout.Controls.Add(new TextBox
+                {
+                    Text = hasCheck ? title + Environment.NewLine + Environment.NewLine + completionCheck : title,
+                    Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
+                    AccessibleName = "업무와 완료 조건", TabStop = false
+                }, 0, 1);
                 var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
                 buttons.Controls.Add(Complete);
                 buttons.Controls.Add(Snooze);

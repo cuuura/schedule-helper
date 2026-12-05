@@ -52,6 +52,7 @@ namespace ScheduleHelperSample
             VerifyDeadlines(path);
             VerifyRecurrences(path);
             VerifyAiRegistration(path);
+            VerifyDocumentOriginals(path);
             VerifyAiReviewPolicy(path);
             VerifyArchive(path);
             VerifyInsights(path);
@@ -66,11 +67,44 @@ namespace ScheduleHelperSample
         private const string AiCapturePng =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNusAAAAASUVORK5CYII=";
 
+        private static void VerifyDocumentOriginals(string path)
+        {
+            long requestId;
+            long originalRevision;
+            byte[] content = { 1, 9, 5, 0, 3 };
+            var document = new ImportedDocument("합성 회의록.hwp", content, "회의록 발송", "extracted", "");
+            var waiting = new ImportedDocument("판독 대기.pdf", new byte[] { 1, 2 }, "", "unprocessed", "미처리");
+            using (var store = new TaskStore(path))
+            {
+                requestId = store.CreateAiRequestWithDocuments(new[] { document }, "첨부 메모");
+                AiRegistrationRequest original = store.ListPendingAiRequests().Single(item => item.Id == requestId);
+                originalRevision = original.Revision;
+                Require(original.Input == "" && original.DocumentCount == 1 && original.Memo == "첨부 메모",
+                    "a document is a standalone original even without pasted text");
+                Require(store.AppendAiRequestDocuments(requestId, new[] { waiting }) &&
+                    !store.SaveAiResponse(requestId, new AiTaskProposal[0], originalRevision),
+                    "appending a document atomically changes the analysis revision");
+            }
+
+            using (var store = new TaskStore(path))
+            {
+                var reopened = store.ListPendingAiRequests().Single(item => item.Id == requestId);
+                var originals = store.ReadAiRequestDocuments(requestId, reopened.Revision);
+                Require(reopened.DocumentCount == 2 && originals[0].Data.SequenceEqual(content) &&
+                    originals[0].ExtractedText == "회의록 발송" && originals[1].Status == "unprocessed",
+                    "original bytes, extraction and unprocessed state survive a restart");
+                Require(store.ReadAiRequestDocuments(requestId, reopened.Revision, includeData: false)[0].Data == null &&
+                    store.SearchWorkspace("합성 회의록").Any(hit => hit.Kind == "원본" && hit.Id == requestId),
+                    "attachments can be listed and searched without allocating their original bytes");
+            }
+            Console.WriteLine("PASS document originals · atomic attachments, stable raw bytes and extraction metadata");
+        }
+
         private static void VerifyInsights(string path)
         {
             const string title = "정산 점검";
             const string category = "예산";
-            DateTime today = DateTime.Today;
+            DateTime today = ScheduleClock.Today;
             DateTime next = today.AddDays(2).AddHours(9);
             long proposalId;
             using (var store = new TaskStore(path))
@@ -80,7 +114,7 @@ namespace ScheduleHelperSample
                     store.Add(title, null);
                     SampleTask task = store.List().Last(item => item.Title == title);
                     store.SetBoardDetails(task.Id, "하는 중", category, null);
-                    DateTime completed = today.AddDays(-1 - i * 7).AddHours(15).ToUniversalTime();
+                    DateTime completed = today.AddDays(-1 - i * 7).AddHours(15).ToKoreanUtc();
                     store.WorkspaceRows("UPDATE tasks SET completed_at=? WHERE id=?", 0,
                         completed.ToString("o", System.Globalization.CultureInfo.InvariantCulture),
                         task.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -115,7 +149,7 @@ namespace ScheduleHelperSample
                     store.CountHabitConfirmations() == 0 && store.MaterializeHabitReminders(next) == 0,
                     "confirmation after restart schedules one timed prep reminder and cannot run twice");
                 var first = store.List().Single(item => item.Title == "준비 알림 · " + title);
-                Require(first.ReminderUtc == next.ToUniversalTime() && !store.ListDeadlineDates().ContainsKey(first.Id),
+                Require(first.ReminderUtc == next.ToKoreanUtc() && !store.ListDeadlineDates().ContainsKey(first.Id),
                     "approved habit schedules a reminder without a task deadline");
                 Require(store.MaterializeHabitReminders(next.AddDays(7)) == 1 &&
                     store.MaterializeHabitReminders(next.AddDays(-1)) == 0 && store.StopHabitReminder(proposalId) &&
@@ -139,6 +173,12 @@ namespace ScheduleHelperSample
             using (var store = new TaskStore(path))
             {
                 sourceId = store.CreateAiRequest(sourceMarker, new[] { sourceImage }, "합성 삭제 메모");
+                Require(store.AppendAiRequestDocuments(sourceId, new[]
+                {
+                    new ImportedDocument("삭제할 합성 원본.txt", System.Text.Encoding.UTF8.GetBytes(sourceMarker),
+                        sourceMarker, "extracted", "")
+                }), "a linked source can contain an uploaded original as well");
+                store.SetDocumentKey(sourceId, "합성-1", "가상 부서", "2030-04-04");
                 Require(store.SaveAiResponse(sourceId, new[]
                 {
                     new AiTaskProposal("공유 원본 업무", null, AiDateStatus.None, null),
@@ -194,8 +234,11 @@ namespace ScheduleHelperSample
                     store.WorkspaceRows("SELECT input,memo FROM ai_registration_requests WHERE id=?", 2,
                         sourceId.ToString(System.Globalization.CultureInfo.InvariantCulture)).Single().All(String.IsNullOrEmpty) &&
                     store.WorkspaceRows("SELECT data FROM ai_registration_images WHERE request_id=?", 1,
-                        sourceId.ToString(System.Globalization.CultureInfo.InvariantCulture)).Count == 0,
-                    "the last linked task can remove the stored original text, memo and images");
+                        sourceId.ToString(System.Globalization.CultureInfo.InvariantCulture)).Count == 0 &&
+                    store.WorkspaceRows("SELECT data FROM ai_registration_documents WHERE request_id=?", 1,
+                        sourceId.ToString(System.Globalization.CultureInfo.InvariantCulture)).Count == 0 &&
+                    store.SourceKey(sourceId).All(String.IsNullOrEmpty),
+                    "the last linked task can remove stored original text, memo, images, attachments and document keys");
                 Require(store.ListAnnualCancellationConfirmations().Single().Year == 2034 &&
                     store.ResolveAnnualCancellation(annualTask, false) && !store.ResolveAnnualCancellation(annualTask, true) &&
                     store.AnnualCandidates(2034).Single(item => item.Title == "취소할 연간 업무").State == "올해 해당 없음",
@@ -610,6 +653,9 @@ namespace ScheduleHelperSample
                     Require(restored.ListHabitProposals().Single().State == "stopped" &&
                         restored.ListHabitProposals().Single().Evidence.Count == 3,
                         "restore preserves habit evidence and stopped preparation reminders");
+                    var attached = restored.ListPendingAiRequests().Single(item => item.Memo == "첨부 메모");
+                    Require(restored.ReadAiRequestDocuments(attached.Id)[0].Data.SequenceEqual(new byte[] { 1, 9, 5, 0, 3 }),
+                        "restore preserves original attachment bytes and extraction state");
                     Require(restored.MaterializeRecurrences(new DateTime(2029, 1, 3)) == 0 &&
                         restored.MaterializeRecurrences(new DateTime(2029, 1, 10)) == 2,
                         "restored rules must preserve identity and generate only new occurrences");

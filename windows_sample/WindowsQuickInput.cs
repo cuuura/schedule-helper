@@ -11,7 +11,7 @@ using FormsTimer = System.Windows.Forms.Timer;
 
 namespace ScheduleHelperSample
 {
-    internal sealed class WindowsQuickInput : Form
+    internal sealed partial class WindowsQuickInput : Form
     {
         private readonly TaskStore store;
         private readonly Action<int> onRegistered;
@@ -68,7 +68,7 @@ namespace ScheduleHelperSample
         private bool closed;
         private bool showingOriginals;
 
-        internal WindowsQuickInput(TaskStore store, Font font, Action<int> onRegistered, VoiceInputController voice = null)
+        internal WindowsQuickInput(TaskStore store, Font font, Action<int> onRegistered, VoiceInputController voice = null, Action openConversation = null)
         {
             this.store = store;
             this.onRegistered = onRegistered;
@@ -90,7 +90,15 @@ namespace ScheduleHelperSample
             BuildReviewPages();
 
             paste.Click += delegate { PasteSource(); };
+            if(openConversation!=null)
+            {
+                var shared=new Button{Text="AI 대화",AutoSize=true};
+                shared.Click+=delegate { openConversation(); };
+                ((FlowLayoutPanel)showResults.Parent).Controls.Add(shared);
+            }
             files.Click += AddFiles;
+            linkOriginal.Click+=delegate{ RunUi(ReviewDocumentLinks); };
+            linkResult.Click+=delegate{ RunUi(ReviewDocumentLinks); };
             fresh.Click += delegate { StartFresh(); };
             resultFresh.Click += delegate { StartFresh(); };
             analyze.Click += Analyze;
@@ -168,7 +176,7 @@ namespace ScheduleHelperSample
             transmission.Controls.Add(engineNotice);
             compose.Controls.Add(transmission, 0, 4);
             compose.Controls.Add(notice, 0, 5);
-            compose.Controls.Add(Buttons(paste, fresh, defer, manual, showResults, reviewSettings), 0, 6);
+            compose.Controls.Add(Buttons(paste, fresh, defer, manual, linkOriginal, showResults, reviewSettings), 0, 6);
 
             results.ColumnCount = 1;
             results.RowCount = 4;
@@ -183,7 +191,7 @@ namespace ScheduleHelperSample
             proposals.Columns.Add("날짜", 120);
             proposals.Columns.Add("근거", 235);
             results.Controls.Add(proposals, 0, 2);
-            results.Controls.Add(Buttons(approve, dateReview, originals, resultManual, resultDefer, resultFresh, showConfirmation), 0, 3);
+            results.Controls.Add(Buttons(approve, linkResult, dateReview, originals, resultManual, resultDefer, resultFresh, showConfirmation), 0, 3);
             quick.Controls.Add(compose);
             quick.Controls.Add(results);
         }
@@ -379,11 +387,11 @@ namespace ScheduleHelperSample
             return base.ProcessCmdKey(ref message, keys);
         }
 
-        private void PasteSource()
+        private async void PasteSource()
         {
             if (!CanEditSource())
                 return;
-            RunUi(delegate
+            try
             {
                 if (Clipboard.ContainsImage())
                 {
@@ -398,7 +406,7 @@ namespace ScheduleHelperSample
                 }
                 else if (Clipboard.ContainsFileDropList())
                 {
-                    AppendSource("", ReadFiles(Clipboard.GetFileDropList().Cast<string>().ToArray()));
+                    await AddSourceFilesAsync(Clipboard.GetFileDropList().Cast<string>().ToArray());
                 }
                 else if (Clipboard.ContainsText())
                 {
@@ -409,28 +417,31 @@ namespace ScheduleHelperSample
                 }
                 else
                 {
-                    ShowNotice("붙여넣을 이미지나 텍스트가 없습니다.", true);
+                    ShowNotice("붙여넣을 이미지, 문서 또는 텍스트가 없습니다.", true);
                 }
-            });
+            }
+            catch (Exception error) { if (!closed) ShowNotice(error.Message, true); }
         }
 
-        private void AddFiles(object sender, EventArgs args)
+        private async void AddFiles(object sender, EventArgs args)
         {
             using (var dialog = new OpenFileDialog
             {
-                Title = "캡처 이미지 추가", Filter = "PNG 및 JPEG 이미지 (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg",
+                Title = "원본 문서 또는 캡처 추가",
+                Filter = "지원 파일 (*.hwpx;*.docx;*.xlsx;*.pdf;*.hwp;*.txt;*.tsv;*.png;*.jpg;*.jpeg)|*.hwpx;*.docx;*.xlsx;*.pdf;*.hwp;*.txt;*.tsv;*.png;*.jpg;*.jpeg",
                 CheckFileExists = true, Multiselect = true, RestoreDirectory = true
             })
             {
                 if (dialog.ShowDialog(this) == DialogResult.OK)
-                    RunUi(delegate { AppendSource("", ReadFiles(dialog.FileNames)); });
+                {
+                    try { await AddSourceFilesAsync(dialog.FileNames); }
+                    catch (Exception error) { if (!closed) ShowNotice(error.Message, true); }
+                }
             }
         }
 
-        private AiAnalysisImage[] ReadFiles(string[] paths)
+        private static AiAnalysisImage[] ReadImages(string[] paths)
         {
-            if (paths.Length + images.Count > TaskStore.MaxAiImages)
-                throw new InvalidOperationException("자료 하나에 이미지를 최대 4장까지 추가할 수 있습니다.");
             var result = new List<AiAnalysisImage>();
             foreach (string path in paths)
             {
@@ -512,6 +523,8 @@ namespace ScheduleHelperSample
         {
             request = id.HasValue ? ReadRequest(id.Value) : null;
             images = request == null ? new AiAnalysisImage[0] : store.ReadAiRequestImages(request.Id, request.Revision);
+            documents = request == null || request.DocumentCount == 0 ? new ImportedDocument[0] :
+                store.ReadAiRequestDocuments(request.Id, request.Revision, includeData: false);
             restoring = true;
             try { memo.Text = request == null ? "" : request.Memo; }
             finally { restoring = false; }
@@ -545,6 +558,7 @@ namespace ScheduleHelperSample
                 textCard.Click += delegate { PreviewOriginal(null); };
                 sources.Controls.Add(textCard);
             }
+            AddDocumentCards();
             for (int index = 0; index < images.Count; index++)
             {
                 AiAnalysisImage image = images[index];
@@ -638,11 +652,7 @@ namespace ScheduleHelperSample
                 submitted = ReadRequest(request.Id);
                 submittedImages = store.ReadAiRequestImages(submitted.Id, submitted.Revision);
                 mode = store.ReadAiReviewMode();
-                input = submitted.Input;
-                if (input.Length == 0)
-                    input = "첨부한 이미지에서 업무를 추출해 주세요.";
-                if (!string.IsNullOrWhiteSpace(submitted.Memo))
-                    input += "\n\n[추가 메모]\n" + submitted.Memo;
+                input = BuildAnalysisInput(submitted, submittedImages.Count);
                 if (input.Length > AiTaskClient.MaxInputLength)
                     throw new InvalidOperationException("본문과 메모가 분석 한도를 초과합니다. 메모를 줄이거나 원본을 나눠 주세요.");
             }
@@ -850,7 +860,7 @@ namespace ScheduleHelperSample
                 {
                     Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd", Enabled = hasDate.Checked,
                     Value = existing.HasValue && existing.Value >= DateTimePicker.MinimumDateTime && existing.Value <= DateTimePicker.MaximumDateTime
-                        ? existing.Value : DateTime.Today, AccessibleName = "마감일"
+                        ? existing.Value : ScheduleClock.Today, AccessibleName = "마감일"
                 };
                 bool dateChanged = false;
                 picker.ValueChanged += delegate { dateChanged = true; };
@@ -937,7 +947,7 @@ namespace ScheduleHelperSample
                         firstLine = firstLine.Substring(0, 54) + "…";
                     var row = new ListViewItem("#" + item.Id + " · " + (firstLine.Length == 0 ? "캡처 자료" : firstLine)) { Tag = item.Id };
                     row.SubItems.Add(item.ImageCount + "장");
-                    row.SubItems.Add(item.CreatedUtc.HasValue ? item.CreatedUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "—");
+                    row.SubItems.Add(item.CreatedUtc.HasValue ? item.CreatedUtc.Value.ToKoreanTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "—");
                     row.SubItems.Add(analysis != null && request != null && request.Id == item.Id ? "분석 중"
                         : item.IsReady ? "검토 대기" : item.AnalysisFailed ? "재시도 대기" : "미분석");
                     pending.Items.Add(row);
@@ -1005,7 +1015,7 @@ namespace ScheduleHelperSample
             foreach (AiAutomaticRegistration item in store.ListAiAutomaticRegistrations())
             {
                 var row = new ListViewItem("자료 #" + item.RequestId) { Tag = item };
-                row.SubItems.Add(item.AppliedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
+                row.SubItems.Add(item.AppliedUtc.ToKoreanTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
                 row.SubItems.Add(item.Count + "건");
                 row.SubItems.Add(item.UndoneUtc.HasValue ? "실행 취소됨" : "등록됨");
                 registrations.Items.Add(row);
@@ -1087,19 +1097,20 @@ namespace ScheduleHelperSample
 
         private bool CanEditSource()
         {
-            return analysis == null && (request == null || !request.IsReady);
+            return !importingFiles && analysis == null && (request == null || !request.IsReady);
         }
 
         private bool CanRegisterManually()
         {
-            return analysis == null && request != null
+            return !importingFiles && analysis == null && request != null
                 && (!request.IsReady || request.Proposals.Count == 0 || proposals.SelectedItems.Count == 1);
         }
 
         private void UpdateButtons()
         {
-            bool busy = analysis != null;
+            bool busy = analysis != null || importingFiles;
             bool ready = request != null && request.IsReady;
+            linkOriginal.Enabled=linkResult.Enabled=request!=null && !busy;
             paste.Enabled = files.Enabled = CanEditSource();
             memo.ReadOnly = !CanEditSource();
             fresh.Enabled = resultFresh.Enabled = !busy;
@@ -1108,12 +1119,14 @@ namespace ScheduleHelperSample
             {
                 EngineRouting.RequireClaude(store);
                 engineNotice.Text = "분석하면 로그인한 Claude Code를 통해 외부 서비스에 자료가 전송됩니다.";
-                canAnalyze = true;
+                canAnalyze = request != null && HasAnalyzableSource(request, images.Count, documents);
+                if (request != null && !canAnalyze)
+                    engineNotice.Text = "분석할 본문이 없습니다. 필요한 부분을 캡처하거나 텍스트로 추가하세요.";
             }
             catch (InvalidOperationException error) { engineNotice.Text = error.Message; }
             analyze.Enabled = canAnalyze && CanEditSource() && request != null;
             analyze.Text = request != null && request.AnalysisFailed ? "다시 분석" : "분석";
-            cancel.Enabled = busy && !analysis.IsCancellationRequested;
+            cancel.Enabled = analysis != null && !analysis.IsCancellationRequested;
             manual.Visible = request != null;
             manual.Enabled = resultManual.Enabled = CanRegisterManually();
             dateReview.Enabled = !busy && ready && proposals.SelectedItems.Count == 1;
@@ -1172,6 +1185,12 @@ namespace ScheduleHelperSample
             base.OnFormClosing(args);
             if (args.Cancel)
                 return;
+            if (importingFiles && args.CloseReason == CloseReason.UserClosing)
+            {
+                args.Cancel = true;
+                ShowNotice("선택한 파일을 읽는 중입니다. 저장 안내가 나온 뒤 닫으세요.");
+                return;
+            }
             if (analysis == null)
             {
                 try { SaveMemo(); }

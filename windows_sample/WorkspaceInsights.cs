@@ -44,10 +44,12 @@ namespace ScheduleHelperSample
             search.DoubleClick += delegate { ShowSource(); };
 
             var reportTools = Tools(new Label { Text = "기간", AutoSize = true, Padding = new Padding(0, 6, 0, 0) },
-                from, through, new Button { Text = "기간 보고", AutoSize = true });
-            from.Value = DateTime.Today.AddDays(-29);
-            through.Value = DateTime.Today;
+                from, through, new Button { Text = "기간 보고", AutoSize = true },
+                new Button { Text = "업무 내보내기…", AutoSize = true });
+            from.Value = ScheduleClock.Today.AddDays(-29);
+            through.Value = ScheduleClock.Today;
             reportTools.Controls[3].Click += delegate { Run(ReloadReport); };
+            reportTools.Controls[4].Click += delegate { Run(ExportTasks); };
 
             habitPage.Controls.Add(notice);
             TabPages.Add(habitPage);
@@ -178,7 +180,7 @@ namespace ScheduleHelperSample
                 panel.Controls.Add(new Label { AutoSize = true, Text = "기록된 완료일\n" + String.Join(" · ",
                     proposal.Evidence.Select(date => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))) }, 0, 1);
                 var picker = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm",
-                    Value = DateTime.Today.AddDays(1).AddHours(9), Width = 180, AccessibleName = "첫 준비 알림 일시" };
+                    Value = ScheduleClock.Today.AddDays(1).AddHours(9), Width = 180, AccessibleName = "첫 준비 알림 일시" };
                 panel.Controls.Add(Tools(new Label { Text = "첫 준비 알림", AutoSize = true, Padding = new Padding(0, 6, 0, 0) },
                     picker), 0, 2);
                 var accept = new Button { Text = "알림 시작", DialogResult = DialogResult.OK, AutoSize = true };
@@ -227,6 +229,14 @@ namespace ScheduleHelperSample
                     int index = 0;
                     try
                     {
+                        foreach (ImportedDocument document in store.ReadSearchSourceDocuments(item.Id))
+                        {
+                            var page = new TabPage(document.FileName);
+                            page.Controls.Add(new TextBox { Dock = DockStyle.Fill, ReadOnly = true,
+                                Multiline = true, ScrollBars = ScrollBars.Vertical, AccessibleName = "첨부 문서 추출 텍스트",
+                                Text = document.Detail + Environment.NewLine + document.ExtractedText });
+                            pages.TabPages.Add(page);
+                        }
                         foreach (AiAnalysisImage source in store.ReadSearchSourceImages(item.Id))
                         {
                             var page = new TabPage("캡처 " + (++index));
@@ -256,11 +266,33 @@ namespace ScheduleHelperSample
                     group.Completed.ToString(CultureInfo.CurrentCulture), group.Archived.ToString(CultureInfo.CurrentCulture));
         }
 
+        private void ExportTasks()
+        {
+            using (var dialog = new SaveFileDialog
+            {
+                Title = "업무 CSV 또는 Excel로 내보내기",
+                Filter = "Excel 통합 문서 (*.xlsx)|*.xlsx|CSV UTF-8 (*.csv)|*.csv",
+                AddExtension = true,
+                FileName = "ScheduleHelper-업무",
+                OverwritePrompt = true
+            })
+            {
+                DialogResult scope = MessageBox.Show(this, "보고 기간에 등록·완료·보관된 업무만 내보낼까요?\n'아니요'를 누르면 모든 업무를 내보냅니다.",
+                    "내보낼 범위", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                if (scope != DialogResult.Cancel && dialog.ShowDialog(this) == DialogResult.OK)
+                {
+                    var rows = scope == DialogResult.Yes ? store.ExportWorkspaceRows(from.Value, through.Value)
+                        : store.ExportWorkspaceRows();
+                    WorkspaceDataFiles.ExportTasks(dialog.FileName, rows);
+                }
+            }
+        }
+
         private static string DisplayDate(string value)
         {
             DateTimeOffset utc;
             return DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out utc)
-                ? utc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture) : "";
+                ? utc.UtcDateTime.ToKoreanTime().ToString("g", CultureInfo.CurrentCulture) : "";
         }
     }
 }

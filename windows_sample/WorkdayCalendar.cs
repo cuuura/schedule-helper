@@ -37,7 +37,8 @@ namespace ScheduleHelperSample
             WorkdayOverride day;
             if (changes.TryGetValue(localDate.Date, out day) && day.Kind != WorkdayOverrideKind.Default)
                 return day.Kind != WorkdayOverrideKind.Holiday;
-            return localDate.DayOfWeek != DayOfWeek.Saturday && localDate.DayOfWeek != DayOfWeek.Sunday;
+            return localDate.DayOfWeek != DayOfWeek.Saturday && localDate.DayOfWeek != DayOfWeek.Sunday
+                && !KoreanHolidayTable.IsHoliday(localDate);
         }
 
         internal TimeSpan? EndOn(DateTime localDate)

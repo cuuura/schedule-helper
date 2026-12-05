@@ -12,6 +12,7 @@ try {
     & $compiler /nologo /warnaserror+ /main:CodexStatusSmoke /platform:x64 /codepage:65001 "/out:$test" `
         /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll `
         /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll `
+        /reference:System.Xml.dll /reference:System.Xml.Linq.dll /reference:System.IO.Compression.dll `
         (Join-Path $PSScriptRoot 'CodexStatusSmoke.cs') $sources
     if ($LASTEXITCODE -ne 0) { throw 'Codex status smoke compilation failed.' }
     if ($OfficialExecutable) {

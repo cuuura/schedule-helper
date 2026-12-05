@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)] [string]$OutputDirectory,
     [Version]$PackageVersion = [Version]'1.0.0.0',
-    [ValidatePattern('^[0-9a-fA-F]{40}$')] [string]$SigningThumbprint
+    [ValidatePattern('^[0-9a-fA-F]{40}$')] [string]$SigningThumbprint,
+    [string]$PdfReaderExecutable
 )
 
 Set-StrictMode -Version Latest
@@ -72,6 +73,12 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'MSIX signing failed.' }
     }
 
+    if (-not $PdfReaderExecutable) {
+        $pdfOutput = Join-Path $temp.FullName 'pdf'
+        & (Join-Path $repo 'windows_pdf\Build-PdfReader.ps1') -OutputDirectory $pdfOutput
+        $PdfReaderExecutable = Join-Path $pdfOutput 'ScheduleHelperPdfReader.exe'
+    }
+    $pdfReader = (Resolve-Path -LiteralPath $PdfReaderExecutable).ProviderPath
     $appSource = Join-Path $repo 'windows_sample'
     $app = Join-Path $output 'ScheduleHelperInstalled.exe'
     $sources = @(Get-ChildItem -LiteralPath $appSource -Filter '*.cs' | ForEach-Object FullName)
@@ -79,7 +86,8 @@ try {
     & $compiler /nologo /warnaserror+ /optimize+ /target:winexe /platform:x64 /codepage:65001 `
         /define:SCHEDULE_HELPER_INSTALLED_VOICE "/win32manifest:$appSource\ScheduleHelperSample.manifest" "/out:$app" `
         /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll `
-        /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll $sources
+        /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll `
+        /reference:System.Xml.dll /reference:System.Xml.Linq.dll /reference:System.IO.Compression.dll "/resource:$pdfReader,ScheduleHelperSample.PdfReader.exe" $sources
     if ($LASTEXITCODE -ne 0) { throw 'Installed companion app compilation failed.' }
     $selfTest = Start-Process -FilePath $app -ArgumentList '--self-test' -Wait -PassThru
     if ($selfTest.ExitCode -ne 0) { throw 'Installed companion app self-test failed.' }

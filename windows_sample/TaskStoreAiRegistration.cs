@@ -53,10 +53,11 @@ namespace ScheduleHelperSample
         internal readonly bool IsReady;
         internal readonly bool AnalysisFailed;
         internal readonly int ImageCount;
+        internal readonly int DocumentCount;
         internal readonly IReadOnlyList<AiTaskProposal> Proposals;
 
         internal AiRegistrationRequest(long id, string input, string memo, DateTime? createdUtc, long revision,
-            bool ready, bool failed, int imageCount, IReadOnlyList<AiTaskProposal> proposals)
+            bool ready, bool failed, int imageCount, int documentCount, IReadOnlyList<AiTaskProposal> proposals)
         {
             Id = id;
             Input = input;
@@ -66,6 +67,7 @@ namespace ScheduleHelperSample
             IsReady = ready;
             AnalysisFailed = failed;
             ImageCount = imageCount;
+            DocumentCount = documentCount;
             Proposals = proposals;
         }
     }
@@ -77,7 +79,7 @@ namespace ScheduleHelperSample
         internal const int MaxAiTitles = 20;
         internal const int MaxAiTitleLength = 200;
         internal const int MaxAiDateEvidenceLength = 300;
-        internal const int MaxAiImages = 4;
+        internal const int MaxAiImages = 5;
         internal const int MaxAiImageBytes = 5 * 1024 * 1024;
 
         private const string AiRequestColumns = "input, memo, created_utc, revision, state, failed";
@@ -110,6 +112,7 @@ namespace ScheduleHelperSample
                 "position INTEGER NOT NULL, media_type TEXT NOT NULL, data BLOB NOT NULL, " +
                 "PRIMARY KEY(request_id, position))");
             EnsureAiReviewSchema();
+            EnsureAiDocumentSchema();
         }
 
         private void EnsureAiColumns(string table, string[] names, string[] definitions)
@@ -122,10 +125,14 @@ namespace ScheduleHelperSample
 
         internal long CreateAiRequest(string input, IEnumerable<AiAnalysisImage> images = null, string memo = "")
         {
-            input = input ?? "";
+            return CreateAiRequestCore(input ?? "", NormalizeAiImages(images), memo, new ImportedDocument[0]);
+        }
+
+        private long CreateAiRequestCore(string input, List<AiAnalysisImage> attachments, string memo,
+            IReadOnlyList<ImportedDocument> documents)
+        {
             ValidateAiMemo(memo);
-            List<AiAnalysisImage> attachments = NormalizeAiImages(images);
-            ValidateAiInput(input, attachments.Count);
+            ValidateAiInput(input, attachments.Count, documents.Count);
             long id = 0;
             WriteTransaction(delegate
             {
@@ -138,7 +145,9 @@ namespace ScheduleHelperSample
                     Check(Native.sqlite3_step(statement.Handle), Done);
                 }
                 id = ReadLastInsertedRowId();
+                DetectDocumentKey(id,input);
                 InsertAiImages(id, 0, attachments);
+                InsertAiDocuments(id, 0, documents);
             });
             return id;
         }
@@ -149,7 +158,7 @@ namespace ScheduleHelperSample
             bool updated = false;
             WriteTransaction(delegate
             {
-                using (var current = Prepare("SELECT r.input, " + AiImageCount + " FROM ai_registration_requests r " +
+                using (var current = Prepare("SELECT r.input, " + AiImageCount + "," + AiDocumentCount + " FROM ai_registration_requests r " +
                     "WHERE r.id=? AND r.state='pending'"))
                 {
                     Check(Native.sqlite3_bind_int64(current.Handle, 1, id), Ok);
@@ -161,7 +170,7 @@ namespace ScheduleHelperSample
                     int oldCount = checked((int)Native.sqlite3_column_int64(current.Handle, 1));
                     if (!String.IsNullOrWhiteSpace(text))
                         input = String.IsNullOrEmpty(input) ? text : input + "\n\n" + text;
-                    ValidateAiInput(input, oldCount + attachments.Count);
+                    ValidateAiInput(input, oldCount + attachments.Count, checked((int)Native.sqlite3_column_int64(current.Handle, 2)));
                     using (var update = Prepare("UPDATE ai_registration_requests " +
                         "SET input=?, revision=revision+1, failed=0 WHERE id=?"))
                     {
@@ -169,6 +178,7 @@ namespace ScheduleHelperSample
                         Check(Native.sqlite3_bind_int64(update.Handle, 2, id), Ok);
                         Check(Native.sqlite3_step(update.Handle), Done);
                     }
+                    DetectDocumentKey(id,input);
                     InsertAiImages(id, oldCount, attachments);
                     updated = true;
                 }
@@ -193,7 +203,7 @@ namespace ScheduleHelperSample
         internal IReadOnlyList<AiRegistrationRequest> ListPendingAiRequests()
         {
             var pending = new List<AiRegistrationRequest>();
-            using (var statement = Prepare("SELECT r.id," + AiRequestColumns + "," + AiImageCount +
+            using (var statement = Prepare("SELECT r.id," + AiRequestColumns + "," + AiImageCount + "," + AiDocumentCount +
                 " FROM ai_registration_requests r WHERE r.state IN ('pending','ready') ORDER BY r.id DESC"))
             {
                 int result;
@@ -206,6 +216,7 @@ namespace ScheduleHelperSample
                         Native.sqlite3_column_int64(statement.Handle, 4), ready,
                         Native.sqlite3_column_int64(statement.Handle, 6) == 1,
                         checked((int)Native.sqlite3_column_int64(statement.Handle, 7)),
+                        checked((int)Native.sqlite3_column_int64(statement.Handle, 8)),
                         ready ? ReadAiProposals(id) : new List<AiTaskProposal>()));
                 }
                 Check(result, Done);
@@ -218,15 +229,20 @@ namespace ScheduleHelperSample
             // Keep the revision and attachments in the same SQLite read snapshot.
             using (var original = Prepare("SELECT revision FROM ai_registration_requests WHERE id=? AND state IN ('pending','ready')"))
             {
-                Check(Native.sqlite3_bind_int64(original.Handle, 1, id), Ok);
-                int result = Native.sqlite3_step(original.Handle);
-                if (result == Done)
-                    throw new InvalidOperationException("미처리 자료함에 저장된 원본이 없습니다.");
-                Check(result, Row);
-                if (expectedRevision.HasValue && Native.sqlite3_column_int64(original.Handle, 0) != expectedRevision.Value)
-                    throw new InvalidOperationException("저장된 원본이 변경되었습니다. 다시 선택하세요.");
+                VerifyAiSourceRevision(original, id, expectedRevision);
                 return ReadAiImages(id);
             }
+        }
+
+        private void VerifyAiSourceRevision(Statement original, long id, long? expectedRevision)
+        {
+            Check(Native.sqlite3_bind_int64(original.Handle, 1, id), Ok);
+            int result = Native.sqlite3_step(original.Handle);
+            if (result == Done)
+                throw new InvalidOperationException("미처리 자료함에 저장된 원본이 없습니다.");
+            Check(result, Row);
+            if (expectedRevision.HasValue && Native.sqlite3_column_int64(original.Handle, 0) != expectedRevision.Value)
+                throw new InvalidOperationException("저장된 원본이 변경되었습니다. 다시 선택하세요.");
         }
 
         internal bool MarkAiAnalysisFailed(long id, long? expectedRevision = null)
@@ -364,13 +380,15 @@ namespace ScheduleHelperSample
             }
         }
 
-        private static void ValidateAiInput(string input, int imageCount)
+        private static void ValidateAiInput(string input, int imageCount, int documentCount = 0)
         {
             if (imageCount < 0 || imageCount > MaxAiImages)
-                throw new ArgumentException("캡처는 자료마다 최대 4장까지 저장할 수 있습니다.");
+                throw new ArgumentException("캡처는 자료마다 최대 5장까지 저장할 수 있습니다.");
+            if (documentCount < 0 || documentCount > MaxAiDocuments)
+                throw new ArgumentException("첨부 문서는 자료마다 최대 4개까지 저장할 수 있습니다.");
             if (input == null || input.Length > MaxAiInputLength || input.IndexOf('\0') >= 0 ||
-                (String.IsNullOrWhiteSpace(input) && imageCount == 0))
-                throw new ArgumentException("캡처를 붙여넣거나 8,000자 이내의 원문을 입력하세요.");
+                (String.IsNullOrWhiteSpace(input) && imageCount == 0 && documentCount == 0))
+                throw new ArgumentException("첨부 문서나 캡처를 추가하거나 8,000자 이내의 원문을 입력하세요.");
         }
 
         private static void ValidateAiMemo(string memo)
@@ -441,7 +459,7 @@ namespace ScheduleHelperSample
             foreach (AiAnalysisImage image in images)
             {
                 if (attachments.Count == MaxAiImages)
-                    throw new ArgumentException("캡처는 자료마다 최대 4장까지 저장할 수 있습니다.");
+                    throw new ArgumentException("캡처는 자료마다 최대 5장까지 저장할 수 있습니다.");
                 ValidateAiImage(image);
                 attachments.Add(image);
             }

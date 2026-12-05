@@ -25,7 +25,7 @@ namespace ScheduleHelperSample
 
     internal static class AiTaskClient
     {
-        internal const int MaxInputLength = 10240;
+        internal const int MaxInputLength = 42000;
         private const int OutputLimit = 512 * 1024;
         private const string OfficialWindowsSha256 = "e6652f9170a07df45f1db3e0520f1df0f7b385181ff74f70f49398a67b5fd320";
         private static readonly Regex JsonToken = new Regex(
@@ -319,7 +319,7 @@ namespace ScheduleHelperSample
                 foreach (var image in images)
                     content.Add(new { type = "image", source = new { type = "base64", media_type = image.MediaType,
                         data = Convert.ToBase64String(image.Data) } });
-            return new JavaScriptSerializer { MaxJsonLength = 30 * 1024 * 1024, RecursionLimit = 20 }.Serialize(new
+            return new JavaScriptSerializer { MaxJsonLength = 40 * 1024 * 1024, RecursionLimit = 20 }.Serialize(new
             {
                 type = "user", message = new { role = "user", content = content }, parent_tool_use_id = (string)null
             });

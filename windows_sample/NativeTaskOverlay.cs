@@ -15,6 +15,8 @@ namespace ScheduleHelperSample
         AppBar
     }
 
+    internal enum NativeOverlayContent { Deadlines, All, Priority, Mixed }
+
     internal sealed class NativeTaskOverlay : IDisposable
     {
         private static readonly Color Ink = Color.FromArgb(30, 43, 62);
@@ -45,6 +47,9 @@ namespace ScheduleHelperSample
         private bool appBarLayoutQueued;
         private NativeOverlayPlacement placement;
         private Keys hideShortcut = Keys.Control | Keys.Alt | Keys.H;
+        private NativeOverlayContent content = NativeOverlayContent.Mixed;
+        private List<OverlayTask> currentEntries = new List<OverlayTask>();
+        private int waitingCount, confirmCount, pendingCount;
 
         internal NativeOverlayPlacement Placement { get { return placement; } }
         internal bool IsVisible { get { return visible; } }
@@ -238,11 +243,17 @@ namespace ScheduleHelperSample
             UpdateHeader();
         }
 
+        internal void SetContent(NativeOverlayContent value)
+        {
+            content = value;
+            RenderContent();
+        }
+
         internal void Update(IReadOnlyList<SampleTask> tasks, IReadOnlyDictionary<long, DateTime> deadlines,
             IReadOnlyDictionary<long, string> boardStates, TimeSpan? workEnd, DateTime nowUtc, int confirmationCount, int inboxCount,
-            WorkdayCalendar calendar = null)
+            WorkdayCalendar calendar = null, IReadOnlyDictionary<long, TaskPlanDetail> plans = null)
         {
-            DateTime localNow = nowUtc.ToLocalTime();
+            DateTime localNow = nowUtc.ToKoreanTime();
             var entries = new List<OverlayTask>();
             int waiting = 0;
             foreach (SampleTask task in tasks)
@@ -256,10 +267,20 @@ namespace ScheduleHelperSample
                     waiting++;
                 DateTime deadline;
                 bool hasDate = deadlines.TryGetValue(task.Id, out deadline);
-                TimeSpan? deadlineEnd = hasDate && calendar != null ? calendar.EndOn(deadline) : workEnd;
-                DeadlineStatus status = hasDate ? TaskStore.ClassifyDeadline(localNow, deadline, deadlineEnd) : DeadlineStatus.Pending;
+                TaskPlanDetail plan = null;
+                if (plans != null)
+                    plans.TryGetValue(task.Id, out plan);
+                TimeSpan? explicitTime = plan == null ? null : plan.DueTime;
+                TimeSpan? deadlineEnd = explicitTime ?? (hasDate && calendar != null ? calendar.EndOn(deadline) : workEnd);
+                DeadlineStatus status = DeadlineStatus.Pending;
+                if (hasDate)
+                    status = explicitTime.HasValue
+                        ? (localNow >= deadline.Date.Add(explicitTime.Value) ? DeadlineStatus.Overdue : DeadlineStatus.Pending)
+                        : TaskStore.ClassifyDeadline(localNow, deadline, deadlineEnd);
                 int group = 4;
                 string detail = hasDate ? FormatDate(deadline) : "";
+                if (hasDate && explicitTime.HasValue)
+                    detail += " " + explicitTime.Value.ToString(@"hh\:mm", CultureInfo.InvariantCulture);
                 if (status == DeadlineStatus.Overdue)
                 {
                     group = 0;
@@ -280,17 +301,51 @@ namespace ScheduleHelperSample
                 {
                     group = 5;
                 }
-                else if (hasDate || task.ReminderUtc.HasValue)
+                else if (hasDate || task.ReminderUtc.HasValue || (plan != null && (plan.SuggestedStart.HasValue || plan.InternalDue.HasValue)))
                 {
                     group = 3;
-                    if (!hasDate)
-                        detail = FormatDate(task.ReminderUtc.Value.ToLocalTime()) + " · 알림";
+                    if (!hasDate && task.ReminderUtc.HasValue)
+                        detail = FormatDate(task.ReminderUtc.Value.ToKoreanTime()) + " · 알림";
+                    else if (!hasDate && plan.SuggestedStart.HasValue)
+                        detail = FormatDate(plan.SuggestedStart.Value) + " · 권장 착수";
+                    else if (!hasDate && plan.InternalDue.HasValue)
+                        detail = FormatDate(plan.InternalDue.Value) + " · 내부 마감";
                 }
-                entries.Add(new OverlayTask(task, group, hasDate ? deadline : DateTime.MaxValue, detail));
+                DateTime sortDate = hasDate ? deadline.Date.Add(deadlineEnd ?? TimeSpan.Zero)
+                    : (plan == null ? null : plan.SuggestedStart ?? plan.InternalDue) ?? DateTime.MaxValue;
+                entries.Add(new OverlayTask(task, group, sortDate, detail, hasDate, plan == null ? 0 : plan.Priority));
             }
             openCount = entries.Count;
+            currentEntries = entries;
+            waitingCount = waiting;
+            confirmCount = confirmationCount;
+            pendingCount = inboxCount;
             UpdateHeader();
-            body.UpdateTasks(entries, waiting, confirmationCount, inboxCount);
+            RenderContent();
+        }
+
+        private void RenderContent()
+        {
+            IEnumerable<OverlayTask> ordered = currentEntries.OrderBy(item => item.Group)
+                .ThenByDescending(item => item.Priority).ThenBy(item => item.SortDate).ThenBy(item => item.Task.Id);
+            IEnumerable<OverlayTask> shown;
+            switch (content)
+            {
+                case NativeOverlayContent.Deadlines:
+                    shown = ordered.Where(item => item.HasDeadline);
+                    break;
+                case NativeOverlayContent.Priority:
+                    shown = ordered.Where(item => item.Priority > 0);
+                    break;
+                case NativeOverlayContent.All:
+                    shown = ordered;
+                    break;
+                default:
+                    shown = ordered.Where(item => item.Group <= 2 || item.Priority > 0)
+                        .Concat(ordered.Where(item => item.Group > 2 && item.Priority == 0).Take(5));
+                    break;
+            }
+            body.UpdateTasks(shown.ToList(), waitingCount, confirmCount, pendingCount, openCount > 0);
         }
 
         private static string FormatDate(DateTime date)
@@ -422,13 +477,17 @@ namespace ScheduleHelperSample
             internal readonly int Group;
             internal readonly DateTime SortDate;
             internal readonly string Detail;
+            internal readonly bool HasDeadline;
+            internal readonly int Priority;
 
-            internal OverlayTask(SampleTask task, int group, DateTime sortDate, string detail)
+            internal OverlayTask(SampleTask task, int group, DateTime sortDate, string detail, bool hasDeadline, int priority)
             {
                 Task = task;
                 Group = group;
                 SortDate = sortDate;
                 Detail = detail;
+                HasDeadline = hasDeadline;
+                Priority = priority;
             }
         }
 
@@ -669,7 +728,7 @@ namespace ScheduleHelperSample
                 tasks.Columns[1].Width = hintWidth;
             }
 
-            internal void UpdateTasks(List<OverlayTask> entries, int waiting, int confirmations, int inbox)
+            internal void UpdateTasks(List<OverlayTask> entries, int waiting, int confirmations, int inbox, bool anyOpen)
             {
                 Waiting.Text = "대기 " + waiting;
                 Confirmations.Text = "확인함 " + confirmations;
@@ -681,7 +740,7 @@ namespace ScheduleHelperSample
                     tasks.Items.Clear();
                     tasks.Groups.Clear();
                     foreach (IGrouping<int, OverlayTask> group in entries.OrderBy(item => item.Group)
-                        .ThenBy(item => item.SortDate).ThenBy(item => item.Task.Id).GroupBy(item => item.Group))
+                        .ThenByDescending(item => item.Priority).ThenBy(item => item.SortDate).ThenBy(item => item.Task.Id).GroupBy(item => item.Group))
                     {
                         var section = new ListViewGroup(Names[group.Key] + " " + group.Count());
                         tasks.Groups.Add(section);
@@ -696,6 +755,7 @@ namespace ScheduleHelperSample
                         }
                     }
                     tasks.Visible = entries.Count > 0;
+                    empty.Text = anyOpen ? "표시 조건에 맞는 업무가 없습니다." : "미완료 업무가 없습니다.";
                     empty.Visible = entries.Count == 0;
                     SetColumnWidths();
                 }

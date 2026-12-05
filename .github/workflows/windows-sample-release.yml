@@ -15,6 +15,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Build local PDF text reader
+        shell: powershell
+        run: .\windows_pdf\Build-PdfReader.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'schedule-pdf-reader')
+
       - name: Build Windows x64 sample
         shell: powershell
         run: |
@@ -27,10 +31,12 @@ jobs:
           $file = "ScheduleHelperSample-v$version.exe"
           $exe = Join-Path $release.FullName $file
           $sources = @(Get-ChildItem .\windows_sample\*.cs | ForEach-Object FullName)
+          $pdfReader = Join-Path $env:RUNNER_TEMP 'schedule-pdf-reader\ScheduleHelperPdfReader.exe'
           & $compiler /nologo /warnaserror+ /optimize+ /target:winexe /platform:x64 /codepage:65001 `
             /win32manifest:windows_sample\ScheduleHelperSample.manifest "/out:$exe" `
             /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll `
-            /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll $sources
+            /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll `
+            /reference:System.Xml.dll /reference:System.Xml.Linq.dll /reference:System.IO.Compression.dll "/resource:$pdfReader,ScheduleHelperSample.PdfReader.exe" $sources
           if ($LASTEXITCODE -ne 0) { throw "Sample compilation failed: $LASTEXITCODE" }
           $probe = Start-Process $exe -ArgumentList '--self-test' -Wait -PassThru
           if ($probe.ExitCode -ne 0) { throw "Sample self-test failed: $($probe.ExitCode)" }
@@ -43,20 +49,25 @@ jobs:
         run: |
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $sources = @(Get-ChildItem .\windows_sample\*.cs | ForEach-Object FullName)
+          $pdfReader = Join-Path $env:RUNNER_TEMP 'schedule-pdf-reader\ScheduleHelperPdfReader.exe'
           $probe = Join-Path $env:RUNNER_TEMP 'QuickInputSmoke.exe'
           & $compiler /nologo /warnaserror+ /main:QuickInputSmoke /platform:x64 /codepage:65001 "/out:$probe" `
             /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll `
             /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll `
+            /reference:System.Xml.dll /reference:System.Xml.Linq.dll /reference:System.IO.Compression.dll `
             .github\scripts\QuickInputSmoke.cs $sources
           if ($LASTEXITCODE -ne 0) { throw 'Quick input smoke compilation failed' }
           & $probe $env:RUNNER_TEMP
           if ($LASTEXITCODE -ne 0) { throw 'Quick input smoke failed' }
-          foreach ($suite in @('AiContractSmoke', 'CliTransportSmoke', 'DashboardSmoke', 'OverlaySmoke')) {
+          foreach ($suite in @('AiContractSmoke', 'CliTransportSmoke', 'DashboardSmoke', 'OverlaySmoke', 'DocumentImportSmoke')) {
             $program = Join-Path $env:RUNNER_TEMP "$suite.exe"
+            $resource = @()
+            if ($suite -eq 'DocumentImportSmoke') { $resource += "/resource:$pdfReader,ScheduleHelperSample.PdfReader.exe" }
             & $compiler /nologo /warnaserror+ "/main:$suite" /platform:x64 /codepage:65001 "/out:$program" `
               /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll `
               /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll `
-              ".github\scripts\$suite.cs" $sources
+              /reference:System.Xml.dll /reference:System.Xml.Linq.dll /reference:System.IO.Compression.dll `
+              @resource ".github\scripts\$suite.cs" $sources
             if ($LASTEXITCODE -ne 0) { throw "$suite compilation failed" }
             if ($suite -eq 'CliTransportSmoke') { & $program --run } else { & $program $env:RUNNER_TEMP }
             if ($LASTEXITCODE -ne 0) { throw "$suite failed" }
@@ -71,7 +82,9 @@ jobs:
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=ScheduleHelper Local Voice' -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable
           try {
             $number = if ($env:GITHUB_REF_NAME -match '^v0\.(\d+)\.0-sample$') { $Matches[1] } else { '7' }
-            .\windows_voice\Build-WindowsVoice.ps1 -OutputDirectory $out -PackageVersion "0.$number.0.0" -SigningThumbprint $cert.Thumbprint
+            $pdfReader = Join-Path $env:RUNNER_TEMP 'schedule-pdf-reader\ScheduleHelperPdfReader.exe'
+            .\windows_voice\Build-WindowsVoice.ps1 -OutputDirectory $out -PackageVersion "0.$number.0.0" `
+              -SigningThumbprint $cert.Thumbprint -PdfReaderExecutable $pdfReader
             Export-Certificate -Cert $cert -FilePath (Join-Path $out 'ScheduleHelperVoice.cer') | Out-Null
             Copy-Item windows_voice/Install-WindowsVoice.ps1 $out
             Copy-Item windows_voice/README.md $out
@@ -82,7 +95,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows-quick-input
-          path: ${{ runner.temp }}/quick-input.png
+          path: |
+            ${{ runner.temp }}/quick-input.png
+            ${{ runner.temp }}/quick-input-document.png
 
       - name: Verify official CLI on an unsigned-in Windows host
         shell: powershell
@@ -96,6 +111,11 @@ jobs:
         run: |
           Copy-Item (Join-Path $env:RUNNER_TEMP 'dashboard.png') release/ScheduleHelper-dashboard.png
           Copy-Item (Join-Path $env:RUNNER_TEMP 'quick-input.png') release/ScheduleHelper-quick-input.png
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'quick-input-document.png') release/ScheduleHelper-document.png
+          Get-ChildItem -File release | Where-Object { $_.Extension -in '.exe', '.zip', '.png' } | Sort-Object Name | ForEach-Object {
+            $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+            "$digest  $($_.Name)"
+          } | Set-Content -Encoding ascii release/SHA256SUMS.txt
           $assets = @(Get-ChildItem -File release | ForEach-Object FullName)
           gh release upload $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw "Release upload failed: $LASTEXITCODE" }

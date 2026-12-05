@@ -4,10 +4,11 @@
 
 `ScheduleHelperSample.exe`를 더블클릭하면 항상 위에 표시되는 업무 패널이 열린다. 업무 제목을 입력하고 필요하면 알림 시각을 설정한다. 해당 시각에 도달한 미완료 업무는 패널에서 강조 표시되며, 업무를 선택해 `완료…`에서 확인하면 처리된다. 기본 SQLite 파일은 `%LOCALAPPDATA%\ScheduleHelperSample\tasks.sqlite3`에 있다.
 
-### 캡처로 업무 등록
+### 문서 및 캡처로 업무 등록
 
-1. 업무 패널의 `빠른 입력…` 또는 `Ctrl+Space`로 빠른 입력을 연다. `Win+Shift+S`로 캡처한 뒤 `Ctrl+V`로 붙여넣는다. 텍스트도 붙여넣을 수 있다. PNG·JPEG 파일은 한 자료에 최대 4장, 각 5 MiB까지 추가할 수 있다.
+1. 업무 패널의 `빠른 입력…` 또는 `Ctrl+Space`로 빠른 입력을 연다. `Win+Shift+S`로 캡처한 뒤 `Ctrl+V`로 붙여넣는다. 텍스트도 붙여넣을 수 있다. PNG·JPEG 캡처는 한 자료에 최대 5장, 각 5 MiB까지 추가할 수 있다. `+ 파일`에서 HWPX·DOCX·XLSX·PDF·HWP·TXT·TSV 원본을 자료마다 4개, 파일당 20 MiB까지 추가할 수 있다.
 2. 원본은 붙여넣는 즉시 로컬 자료함에 저장된다. 메모를 추가하고 전송 대상을 확인한 뒤 `분석`을 누르면 앱이 개인 Windows PC에 설치된 공식 Claude Code CLI를 실행한다. 구독 인증은 공식 CLI에서 직접 진행한다. v6이 검증하는 설치본은 Claude Code 2.1.332의 Windows x64 네이티브 파일(`%USERPROFILE%\.local\bin\claude.exe`)이다. 다른 버전에서는 원본이 자료함에 남는다.
+   HWPX·DOCX·XLSX·텍스트 파일과 텍스트가 포함된 PDF는 이 PC에서 읽는다. 이미지로 스캔한 PDF, 구형 HWP 또는 읽지 못한 영역은 원본을 보관한 뒤 캡처로 추가할 수 있다. 분석에는 읽은 본문과 선택한 캡처가 쓰인다. PDF 텍스트를 읽는 프로그램은 [PdfPig 0.1.16](https://github.com/UglyToad/PdfPig/releases/tag/v0.1.16)을 포함한다. [라이선스](windows_pdf/LICENSE-PdfPig.txt) · [고지](windows_pdf/NOTICES-PdfPig.txt)
 3. 제안에서 업무명, 날짜 근거, 원문 명시·추정·판독 불가 표시를 확인한다. 추정되거나 판독할 수 없는 날짜는 직접 확인한 후 등록한다. 마감일을 비워 두는 것도 가능하다.
 4. 분석이 실패하면 같은 자료를 다시 열어 재시도하거나 직접 업무를 등록한다. 저장된 제안은 재시작 후에도 자료함에서 확인할 수 있다.
 
@@ -27,15 +28,19 @@
 
 샘플에는 Windows 10 또는 11 x64와 .NET Framework 4.8 이상이 필요하다. 수동·AI 업무 등록과 패널 알림을 제공한다. Q61 오버레이의 본문 투과와 포커스, 설치형 음성 헬퍼, 대상 PC 구독 인증과 OS 알림은 각 PoC의 현장 검증 범위다. 샘플의 소스는 [windows_sample](windows_sample/)에 있다.
 
-다시 빌드하려면 Windows PowerShell에서 저장소 루트로 이동해 다음 명령을 실행한다.
+다시 빌드하려면 .NET 8 SDK가 설치된 PC에서 Windows PowerShell을 열고 저장소 루트에서 다음 명령을 실행한다.
 
 ```powershell
+.\windows_pdf\Build-PdfReader.ps1 -OutputDirectory (Join-Path $env:TEMP 'ScheduleHelperPdfReader')
+$pdfReader = Join-Path $env:TEMP 'ScheduleHelperPdfReader\ScheduleHelperPdfReader.exe'
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $sources = @(Get-ChildItem .\windows_sample\*.cs | ForEach-Object FullName)
 & "$framework\csc.exe" /nologo /warnaserror /target:winexe /platform:x64 /codepage:65001 `
     /win32manifest:windows_sample\ScheduleHelperSample.manifest /out:ScheduleHelperSample.exe `
     /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll `
-    /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll $sources
+    /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll `
+    /reference:System.Xml.dll /reference:System.Xml.Linq.dll /reference:System.IO.Compression.dll `
+    "/resource:$pdfReader,ScheduleHelperSample.PdfReader.exe" $sources
 ```
 
 Windows에서 임시 DB를 사용하는 저장·복원 자가검사는 아래 명령으로 실행한다. 종료 코드 0은 통과다.

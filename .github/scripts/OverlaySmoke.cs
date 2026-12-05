@@ -23,6 +23,7 @@ internal static class OverlaySmoke
         Application.EnableVisualStyles();
         try
         {
+            VerifyPreferences(Path.Combine(directory, "calendar.sqlite3"));
             using (var host = new Form { Text = "Synthetic background app", FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual })
             using (var store = new TaskStore(Path.Combine(directory, "tasks.sqlite3")))
             using (var overlay = new NativeTaskOverlay(delegate { host.Activate(); }, delegate { }, delegate { }, delegate { }))
@@ -39,10 +40,16 @@ internal static class OverlaySmoke
                 DateTime baseline = DateTime.UtcNow;
                 DateTime reminder = baseline.AddSeconds(1);
                 store.Add("합성 즉시 확인 업무", reminder);
+                store.Add("합성 중요 업무", null);
                 var tasks = store.List();
-                var dates = new Dictionary<long, DateTime> { { tasks[0].Id, DateTime.Today.AddDays(-1) } };
+                var dates = new Dictionary<long, DateTime> { { tasks[0].Id, ScheduleClock.Today.AddDays(-1) } };
                 var board = new Dictionary<long, string> { { tasks[0].Id, "기다리는 중" } };
-                overlay.Update(tasks, dates, board, TimeSpan.FromHours(18), baseline, 2, 3);
+                var plans = new Dictionary<long, TaskPlanDetail>
+                {
+                    { tasks[0].Id, new TaskPlanDetail { Id = tasks[0].Id, CompletionCheck = "모의 제출 접수 여부를 확인합니다." } },
+                    { tasks[1].Id, new TaskPlanDetail { Id = tasks[1].Id, Priority = 1 } }
+                };
+                overlay.Update(tasks, dates, board, TimeSpan.FromHours(18), baseline, 2, 3, null, plans);
                 IntPtr beforeShow = GetForegroundWindow();
                 overlay.Show();
                 Application.DoEvents();
@@ -57,6 +64,12 @@ internal static class OverlaySmoke
 
                 var list = body.Controls.OfType<ListView>().Single();
                 Require(list.Groups.Cast<ListViewGroup>().Any(group => group.Header.StartsWith("마감 초과")), "overdue task grouping missing");
+                overlay.SetContent(NativeOverlayContent.Deadlines);
+                Require(list.Items.Count == 1 && list.Items[0].Text == tasks[0].Title, "deadline filter did not isolate tasks with deadlines");
+                overlay.SetContent(NativeOverlayContent.Priority);
+                Require(list.Items.Count == 1 && list.Items[0].Text == tasks[1].Title, "priority filter did not isolate important tasks");
+                overlay.SetContent(NativeOverlayContent.All);
+                Require(list.Items.Count == 2, "all-work filter hid qualifying open tasks");
                 Cursor.Position = new Point(body.Left + body.Width / 2, body.Top + 30);
                 WaitFor(delegate { return body.Opacity < 0.2; }, "hover did not lower opacity");
                 Click();
@@ -84,7 +97,7 @@ internal static class OverlaySmoke
                 notifications.Update(tasks, new Dictionary<long, DateTime>(), null, baseline, true);
                 notifications.Mode = NativeNotificationMode.Persistent;
                 IntPtr beforeAlert = GetForegroundWindow();
-                notifications.Update(tasks, new Dictionary<long, DateTime>(), null, reminder, false);
+                notifications.Update(tasks, new Dictionary<long, DateTime>(), null, reminder, false, plans: plans);
                 Form card = null;
                 WaitFor(delegate
                 {
@@ -95,6 +108,8 @@ internal static class OverlaySmoke
                 Console.WriteLine("Persistent alert foreground before=0x{0:x} after=0x{1:x} host=0x{2:x} card=0x{3:x}",
                     beforeAlert.ToInt64(), afterAlert.ToInt64(), host.Handle.ToInt64(), card.Handle.ToInt64());
                 Require(beforeAlert == host.Handle && afterAlert == beforeAlert, "persistent alert stole focus");
+                Require(card.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<TextBox>().Single().Text.Contains(plans[tasks[0].Id].CompletionCheck),
+                    "persistent alert did not show the saved completion check");
                 store.RecoverPendingNotificationDispatches();
                 Require(!store.BeginNotificationDispatch(tasks[0].Id, reminder).HasValue && store.CountUnknownNotificationDispatches() == 0,
                     "displayed notification was not durably recorded");
@@ -105,7 +120,7 @@ internal static class OverlaySmoke
                 IReadOnlyList<long> unknown = store.ListUnknownNotificationDispatches();
                 Require(unknown.SequenceEqual(new[] { interrupted }), "interrupted notification was not classified as unknown");
                 store.AcknowledgeUnknownNotificationDispatches(unknown);
-                Require(store.CountUnknownNotificationDispatches() == 0 && !store.List().Single().CompletedUtc.HasValue,
+                Require(store.CountUnknownNotificationDispatches() == 0 && !store.List().Single(task => task.Id == tasks[0].Id).CompletedUtc.HasValue,
                     "acknowledging a notification changed task completion");
             }
             Console.WriteLine("PASS overlay windows, hover click-through, focus restoration, edge visibility, hide handler and durable notification outcomes");
@@ -115,6 +130,55 @@ internal static class OverlaySmoke
         {
             Cursor.Position = pointer;
             Directory.Delete(directory, true);
+        }
+    }
+
+    private static void VerifyPreferences(string path)
+    {
+        DateTime monday = new DateTime(2026, 12, 7);
+        DateTime tuesday = monday.AddDays(1);
+        DateTime wednesday = monday.AddDays(2);
+        using (var store = new TaskStore(path))
+        {
+            store.SetWorkEnd(TimeSpan.FromHours(18));
+            store.SetWorkdayOverride(monday, WorkdayOverrideKind.Holiday);
+            store.SetWorkdayOverride(tuesday, WorkdayOverrideKind.ShortDay, TimeSpan.FromHours(16.5));
+            store.SetWorkdayOverride(new DateTime(2026, 12, 25), WorkdayOverrideKind.Workday);
+            store.Add("합성 알림 설정", null);
+            long id = store.List().Single().Id;
+            store.SetBoardDetails(id, TaskStore.WaitingState, "합성 분류", wednesday);
+            store.SetQuietHours(TimeSpan.FromHours(22), TimeSpan.FromHours(7));
+            store.SetCategoryNotificationMode("합성 분류", NativeNotificationMode.Aggressive);
+            Require(store.ReadNotificationPreferences().ModeFor(id, NativeNotificationMode.Normal) == NativeNotificationMode.Aggressive,
+                "category preference did not override the default");
+            store.SetTaskNotificationMode(id, NativeNotificationMode.Persistent);
+        }
+        using (var store = new TaskStore(path))
+        {
+            WorkdayCalendar calendar = store.ReadWorkdayCalendar();
+            Require(!calendar.IsWorkingDay(monday) && !calendar.EndOn(monday).HasValue, "holiday ignored after reading persisted calendar");
+            Require(calendar.IsWorkingDay(new DateTime(2026, 12, 25)) && !calendar.IsWorkingDay(new DateTime(2026, 10, 9)),
+                "bundled Korean holiday fallback did not respect the user's workday override");
+            Require(calendar.SubtractWorkdays(tuesday, 1) == monday.AddDays(-3), "workday subtraction did not skip holiday and weekend");
+            Require(calendar.Classify(tuesday.AddHours(16).AddMinutes(29), tuesday) == DeadlineStatus.Pending
+                && calendar.Classify(tuesday.AddHours(16.5), tuesday) == DeadlineStatus.Overdue,
+                "short workday used the wrong cutoff");
+            Require(calendar.Classify(wednesday.AddHours(17), wednesday) == DeadlineStatus.AdvanceWarning,
+                "normal workday lost the 17:00 warning");
+            Require(calendar.Classify(monday.AddHours(17), monday, TimeSpan.FromHours(20)) == DeadlineStatus.Pending
+                && calendar.Classify(monday.AddHours(20), monday, TimeSpan.FromHours(20)) == DeadlineStatus.Overdue,
+                "explicit deadline time was shifted by the holiday or emitted a date-only warning");
+            NotificationPreferences settings = store.ReadNotificationPreferences();
+            Require(settings.IsQuiet(monday.AddHours(22)) && settings.IsQuiet(tuesday.AddHours(6)) && !settings.IsQuiet(tuesday.AddHours(7)),
+                "quiet hours did not cross midnight with correct boundaries");
+            long id = store.List().Single().Id;
+            Require(settings.ModeFor(id, NativeNotificationMode.Normal) == NativeNotificationMode.Persistent
+                && store.ListScheduledRechecks()[id] == wednesday, "task override or waiting recheck was lost after reopening");
+            DateTime midnight = wednesday.ToKoreanUtc();
+            Require(NotificationPreferences.CountRechecksInRecovery(store.ListScheduledRechecks().Values, midnight.AddSeconds(-1), midnight) == 1
+                && NotificationPreferences.CountRechecksInRecovery(store.ListScheduledRechecks().Values, midnight, midnight.AddMinutes(1)) == 0
+                && NotificationPreferences.CountRechecksInRecovery(store.ListScheduledRechecks().Values, midnight, midnight.AddSeconds(-1)) == 0,
+                "recovery waiting-date boundaries or clock rollback were incorrect");
         }
     }
 

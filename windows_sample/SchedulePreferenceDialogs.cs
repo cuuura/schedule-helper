@@ -20,6 +20,7 @@ namespace ScheduleHelperSample
                 var kind = Choice("근무 유형", new[] { "기본 달력", "휴일", "근무일", "단축 근무" });
                 var end = new TextBox { Width = 64, MaxLength = 5, AccessibleName = "단축 근무 종료 시각 HH:mm", Enabled = false };
                 var status = new Label { AutoSize = true, Dock = DockStyle.Fill };
+                var coverage = new Label { AutoSize = true };
                 var save = new Button { Text = "저장", AutoSize = true };
                 var close = CloseButton();
                 var layout = Layout(4);
@@ -27,10 +28,7 @@ namespace ScheduleHelperSample
                 layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
                 layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                layout.Controls.Add(new Label
-                {
-                    Text = "토·일은 기본 휴무일입니다. 공휴일과 기관별 근무 변경을 날짜별로 등록하세요.", AutoSize = true
-                }, 0, 0);
+                layout.Controls.Add(coverage, 0, 0);
                 layout.Controls.Add(rows, 0, 1);
                 layout.Controls.Add(Flow(date, kind, end, save, close), 0, 2);
                 layout.Controls.Add(status, 0, 3);
@@ -55,6 +53,9 @@ namespace ScheduleHelperSample
                     WorkdayOverride current = store.ListWorkdayOverrides().FirstOrDefault(item => item.Date == date.Value.Date);
                     kind.SelectedIndex = current == null ? 0 : (int)current.Kind;
                     end.Text = TimeText(current == null ? (TimeSpan?)null : current.End);
+                    string holiday = KoreanHolidayTable.GetName(date.Value);
+                    coverage.Text = string.Format("기본 휴무 · 토·일, 한국 공휴일({0}–{1})", KoreanHolidayTable.FirstYear, KoreanHolidayTable.LastYear)
+                        + (holiday == null ? "" : "\n선택한 날짜의 기본 공휴일 · " + holiday);
                 };
                 date.ValueChanged += delegate { Run(status, loadDate); };
                 rows.SelectedIndexChanged += delegate

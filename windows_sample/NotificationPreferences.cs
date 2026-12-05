@@ -42,6 +42,15 @@ namespace ScheduleHelperSample
             TimeSpan start = QuietStart.Value, end = QuietEnd.Value, at = local.TimeOfDay;
             return start < end ? at >= start && at < end : at >= start || at < end;
         }
+
+        internal static int CountRechecksInRecovery(IEnumerable<DateTime> dates, DateTime? previousUtc, DateTime nowUtc)
+        {
+            if (!previousUtc.HasValue || previousUtc.Value >= nowUtc)
+                return 0;
+            DateTime previous = previousUtc.Value.ToKoreanTime();
+            DateTime now = nowUtc.ToKoreanTime();
+            return dates.Count(date => previous < date.Date && date.Date <= now);
+        }
     }
 
     internal sealed partial class TaskStore

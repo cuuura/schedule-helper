@@ -158,6 +158,7 @@ namespace ScheduleHelperSample
         private int recoveredRecurrences;
         private int pendingRecoveredRecurrences;
         private bool recurrenceRecoveryRetry;
+        private int recoveryGeneration;
         private DateTime? materializedDate;
         private WindowsQuickInput aiWindow;
         private VoiceInputController voiceInput;
@@ -238,7 +239,7 @@ namespace ScheduleHelperSample
             });
             grid.Columns.Add(new DataGridViewTextBoxColumn
             {
-                HeaderText = "알림 시각 · 현지", AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells,
+                HeaderText = "알림 시각 · 한국", AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells,
                 SortMode = DataGridViewColumnSortMode.NotSortable
             });
             grid.Columns.Add(new DataGridViewTextBoxColumn
@@ -300,6 +301,11 @@ namespace ScheduleHelperSample
                 AttachVoiceInput();
                 store.ApplyPendingAiReviewPolicies();
                 overlay.Show();
+                if(startupAvailable && store.WorkspaceSetting("first_run_notice")==null)
+                {
+                    MessageBox.Show(this,"업무와 캡처는 이 PC에 저장됩니다. 분석을 선택하면 선택한 자료가 구독 AI 서비스로 전송됩니다.\nCtrl+Space로 빠른 입력을 열고, 트레이에서 대시보드를 다시 열 수 있습니다.","업무 비서 시작",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                    store.SetWorkspaceSetting("first_run_notice","seen");
+                }
                 UpdateReminders();
                 if (startupAvailable)
                     ReadStartupSetting();
@@ -318,7 +324,7 @@ namespace ScheduleHelperSample
             input.Controls.Add(titleInput, 0, 1);
             input.SetColumnSpan(titleInput, 3);
 
-            reminderInput.Value = DateTime.Now.AddHours(1);
+            reminderInput.Value = ScheduleClock.Now.AddHours(1);
             reminderEnabled.CheckedChanged += delegate { reminderInput.Enabled = reminderEnabled.Checked; };
             input.Controls.Add(reminderEnabled, 0, 2);
             input.Controls.Add(reminderInput, 1, 2);
@@ -390,7 +396,7 @@ namespace ScheduleHelperSample
             var localTime = new DateTime(entered.Year, entered.Month, entered.Day, entered.Hour, entered.Minute, 0);
             if (existingUtc.HasValue)
             {
-                DateTime existing = existingUtc.Value.ToLocalTime();
+                DateTime existing = existingUtc.Value.ToKoreanTime();
                 if (existing.Date == localTime.Date && existing.Hour == localTime.Hour && existing.Minute == localTime.Minute)
                 {
                     result = existingUtc;
@@ -398,7 +404,7 @@ namespace ScheduleHelperSample
                 }
             }
 
-            TimeZoneInfo zone = TimeZoneInfo.Local;
+            TimeZoneInfo zone = ScheduleClock.Zone;
             if (zone.IsInvalidTime(localTime) || zone.IsAmbiguousTime(localTime))
                 return false;
 
@@ -427,9 +433,9 @@ namespace ScheduleHelperSample
                 var enabled = new CheckBox { Text = "알림 사용", AutoSize = true, Checked = expected.ReminderUtc.HasValue };
                 DateTimePicker picker = CreateReminderPicker();
                 picker.Enabled = enabled.Checked;
-                DateTime originalLocal = expected.ReminderUtc.HasValue ? expected.ReminderUtc.Value.ToLocalTime() : DateTime.Now.AddHours(1);
+                DateTime originalLocal = expected.ReminderUtc.HasValue ? expected.ReminderUtc.Value.ToKoreanTime() : ScheduleClock.Now.AddHours(1);
                 bool inPickerRange = originalLocal >= picker.MinDate && originalLocal <= picker.MaxDate;
-                picker.Value = inPickerRange ? originalLocal : DateTime.Now.AddHours(1);
+                picker.Value = inPickerRange ? originalLocal : ScheduleClock.Now.AddHours(1);
                 bool pickerChanged = false;
                 picker.ValueChanged += delegate { pickerChanged = true; };
                 enabled.CheckedChanged += delegate { picker.Enabled = enabled.Checked; };
@@ -482,7 +488,7 @@ namespace ScheduleHelperSample
                         return;
                     }
                     hint.Text = "";
-                    string prompt = string.Format("업무 #{0} 변경 내용을 저장할까요?\n\n업무 제목\n{1}\n→ {2}\n\n알림 시각 · 현지\n{3} → {4}",
+                    string prompt = string.Format("업무 #{0} 변경 내용을 저장할까요?\n\n업무 제목\n{1}\n→ {2}\n\n알림 시각 · 한국\n{3} → {4}",
                         expected.Id, expected.Title, newTitle, DescribeReminder(expected.ReminderUtc), DescribeReminder(newReminderUtc));
                     if (expected.ReminderUtc.HasValue && !newReminderUtc.HasValue)
                         prompt += "\n\n이 업무의 알림이 중단됩니다.";
@@ -523,7 +529,7 @@ namespace ScheduleHelperSample
             try
             {
                 aiWindow = new WindowsQuickInput(store, panelFont,
-                    count => UpdateReminders(count > 0 ? string.Format("업무 {0}건을 등록했습니다.", count) : null), voiceInput);
+                    count => UpdateReminders(count > 0 ? string.Format("업무 {0}건을 등록했습니다.", count) : null), voiceInput,delegate{OpenDashboard();dashboard.OpenConversation();});
                 aiWindow.FormClosed += delegate { aiWindow = null; };
                 aiWindow.Show(this);
             }
@@ -639,7 +645,7 @@ namespace ScheduleHelperSample
 
                     try
                     {
-                        bool changed = store.StopRecurrence(rule.Id, DateTime.Now.Date);
+                        bool changed = store.StopRecurrence(rule.Id, ScheduleClock.Now.Date);
                         UpdateReminders(changed ? "반복을 중지했습니다." : "규칙이 이미 중지되었거나 찾을 수 없습니다.");
                         reload();
                     }
@@ -664,7 +670,7 @@ namespace ScheduleHelperSample
         private bool AddRecurrence(Form owner)
         {
             string title = null;
-            DateTime firstDate = DateTime.Today;
+            DateTime firstDate = ScheduleClock.Today;
             int interval = 1;
             using (var dialog = new Form
             {
@@ -913,7 +919,7 @@ namespace ScheduleHelperSample
             {
                 Title = title, Filter = "SQLite 데이터베이스 (*.sqlite3)|*.sqlite3",
                 DefaultExt = "sqlite3", AddExtension = true, CheckPathExists = true, RestoreDirectory = true,
-                OverwritePrompt = false, FileName = prefix + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".sqlite3"
+                OverwritePrompt = false, FileName = prefix + ScheduleClock.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".sqlite3"
             })
             {
                 dialog.FileOk += delegate(object source, System.ComponentModel.CancelEventArgs eventArgs)
@@ -1042,7 +1048,7 @@ namespace ScheduleHelperSample
                 return;
 
             DateTime now = DateTime.UtcNow;
-            DateTime localNow = now.ToLocalTime();
+            DateTime localNow = now.ToKoreanTime();
             int created;
             string recurrenceError = TryMaterializeRecurrences(localNow.Date, out created);
             if (recoveryPending)
@@ -1054,24 +1060,25 @@ namespace ScheduleHelperSample
             }
             try
             {
-                RefreshWorkspace(now, recoveryPending);
+                WorkdayCalendar calendar = store.ReadWorkdayCalendar();
+                IReadOnlyDictionary<long, TaskPlanDetail> plans = store.ReadTaskPlans();
+                RefreshWorkspace(now, recoveryPending, calendar, plans);
                 if (recoveryPending)
                 {
                     var scheduledRechecks = store.ListScheduledRechecks();
                     DateTime? previous;
                     missedReminders = store.RecoverMissedReminders(now, out previous);
                     recoveryPending = false;
+                    recoveryGeneration++;
                     recoveryInterval = previous.HasValue && now > previous.Value
                         ? now - previous.Value : previous.HasValue ? TimeSpan.Zero : (TimeSpan?)null;
-                    recoveredRechecks = previous.HasValue && now > previous.Value
-                        ? scheduledRechecks.Values.Count(date => date.Date > previous.Value.ToLocalTime() && date.Date <= localNow)
-                        : 0;
+                    recoveredRechecks = NotificationPreferences.CountRechecksInRecovery(scheduledRechecks.Values, previous, now);
                     recoveredRecurrences = pendingRecoveredRecurrences;
                     pendingRecoveredRecurrences = 0;
                     recurrenceRecoveryRetry = recurrenceError != null;
-                    RefreshTasks(message, now);
+                    RefreshTasks(message, now, calendar, plans);
                 }
-                else if (RefreshTasks(message, now))
+                else if (RefreshTasks(message, now, calendar, plans))
                 {
                     store.AdvanceReminderCheckpoint(now);
                 }
@@ -1117,6 +1124,7 @@ namespace ScheduleHelperSample
             IReadOnlyList<long> shownUnknown = store.ListUnknownNotificationDispatches();
             int shownRechecks = recoveredRechecks;
             int shownRecurrences = recoveredRecurrences;
+            int shownGeneration = recoveryGeneration;
             string heading = string.Format("놓친 알림 {0}건 · 표시 여부 미상 {1}건\n대기 재확인 도래 {2}건 · 새 반복 회차 {3}건",
                 shownReports.Count, shownUnknown.Count, shownRechecks, shownRecurrences);
             if (recoveryInterval.HasValue)
@@ -1133,7 +1141,7 @@ namespace ScheduleHelperSample
                     Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true,
                     AccessibleName = "놓친 알림 목록"
                 };
-                details.Columns.Add("알림 시각 · 현지", 160);
+                details.Columns.Add("알림 시각 · 한국", 160);
                 details.Columns.Add("업무", 345);
                 foreach (MissedReminder report in shownReports)
                 {
@@ -1164,8 +1172,11 @@ namespace ScheduleHelperSample
                 store.AcknowledgeMissedReminders(acknowledgedIds);
                 store.AcknowledgeUnknownNotificationDispatches(shownUnknown);
                 missedReminders = missedReminders.Where(report => !acknowledgedIds.Contains(report.Id)).ToList();
-                recoveredRechecks = Math.Max(0, recoveredRechecks - shownRechecks);
-                recoveredRecurrences = Math.Max(0, recoveredRecurrences - shownRecurrences);
+                if (shownGeneration == recoveryGeneration)
+                {
+                    recoveredRechecks = Math.Max(0, recoveredRechecks - shownRechecks);
+                    recoveredRecurrences = Math.Max(0, recoveredRecurrences - shownRecurrences);
+                }
                 UpdateRecoveryButton();
             }
             catch (Exception error)
@@ -1222,16 +1233,14 @@ namespace ScheduleHelperSample
             }
         }
 
-        private bool RefreshTasks(string message = null, DateTime? nowUtc = null)
+        private bool RefreshTasks(string message, DateTime now, WorkdayCalendar calendar, IReadOnlyDictionary<long, TaskPlanDetail> plans)
         {
             IReadOnlyList<SampleTask> tasks;
             IReadOnlyDictionary<long, DateTime> dates;
-            WorkdayCalendar calendar;
             try
             {
                 tasks = store.List();
                 dates = store.ListDeadlineDates();
-                calendar = store.ReadWorkdayCalendar();
             }
             catch (Exception error)
             {
@@ -1239,8 +1248,7 @@ namespace ScheduleHelperSample
                 return false;
             }
 
-            DateTime now = nowUtc ?? DateTime.UtcNow;
-            DateTime localNow = now.ToLocalTime();
+            DateTime localNow = now.ToKoreanTime();
             SampleTask selected = SelectedTask();
             long? selectedId = selected == null ? (long?)null : selected.Id;
             int firstVisible = grid.FirstDisplayedScrollingRowIndex;
@@ -1271,16 +1279,20 @@ namespace ScheduleHelperSample
                     string deadlineText = "—";
                     if (dates.TryGetValue(task.Id, out date))
                     {
+                        TaskPlanDetail plan;
+                        TimeSpan? explicitTime = plans.TryGetValue(task.Id, out plan) ? plan.DueTime : null;
                         deadlineText = FormatDate(date);
+                        if (explicitTime.HasValue)
+                            deadlineText += " " + FormatTime(explicitTime);
                         if (!done)
                         {
-                            DeadlineStatus condition = calendar.Classify(localNow, date);
+                            DeadlineStatus condition = calendar.Classify(localNow, date, explicitTime);
                             if (condition == DeadlineStatus.Overdue)
                                 deadlineText += " · 초과";
                             else if (condition == DeadlineStatus.AdvanceWarning)
                                 deadlineText += " · 사전 경고";
                             else
-                                deadlineText += calendar.EndOn(date).HasValue ? " · 예정"
+                                deadlineText += explicitTime.HasValue || calendar.EndOn(date).HasValue ? " · 예정"
                                     : calendar.IsWorkingDay(date) ? " · 기준 미설정" : " · 휴무일";
                         }
                     }
@@ -1323,7 +1335,7 @@ namespace ScheduleHelperSample
 
         private static string FormatLocalTime(DateTime utc)
         {
-            return utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            return utc.ToKoreanTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
         }
 
         private static string DescribeReminder(DateTime? utc)

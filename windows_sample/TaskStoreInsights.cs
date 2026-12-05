@@ -66,7 +66,7 @@ namespace ScheduleHelperSample
                     "AND NOT EXISTS (SELECT 1 FROM habit_reminder_occurrences h WHERE h.task_id=t.id)", 4);
                 foreach (var series in completed.GroupBy(row => Tuple.Create(row[1], row[2])))
                 {
-                    var dates = series.GroupBy(row => ParseDate(row[3]).Value.ToLocalTime().Date)
+                    var dates = series.GroupBy(row => ParseDate(row[3]).Value.ToKoreanTime().Date)
                         .OrderByDescending(group => group.Key).Take(3).ToArray();
                     if (dates.Length != 3)
                         continue;
@@ -100,7 +100,7 @@ namespace ScheduleHelperSample
         internal IReadOnlyList<HabitProposal> ListHabitProposals()
         {
             var evidence = WorkspaceRows("SELECT proposal_id,completed_utc FROM habit_evidence ORDER BY completed_utc DESC", 2)
-                .ToLookup(row => row[0], row => ParseDate(row[1]).Value.ToLocalTime());
+                .ToLookup(row => row[0], row => ParseDate(row[1]).Value.ToKoreanTime());
             return WorkspaceRows("SELECT id,title,category,interval_days,state,first_local FROM habit_proposals " +
                 "ORDER BY CASE state WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, id DESC", 6)
                 .Select(row => new HabitProposal
@@ -118,10 +118,10 @@ namespace ScheduleHelperSample
             if (firstLocal.HasValue)
             {
                 var local = DateTime.SpecifyKind(firstLocal.Value, DateTimeKind.Unspecified);
-                if (local <= DateTime.Now || local.Year >= 9999 || TimeZoneInfo.Local.IsInvalidTime(local))
+                if (local <= ScheduleClock.Now || local.Year >= 9999 || ScheduleClock.Zone.IsInvalidTime(local))
                     throw new ArgumentException("앞으로의 올바른 알림 일시를 선택하세요.");
                 start = local.ToString(HabitLocalFormat, CultureInfo.InvariantCulture);
-                if (ParseHabitTime(start) <= DateTime.Now)
+                if (ParseHabitTime(start) <= ScheduleClock.Now)
                     throw new ArgumentException("앞으로의 알림 일시를 분 단위로 선택하세요.");
             }
 
@@ -135,7 +135,7 @@ namespace ScheduleHelperSample
                     start == null ? "dismissed" : "active", start, ArchiveKey(id));
                 saved = Native.sqlite3_changes(database) == 1;
                 if (saved && start != null)
-                    MaterializeHabitRemindersCore(DateTime.Now);
+                    MaterializeHabitRemindersCore(ScheduleClock.Now);
             });
             return saved;
         }
@@ -181,9 +181,9 @@ namespace ScheduleHelperSample
                     continue;
 
                 DateTime reminder = slot;
-                while (TimeZoneInfo.Local.IsInvalidTime(reminder))
+                while (ScheduleClock.Zone.IsInvalidTime(reminder))
                     reminder = reminder.AddMinutes(1);
-                Add("준비 알림 · " + rule[1], reminder.ToUniversalTime());
+                Add("준비 알림 · " + rule[1], reminder.ToKoreanUtc());
                 long task = ReadLastInsertedRowId();
                 WorkspaceChange("INSERT INTO habit_reminder_occurrences(proposal_id,local_day,task_id) VALUES(?,?,?)",
                     rule[0], CalendarDate(slot), ArchiveKey(task));
@@ -215,6 +215,8 @@ namespace ScheduleHelperSample
                 "COALESCE(r.created_utc,'') FROM ai_registration_requests r WHERE " +
                 "NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=r.id) AND (" +
                 "instr(lower(r.input),lower(?1))>0 OR instr(lower(r.memo),lower(?1))>0 OR EXISTS (" +
+                "SELECT 1 FROM ai_registration_documents d WHERE d.request_id=r.id AND (" +
+                "instr(lower(d.file_name),lower(?1))>0 OR instr(lower(d.extracted_text),lower(?1))>0)) OR EXISTS (" +
                 "SELECT 1 FROM ai_task_sources s JOIN tasks t ON t.id=s.task_id " +
                 "WHERE s.request_id=r.id AND instr(lower(t.title),lower(?1))>0))) ORDER BY at DESC LIMIT 200", 5, query)
                 .Select(row => new WorkspaceSearchHit
@@ -235,6 +237,13 @@ namespace ScheduleHelperSample
             if (ReadSearchSource(id) == null)
                 return new AiAnalysisImage[0];
             return ReadAiImages(id);
+        }
+
+        internal IReadOnlyList<ImportedDocument> ReadSearchSourceDocuments(long id)
+        {
+            if (ReadSearchSource(id) == null)
+                return new ImportedDocument[0];
+            return ReadAiDocuments(id, includeData: false);
         }
 
         internal IReadOnlyList<WorkspaceReportGroup> GetWorkspaceReport(DateTime fromLocal, DateTime throughLocal)
@@ -263,12 +272,47 @@ namespace ScheduleHelperSample
             return groups.Values.OrderBy(group => group.Category).ToList();
         }
 
+        internal IReadOnlyList<string[]> ExportWorkspaceRows(DateTime? fromLocal = null, DateTime? throughLocal = null)
+        {
+            if (fromLocal.HasValue != throughLocal.HasValue ||
+                (fromLocal.HasValue && fromLocal.Value.Date > throughLocal.Value.Date))
+                throw new ArgumentException("내보낼 기간의 시작일과 종료일을 확인하세요.");
+
+            var rows = new List<string[]>
+            {
+                new[] { "업무 번호", "업무명", "분류", "상태", "등록 시각 (KST)", "실제 마감일", "실제 마감 시각",
+                    "내부 마감일", "알림 (KST)", "완료 (KST)", "보관 (KST)" }
+            };
+            foreach (var row in WorkspaceRows("SELECT t.id,t.title,COALESCE(b.category,''),COALESCE(b.state,'할 일')," +
+                "t.created_at,d.due_date,p.due_time,p.internal_due,t.reminder_at,t.completed_at,a.archived_utc," +
+                "a.annual_cancellation,c.task_id FROM tasks t LEFT JOIN task_board b ON b.task_id=t.id " +
+                "LEFT JOIN task_deadlines d ON d.task_id=t.id LEFT JOIN task_plan p ON p.task_id=t.id " +
+                "LEFT JOIN task_archive a ON a.task_id=t.id LEFT JOIN workspace_cancelled c ON c.task_id=t.id ORDER BY t.id", 13))
+            {
+                if (fromLocal.HasValue && !IsInReport(row[4], fromLocal.Value, throughLocal.Value) &&
+                    !IsInReport(row[9], fromLocal.Value, throughLocal.Value) && !IsInReport(row[10], fromLocal.Value, throughLocal.Value))
+                    continue;
+                string state = row[11] == "1" || row[12] != null ? "취소" :
+                    row[10] != null ? "보관" : row[9] != null ? "완료" : row[3];
+                rows.Add(new[] { row[0], row[1], row[2], state, ExportTimestamp(row[4]), row[5] ?? "", row[6] ?? "",
+                    row[7] ?? "", ExportTimestamp(row[8]), ExportTimestamp(row[9]), ExportTimestamp(row[10]) });
+            }
+            return rows;
+        }
+
+        private static string ExportTimestamp(string raw)
+        {
+            DateTime? timestamp = ParseDate(raw);
+            return timestamp.HasValue
+                ? timestamp.Value.ToKoreanTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) : "";
+        }
+
         private static bool IsInReport(string raw, DateTime start, DateTime end)
         {
             DateTime? utc = ParseDate(raw);
             if (!utc.HasValue)
                 return false;
-            DateTime day = utc.Value.ToLocalTime().Date;
+            DateTime day = utc.Value.ToKoreanTime().Date;
             return day >= start.Date && day <= end.Date;
         }
     }

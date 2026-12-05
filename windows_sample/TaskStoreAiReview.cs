@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace ScheduleHelperSample
@@ -141,7 +142,11 @@ namespace ScheduleHelperSample
                     input = ReadText(statement.Handle, 0);
                     mode = ParseAiReviewMode(ReadText(statement.Handle, 1));
                 }
+                foreach (ImportedDocument document in ReadAiDocuments(id, includeData: false)
+                    .Where(attachment => attachment.Status == "extracted"))
+                    input += "\n" + document.ExtractedText;
 
+                if(SimilarDocumentTasks(id).Count>0){UpdateAiPolicyTimestamp(id,false);return;}
                 List<AiTaskProposal> proposals = ReadAiProposals(id);
                 int outstanding = 0;
                 for (int index = 0; index < proposals.Count; index++)

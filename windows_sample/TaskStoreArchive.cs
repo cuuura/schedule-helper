@@ -81,6 +81,7 @@ namespace ScheduleHelperSample
                 WorkspaceChange("DELETE FROM task_archive WHERE task_id=? AND annual_cancellation=0", id);
                 if (Native.sqlite3_changes(database) == 0)
                     return;
+                WorkspaceChange("DELETE FROM workspace_cancelled WHERE task_id=?", id);
                 WriteArchiveHistory(id, "보관 해제");
                 restored = true;
             });
@@ -167,6 +168,7 @@ namespace ScheduleHelperSample
                     if (source[1] != "0")
                         continue; // Keep a copy for another task or unresolved proposals.
                     WorkspaceChange("DELETE FROM ai_registration_images WHERE request_id=?", requestId);
+                    WorkspaceChange("DELETE FROM ai_registration_documents WHERE request_id=?", requestId);
                     WorkspaceChange("UPDATE ai_registration_requests SET input='',memo='' WHERE id=?", requestId);
                     WorkspaceChange("INSERT INTO ai_deleted_sources(request_id,deleted_utc) VALUES (?,?)",
                         requestId, FormatDate(DateTime.UtcNow));

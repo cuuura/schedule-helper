@@ -66,6 +66,7 @@ namespace ScheduleHelperSample
                     EnsureAiRegistrationSchema();
                     EnsureWorkspaceSchema();
                     EnsureArchiveSchema();
+                    EnsureDocumentKeys();
                     EnsureInsightsSchema();
                 });
             }

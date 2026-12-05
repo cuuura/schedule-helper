@@ -158,6 +158,10 @@ namespace ScheduleHelperSample
                     "request_id", "position", "media_type", "data");
                 if (hasAiImages && !hasAiRequests)
                     throw new IOException("백업에 캡처의 원본 자료가 없습니다.");
+                bool hasAiDocuments = RequireSnapshotTable(backup, "ai_registration_documents", true,
+                    "request_id", "position", "file_name", "data", "extracted_text", "status", "detail");
+                if (hasAiDocuments && !hasAiImages)
+                    throw new IOException("백업에 첨부 문서의 원본 자료가 없습니다.");
                 bool hasAiPolicy = RequireSnapshotTable(backup, "ai_registration_policy", true,
                     "request_id", "mode", "applied_utc", "undone_utc");
                 bool hasAutoTasks = RequireSnapshotTable(backup, "ai_registration_auto_tasks", true,
@@ -193,11 +197,12 @@ namespace ScheduleHelperSample
                     if (hasRules)
                         ValidateRecurrences(store);
                     if (hasAiRequests)
-                        ValidateAiBackup(store, hasAiImages, hasSourceDeletes);
+                        ValidateAiBackup(store, hasAiImages, hasSourceDeletes, hasAiDocuments);
                     if (hasAiPolicy)
                         ValidateAiReviewBackup(store);
                     if (hasArchive)
-                        ValidateArchiveBackup(store);
+                        ValidateArchiveBackup(store, hasAiDocuments);
+                    ValidateDocumentKeyBackup(store, hasArchive);
                     ValidateWorkspaceBackup(store);
                     ValidateChatBackup(store);
                     ValidateInsightsBackup(store);
@@ -210,6 +215,21 @@ namespace ScheduleHelperSample
                 }
                 store.Execute("COMMIT");
             }
+        }
+
+        private static void ValidateDocumentKeyBackup(TaskStore store, bool hasArchive)
+        {
+            if (!RequireSnapshotTable(store.database, "source_document_keys", true, "request_id", "number", "sender", "issued"))
+                return;
+            if (!hasArchive)
+                throw new IOException("백업에 공문 식별 정보와 원본 연결이 함께 있어야 합니다.");
+            RejectBackupRows(store, "SELECT 1 FROM source_document_keys k " +
+                "LEFT JOIN ai_registration_requests r ON r.id=k.request_id " +
+                "LEFT JOIN ai_deleted_sources d ON d.request_id=k.request_id " +
+                "WHERE r.id IS NULL OR d.request_id IS NOT NULL OR k.number IS NULL OR trim(k.number)='' " +
+                "OR length(k.number)>160 OR k.sender IS NULL OR trim(k.sender)='' OR length(k.sender)>160 LIMIT 1",
+                "백업에 올바르지 않은 공문 식별 정보가 있습니다.");
+            ValidateCalendarDates(store, "SELECT issued FROM source_document_keys");
         }
 
         private static void ValidateWorkspaceBackup(TaskStore store)
@@ -353,7 +373,7 @@ namespace ScheduleHelperSample
                     throw new IOException("백업의 AI 자동 등록과 실행 취소 정보가 올바르지 않습니다.");
         }
 
-        private static void ValidateArchiveBackup(TaskStore store)
+        private static void ValidateArchiveBackup(TaskStore store, bool hasDocuments)
         {
             RequireSnapshotTable(store.database, "annual_decisions", false, "task_id", "year", "state");
             ValidateTimestamps(store.database, "SELECT archived_utc FROM task_archive " +
@@ -371,6 +391,7 @@ namespace ScheduleHelperSample
                 "UNION ALL SELECT 1 FROM ai_deleted_sources d LEFT JOIN ai_registration_requests r ON r.id=d.request_id " +
                 "WHERE r.id IS NULL OR r.state NOT IN ('approved','dismissed') " +
                 "OR r.input<>'' OR r.memo<>'' OR EXISTS (SELECT 1 FROM ai_registration_images i WHERE i.request_id=r.id) " +
+                (hasDocuments ? "OR EXISTS (SELECT 1 FROM ai_registration_documents doc WHERE doc.request_id=r.id) " : "") +
                 "UNION ALL SELECT 1 FROM ai_task_sources s LEFT JOIN tasks t ON t.id=s.task_id " +
                 "LEFT JOIN ai_registration_requests r ON r.id=s.request_id WHERE t.id IS NULL OR r.id IS NULL " +
                 "OR EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=s.request_id) LIMIT 1"))
@@ -378,7 +399,7 @@ namespace ScheduleHelperSample
                     throw new IOException("백업의 보관 업무 또는 원본 연결이 올바르지 않습니다.");
         }
 
-        private static void ValidateAiBackup(TaskStore store, bool hasImages, bool hasSourceDeletes)
+        private static void ValidateAiBackup(TaskStore store, bool hasImages, bool hasSourceDeletes, bool hasDocuments)
         {
             var requests = ReadSnapshotColumns(store.database, "ai_registration_requests");
             var items = ReadSnapshotColumns(store.database, "ai_registration_items");
@@ -392,6 +413,8 @@ namespace ScheduleHelperSample
             string children = "SELECT request_id FROM ai_registration_items";
             if (hasImages)
                 children += " UNION ALL SELECT request_id FROM ai_registration_images";
+            if (hasDocuments)
+                children += " UNION ALL SELECT request_id FROM ai_registration_documents";
             using (var orphan = store.Prepare("SELECT 1 FROM (" + children + ") c " +
                 "LEFT JOIN ai_registration_requests r ON r.id=c.request_id WHERE r.id IS NULL LIMIT 1"))
                 if (Native.sqlite3_step(orphan.Handle) != Done)
@@ -419,10 +442,11 @@ namespace ScheduleHelperSample
                     ValidateAiMemo(ReadText(request.Handle, 3));
                     DateTime? created = ParseDate(ReadText(request.Handle, 4));
                     int imageCount = hasImages ? store.ReadAiImages(id).Count : 0;
+                    int documentCount = hasDocuments ? store.ReadAiDocuments(id, includeData: false).Count : 0;
                     // Legacy approved and dismissed requests had their originals and items cleared.
                     bool removed = Native.sqlite3_column_int64(request.Handle, 7) == 1;
-                    if (!removed && (active || created.HasValue || !String.IsNullOrEmpty(input) || imageCount != 0))
-                        ValidateAiInput(input, imageCount);
+                    if (!removed && (active || created.HasValue || !String.IsNullOrEmpty(input) || imageCount != 0 || documentCount != 0))
+                        ValidateAiInput(input, imageCount, documentCount);
                     List<AiTaskProposal> proposals = store.ReadAiProposals(id, !hasImages);
                     if (state == "pending" && proposals.Count != 0)
                         throw new IOException("분석 대기 중인 자료에 AI 제안이 저장되어 있습니다.");

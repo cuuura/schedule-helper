@@ -63,7 +63,7 @@ namespace ScheduleHelperSample
             foreach (ArchivedTask archived in store.ListArchivedTasks())
             {
                 var row = new ListViewItem(archived.Title) { Tag = archived };
-                row.SubItems.Add(archived.ArchivedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
+                row.SubItems.Add(archived.ArchivedUtc.ToKoreanTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
                 row.SubItems.Add(archived.AnnualCancellation ? "연간 전환 취소" : "보관");
                 tasks.Items.Add(row);
                 if (archived.Id == select)
