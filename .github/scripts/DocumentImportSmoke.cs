@@ -136,7 +136,7 @@ internal static class DocumentImportSmoke
                 "saved document state and five captures are visible");
             using (var screenshot = new Bitmap(form.Width, form.Height))
             {
-                form.DrawToBitmap(screenshot, form.ClientRectangle);
+                form.DrawToBitmap(screenshot, new Rectangle(Point.Empty, screenshot.Size));
                 screenshot.Save(Path.Combine(artifact, "quick-input-document.png"), ImageFormat.Png);
             }
             Require(store.List().Count == 0, "saving sources does not register a task");

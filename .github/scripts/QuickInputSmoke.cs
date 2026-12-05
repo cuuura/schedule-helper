@@ -46,7 +46,7 @@ internal static class QuickInputSmoke
             if (store.ListPendingAiRequests().Single().ImageCount != 1) throw new Exception("Image paste did not persist");
             using (var screenshot = new Bitmap(form.Width, form.Height))
             {
-                form.DrawToBitmap(screenshot, form.ClientRectangle);
+                form.DrawToBitmap(screenshot, new Rectangle(Point.Empty, screenshot.Size));
                 screenshot.Save(Path.Combine(args[0], "quick-input.png"), ImageFormat.Png);
             }
             form.Close();
