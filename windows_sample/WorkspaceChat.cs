@@ -42,7 +42,8 @@ internal sealed partial class WorkspaceDashboard
     private void SetConversationVisible(bool visible)
     {
         sidebar.Visible = visible;
-        store.SetWorkspaceSetting("chat_panel", visible ? "open" : "closed");
+        chatPreference = visible ? "open" : "closed";
+        store.SetWorkspaceSetting("chat_panel", chatPreference);
         if (visible) RefreshChatHistory();
     }
 

@@ -97,8 +97,10 @@ internal static class SourceViewerSmoke
         Form plan = null;
         bool done = false;
         using (var owner = new Form { Text = "스케쥴 헬퍼", Size = new Size(380, 280) })
+        using (var dashboard = new WorkspaceDashboard(store, new Panel(), delegate { }, delegate { }, delegate { }, delegate { }))
         using (var timer = new Timer { Interval = 75 })
         {
+            owner.Controls.Add(dashboard);
             owner.Show();
             timer.Tick += delegate
             {
@@ -114,7 +116,14 @@ internal static class SourceViewerSmoke
                         return;
                     }
 
-                    plan = Application.OpenForms.Cast<Form>().Single(form => form.Text == Title + " · 상세");
+                    plan = Application.OpenForms.Cast<Form>().SingleOrDefault(form => form.Text == Title + " · 상세");
+                    if (plan == null)
+                    {
+                        var edit = Application.OpenForms.Cast<Form>().Single(form => form.Text == Title);
+                        Descendants(edit).OfType<Button>().Single(button => button.Text == "업무 상세 · 내부 마감").PerformClick();
+                        edit.Close();
+                        return;
+                    }
                     var open = Descendants(plan).OfType<Button>().Single(button => button.AccessibleName == "업무 원본 보기");
                     Require(open.Enabled, "completed task detail must retain the source button");
                     open.PerformClick();
@@ -126,12 +135,12 @@ internal static class SourceViewerSmoke
                     timer.Stop();
                     foreach (var viewer in Application.OpenForms.OfType<TaskSourceViewer>().ToArray())
                         viewer.Close();
-                    if (plan != null)
-                        plan.Close();
+                    foreach (Form form in Application.OpenForms.Cast<Form>().Where(form => form != owner).ToArray())
+                        form.Close();
                 }
             };
             timer.Start();
-            TaskPlanEditor.Show(owner, store, task);
+            dashboard.EditTask(task);
             Require(done && failure == null, "task detail failed to open the source viewer: " + failure);
             owner.Close();
         }

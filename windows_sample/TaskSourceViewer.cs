@@ -100,8 +100,6 @@ namespace ScheduleHelperSample
 
     internal sealed class TaskSourceViewer : Form
     {
-        private static readonly Color Accent = Color.FromArgb(20, 104, 93);
-        private static readonly Color Surface = Color.FromArgb(246, 250, 249);
         private readonly TaskStore store;
         private readonly long taskId;
         private readonly string instance;
@@ -114,38 +112,44 @@ namespace ScheduleHelperSample
             this.store = store;
             taskId = task.Id;
             this.instance = instance;
-            Text = task.Title + " · 원본과 추출 근거";
-            Font = font;
+            Text = "원본과 추출 근거";
             ClientSize = new Size(800, 545);
             MinimumSize = new Size(625, 440);
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
             AutoScaleMode = AutoScaleMode.Dpi;
-            BackColor = Surface;
+            BackColor = NativeVisuals.Canvas;
             sources.BorderStyle = BorderStyle.FixedSingle;
             sources.ItemHeight = 26;
             sources.DrawMode = DrawMode.OwnerDrawFixed;
             sources.DrawItem += DrawSource;
-            message.ForeColor = Accent;
+            message.ForeColor = NativeVisuals.Muted;
 
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, Padding = new Padding(14) };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 4, Padding = new Padding(14) };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 176F));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var heading = new Label { Text = task.Title, Font = NativeVisuals.Heading, AutoSize = false,
+                Dock = DockStyle.Fill, Height = 36, AutoEllipsis = true };
+            layout.Controls.Add(heading, 0, 0);
+            layout.SetColumnSpan(heading, 2);
             layout.Controls.Add(new Label { Text = "연결 자료", AutoSize = true, Padding = new Padding(3, 5, 3, 7),
-                ForeColor = Accent }, 0, 0);
-            layout.Controls.Add(message, 1, 0);
-            layout.Controls.Add(sources, 0, 1);
-            layout.Controls.Add(details, 1, 1);
+                ForeColor = NativeVisuals.Accent, Font = NativeVisuals.Strong }, 0, 1);
+            layout.Controls.Add(message, 1, 1);
+            layout.Controls.Add(sources, 0, 2);
+            layout.Controls.Add(details, 1, 2);
             var close = new Button { Text = "닫기", Anchor = AnchorStyles.Right, AutoSize = true,
-                DialogResult = DialogResult.Cancel, BackColor = Accent, ForeColor = Color.White, FlatStyle = FlatStyle.Flat,
-                Padding = new Padding(12, 2, 12, 2) };
-            close.FlatAppearance.BorderSize = 0;
-            layout.Controls.Add(close, 1, 2);
+                DialogResult = DialogResult.Cancel };
+            layout.Controls.Add(close, 1, 3);
             CancelButton = close;
             Controls.Add(layout);
+            NativeVisuals.Apply(this);
+            Font = font ?? NativeVisuals.Body;
+            NativeVisuals.Primary(close);
+            close.Padding = new Padding(12, 2, 12, 2);
             sources.SelectedIndexChanged += delegate { LoadSelected(); };
 
             foreach (TaskSourceEntry item in store.ListTaskSources(taskId, instance))
@@ -161,11 +165,11 @@ namespace ScheduleHelperSample
             if (args.Index < 0)
                 return;
             bool selected = (args.State & DrawItemState.Selected) != 0;
-            using (var fill = new SolidBrush(selected ? Color.FromArgb(224, 242, 238) : Color.White))
+            using (var fill = new SolidBrush(selected ? NativeVisuals.Tint : Color.White))
                 args.Graphics.FillRectangle(fill, args.Bounds);
             Rectangle bounds = Rectangle.Inflate(args.Bounds, -7, 0);
             TextRenderer.DrawText(args.Graphics, sources.Items[args.Index].ToString(), args.Font, bounds,
-                selected ? Accent : SystemColors.ControlText,
+                selected ? NativeVisuals.Accent : NativeVisuals.Ink,
                 TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             args.DrawFocusRectangle();
         }
@@ -245,9 +249,11 @@ namespace ScheduleHelperSample
             page.Controls.Add(new TextBox
             {
                 Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
-                BorderStyle = BorderStyle.None, BackColor = Color.White,
+                BorderStyle = BorderStyle.None, BackColor = Color.White, ForeColor = NativeVisuals.Ink,
                 Text = text.Replace("\r\n", "\n").Replace("\n", "\r\n"), AccessibleName = name
             });
+            page.UseVisualStyleBackColor = false;
+            page.BackColor = Color.White;
             details.TabPages.Add(page);
             return page;
         }
@@ -284,6 +290,7 @@ namespace ScheduleHelperSample
                 document.ExtractedText, "첨부 문서 추출 결과");
             var save = new Button { Text = "원본 파일 저장…", AutoSize = true, Dock = DockStyle.Bottom };
             page.Controls.Add(save);
+            NativeVisuals.Apply(save);
             save.Click += delegate
             {
                 try

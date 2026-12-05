@@ -81,6 +81,7 @@ internal static class QuickInputSmoke
                 {
                     Require(dialog.Text == caption, "Expected dialog " + caption + " but found " + dialog.Text);
                     operation(dialog);
+                    Require(dialog.DialogResult != DialogResult.None || !dialog.Visible, "The fixture did not close " + caption);
                     found = true;
                 }
                 catch (Exception error)

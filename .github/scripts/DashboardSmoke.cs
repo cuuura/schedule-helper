@@ -25,6 +25,7 @@ internal class DashboardSmoke
             long id;
             using (var store = new TaskStore(db))
             {
+                store.SetWorkEnd(TimeSpan.FromHours(18));
                 store.Add("합성 점검표 제출", null);
                 id = store.List().Single().Id;
                 store.SetBoardDetails(id, TaskStore.WaitingState, "교무", ScheduleClock.Today);

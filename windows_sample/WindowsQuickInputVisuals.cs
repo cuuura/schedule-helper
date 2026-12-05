@@ -8,12 +8,7 @@ namespace ScheduleHelperSample
 {
     internal sealed partial class WindowsQuickInput
     {
-        private static readonly Color InputInk = Color.FromArgb(27, 48, 44);
-        private static readonly Color InputMuted = Color.FromArgb(71, 95, 88);
-        private static readonly Color InputAccent = Color.FromArgb(20, 104, 93);
-        private static readonly Color InputCanvas = Color.FromArgb(248, 250, 249);
         private static readonly Color InputBand = Color.FromArgb(233, 243, 239);
-        private static readonly Color InputLine = Color.FromArgb(208, 222, 216);
         private static readonly Color InputWarning = Color.FromArgb(123, 47, 32);
         private static readonly Color InputWarningSurface = Color.FromArgb(254, 240, 232);
         private readonly List<Label> inputHeadings = new List<Label>();
@@ -84,20 +79,26 @@ namespace ScheduleHelperSample
             NativeVisuals.Primary(approve);
             NativeVisuals.Primary(reopen);
             NativeVisuals.Primary(openConfirmation);
+            foreach (Button button in new[] { analyze, approve, reopen, openConfirmation })
+            {
+                button.Font = NativeVisuals.Strong;
+                button.Padding = new Padding(12, 2, 12, 2);
+                button.MinimumSize = new Size(104, 34);
+            }
             inputHeading = new Font(Font.FontFamily, 19F, FontStyle.Bold);
             inputLabel = new Font(Font.FontFamily, Font.Size, FontStyle.Bold);
             foreach (Label heading in inputHeadings)
             {
                 heading.Font = inputHeading;
-                heading.ForeColor = InputInk;
+                heading.ForeColor = NativeVisuals.Ink;
             }
-            BackColor = InputCanvas;
+            BackColor = NativeVisuals.Canvas;
             foreach (TabPage page in tabs.TabPages)
             {
-                page.BackColor = InputCanvas;
+                page.BackColor = NativeVisuals.Canvas;
                 page.UseVisualStyleBackColor = false;
             }
-            compose.BackColor = results.BackColor = InputCanvas;
+            compose.BackColor = results.BackColor = NativeVisuals.Canvas;
             tabs.DrawMode = TabDrawMode.OwnerDrawFixed;
             tabs.Padding = new Point(18, 8);
             tabs.DrawItem += DrawInputTab;
@@ -106,13 +107,13 @@ namespace ScheduleHelperSample
             sources.Padding = new Padding(12);
             sources.Margin = new Padding(0, 0, 0, 5);
             memo.BackColor = Color.White;
-            memo.ForeColor = InputInk;
+            memo.ForeColor = NativeVisuals.Ink;
             memo.BorderStyle = BorderStyle.FixedSingle;
             memo.Margin = new Padding(0, 0, 0, 12);
-            sourceSummary.ForeColor = selectionSummary.ForeColor = engineNotice.ForeColor = InputMuted;
+            sourceSummary.ForeColor = selectionSummary.ForeColor = engineNotice.ForeColor = NativeVisuals.Muted;
             engineNotice.Dock = DockStyle.Fill;
             engineNotice.Margin = new Padding(0, 0, 0, 7);
-            referenceNotice.ForeColor = InputAccent;
+            referenceNotice.ForeColor = NativeVisuals.Accent;
             referenceNotice.Padding = new Padding(10, 7, 10, 7);
             referenceNotice.BackColor = InputBand;
 
@@ -121,7 +122,7 @@ namespace ScheduleHelperSample
             foreach (ListView list in new[] { proposals, pending, confirmations, registrations })
             {
                 list.BackColor = Color.White;
-                list.ForeColor = InputInk;
+                list.ForeColor = NativeVisuals.Ink;
                 list.BorderStyle = BorderStyle.FixedSingle;
                 list.Margin = new Padding(0, 3, 0, 12);
                 list.SmallImageList = inputRows;
@@ -142,15 +143,15 @@ namespace ScheduleHelperSample
         {
             bool selected = args.Index == tabs.SelectedIndex;
             Rectangle area = args.Bounds;
-            using (var fill = new SolidBrush(selected ? InputBand : InputCanvas))
+            using (var fill = new SolidBrush(selected ? InputBand : NativeVisuals.Canvas))
                 args.Graphics.FillRectangle(fill, area);
             if (selected)
             {
-                using (var rule = new SolidBrush(InputAccent))
+                using (var rule = new SolidBrush(NativeVisuals.Accent))
                     args.Graphics.FillRectangle(rule, area.X, area.Bottom - 3, area.Width, 3);
             }
             TextRenderer.DrawText(args.Graphics, tabs.TabPages[args.Index].Text, selected ? inputLabel : Font, area,
-                selected ? InputAccent : InputMuted,
+                selected ? NativeVisuals.Accent : NativeVisuals.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             if ((args.State & DrawItemState.Focus) != 0)
                 ControlPaint.DrawFocusRectangle(args.Graphics, Rectangle.Inflate(area, -3, -3));
@@ -160,10 +161,10 @@ namespace ScheduleHelperSample
         {
             using (var fill = new SolidBrush(InputBand))
                 args.Graphics.FillRectangle(fill, args.Bounds);
-            using (var rule = new Pen(InputLine))
+            using (var rule = new Pen(NativeVisuals.Line))
                 args.Graphics.DrawLine(rule, args.Bounds.Left, args.Bounds.Bottom - 1, args.Bounds.Right, args.Bounds.Bottom - 1);
             Rectangle body = Rectangle.Inflate(args.Bounds, -7, -1);
-            TextRenderer.DrawText(args.Graphics, args.Header.Text, inputLabel, body, InputInk,
+            TextRenderer.DrawText(args.Graphics, args.Header.Text, inputLabel, body, NativeVisuals.Ink,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
 
@@ -172,11 +173,11 @@ namespace ScheduleHelperSample
             card.AutoSize = false;
             card.FlatStyle = FlatStyle.Flat;
             card.UseVisualStyleBackColor = false;
-            card.BackColor = add ? InputCanvas : Color.White;
-            card.ForeColor = add ? InputAccent : InputInk;
-            card.FlatAppearance.BorderColor = add ? InputAccent : InputLine;
+            card.BackColor = add ? NativeVisuals.Canvas : Color.White;
+            card.ForeColor = add ? NativeVisuals.Accent : NativeVisuals.Ink;
+            card.FlatAppearance.BorderColor = add ? NativeVisuals.Accent : NativeVisuals.Line;
             card.FlatAppearance.MouseOverBackColor = InputBand;
-            card.FlatAppearance.MouseDownBackColor = InputLine;
+            card.FlatAppearance.MouseDownBackColor = NativeVisuals.Line;
             card.Margin = new Padding(0, 0, 9, 0);
             card.Size = new Size(add ? 115 : 149, 107);
             card.Padding = new Padding(5);
@@ -201,15 +202,15 @@ namespace ScheduleHelperSample
             label.Visible = message.Length > 0;
             label.Padding = message.Length == 0 ? Padding.Empty : new Padding(10, 6, 10, 6);
             label.Text = message;
-            label.ForeColor = error ? InputWarning : InputAccent;
+            label.ForeColor = error ? InputWarning : NativeVisuals.Accent;
             label.BackColor = error ? InputWarningSurface : InputBand;
         }
 
         private void ReleaseInputVisuals()
         {
-            if (inputRows != null) inputRows.Dispose();
-            if (inputHeading != null) inputHeading.Dispose();
-            if (inputLabel != null) inputLabel.Dispose();
+            if (inputRows != null) { inputRows.Dispose(); inputRows = null; }
+            if (inputHeading != null) { inputHeading.Dispose(); inputHeading = null; }
+            if (inputLabel != null) { inputLabel.Dispose(); inputLabel = null; }
         }
     }
 }

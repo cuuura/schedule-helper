@@ -248,6 +248,8 @@ namespace ScheduleHelperSample
                     dialog.Controls.Add(area);
                     dialog.AcceptButton = save;
                     dialog.CancelButton = cancelChoice;
+                    NativeVisuals.Apply(dialog);
+                    NativeVisuals.Primary(save);
                     if (dialog.ShowDialog(this) == DialogResult.OK)
                     {
                         store.SetAiReviewMode((AiReviewMode)choices.SelectedIndex);
@@ -868,6 +870,8 @@ namespace ScheduleHelperSample
                 layout.Controls.Add(Buttons(confirm, cancelEdit), 0, 4);
                 dialog.Controls.Add(layout);
                 dialog.CancelButton = cancelEdit;
+                NativeVisuals.Apply(dialog);
+                NativeVisuals.Primary(confirm);
                 if (dialog.ShowDialog(this) != DialogResult.OK)
                     return false;
                 title = name.Text.Trim();
@@ -892,6 +896,8 @@ namespace ScheduleHelperSample
                 dialog.Controls.Add(list);
                 dialog.Controls.Add(actions);
                 dialog.CancelButton = cancelApprove;
+                NativeVisuals.Apply(dialog);
+                NativeVisuals.Primary(confirm);
                 dialog.Shown += delegate { cancelApprove.Focus(); };
                 return dialog.ShowDialog(this) == DialogResult.Yes;
             }
@@ -902,7 +908,7 @@ namespace ScheduleHelperSample
             return new Form
             {
                 Text = title, Font = Font, ClientSize = new Size(width, height), StartPosition = FormStartPosition.CenterParent,
-                ShowInTaskbar = false, AutoScaleMode = AutoScaleMode.Dpi
+                ShowInTaskbar = false, AutoScaleMode = AutoScaleMode.Dpi, BackColor = NativeVisuals.Canvas
             };
         }
 
@@ -945,7 +951,7 @@ namespace ScheduleHelperSample
             {
                 pending.EndUpdate();
             }
-            inboxNotice.Text = records.Count == 0 ? "미처리 자료가 없습니다." : "미처리 자료 " + records.Count + "건";
+            StyleStatus(inboxNotice, records.Count == 0 ? "미처리 자료가 없습니다." : "미처리 자료 " + records.Count + "건", false);
             RefreshConfirmations(records);
             RefreshAutomaticHistory();
             UpdateButtons();
@@ -972,8 +978,8 @@ namespace ScheduleHelperSample
                         row.Selected = true;
                 }
             }
-            confirmationNotice.Text = confirmations.Items.Count == 0
-                ? "확인할 제안이 없습니다." : "확인할 제안 " + confirmations.Items.Count + "건";
+            StyleStatus(confirmationNotice, confirmations.Items.Count == 0
+                ? "확인할 제안이 없습니다." : "확인할 제안 " + confirmations.Items.Count + "건", false);
         }
 
         private void OpenSelectedConfirmation(object sender, EventArgs args)
@@ -1008,7 +1014,8 @@ namespace ScheduleHelperSample
                 if (selected != null && selected.RequestId == item.RequestId)
                     row.Selected = true;
             }
-            historyNotice.Text = registrations.Items.Count == 0 ? "자동 등록 기록이 없습니다." : "자동 등록 기록";
+            StyleStatus(historyNotice, registrations.Items.Count == 0 ? "자동 등록 기록이 없습니다." :
+                registrations.Items.Count + "건", false);
         }
 
         private void SelectAutomaticHistory(long id)
@@ -1082,7 +1089,7 @@ namespace ScheduleHelperSample
                     LoadRequest(null);
                 RefreshInbox();
                 string message = changed ? "자료를 제외했습니다." : "이 자료는 이미 처리되었습니다.";
-                inboxNotice.Text = message;
+                StyleStatus(inboxNotice, message, false);
                 ShowNotice(message);
             });
         }
@@ -1150,21 +1157,9 @@ namespace ScheduleHelperSample
         {
             StyleStatus(notice, message, error);
             StyleStatus(resultNotice, message, error);
-            if (tabs.SelectedTab == inbox)
-            {
-                inboxNotice.Text = message;
-                inboxNotice.ForeColor = notice.ForeColor;
-            }
-            if (tabs.SelectedTab == confirmation)
-            {
-                confirmationNotice.Text = message;
-                confirmationNotice.ForeColor = notice.ForeColor;
-            }
-            if (tabs.SelectedTab == automaticHistory)
-            {
-                historyNotice.Text = message;
-                historyNotice.ForeColor = notice.ForeColor;
-            }
+            if (tabs.SelectedTab == inbox) StyleStatus(inboxNotice, message, error);
+            if (tabs.SelectedTab == confirmation) StyleStatus(confirmationNotice, message, error);
+            if (tabs.SelectedTab == automaticHistory) StyleStatus(historyNotice, message, error);
         }
 
         private static string DateString(DateTime date)
@@ -1204,7 +1199,6 @@ namespace ScheduleHelperSample
             if (analysis != null)
                 analysis.Cancel();
             base.OnFormClosed(args);
-            ReleaseInputVisuals();
         }
 
         protected override void Dispose(bool disposing)
@@ -1217,6 +1211,7 @@ namespace ScheduleHelperSample
                 ClearSourceCards();
             }
             base.Dispose(disposing);
+            if (disposing) ReleaseInputVisuals();
         }
     }
 }

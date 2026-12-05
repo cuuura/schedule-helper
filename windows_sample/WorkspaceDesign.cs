@@ -56,7 +56,8 @@ namespace ScheduleHelperSample
                 if (r.Width <= 4 || r.Height <= 4) return;
                 using (var fill = new SolidBrush(e.Item.Selected ? NativeVisuals.Tint : Color.White))
                     e.Graphics.FillRectangle(fill,r);
-                using (var stripe = new SolidBrush(laneColors[index]))
+                bool late = e.Item.Text.StartsWith("초과 · ", StringComparison.Ordinal);
+                using (var stripe = new SolidBrush(late ? Color.FromArgb(173,72,57) : laneColors[index]))
                     e.Graphics.FillRectangle(stripe,r.Left,r.Top,3,r.Height);
                 var task = (SampleTask)e.Item.Tag;
                 Rectangle title = new Rectangle(r.X+7,r.Y+1,Math.Max(1,r.Width-9),r.Height/2);
@@ -64,7 +65,8 @@ namespace ScheduleHelperSample
                 var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine;
                 TextRenderer.DrawText(e.Graphics,task.Title,Font,title,NativeVisuals.Ink,flags);
                 string metadata = e.Item.Text.Replace(task.Title, "").Trim(' ', '·');
-                TextRenderer.DrawText(e.Graphics,metadata,Font,detail,NativeVisuals.Muted,flags);
+                if (metadata.Length == 0) metadata = task.CompletedUtc.HasValue ? "완료" : "마감 미정";
+                TextRenderer.DrawText(e.Graphics,metadata,Font,detail,late ? Color.FromArgb(152,60,47) : NativeVisuals.Muted,flags);
                 if (e.Item.Focused && list.Focused) ControlPaint.DrawFocusRectangle(e.Graphics,r);
             };
             pane.Controls.Add(list);

@@ -108,7 +108,11 @@ namespace ScheduleHelperSample
                 string state = document.Status == "extracted" ? "본문 읽음" :
                     document.Status == "partial" ? "일부 읽음" : "캡처 필요";
                 Button card = SourceCard(document.FileName + Environment.NewLine + state);
-                card.UseMnemonic = false;
+                if (document.Status == "unprocessed")
+                {
+                    card.ForeColor = InputWarning;
+                    card.BackColor = InputWarningSurface;
+                }
                 card.Click += delegate { PreviewDocument(position, document); };
                 sources.Controls.Add(card);
             }
@@ -122,7 +126,8 @@ namespace ScheduleHelperSample
                 long revision = request.Revision;
                 using (var dialog = CreateDialog(metadata.FileName, 640, 490))
                 {
-                    var description = new Label { Text = metadata.Detail, Dock = DockStyle.Top, Height = 42 };
+                    var description = new Label { Text = metadata.Detail, Dock = DockStyle.Top, Height = 48,
+                        Padding = new Padding(12, 9, 12, 8), UseMnemonic = false, BackColor = InputBand };
                     var export = new Button { Text = "원본 사본 저장…", AutoSize = true, Dock = DockStyle.Bottom };
                     var text = new TextBox
                     {
@@ -150,6 +155,8 @@ namespace ScheduleHelperSample
                     dialog.Controls.Add(text);
                     dialog.Controls.Add(description);
                     dialog.Controls.Add(export);
+                    NativeVisuals.Apply(dialog);
+                    NativeVisuals.Primary(export);
                     dialog.ShowDialog(this);
                 }
             });

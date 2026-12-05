@@ -716,10 +716,14 @@ namespace ScheduleHelperSample
             private readonly ListView tasks = new ListView
             {
                 Dock = DockStyle.Fill, View = View.Details, HeaderStyle = ColumnHeaderStyle.None,
-                FullRowSelect = true, MultiSelect = false, BorderStyle = BorderStyle.None, AccessibleName = "오버레이 업무"
+                FullRowSelect = true, MultiSelect = false, BorderStyle = BorderStyle.None, HideSelection = true,
+                OwnerDraw = true, AccessibleName = "오버레이 업무"
             };
+            private readonly ImageList rowSpacing = new ImageList { ImageSize = new Size(1, 28), ColorDepth = ColorDepth.Depth32Bit };
+            private readonly Bitmap rowSpacer = new Bitmap(1, 28);
+            private readonly Font strongTask = new Font("Malgun Gothic", 10F, FontStyle.Bold);
             private readonly FlowLayoutPanel commands = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Bottom, Padding = new Padding(7, 1, 7, 3), Visible = false };
-            private readonly Label empty = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Text = "미완료 업무가 없습니다." };
+            private readonly Label empty = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Text = "미완료 업무가 없습니다.", ForeColor = Muted };
             internal readonly Button Waiting = new Button { AutoSize = true, FlatStyle = FlatStyle.Flat };
             internal readonly Button Confirmations = new Button { AutoSize = true, FlatStyle = FlatStyle.Flat };
             internal readonly Button Inbox = new Button { AutoSize = true, FlatStyle = FlatStyle.Flat };
@@ -734,19 +738,36 @@ namespace ScheduleHelperSample
                 AllowTransparency = true;
                 Opacity = 0.99;
                 KeyPreview = true;
-                BackColor = Color.FromArgb(245, 248, 253);
-                tasks.BackColor = BackColor;
+                Padding = new Padding(8, 7, 8, 8);
+                BackColor = Surface;
+                tasks.BackColor = Surface;
                 tasks.ForeColor = Ink;
+                rowSpacing.Images.Add(rowSpacer);
+                tasks.SmallImageList = rowSpacing;
                 tasks.Columns.Add("");
                 tasks.Columns.Add("");
+                tasks.DrawSubItem += PaintTaskCell;
                 tasks.Resize += delegate { SetColumnWidths(); };
                 tasks.SelectedIndexChanged += delegate { Complete.Enabled = Defer.Enabled = Details.Enabled = IsEditing && SelectedTask != null; };
-                var counters = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Bottom, Padding = new Padding(7), BackColor = Color.FromArgb(232, 239, 250) };
+                var counters = new FlowLayoutPanel
+                {
+                    AutoSize = true, Dock = DockStyle.Bottom, Padding = new Padding(4, 5, 4, 2), BackColor = TealTint,
+                    WrapContents = false
+                };
                 foreach (Button button in new[] { Waiting, Confirmations, Inbox })
                 {
-                    button.ForeColor = Ink;
+                    button.ForeColor = Teal;
+                    button.BackColor = TealTint;
                     button.FlatAppearance.BorderSize = 0;
+                    button.FlatAppearance.MouseOverBackColor = Color.White;
                     counters.Controls.Add(button);
+                }
+                foreach (Button button in new[] { QuickInput, Complete, Defer, Details })
+                {
+                    button.ForeColor = Teal;
+                    button.FlatStyle = FlatStyle.Flat;
+                    button.FlatAppearance.BorderColor = Color.FromArgb(169, 196, 186);
+                    button.FlatAppearance.MouseOverBackColor = TealTint;
                 }
                 commands.Controls.Add(QuickInput);
                 commands.Controls.Add(Complete);
@@ -802,9 +823,38 @@ namespace ScheduleHelperSample
 
             private void SetColumnWidths()
             {
-                int hintWidth = (int)(115 * Native.GetScale(Handle));
+                float scale = Native.GetScale(Handle);
+                int hintWidth = (int)(115 * scale);
+                var spacing = new Size(1, Math.Max(20, (int)(28 * scale)));
+                if (rowSpacing.ImageSize != spacing)
+                    rowSpacing.ImageSize = spacing;
                 tasks.Columns[0].Width = Math.Max(30, tasks.ClientSize.Width - hintWidth - SystemInformation.VerticalScrollBarWidth);
                 tasks.Columns[1].Width = hintWidth;
+            }
+
+            private void PaintTaskCell(object sender, DrawListViewSubItemEventArgs args)
+            {
+                Rectangle cell = args.Bounds;
+                cell.Width = Math.Min(cell.Width, tasks.Columns[args.ColumnIndex].Width);
+                if (cell.Width <= 0 || cell.Height <= 0)
+                    return;
+                bool selected = IsEditing && args.Item.Selected;
+                Color accent = args.Item.ForeColor;
+                Color background = selected ? TealTint : args.Item.BackColor;
+                using (var fill = new SolidBrush(background))
+                    args.Graphics.FillRectangle(fill, cell);
+
+                if (args.ColumnIndex == 0 && (accent == Alert || accent == Soon || selected))
+                    using (var strip = new SolidBrush(selected ? Teal : accent))
+                        args.Graphics.FillRectangle(strip, cell.Left, cell.Top, 3, cell.Height);
+                Color textColor = args.ColumnIndex == 0 ? Ink : accent;
+                Font font = args.ColumnIndex == 0 && (accent == Alert || accent == Soon || selected) ? strongTask : tasks.Font;
+                var text = new Rectangle(cell.Left + (args.ColumnIndex == 0 ? 9 : 4), cell.Top + 1,
+                    Math.Max(1, cell.Width - (args.ColumnIndex == 0 ? 12 : 9)), Math.Max(1, cell.Height - 2));
+                TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+                if (args.ColumnIndex > 0)
+                    flags |= TextFormatFlags.Right;
+                TextRenderer.DrawText(args.Graphics, args.SubItem.Text, font, text, textColor, flags);
             }
 
             internal void UpdateTasks(List<OverlayTask> entries, int waiting, int confirmations, int inbox, bool anyOpen)
@@ -828,6 +878,8 @@ namespace ScheduleHelperSample
                             var row = new ListViewItem(entry.Task.Title, section) { Tag = entry.Task };
                             row.SubItems.Add(entry.Detail);
                             row.ForeColor = group.Key == 0 ? Alert : group.Key <= 2 ? Soon : Muted;
+                            row.BackColor = group.Key == 0 ? AlertTint : group.Key <= 2 ? SoonTint : Surface;
+                            row.ImageIndex = 0;
                             tasks.Items.Add(row);
                             if (selected != null && entry.Task.Id == selected.Id)
                                 row.Selected = true;
@@ -841,6 +893,17 @@ namespace ScheduleHelperSample
                 finally
                 {
                     tasks.EndUpdate();
+                }
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                base.Dispose(disposing);
+                if (disposing)
+                {
+                    rowSpacing.Dispose();
+                    rowSpacer.Dispose();
+                    strongTask.Dispose();
                 }
             }
         }

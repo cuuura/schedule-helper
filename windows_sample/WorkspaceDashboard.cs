@@ -37,6 +37,7 @@ internal sealed partial class WorkspaceDashboard : TabControl
     private readonly ComboBox category = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 116,
         AccessibleName = "업무 구분 필터" };
     private bool rebuildingCategories;
+    private string chatPreference;
     private readonly TextBox query = new TextBox { Width = 160, AccessibleName = "업무 검색" };
     private readonly TextBox chat =
         new TextBox { Dock = DockStyle.Top, Multiline = true, Height = 86, AccessibleName = "AI에 보낼 업무 자료" };
@@ -166,12 +167,10 @@ internal sealed partial class WorkspaceDashboard : TabControl
         sidebar.Controls.Add(chatHeader);
         sidebar.Controls.Add(chat);
         sidebar.Controls.Add(chatActions);
-        string chatPreference = store.WorkspaceSetting("chat_panel");
+        chatPreference = store.WorkspaceSetting("chat_panel");
         sidebar.Visible = chatPreference == "open" || (chatPreference != "closed" && Width >= 900);
         Resize += delegate {
-            if (!IsHandleCreated) return;
-            string preference = store.WorkspaceSetting("chat_panel");
-            if (preference == null) sidebar.Visible = Width >= 900;
+            if (chatPreference == null) sidebar.Visible = Width >= 900;
         };
         dayPage.Controls.Add(daily);
         var dayTools = Actions();
