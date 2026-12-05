@@ -88,6 +88,7 @@ def main(folder):
             else:
                 store.set_status(task,status)
             if status == "하는 중":
+                store.set_setting(f"notification_task:{task}", "3")
                 store._connection.execute("UPDATE task_plan SET lead_days=? WHERE task_id=?", (2, task))
                 next_due = (today()+timedelta(days=4)).isoformat()
                 from schedule_helper.command_store import CommandService
