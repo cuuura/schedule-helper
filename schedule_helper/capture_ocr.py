@@ -226,8 +226,8 @@ def _redact_lines(lines, redact):
 
 
 def _rebuild(image, lines, text):
-    from PySide6.QtCore import QBuffer, QIODevice
-    from PySide6.QtGui import QFontDatabase, QFontMetrics, QGuiApplication, QImage, QPainter, QTextLayout
+    from PySide6.QtCore import QBuffer, QIODevice, QPointF
+    from PySide6.QtGui import QFontDatabase, QFontMetrics, QGuiApplication, QImage, QPainter, QTextLayout, QTextOption
 
     # Allow wrapped identifiers to collapse into a single marker without retaining their positions.
     if QGuiApplication.instance() is None:
@@ -251,16 +251,17 @@ def _rebuild(image, lines, text):
             # Qt's fallback fonts may supply missing characters. Validate the shaped glyphs
             # before drawing so an unavailable script never becomes empty boxes in the payload.
             layout = QTextLayout(contents, font)
+            text_options = QTextOption()
+            text_options.setWrapMode(QTextOption.NoWrap)
+            layout.setTextOption(text_options)
             layout.beginLayout()
             shaped = layout.createLine()
             shaped.setLineWidth(available + 1)
             layout.endLayout()
             runs = layout.glyphRuns()
-            if (not runs or shaped.textLength() != len(contents.encode("utf-16-le")) // 2
-                    or any(not run.rawFont().isValid() or 0 in run.glyphIndexes() for run in runs)):
+            if not runs or any(not run.rawFont().isValid() or 0 in run.glyphIndexes() for run in runs):
                 raise LocalOcrError("Local OCR could not draw readable text with the installed fonts.")
-            painter.setFont(font)
-            painter.drawText(x, y + h, contents)
+            layout.draw(painter, QPointF(x, y + h - shaped.ascent()))
     finally:
         painter.end()
     buffer = QBuffer()

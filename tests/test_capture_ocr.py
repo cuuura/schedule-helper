@@ -19,6 +19,20 @@ except ImportError:
     QApplication = None
 
 
+def reread(image):
+    # Inspect all text returned by the real engine, even text it scores poorly.
+    executable, tessdata, languages = _tesseract()
+    with TemporaryDirectory() as folder:
+        derived = Path(folder) / "derived.png"
+        derived.write_bytes(image)
+        response = subprocess.run(
+            [str(executable), str(derived), "stdout", "--tessdata-dir", str(tessdata),
+             "-l", "+".join(sorted(languages)), "--psm", "6"],
+            capture_output=True, check=True, timeout=10,
+        )
+    return " ".join(response.stdout.decode("utf-8").casefold().split())
+
+
 @skipIf(QApplication is None, "Qt requires PySide6")
 class LocalCaptureTests(TestCase):
     @classmethod
@@ -154,18 +168,7 @@ class LocalCaptureTests(TestCase):
         self.assertTrue(any("010-1234-5678" in line.replace(" ", "") for line in texts), texts)
         prepared, hits = examine([original], masking=True, redact=_inspect)
         self.assertEqual(hits, 2)
-        # Inspect all text returned by the real engine, even text it scores poorly.
-        # The production confidence threshold applies to material awaiting external transmission.
-        executable, tessdata, languages = _tesseract()
-        with TemporaryDirectory() as folder:
-            derived = Path(folder) / "derived.png"
-            derived.write_bytes(prepared[0][1])
-            response = subprocess.run(
-                [str(executable), str(derived), "stdout", "--tessdata-dir", str(tessdata),
-                 "-l", "+".join(sorted(languages)), "--psm", "6"],
-                capture_output=True, check=True, timeout=10,
-            )
-        output = " ".join(response.stdout.decode("utf-8").casefold().split())
+        output = reread(prepared[0][1])
         self.assertIn("safety inspection report", output)
         compact = output.replace(" ", "")
         for forbidden in ("010", "1234", "5678", "example"):
@@ -183,3 +186,6 @@ class LocalCaptureTests(TestCase):
         prepared, hits = examine([original], masking=True, redact=_inspect)
         self.assertEqual(hits, 1)
         self.assertNotEqual(prepared, (original,))
+        output = reread(prepared[0][1]).replace(" ", "")
+        self.assertIn("안전점검보고서", output)
+        self.assertNotIn("01012345678", output.replace("-", ""))
