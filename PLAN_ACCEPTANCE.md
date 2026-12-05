@@ -82,9 +82,18 @@ python subscription_probe.py --offline
 python subscription_probe.py --auth-only
 python subscription_probe.py --live --report claude-live.json
 python subscription_probe.py --cancel-only --cancel-after 5 --report claude-cancel.json
+python subscription_probe.py --registration-only --report claude-registration.json
 ```
 
-`--offline`은 고정 답안으로 Python 제품 응답 파서와 채점기를 검사한다. `--auth-only`는 문서를 보내기 전에 공식 Windows CLI의 Anthropic 서명 또는 알려진 검증 해시와 개인 Claude 구독 상태를 확인한다. 2.1.332는 프로토콜 기준 버전이며, 공식 서명 버전에도 같은 도구·설정 격리와 응답 검사를 적용한다. `--live`는 같은 제품의 `analyze_receipt` 경로에 합성 공문 20건과 이미지 5사례를 입력한다. 사례마다 도구 검사에 쓰이는 합성 선행 요청이 있어 구독 사용량이 최대 50개 모델 응답에 반영될 수 있다. `--cancel-only`도 합성 자료 1건을 사용하며 타이머가 취소를 요청한 뒤 반환까지의 시간을 기록한다. 취소가 처리된 시점의 CLI 단계와 잔존 PID는 이 타이머 보고서에서 측정하지 않는다.
+Windows에서 압축 해제하거나 설치한 실행 파일은 Python 없이 같은 모드를 지원한다. 아래 명령은 콘솔 없는 프로그램이 끝날 때까지 기다려 종료 코드와 JSON 보고서를 확인한다. `--offline`을 `--auth-only`, `--live`, `--cancel-only`, `--registration-only` 중 필요한 모드로 바꿀 수 있다. 각 실행에는 새 보고서 파일을 지정한다.
+
+```powershell
+$p = Start-Process .\ScheduleHelper.exe -ArgumentList '--subscription-check --offline --report "claude-offline.json"' -Wait -PassThru
+$p.ExitCode
+Get-Content -Encoding UTF8 .\claude-offline.json
+```
+
+`--offline`은 고정 답안으로 Python 제품 응답 파서와 채점기를 검사한다. `--auth-only`는 문서를 보내기 전에 공식 Windows CLI의 Anthropic 서명 또는 알려진 검증 해시와 개인 Claude 구독 상태를 확인한다. 2.1.332는 프로토콜 기준 버전이며, 공식 서명 버전에도 같은 도구·설정 격리와 응답 검사를 적용한다. `--live`는 같은 제품의 `analyze_receipt` 경로에 합성 공문 20건과 이미지 5사례를 입력한다. 사례마다 도구 검사에 쓰이는 합성 선행 요청이 있어 구독 사용량이 최대 50개 모델 응답에 반영될 수 있다. `--cancel-only`도 합성 자료 1건을 사용하며 타이머가 취소를 요청한 뒤 반환까지의 시간을 기록한다. 취소가 처리된 시점의 CLI 단계와 잔존 PID는 이 타이머 보고서에서 측정하지 않는다. `--registration-only`는 공식 구독에 합성 공문 한 건을 보내고 임시 SQLite DB에서 검토 승인과 저장 후 재열기를 확인한다. 사용자의 업무 DB에는 연결하지 않는다.
 
 보고서에는 건수, 날짜·시각·조건·문서 번호의 일치 수, 판독 불가 사례의 허위 날짜, 응답 시간과 오류 코드만 담는다. 0e78c84의 제품 제안은 마감 시각·인용 근거·조건을 구조화하고 화면에서 검토하게 한다. 프로브는 명시 시각과 조건 인용을 별도로 집계한다. 고정 답안에 대한 검사 결과는 시각 9/9건, 조건 13/13건이다. 격리 또는 응답 스키마에 실패하면 앱을 다시 실행하기까지 자료 분석·업무 대화·업무일지 AI 초안이 중단되고 수동 등록과 검토는 계속 사용할 수 있다. 검증되지 않은 Codex 경로는 설치·로그인 상태 확인에만 쓴다.
 
@@ -137,3 +146,6 @@ Python 후보 `572e82f`의 Windows 실행은 정상 종료했다. 설치형과 �
 `e18845f`의 Windows x64 검사 64건이 모두 통과했다. 실제 Qt 입력·승인 창으로 마감 시각과 조건을 선택해 업무를 등록한 뒤 DB를 다시 열어 날짜·시각·조건·원본 연결을 확인했다. AI 응답은 합성 시험 응답을 사용했다. 설치형·포터블의 새 사용자 첫 실행, PDF 추출, 0.8.0에서 업데이트 후 업무 보존, 다른 프로세스로의 클릭 전달과 포커스 복귀, AppBar 작업 영역 반환을 확인했다.
 
 공개 사전 릴리스에는 설치 EXE, 포터블 ZIP, 선택 음성 키트, 패키지 EXE의 화면 10장과 SHA-256 목록이 있다. 내려받은 실행본·ZIP·PNG 13개 파일의 해시와 음성 키트 공개 인증서 지문을 대조했다. 화면에는 합성 자료를 사용했다. [Windows 인수 실행](https://github.com/cuuura/schedule-helper/actions/runs/47518757402) · [배포 파일과 실제 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v0.8.1-preview)
+
+
+Codex 공식 설정의 `features.shell_tool`은 명령 실행 도구를 제어한다. 앱 서버의 `mcpServerStatus/list` 범위는 MCP 서버와 도구이며, 읽기 전용 설정은 샌드박스 권한을 다룬다. 로컬 CLI가 생성한 앱 서버 스키마에서 내장·호스팅 도구 전체를 차단하고 그 결과를 검사하는 인터페이스를 확인하지 못했다. 자료 전송은 계속 비활성화했다. [Codex 설정](https://developers.openai.com/codex/config-reference) · [Codex 명령](https://developers.openai.com/codex/cli/reference) · [앱 서버 프로토콜](https://developers.openai.com/codex/app-server)

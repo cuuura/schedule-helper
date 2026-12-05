@@ -623,7 +623,17 @@ def main(argv=None):
                     import traceback
                     traceback.print_exc()
                     app.exit(2)
-            QTimer.singleShot(700,capture)
+            if args.snapshot == "subscription":
+                def checked(report):
+                    if report.get("text", {}).get("valid_receipts") == 20 and report.get("image", {}).get("valid_receipts") == 5:
+                        QTimer.singleShot(100, capture)
+                    else:
+                        app.exit(2)
+                target._finished.connect(checked, Qt.QueuedConnection)
+                QTimer.singleShot(0, target.offline.click)
+                QTimer.singleShot(15000, lambda: app.exit(2))
+            else:
+                QTimer.singleShot(700,capture)
         if not args.snapshot and args.db is None and not store.get_setting("first_run_notice"):
             def introduction():
                 QMessageBox.information(window,"첫 실행 · 자료 처리 안내","업무와 원본은 이 PC에 저장합니다. AI 분석을 선택하면 입력한 자료가 공식 구독 CLI를 통해 외부로 전송됩니다. 기관의 자료 반출 기준을 확인한 뒤 사용하세요.")

@@ -2,7 +2,9 @@
 
 ## Windows 실행
 
-Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [0.8.1 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v0.8.1-preview/ScheduleHelper-Python-Setup.exe) · [포터블 ZIP과 실행 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v0.8.1-preview)
+Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [최신 설치 EXE](https://github.com/cuuura/schedule-helper/releases/latest/download/ScheduleHelper-Python-Setup.exe) · [포터블 ZIP과 실행 화면](https://github.com/cuuura/schedule-helper/releases/latest)
+
+AI 설정에서 **Claude 구독 검증…**을 열면 오프라인 검사와 로그인 상태 확인을 실행할 수 있습니다. 합성 공문 1건 등록 검사는 로그인한 Claude CLI의 구독 사용량을 사용하며, 별도 임시 데이터베이스에 결과를 저장하고 다시 열어 확인합니다.
 
 ### 공문에서 업무 등록
 
