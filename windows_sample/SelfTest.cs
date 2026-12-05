@@ -51,11 +51,135 @@ namespace ScheduleHelperSample
             VerifyEditing(path);
             VerifyDeadlines(path);
             VerifyRecurrences(path);
+            VerifyAiRegistration(path);
             VerifyBackup(path);
             Require(WindowsStartup.BuildCommand(@"C:\Program Files\ScheduleHelper\ScheduleHelperSample.exe") ==
                 "\"C:\\Program Files\\ScheduleHelper\\ScheduleHelperSample.exe\"", "startup path must be quoted");
             Console.WriteLine("PASS Windows startup command · executable path with spaces is quoted");
             return 0;
+        }
+
+        private const string AiCaptureMemo = "마감 근거를 따로 확인";
+        private const string AiCapturePng =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNusAAAAASUVORK5CYII=";
+
+        private static void VerifyAiRegistration(string path)
+        {
+            DateTime leapDay = new DateTime(2028, 2, 29);
+            var original = new AiAnalysisImage("image/png", Convert.FromBase64String(AiCapturePng));
+            var proposed = new[]
+            {
+                new AiTaskProposal("제출 계획 작성", leapDay, AiDateStatus.Explicit, "제출 기한 2028.02.29"),
+                new AiTaskProposal("  내부 점검  ", leapDay.AddDays(1), AiDateStatus.Inferred, "다음 날까지 점검"),
+                new AiTaskProposal("판독 불가 예시", null, AiDateStatus.Unreadable, "기한이 잘림")
+            };
+            long request;
+            long discarded;
+            long unprocessed;
+            long originalRevision;
+            int startingTasks;
+            using (var store = new TaskStore(path))
+            {
+                startingTasks = store.List().Count;
+                request = store.CreateAiRequest("", new[] { original });
+                originalRevision = store.ListPendingAiRequests().Single(item => item.Id == request).Revision;
+                Require(store.MarkAiAnalysisFailed(request, originalRevision), "failed analysis keeps the original");
+                Require(store.ApproveAiRequest(request, new[] { 0 }) == 0, "a pending request cannot be approved");
+
+                discarded = store.CreateAiRequest("버리기 테스트");
+                Require(store.SaveAiResponse(discarded, proposed) && store.DismissAiRequest(discarded),
+                    "an unapproved proposal may be dismissed");
+                Require(store.ApproveAiRequest(discarded, new[] { 0 }) == 0, "a dismissed request cannot add tasks");
+
+                unprocessed = store.CreateAiRequest("원본 텍스트", new[] { original }, AiCaptureMemo);
+                Require(store.MarkAiAnalysisFailed(unprocessed), "pending capture is kept for backup and retry");
+            }
+
+            using (var store = new TaskStore(path))
+            {
+                var pending = store.ListPendingAiRequests().Single(item => item.Id == request);
+                Require(!pending.IsReady && pending.AnalysisFailed && pending.ImageCount == 1 &&
+                    store.ReadAiRequestImages(request, pending.Revision)[0].Data.SequenceEqual(original.Data),
+                    "capture bytes and failed analysis must survive reopening");
+                Require(store.AppendAiRequestInput(request, "가상 공문", new[] { original }) &&
+                    store.SaveAiRequestMemo(request, AiCaptureMemo), "append and memo update the saved draft");
+                pending = store.ListPendingAiRequests().Single(item => item.Id == request);
+                Require(pending.Input == "가상 공문" && pending.Memo == AiCaptureMemo &&
+                    pending.ImageCount == 2 && !pending.AnalysisFailed && pending.CreatedUtc.HasValue,
+                    "saved draft returns its complete original and editable memo");
+                Require(!store.SaveAiResponse(request, proposed, originalRevision) &&
+                    !store.MarkAiAnalysisFailed(request, originalRevision),
+                    "a stale analysis cannot be attached when the source changed");
+                Require(store.SaveAiResponse(request, proposed, pending.Revision), "first valid response is persisted");
+                Require(!store.SaveAiResponse(request, proposed), "a saved response cannot be replaced on retry");
+                Require(store.List().Count == startingTasks, "receiving a proposal must not add tasks");
+            }
+
+            using (var store = new TaskStore(path))
+            {
+                var ready = store.ListPendingAiRequests().Single(item => item.Id == request);
+                Require(ready.IsReady && ready.Proposals.Count == 3 && ready.Proposals[0].DueDate == leapDay &&
+                    ready.Proposals[0].DateEvidence == "제출 기한 2028.02.29" &&
+                    ready.Proposals[1].Title == "내부 점검" && ready.Proposals[1].DateStatus == AiDateStatus.Inferred &&
+                    ready.Proposals[2].DateStatus == AiDateStatus.Unreadable && ready.Proposals[2].DueDate == null,
+                    "stored proposals preserve normalized title, date, status and evidence after reopening");
+
+                RejectAiApproval(store, request, new[] { 0, 99 }, startingTasks, "out-of-range selection");
+                RejectAiApproval(store, request, new[] { 0, 1 }, startingTasks, "unchecked inferred date");
+                RejectAiApproval(store, request, new[] { 0, 2 }, startingTasks, "unchecked unreadable date");
+                Require(store.ApproveAiRequest(request, new[] { 0, 0 }) == 1 &&
+                    store.ApproveAiRequest(request, new[] { 0 }) == 0,
+                    "selected positions are only approved once while the request remains open");
+                var partial = store.ListPendingAiRequests().Single(item => item.Id == request);
+                Require(partial.IsReady && partial.Proposals[0].IsApproved && !partial.Proposals[1].IsApproved &&
+                    !partial.Proposals[2].IsApproved, "unselected proposals remain available with their original positions");
+                Require(store.ApproveAiRequest(request, new[] { 0, 1, 1 }, new System.Collections.Generic.Dictionary<int, DateTime?>
+                    { { 1, null } }) == 1, "a remaining proposal can be approved with a deliberate blank");
+                Require(store.ApproveAiRequest(request, new[] { 0 }) == 0 &&
+                    store.List().Count == startingTasks + 2 &&
+                    !store.List().Any(task => task.Title == "판독 불가 예시"),
+                    "approval is idempotent and unselected proposals never add tasks");
+                var tasks = store.List();
+                var deadlines = store.ListDeadlineDates();
+                Require(deadlines[tasks.Single(task => task.Title == "제출 계획 작성").Id] == leapDay &&
+                    !deadlines.ContainsKey(tasks.Single(task => task.Title == "내부 점검").Id),
+                    "only the approved deadline is entered as a date-only value");
+                Require(tasks.Where(task => task.Title == "제출 계획 작성" || task.Title == "내부 점검")
+                    .All(task => task.ReminderUtc == null), "an approved date does not invent a reminder time");
+
+                long empty = store.CreateAiRequest("참고용 문서");
+                Require(store.SaveAiResponse(empty, new AiTaskProposal[0]) &&
+                    store.ListPendingAiRequests().Single(item => item.Id == empty).Proposals.Count == 0 &&
+                    store.ApproveAiRequest(empty, new int[0]) == 0, "an empty response is saved without creating tasks");
+                Require(store.RegisterAiRequestManually(empty, "직접 등록한 업무", leapDay) &&
+                    !store.RegisterAiRequestManually(empty, "직접 등록한 업무", leapDay),
+                    "manual registration after a saved analysis is atomic and idempotent");
+
+                long separatelyProposed = store.CreateAiRequest("같은 이름의 서로 다른 업무");
+                Require(store.SaveAiResponse(separatelyProposed, new[]
+                {
+                    new AiTaskProposal("같은 업무명", leapDay, AiDateStatus.Explicit, "2028.02.29"),
+                    new AiTaskProposal("같은 업무명", leapDay.AddDays(1), AiDateStatus.Explicit, "2028.03.01")
+                }) && store.ApproveAiRequest(separatelyProposed, new[] { 0, 1 },
+                    new System.Collections.Generic.Dictionary<int, DateTime?> { { 1, leapDay } }) == 2 &&
+                    !store.ListPendingAiRequests().Any(item => item.Id == separatelyProposed),
+                    "two approved positions are both applied even when their confirmed dates coincide");
+            }
+            Console.WriteLine("PASS AI registration · capture recovery, date confirmation, atomic approval and no duplicates");
+        }
+
+        private static void RejectAiApproval(TaskStore store, long request, int[] selected, int tasksBefore, string reason)
+        {
+            try
+            {
+                store.ApproveAiRequest(request, selected);
+                throw new InvalidOperationException("AI approval must reject " + reason);
+            }
+            catch (ArgumentException)
+            {
+                Require(store.List().Count == tasksBefore && store.ListPendingAiRequests().Any(item => item.Id == request),
+                    reason + " cannot partially add tasks or consume the proposal");
+            }
         }
 
         private static readonly DateTime RecurrenceStart = new DateTime(2024, 2, 28);
@@ -237,6 +361,15 @@ namespace ScheduleHelperSample
                     Require(restored.ReadWorkEnd() == TimeSpan.FromHours(18) &&
                         restored.ListDeadlineDates().Values.Contains(new DateTime(2028, 2, 29)),
                         "restore must retain date-only deadlines and work-end settings");
+                    var pending = restored.ListPendingAiRequests().Single(item => item.Input == "원본 텍스트");
+                    Require(pending.Memo == AiCaptureMemo && pending.AnalysisFailed && pending.ImageCount == 1 &&
+                        restored.ReadAiRequestImages(pending.Id)[0].Data.SequenceEqual(Convert.FromBase64String(AiCapturePng)),
+                        "restore must preserve unprocessed captures, the original text and retry state");
+                    var partial = restored.ListPendingAiRequests().Single(item => item.Input == "가상 공문");
+                    Require(partial.Proposals[0].IsApproved && partial.Proposals[1].IsApproved &&
+                        !partial.Proposals[2].IsApproved && restored.ApproveAiRequest(partial.Id, new[] { 0, 1 }) == 0 &&
+                        restored.DismissAiRequest(partial.Id) && restored.List().Count == expectedCount,
+                        "restore preserves per-item approval and safely dismisses remaining proposals");
                     Require(restored.MaterializeRecurrences(new DateTime(2029, 1, 3)) == 0 &&
                         restored.MaterializeRecurrences(new DateTime(2029, 1, 10)) == 2,
                         "restored rules must preserve identity and generate only new occurrences");

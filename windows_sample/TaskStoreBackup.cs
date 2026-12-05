@@ -150,6 +150,14 @@ namespace ScheduleHelperSample
                     "rule_id", "occurrence_date", "task_id");
                 if (hasRules != hasOccurrences)
                     throw new IOException("백업에 반복 규칙과 회차 정보가 함께 있어야 합니다.");
+                bool hasAiRequests = RequireSnapshotTable(backup, "ai_registration_requests", true, "id", "input", "state");
+                bool hasAiItems = RequireSnapshotTable(backup, "ai_registration_items", true, "request_id", "position", "title");
+                if (hasAiRequests != hasAiItems)
+                    throw new IOException("백업에 AI 등록 요청과 제안 정보가 함께 있어야 합니다.");
+                bool hasAiImages = RequireSnapshotTable(backup, "ai_registration_images", true,
+                    "request_id", "position", "media_type", "data");
+                if (hasAiImages && !hasAiRequests)
+                    throw new IOException("백업에 캡처의 원본 자료가 없습니다.");
 
                 try
                 {
@@ -170,6 +178,8 @@ namespace ScheduleHelperSample
                         ValidateTimestamps(backup, "SELECT scheduled_utc FROM tasks WHERE scheduled_utc IS NOT NULL");
                     if (hasRules)
                         ValidateRecurrences(store);
+                    if (hasAiRequests)
+                        ValidateAiBackup(store, hasAiImages);
                 }
                 catch (Exception error)
                 {
@@ -178,6 +188,57 @@ namespace ScheduleHelperSample
                     throw;
                 }
                 store.Execute("COMMIT");
+            }
+        }
+
+        private static void ValidateAiBackup(TaskStore store, bool hasImages)
+        {
+            var requests = ReadSnapshotColumns(store.database, "ai_registration_requests");
+            var items = ReadSnapshotColumns(store.database, "ai_registration_items");
+            foreach (string column in AiRequestExtensions)
+                if (requests.Contains(column) != hasImages)
+                    throw new IOException("백업에 AI 원본 자료의 열이 빠졌습니다.");
+            foreach (string column in AiItemExtensions)
+                if (items.Contains(column) != hasImages)
+                    throw new IOException("백업에 AI 제안 날짜의 열이 빠졌습니다.");
+
+            string children = "SELECT request_id FROM ai_registration_items";
+            if (hasImages)
+                children += " UNION ALL SELECT request_id FROM ai_registration_images";
+            using (var orphan = store.Prepare("SELECT 1 FROM (" + children + ") c " +
+                "LEFT JOIN ai_registration_requests r ON r.id=c.request_id WHERE r.id IS NULL LIMIT 1"))
+                if (Native.sqlite3_step(orphan.Handle) != Done)
+                    throw new IOException("백업의 AI 제안 또는 캡처에 원본 자료가 없습니다.");
+
+            string metadata = hasImages ? "memo,created_utc,revision,failed" : "'',NULL,0,0";
+            using (var request = store.Prepare("SELECT id,input,state," + metadata + " FROM ai_registration_requests"))
+            {
+                int result;
+                while ((result = Native.sqlite3_step(request.Handle)) == Row)
+                {
+                    long id = Native.sqlite3_column_int64(request.Handle, 0);
+                    string input = ReadText(request.Handle, 1);
+                    string state = ReadText(request.Handle, 2);
+                    bool active = state == "pending" || state == "ready";
+                    long revision = Native.sqlite3_column_int64(request.Handle, 5);
+                    long failed = Native.sqlite3_column_int64(request.Handle, 6);
+                    if ((!active && state != "approved" && state != "dismissed") ||
+                        revision < 0 || failed < 0 || failed > 1 || (failed == 1 && state != "pending"))
+                        throw new IOException("백업의 AI 자료 상태가 올바르지 않습니다.");
+
+                    ValidateAiMemo(ReadText(request.Handle, 3));
+                    DateTime? created = ParseDate(ReadText(request.Handle, 4));
+                    int imageCount = hasImages ? store.ReadAiImages(id).Count : 0;
+                    // Legacy approved and dismissed requests had their originals and items cleared.
+                    if (active || created.HasValue || !String.IsNullOrEmpty(input) || imageCount != 0)
+                        ValidateAiInput(input, imageCount);
+                    List<AiTaskProposal> proposals = store.ReadAiProposals(id, !hasImages);
+                    if (state == "pending" && proposals.Count != 0)
+                        throw new IOException("분석 대기 중인 자료에 AI 제안이 저장되어 있습니다.");
+                    if (state == "ready" && proposals.Count > 0 && proposals.TrueForAll(proposal => proposal.IsApproved))
+                        throw new IOException("모든 AI 제안이 승인됐지만 자료가 미처리 상태입니다.");
+                }
+                store.Check(result, Done);
             }
         }
 
@@ -254,16 +315,25 @@ namespace ScheduleHelperSample
                     throw new IOException("백업에 올바른 테이블이 없습니다. " + table);
             }
 
-            var missing = new HashSet<string>(requiredColumns, StringComparer.OrdinalIgnoreCase);
+            var columns = ReadSnapshotColumns(backup, table);
+            foreach (string column in requiredColumns)
+                if (!columns.Contains(column))
+                    throw new IOException("백업 테이블에 필요한 열이 없습니다. " + table);
+            return true;
+        }
+
+        private static HashSet<string> ReadSnapshotColumns(IntPtr backup, string table)
+        {
+            var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             using (var info = PrepareBackupValidation(backup, "PRAGMA table_info(" + table + ")"))
             {
                 int result;
                 while ((result = Native.sqlite3_step(info.Handle)) == Row)
-                    missing.Remove(ReadText(info.Handle, 1));
-                if (result != Done || missing.Count != 0)
-                    throw new IOException("백업 테이블에 필요한 열이 없습니다. " + table);
+                    columns.Add(ReadText(info.Handle, 1));
+                if (result != Done)
+                    throw BackupError(backup, "백업 테이블의 열을 읽지 못했습니다.");
             }
-            return true;
+            return columns;
         }
 
         private static Statement PrepareBackupValidation(IntPtr backup, string sql)

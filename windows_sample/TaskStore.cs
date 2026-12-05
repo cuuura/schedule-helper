@@ -63,6 +63,7 @@ namespace ScheduleHelperSample
                     Execute(MissedSchema);
                     EnsureDeadlineSchema();
                     EnsureRecurrenceSchema();
+                    EnsureAiRegistrationSchema();
                 });
             }
             catch
