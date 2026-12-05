@@ -34,11 +34,11 @@ namespace ScheduleHelperSample
                 throw new InvalidOperationException(CodexTaskClient.IsolationMessage);
         }
 
-        internal static Task<AiTaskProposal[]> AnalyzeAsync(TaskStore store, string input, IEnumerable<AiAnalysisImage> images,
+        internal static Task<string> AnalyzeReceiptAsync(TaskStore store, string input, IEnumerable<AiAnalysisImage> images,
             CancellationToken token)
         {
             RequireClaude(store);
-            return AiTaskClient.AnalyzeAsync(input, images, token);
+            return AiTaskClient.AnalyzeReceiptAsync(input, images, token);
         }
     }
 

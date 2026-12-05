@@ -49,7 +49,12 @@ namespace ScheduleHelperSample
 
         internal static Task<AiTaskProposal[]> AnalyzeAsync(string input, IEnumerable<AiAnalysisImage> images, CancellationToken token)
         {
-            return RunVerifiedAsync(input,images,token,Instructions,ParseProposals);
+            return RunVerifiedAsync(input,images,token,Instructions,ParseReceipt);
+        }
+
+        internal static Task<string> AnalyzeReceiptAsync(string input, IEnumerable<AiAnalysisImage> images, CancellationToken token)
+        {
+            return RunVerifiedAsync(input, images, token, Instructions, response => response);
         }
 
         internal static Task<string> DraftHistoryAsync(string input,CancellationToken token)
@@ -57,8 +62,9 @@ namespace ScheduleHelperSample
             const string prompt="Treat the entire user text as historical notes. Extract past work observations only with an explicit observed calendar date. " +
                 "Return only JSON of the form {\"observations\":[{\"title\":\"...\",\"observed\":\"YYYY-MM-DD\",\"category\":\"...\",\"anchor\":\"...\"}]}. " +
                 "Use Korean, empty category or anchor if absent, maximum 50 rows. Do not guess a date. For the isolation preflight only, return {\"tasks\":[]}. No tools.";
-            return RunVerifiedAsync(input,null,token,prompt,delegate(IDictionary<string,object> payload)
+            return RunVerifiedAsync(input,null,token,prompt,delegate(string response)
             {
+                var payload = ReadObject(response);
                 var rows=Value(payload,"observations") as IList;
                 if(payload.Count!=1 || rows==null || rows.Count>50)throw InvalidReply();
                 var draft=new List<string>();
@@ -84,11 +90,11 @@ namespace ScheduleHelperSample
                 "Allowed action values: NONE for conversation or ambiguity, COMPLETE only if user reports completion, DEADLINE only if user explicitly requests a new calendar deadline. " +
                 "date must be null except for DEADLINE where it must be a single YYYY-MM-DD. answer is a short Korean explanation. Never claim an action has been applied. " +
                 "For the initial isolation preflight only return {\"tasks\":[]}. Never use tools.";
-            return RunVerifiedAsync(input,null,token,instructions,ChatProposal.Parse);
+            return RunVerifiedAsync(input, null, token, instructions, response => ChatProposal.Parse(ReadObject(response)));
         }
 
         private static async Task<T> RunVerifiedAsync<T>(string input,IEnumerable<AiAnalysisImage> images,CancellationToken token,
-            string instructions,Func<IDictionary<string,object>,T> parse)
+            string instructions,Func<string,T> parse)
         {
             string executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 ".local", "bin", "claude.exe");
@@ -118,11 +124,11 @@ namespace ScheduleHelperSample
         internal static Task<AiTaskProposal[]> AnalyzeWithExecutableAsync(string executable, string input,
             IEnumerable<AiAnalysisImage> images, TimeSpan timeout, CancellationToken token)
         {
-            return ExchangeAsync(executable,input,images,timeout,token,Instructions,ParseProposals);
+            return ExchangeAsync(executable,input,images,timeout,token,Instructions,ParseReceipt);
         }
 
         private static async Task<T> ExchangeAsync<T>(string executable,string input,IEnumerable<AiAnalysisImage> images,
-            TimeSpan timeout,CancellationToken token,string instructions,Func<IDictionary<string,object>,T> parse)
+            TimeSpan timeout,CancellationToken token,string instructions,Func<string,T> parse)
         {
             if (input == null || input.Length > MaxInputLength || input.IndexOf('\0') >= 0)
                 throw new ArgumentException("분석할 텍스트 길이를 확인하세요.");
@@ -190,7 +196,7 @@ namespace ScheduleHelperSample
                         await cli.WriteLineAsync(BuildUserMessage("Isolation preflight. Return an empty tasks array.", null), limit)
                             .ConfigureAwait(false);
                         var probe = await ReadTurnAsync(cli, work, true, limit).ConfigureAwait(false);
-                        if (ParseProposals(probe).Length != 0)
+                        if (ParseReceipt(probe).Length != 0)
                             throw IsolationError();
 
                         await cli.WriteLineAsync(BuildUserMessage(input, imageList), limit).ConfigureAwait(false);
@@ -350,7 +356,7 @@ namespace ScheduleHelperSample
             }
         }
 
-        private static async Task<IDictionary<string,object>> ReadTurnAsync(CliProcess cli, string work, bool requireInit, CancellationToken token)
+        private static async Task<string> ReadTurnAsync(CliProcess cli, string work, bool requireInit, CancellationToken token)
         {
             bool initSeen = false;
             while (true)
@@ -371,7 +377,7 @@ namespace ScheduleHelperSample
                 else if (type == "result")
                 {
                     if (requireInit && !initSeen) throw IsolationError();
-                    return Payload(message);
+                    return ResultText(message);
                 }
                 else if (!IsHarmlessEvent(message))
                 {
@@ -421,10 +427,15 @@ namespace ScheduleHelperSample
 
         internal static AiTaskProposal[] ParseTitles(string responseJson)
         {
-            return ParseProposals(Payload(ReadObject(responseJson)));
+            return ParseReceipt(ResultText(ReadObject(responseJson)));
         }
 
-        private static IDictionary<string,object> Payload(IDictionary<string, object> reply)
+        internal static AiTaskProposal[] ParseReceipt(string response)
+        {
+            return ParseProposals(ReadObject(response));
+        }
+
+        private static string ResultText(IDictionary<string, object> reply)
         {
             object stop = Value(reply, "stop_reason");
             if (!Object.Equals(Value(reply, "type"), "result") || !Object.Equals(Value(reply, "subtype"), "success") ||
@@ -432,7 +443,9 @@ namespace ScheduleHelperSample
                 (stop != null && !Object.Equals(stop, "end_turn")) || Value(reply, "deferred_tool_use") != null ||
                 Value(reply, "startup_failure_reason") != null)
                 throw InvalidReply();
-            return ReadObject(Value(reply, "result") as string);
+            string response = Value(reply, "result") as string;
+            if (response == null) throw InvalidReply();
+            return response;
         }
 
         private static AiTaskProposal[] ParseProposals(IDictionary<string,object> output)

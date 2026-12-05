@@ -46,26 +46,25 @@ internal sealed partial class TaskStore
                                         10))
         {
             long id = Int64.Parse(r[0]);
-            var plan = new TaskPlanDetail {
-                Id = id, Category = r[1],
-                InternalDue = r[2] == null
-                ? (DateTime ?) null: ParseCalendar(r[2]),
-                   DueTime = r[3] == null
-                   ? (TimeSpan ?) null: TimeSpan.ParseExact(r[3], @"hh\:mm", CultureInfo.InvariantCulture),
-                      Condition = r[4] ?? "", CompletionCheck = r[5] ?? "", Priority = Int32.Parse(r[6] ?? "0"),
-                      LeadDays = Int32.Parse(r[7] ?? "0"),
-                      AnchorTask = r[8] == null ? (long ?) null: Int64.Parse(r[8]), AnchorEvent = r[9] ?? "" };
+            var plan = new TaskPlanDetail
+            {
+                Id = id, Category = r[1], InternalDue = r[2] == null ? (DateTime?)null : ParseCalendar(r[2]),
+                DueTime = r[3] == null ? (TimeSpan?)null : TimeSpan.ParseExact(r[3], @"hh\:mm", CultureInfo.InvariantCulture),
+                Condition = r[4] ?? "", CompletionCheck = r[5] ?? "", Priority = Int32.Parse(r[6] ?? "0"),
+                LeadDays = Int32.Parse(r[7] ?? "0"), AnchorTask = r[8] == null ? (long?)null : Int64.Parse(r[8]),
+                AnchorEvent = r[9] ?? ""
+            };
             DateTime date;
-                DateTime? anchor=deadlines.TryGetValue(plan.AnchorTask??id,out date)?date:(DateTime?)null;
-                if (plan.AnchorEvent != "")
-                {
-                    // Prefer the next occurrence on or after the task's own planning year.
-                    var basis = anchor ?? ScheduleClock.Today;
-                    anchor=events[plan.AnchorEvent].OrderBy(day=>Math.Abs((day-basis).Days)).Select(day=>(DateTime?)day).FirstOrDefault();
-                }
-                if (anchor.HasValue && (plan.LeadDays > 0 || plan.AnchorEvent != "" || plan.AnchorTask.HasValue))
-                    plan.SuggestedStart = calendar.SubtractWorkdays(anchor.Value, plan.LeadDays);
-                result[id] = plan;
+            DateTime? anchor = deadlines.TryGetValue(plan.AnchorTask ?? id, out date) ? date : (DateTime?)null;
+            if (plan.AnchorEvent != "")
+            {
+                var basis = anchor ?? ScheduleClock.Today;
+                anchor = events[plan.AnchorEvent].OrderBy(day => Math.Abs((day - basis).Days))
+                    .ThenBy(day => day).Select(day => (DateTime?)day).FirstOrDefault();
+            }
+            if (anchor.HasValue && (plan.LeadDays > 0 || plan.AnchorEvent != "" || plan.AnchorTask.HasValue))
+                plan.SuggestedStart = calendar.SubtractWorkdays(anchor.Value, plan.LeadDays);
+            result[id] = plan;
         }
         return result;
     }

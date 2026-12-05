@@ -56,6 +56,7 @@ namespace ScheduleHelperSample
             VerifyAiReviewPolicy(path);
             VerifyArchive(path);
             VerifyInsights(path);
+            VerifyWorkspaceDataFiles(path);
             VerifyBackup(path);
             Require(WindowsStartup.BuildCommand(@"C:\Program Files\ScheduleHelper\ScheduleHelperSample.exe") ==
                 "\"C:\\Program Files\\ScheduleHelper\\ScheduleHelperSample.exe\"", "startup path must be quoted");
@@ -66,6 +67,69 @@ namespace ScheduleHelperSample
         private const string AiCaptureMemo = "마감 근거를 따로 확인";
         private const string AiCapturePng =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNusAAAAASUVORK5CYII=";
+
+        private static void VerifyWorkspaceDataFiles(string path)
+        {
+            var calendar = new WorkdayCalendar(TimeSpan.FromHours(18), new WorkdayOverride[0]);
+            DateTime observed = new DateTime(2026, 3, 2);
+            Require(KoreanHolidayTable.GetName(observed) == "삼일절 대체 휴일" &&
+                KoreanHolidayTable.GetName(new DateTime(2026, 7, 17)) == "제헌절" &&
+                KoreanHolidayTable.GetName(new DateTime(2028, 10, 5)) == "추석 대체 휴일" &&
+                KoreanHolidayTable.GetName(new DateTime(2031, 1, 1)) == null &&
+                !calendar.IsWorkingDay(observed) &&
+                calendar.SubtractWorkdays(observed.AddDays(1), 1) == new DateTime(2026, 2, 27),
+                "the offline Korean calendar skips ordinary and substitute holidays within its supported range");
+            var localOverride = new WorkdayCalendar(TimeSpan.FromHours(18),
+                new[] { new WorkdayOverride(observed, WorkdayOverrideKind.Workday, null) });
+            Require(localOverride.IsWorkingDay(observed), "manual working day overrides built-in holidays");
+
+            const string sample = "\"여러 줄\n회의 \"\"기록\"\"\"\t2028-02-29\t합성\t\r\n";
+            var rows = WorkspaceDataFiles.ParseTsv("\uFEFF" + WorkspaceDataFiles.TemplateTsv(false) + sample, false);
+            Require(rows.Count == 1 && rows[0][0] == "여러 줄\n회의 \"기록\"" &&
+                rows[0][1] == "2028-02-29" && rows[0][3] == "",
+                "annual TSV imports optional headers, trailing columns and quoted Korean newline text");
+            Require(WorkspaceDataFiles.ParseTsv("1학기 개강\t2028-03-02", true).Count == 1,
+                "headerless legacy academic rows remain valid");
+
+            string folder = Path.Combine(Path.GetTempPath(), "ScheduleHelperExport-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try
+            {
+                using (var store = new TaskStore(path))
+                {
+                    store.Add("=1+1", null);
+                    store.Add("한글, \"점검\"\n다음 줄", null);
+                    var exported = store.ExportWorkspaceRows();
+                    string csv = Path.Combine(folder, "업무.csv");
+                    string xlsx = Path.Combine(folder, "업무.xlsx");
+                    WorkspaceDataFiles.ExportTasks(csv, exported);
+                    WorkspaceDataFiles.ExportTasks(xlsx, exported);
+                    byte[] bytes = File.ReadAllBytes(csv);
+                    string text = File.ReadAllText(csv);
+                    Require(bytes.Take(3).SequenceEqual(new byte[] { 239, 187, 191 }) &&
+                        text.Contains("\"'=1+1\"") && text.Contains("\"한글, \"\"점검\"\"\n다음 줄\""),
+                        "CSV preserves Korean multiline cells while escaping spreadsheet formulas");
+                    using (var stream = File.OpenRead(xlsx))
+                    using (var archive = new System.IO.Compression.ZipArchive(stream))
+                    using (var sheet = archive.GetEntry("xl/worksheets/sheet1.xml").Open())
+                    {
+                        var document = System.Xml.Linq.XDocument.Load(sheet);
+                        System.Xml.Linq.XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+                        Require(!document.Descendants(ns + "f").Any() && document.Descendants(ns + "c")
+                            .Any(cell => (string)cell.Attribute("t") == "inlineStr" && cell.Value == "=1+1"),
+                            "XLSX preserves formula-like values as inline text without a formula node");
+                    }
+                    string template = Path.Combine(folder, "annual.tsv");
+                    WorkspaceDataFiles.WriteTemplate(template, false);
+                    Require(File.ReadAllText(template) == WorkspaceDataFiles.TemplateTsv(false), "templates are UTF-8 TSV files");
+                }
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+            Console.WriteLine("PASS offline holidays, Korean TSV, and formula-safe CSV/XLSX export");
+        }
 
         private static void VerifyDocumentOriginals(string path)
         {

@@ -54,6 +54,11 @@ namespace ScheduleHelperSample
             {
                 Check(Native.sqlite3_open_v2(Utf8(path), out database, 2 | 4, IntPtr.Zero), Ok);
                 Check(Native.sqlite3_busy_timeout(database, 3000), Ok);
+                using (var secureDelete = Prepare("PRAGMA secure_delete=ON"))
+                {
+                    Check(Native.sqlite3_step(secureDelete.Handle), Row);
+                    Check(Native.sqlite3_step(secureDelete.Handle), Done);
+                }
                 WriteTransaction(delegate
                 {
                     Execute(DatabaseSchema);

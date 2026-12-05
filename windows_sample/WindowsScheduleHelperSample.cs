@@ -299,6 +299,7 @@ namespace ScheduleHelperSample
             {
                 running = true;
                 AttachVoiceInput();
+                store.ReplayPendingAiReceipts();
                 store.ApplyPendingAiReviewPolicies();
                 overlay.Show();
                 if(startupAvailable && store.WorkspaceSetting("first_run_notice")==null)

@@ -122,6 +122,7 @@ internal static class DocumentImportSmoke
         using (var form = new WindowsQuickInput(store, SystemFonts.MessageBoxFont, delegate { }))
         {
             form.Show();
+            System.Threading.SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
             WaitFor(form.AddSourceFilesAsync(new[] { Path.Combine(directory, "구형.hwp") }));
             AiRegistrationRequest untouched = store.ListPendingAiRequests().Single();
             Require(untouched.DocumentCount == 1 && !Buttons(form).Single(b => b.Text == "분석").Enabled,

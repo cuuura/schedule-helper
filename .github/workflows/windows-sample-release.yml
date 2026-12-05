@@ -99,6 +99,11 @@ jobs:
             ${{ runner.temp }}/quick-input.png
             ${{ runner.temp }}/quick-input-document.png
 
+      - name: Verify Codex status routing with local fixtures
+        shell: powershell
+        timeout-minutes: 2
+        run: .\.github\scripts\check-windows-codex.ps1
+
       - name: Verify official CLI on an unsigned-in Windows host
         shell: powershell
         run: .\.github\scripts\check-windows-cli.ps1

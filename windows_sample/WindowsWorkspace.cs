@@ -192,8 +192,10 @@ internal sealed partial class SampleWindow
         }
         var dates = store.ListDeadlineDates();
         var pending = store.ListPendingAiRequests();
-        overlay.Update(tasks, dates, store.ListBoardStates(), null, now, TotalConfirmations(now.ToKoreanTime().Date),
-                       pending.Count(p => !p.IsReady), calendar, plans);
+        int confirmations = TotalConfirmations(now.ToKoreanTime().Date);
+        int unprocessed = pending.Count(p => !p.IsReady);
+        dashboard.ShowQueueCounts(confirmations, unprocessed);
+        overlay.Update(tasks, dates, store.ListBoardStates(), null, now, confirmations, unprocessed, calendar, plans);
         notifications.Update(tasks, dates, null, now, recovering, calendar, store.ReadNotificationPreferences(),
                              store.ListScheduledRechecks(), plans);
         if (Visible)

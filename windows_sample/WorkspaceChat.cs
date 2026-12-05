@@ -39,19 +39,26 @@ internal sealed partial class WorkspaceDashboard
             return "답변";
         }
     }
+    private void SetConversationVisible(bool visible)
+    {
+        sidebar.Visible = visible;
+        store.SetWorkspaceSetting("chat_panel", visible ? "open" : "closed");
+        if (visible) RefreshChatHistory();
+    }
+
     internal void OpenConversation()
     {
         SelectedTab = overview;
-        sidebar.Visible = true;
-        RefreshChatHistory();
+        SetConversationVisible(true);
         chat.Focus();
     }
 
     private void RefreshChatHistory()
     {
+        string session = store.WorkspaceSetting("chat_session") ?? "initial";
         var messages =
             store.ChatRows()
-                .Where(r => r[11] == (store.WorkspaceSetting("chat_session") ?? "initial"))
+                .Where(r => r[11] == session)
                 .Take(20)
                 .Reverse()
                 .Select(r => "나 · " + r[2] + "\r\n" + r[4] + "\r\n" + ChatState(r[8]) + " · " + (r[5] ?? ""));

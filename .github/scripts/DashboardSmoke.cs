@@ -54,11 +54,21 @@ internal class DashboardSmoke
                 {
                 }
                 Require(store.AcademicEvents().Count == 2, "partial import");
+                // Exercise each board column and calendar label in the release screenshot.
+                string[] titles = { "기자재 수리 견적 회신", "참여 교수 확인서 취합", "수강 정정 공지" };
+                for (int i = 0; i < titles.Length; i++)
+                {
+                    store.Add(titles[i], null);
+                    long taskId = store.List().Single(t => t.Title == titles[i]).Id;
+                    store.SetOpenTaskDeadline(taskId, null, ScheduleClock.Today.AddDays(i - 1));
+                    if (i == 1) store.SetBoardDetails(taskId, "하는 중", "교무", null);
+                    if (i == 2) store.Complete(taskId);
+                }
             }
             using (var store = new TaskStore(db)) using (
                 var form =
                     new Form {
-                        ClientSize = new Size(1200, 750), Font = SystemFonts.MessageBoxFont
+                        Text = "업무 비서 · 통합 현황", ClientSize = new Size(1380, 800), Font = SystemFonts.MessageBoxFont
                     }) using (var dashboard = new WorkspaceDashboard(store, new Panel(), delegate {}, delegate {},
                                                                      delegate {}, delegate {}))
             {

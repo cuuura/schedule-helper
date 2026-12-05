@@ -113,6 +113,7 @@ namespace ScheduleHelperSample
                 "PRIMARY KEY(request_id, position))");
             EnsureAiReviewSchema();
             EnsureAiDocumentSchema();
+            EnsureAiReceiptSchema();
         }
 
         private void EnsureAiColumns(string table, string[] names, string[] definitions)
@@ -267,30 +268,36 @@ namespace ScheduleHelperSample
             bool saved = false;
             WriteTransaction(delegate
             {
-                long revision;
-                if (ReadAiState(id, out revision) != "pending" ||
-                    (expectedRevision.HasValue && revision != expectedRevision.Value))
-                    return;
-                for (int i = 0; i < normalized.Count; i++)
-                {
-                    AiTaskProposal proposal = normalized[i];
-                    using (var item = Prepare("INSERT INTO ai_registration_items " +
-                        "(request_id,position,title,due_date,date_status,date_evidence) VALUES (?,?,?,?,?,?)"))
-                    {
-                        Check(Native.sqlite3_bind_int64(item.Handle, 1, id), Ok);
-                        Check(Native.sqlite3_bind_int64(item.Handle, 2, i), Ok);
-                        BindText(item.Handle, 3, proposal.Title);
-                        BindText(item.Handle, 4, FormatLocalDate(proposal.DueDate));
-                        Check(Native.sqlite3_bind_int64(item.Handle, 5, (int)proposal.DateStatus), Ok);
-                        BindText(item.Handle, 6, proposal.DateEvidence);
-                        Check(Native.sqlite3_step(item.Handle), Done);
-                    }
-                }
-                SetAiState(id, "ready");
-                SaveAiReviewPolicy(id, reviewMode);
-                saved = true;
+                saved = SaveAiResponseCore(id, normalized, expectedRevision, reviewMode);
             });
             return saved;
+        }
+
+        private bool SaveAiResponseCore(long id, List<AiTaskProposal> normalized, long? expectedRevision, AiReviewMode reviewMode)
+        {
+            long revision;
+            if (ReadAiState(id, out revision) != "pending" ||
+                (expectedRevision.HasValue && revision != expectedRevision.Value))
+                return false;
+
+            for (int i = 0; i < normalized.Count; i++)
+            {
+                AiTaskProposal proposal = normalized[i];
+                using (var item = Prepare("INSERT INTO ai_registration_items " +
+                    "(request_id,position,title,due_date,date_status,date_evidence) VALUES (?,?,?,?,?,?)"))
+                {
+                    Check(Native.sqlite3_bind_int64(item.Handle, 1, id), Ok);
+                    Check(Native.sqlite3_bind_int64(item.Handle, 2, i), Ok);
+                    BindText(item.Handle, 3, proposal.Title);
+                    BindText(item.Handle, 4, FormatLocalDate(proposal.DueDate));
+                    Check(Native.sqlite3_bind_int64(item.Handle, 5, (int)proposal.DateStatus), Ok);
+                    BindText(item.Handle, 6, proposal.DateEvidence);
+                    Check(Native.sqlite3_step(item.Handle), Done);
+                }
+            }
+            SetAiState(id, "ready");
+            SaveAiReviewPolicy(id, reviewMode);
+            return true;
         }
 
         internal int ApproveAiRequest(long id, IEnumerable<int> indices, IReadOnlyDictionary<int, DateTime?> confirmedDates = null)

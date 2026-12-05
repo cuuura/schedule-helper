@@ -40,7 +40,8 @@ namespace ScheduleHelperSample
             var result = new List<string[]>();
             if (String.IsNullOrWhiteSpace(text))
                 return result;
-            if (text.Length > 4 * 1024 * 1024 || text.IndexOf('\0') >= 0)
+            if (text.Length > 4 * 1024 * 1024 || Encoding.UTF8.GetByteCount(text) > 4 * 1024 * 1024 ||
+                text.IndexOf('\0') >= 0)
                 throw new FormatException("업무 표준 양식은 4MiB 이하의 텍스트를 사용하세요.");
 
             string[] header = academic ? AcademicHeader : AnnualHeader;
@@ -173,13 +174,16 @@ namespace ScheduleHelperSample
                         writer.WriteAttributeString("r", rowIndex.ToString(CultureInfo.InvariantCulture));
                         for (int column = 0; column < row.Length; column++)
                         {
+                            string value = row[column] ?? "";
+                            if (value.Length > 32767)
+                                throw new IOException("Excel 셀 한도인 32,767자를 넘는 항목이 있습니다. CSV로 내보내세요.");
                             writer.WriteStartElement("c", SpreadsheetNs);
                             writer.WriteAttributeString("r", ColumnName(column) + rowIndex.ToString(CultureInfo.InvariantCulture));
                             writer.WriteAttributeString("t", "inlineStr");
                             writer.WriteStartElement("is", SpreadsheetNs);
                             writer.WriteStartElement("t", SpreadsheetNs);
                             writer.WriteAttributeString("xml", "space", "http://www.w3.org/XML/1998/namespace", "preserve");
-                            writer.WriteString(EncodeSpreadsheetText(row[column] ?? ""));
+                            writer.WriteString(EncodeSpreadsheetText(value));
                             writer.WriteEndElement();
                             writer.WriteEndElement();
                             writer.WriteEndElement();

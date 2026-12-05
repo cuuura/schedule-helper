@@ -198,6 +198,7 @@ namespace ScheduleHelperSample
                         ValidateRecurrences(store);
                     if (hasAiRequests)
                         ValidateAiBackup(store, hasAiImages, hasSourceDeletes, hasAiDocuments);
+                    ValidateAiReceiptBackup(store, hasAiImages);
                     if (hasAiPolicy)
                         ValidateAiReviewBackup(store);
                     if (hasArchive)
@@ -206,6 +207,8 @@ namespace ScheduleHelperSample
                     ValidateWorkspaceBackup(store);
                     ValidateChatBackup(store);
                     ValidateInsightsBackup(store);
+                    ValidateTaskPlanBackup(store, hasArchive);
+                    ValidateNotificationBackup(store, hasSettings);
                 }
                 catch (Exception error)
                 {
@@ -215,6 +218,125 @@ namespace ScheduleHelperSample
                 }
                 store.Execute("COMMIT");
             }
+        }
+
+        private static void ValidateAiReceiptBackup(TaskStore store, bool hasRevision)
+        {
+            if (!RequireSnapshotTable(store.database, "ai_registration_receipts", true,
+                "request_id", "revision", "review_mode", "response"))
+                return;
+            if (!hasRevision)
+                throw new IOException("백업에 저장된 분석 응답의 원본 자료가 없습니다.");
+
+            RejectBackupRows(store, "SELECT 1 FROM ai_registration_receipts a " +
+                "LEFT JOIN ai_registration_requests r ON r.id=a.request_id WHERE r.id IS NULL OR r.state IS NOT 'pending' " +
+                "OR typeof(a.revision)<>'integer' OR a.revision<0 OR a.revision IS NOT r.revision " +
+                "OR typeof(a.review_mode)<>'integer' OR a.review_mode NOT IN (0,1,2) " +
+                "OR typeof(a.response)<>'text' OR instr(a.response,char(0))>0 OR length(CAST(a.response AS BLOB))>" +
+                MaxAiReceiptBytes.ToString(CultureInfo.InvariantCulture) +
+                " UNION ALL SELECT 1 FROM ai_registration_receipts GROUP BY request_id HAVING COUNT(*)<>1 LIMIT 1",
+                "백업에 원본과 일치하지 않는 분석 응답이 있습니다.");
+            using (var receipts = store.Prepare("SELECT CAST(response AS BLOB) FROM ai_registration_receipts"))
+            {
+                int state;
+                while ((state = Native.sqlite3_step(receipts.Handle)) == Row)
+                {
+                    IntPtr value = AiNative.sqlite3_column_blob(receipts.Handle, 0);
+                    int count = Native.sqlite3_column_bytes(receipts.Handle, 0);
+                    if (count == 0)
+                        continue;
+                    if (value == IntPtr.Zero || count < 0 || count > MaxAiReceiptBytes)
+                        throw new IOException("백업의 분석 응답을 읽지 못했습니다.");
+                    var bytes = new byte[count];
+                    Marshal.Copy(value, bytes, 0, count);
+                    ReceiptEncoding.GetString(bytes);
+                }
+                store.Check(state, Done);
+            }
+        }
+
+        private static void ValidateTaskPlanBackup(TaskStore store, bool hasArchive)
+        {
+            IntPtr db = store.database;
+            bool plans = RequireSnapshotTable(db, "task_plan", true, "task_id", "internal_due", "due_time", "condition",
+                "completion_check", "priority", "lead_days", "anchor_task", "anchor_event");
+            bool cancelled = RequireSnapshotTable(db, "workspace_cancelled", true, "task_id", "at_utc");
+            if (plans != cancelled || (plans && !hasArchive))
+                throw new IOException("백업에 업무 상세 및 취소 정보가 함께 있어야 합니다.");
+            if (!plans)
+                return;
+
+            RejectBackupRows(store, "SELECT 1 FROM task_plan p LEFT JOIN tasks t ON t.id=p.task_id " +
+                "LEFT JOIN tasks a ON a.id=p.anchor_task WHERE t.id IS NULL OR p.condition IS NULL " +
+                "OR length(p.condition)>500 OR p.completion_check IS NULL OR length(p.completion_check)>500 " +
+                "OR p.priority IS NULL OR p.priority NOT BETWEEN 0 AND 2 OR p.lead_days IS NULL " +
+                "OR p.lead_days NOT BETWEEN 0 AND 366 OR (p.anchor_task IS NOT NULL AND " +
+                "(a.id IS NULL OR p.anchor_task=p.task_id OR p.anchor_event IS NOT NULL)) " +
+                "UNION ALL SELECT 1 FROM workspace_cancelled c LEFT JOIN task_archive a ON a.task_id=c.task_id " +
+                "WHERE a.task_id IS NULL OR a.annual_cancellation<>0 LIMIT 1",
+                "백업에 올바르지 않은 업무 상세 또는 취소 정보가 있습니다.");
+            ValidateTimestamps(db, "SELECT at_utc FROM workspace_cancelled");
+            ValidateCalendarDates(store, "SELECT internal_due FROM task_plan WHERE internal_due IS NOT NULL");
+            foreach (string[] row in store.WorkspaceRows("SELECT due_time FROM task_plan WHERE due_time IS NOT NULL", 1))
+                ParseBackupClock(row[0]);
+            store.ReadTaskPlans();
+        }
+
+        private static void ValidateNotificationBackup(TaskStore store, bool hasSettings)
+        {
+            IntPtr db = store.database;
+            if (RequireSnapshotTable(db, "notification_dispatch", true, "id", "task_id", "intended_utc", "state", "acknowledged"))
+            {
+                RejectBackupRows(store, "SELECT 1 FROM notification_dispatch WHERE task_id IS NULL OR task_id<1 " +
+                    "OR state IS NULL OR state NOT IN ('attempting','delivered','unknown') " +
+                    "OR acknowledged IS NULL OR acknowledged NOT IN (0,1) OR (acknowledged=1 AND state<>'unknown') " +
+                    "UNION ALL SELECT 1 FROM notification_dispatch GROUP BY task_id,intended_utc HAVING COUNT(*)<>1 LIMIT 1",
+                    "백업에 올바르지 않은 알림 발송 기록이 있습니다.");
+                ValidateTimestamps(db, "SELECT intended_utc FROM notification_dispatch");
+            }
+            if (!hasSettings)
+                return;
+
+            RejectBackupRows(store, "SELECT 1 FROM sample_settings WHERE key GLOB 'workday_override:*' AND value IS NULL LIMIT 1",
+                "백업의 근무일 설정이 올바르지 않습니다.");
+            store.ListWorkdayOverrides();
+            foreach (string[] row in store.WorkspaceRows("SELECT key,value FROM sample_settings WHERE key IN " +
+                "('notification_mode','notification_quiet_hours','source_retention') " +
+                "OR key GLOB 'notification_task:*' OR key GLOB 'notification_category:*'", 2))
+            {
+                string key = row[0];
+                string value = row[1];
+                if (key == "source_retention")
+                {
+                    if (value != "all" && value != "extracted")
+                        throw new FormatException("자료 보관 설정을 읽을 수 없습니다.");
+                }
+                else if (key == "notification_quiet_hours")
+                {
+                    string[] pair = value == null ? new string[0] : value.Split('/');
+                    if (pair.Length != 2 || ParseBackupClock(pair[0]) == ParseBackupClock(pair[1]))
+                        throw new FormatException("조용한 시간 설정을 읽을 수 없습니다.");
+                }
+                else
+                {
+                    int mode;
+                    if (!Int32.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out mode) || mode > 3)
+                        throw new FormatException("알림 강도 설정을 읽을 수 없습니다.");
+                    const string taskPrefix = "notification_task:";
+                    if (key.StartsWith(taskPrefix, StringComparison.Ordinal))
+                    {
+                        long taskId;
+                        if (!Int64.TryParse(key.Substring(taskPrefix.Length), NumberStyles.None,
+                            CultureInfo.InvariantCulture, out taskId) || taskId < 1)
+                            throw new FormatException("업무별 알림 설정을 읽을 수 없습니다.");
+                    }
+                }
+            }
+        }
+
+        private static TimeSpan ParseBackupClock(string value)
+        {
+            return TimeSpan.ParseExact(value, @"hh\:mm", CultureInfo.InvariantCulture);
         }
 
         private static void ValidateDocumentKeyBackup(TaskStore store, bool hasArchive)

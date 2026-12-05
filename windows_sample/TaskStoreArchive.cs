@@ -146,13 +146,6 @@ namespace ScheduleHelperSample
             if (expected == null)
                 throw new ArgumentNullException("expected");
 
-            // Clear deleted record contents from reusable pages of the live SQLite file.
-            using (var secureDelete = Prepare("PRAGMA secure_delete=ON"))
-            {
-                Check(Native.sqlite3_step(secureDelete.Handle), Row);
-                Check(Native.sqlite3_step(secureDelete.Handle), Done);
-            }
-
             ArchivedSourceCounts removed = null;
             WriteTransaction(delegate
             {

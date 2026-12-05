@@ -25,6 +25,8 @@ internal sealed partial class WorkspaceDashboard : TabControl
     private readonly ListView daily = List("일정", "날짜"),
                               annual = List("예상 업무", "구분", "관측 근거", "준비 시점", "상태"),
                               history = List("시각", "업무", "기록"), review = List("종류", "확인할 항목", "날짜");
+    private readonly TabPage inboxPage = new TabPage("미처리 자료함");
+    private readonly ListView inboxRows = List("원본 자료", "첨부", "상태");
     private readonly Label briefing =
         new Label { Dock = DockStyle.Fill, Padding = new Padding(20), AutoSize = false };
     private readonly ComboBox yearBasis = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 105 };
@@ -32,6 +34,9 @@ internal sealed partial class WorkspaceDashboard : TabControl
     private string calendarSignature;
     private readonly NumericUpDown year =
         new NumericUpDown { Minimum = 1901, Maximum = 9900, Width = 82, Value = ScheduleClock.Today.Year };
+    private readonly ComboBox category = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 116,
+        AccessibleName = "업무 구분 필터" };
+    private bool rebuildingCategories;
     private readonly TextBox query = new TextBox { Width = 160, AccessibleName = "업무 검색" };
     private readonly TextBox chat =
         new TextBox { Dock = DockStyle.Top, Multiline = true, Height = 86, AccessibleName = "AI에 보낼 업무 자료" };
@@ -51,13 +56,14 @@ internal sealed partial class WorkspaceDashboard : TabControl
         this.openInput = openInput;
         Dock = DockStyle.Fill;
         TabPages.AddRange(new[] { overview, calendarPage, boardPage, management, dayPage, briefPage, annualPage,
-                                  historyPage, reviewPage, settingsPage });
+                                  historyPage, reviewPage, inboxPage, settingsPage });
         var insightsPage = new TabPage("검색·습관·보고");
         var insights = new WorkspaceInsights(store, Font, RefreshViews);
         insightsPage.Controls.Add(insights);
         TabPages.Insert(TabPages.IndexOf(settingsPage), insightsPage);
         management.Controls.Add(editor);
         var top = Actions();
+        Multiline = true;
         Button(top, "◀", delegate { MoveMonth(-1); });
         top.Controls.Add(caption);
         Button(top, "▶", delegate { MoveMonth(1); });
@@ -71,9 +77,13 @@ internal sealed partial class WorkspaceDashboard : TabControl
                                       store.WorkspaceSetting("board_details") == "on" ? "off" : "on");
             RefreshViews();
         });
-        Button(top, "AI 대화", delegate { sidebar.Visible = !sidebar.Visible; });
+        Button(top, "AI 대화", delegate { SetConversationVisible(!sidebar.Visible); });
         top.Controls.Add(new Label { Text = "검색", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
         top.Controls.Add(query);
+        top.Controls.Add(category);
+        category.Items.Add("전체 구분");
+        category.SelectedIndex = 0;
+        category.SelectedIndexChanged += delegate { if (!rebuildingCategories) RefreshViews(); };
         query.TextChanged += delegate
         {
             RefreshViews();
@@ -122,7 +132,7 @@ internal sealed partial class WorkspaceDashboard : TabControl
             chat.Clear();
             openInput(id);
         });
-        Button(chatActions, "접기", delegate { sidebar.Visible = false; });
+        Button(chatActions, "접기", delegate { SetConversationVisible(false); });
         Button(chatActions, "선택 업무에 질문", delegate { BeginChat(null); });
         Button(chatActions, "변경 되돌리기", UndoLastChat);
         Button(chatActions, "새 대화", delegate {
@@ -134,7 +144,7 @@ internal sealed partial class WorkspaceDashboard : TabControl
         sidebar.Controls.Add(chat);
         sidebar.Controls.Add(chatTarget);
         sidebar.Controls.Add(new Label { Text = "AI 대화", Dock = DockStyle.Top, Height = 26 });
-        sidebar.Visible = false;
+        sidebar.Visible = store.WorkspaceSetting("chat_panel") != "closed";
         dayPage.Controls.Add(daily);
         var dayTools = Actions();
         Button(dayTools, "모든 날짜", delegate {
@@ -181,6 +191,16 @@ internal sealed partial class WorkspaceDashboard : TabControl
         };
         reviewPage.Controls.Add(review);
         reviewPage.Controls.Add(reviewTools);
+        var inboxTools = Actions();
+        Action reopen = delegate {
+            if (inboxRows.SelectedItems.Count == 1)
+                openInput((long)inboxRows.SelectedItems[0].Tag);
+        };
+        Button(inboxTools, "선택 자료 열기", reopen);
+        Button(inboxTools, "빠른 입력", quick);
+        inboxRows.DoubleClick += delegate { reopen(); };
+        inboxPage.Controls.Add(inboxRows);
+        inboxPage.Controls.Add(inboxTools);
         settings.Controls.Add(settingsActions);
         settingsPage.Controls.Add(settings);
         Button(settingsActions, "업무·백업 관리", delegate { SelectedTab = management; });
@@ -211,7 +231,11 @@ internal sealed partial class WorkspaceDashboard : TabControl
                 top.BringToFront();
             }
             else if (SelectedTab == boardPage)
+            {
                 boardPage.Controls.Add(board);
+                boardPage.Controls.Add(top);
+                top.BringToFront();
+            }
             RefreshViews();
         };
     }
@@ -232,6 +256,12 @@ internal sealed partial class WorkspaceDashboard : TabControl
             Run(delegate { changed(select.SelectedIndex); });
         };
     }
+    internal void ShowQueueCounts(int confirmations, int unprocessed)
+    {
+        reviewPage.Text = "확인함 " + confirmations;
+        inboxPage.Text = "미처리 자료함 " + unprocessed;
+    }
+
     internal void ShowReviews()
     {
         SelectedTab = reviewPage;
@@ -302,6 +332,23 @@ internal sealed partial class WorkspaceDashboard : TabControl
         if (SelectedTab == overview || SelectedTab == calendarPage || SelectedTab == boardPage)
         {
             var displayPlans = planSnapshot ?? store.ReadTaskPlans();
+            var categoryNames = new[] { "전체 구분" }.Concat(displayPlans.Values.Select(p => p.Category)
+                .Where(c => !String.IsNullOrWhiteSpace(c)).Distinct().OrderBy(c => c)).ToArray();
+            if (!category.Items.Cast<string>().SequenceEqual(categoryNames))
+            {
+                string previousCategory = category.SelectedItem as string;
+                rebuildingCategories = true;
+                try
+                {
+                    category.Items.Clear();
+                    category.Items.AddRange(categoryNames);
+                    category.SelectedIndex = Math.Max(0, Array.IndexOf(categoryNames, previousCategory));
+                }
+                finally { rebuildingCategories = false; }
+            }
+            if (category.SelectedIndex > 0)
+                visible = visible.Where(t => displayPlans.ContainsKey(t.Id) &&
+                    displayPlans[t.Id].Category == (string)category.SelectedItem).ToList();
             var calendar = calendarSettings ?? store.ReadWorkdayCalendar();
             bool detailed = store.WorkspaceSetting("board_details") == "on";
             var selection =
@@ -397,8 +444,29 @@ internal sealed partial class WorkspaceDashboard : TabControl
                     DateTime.Parse(r[0], null, DateTimeStyles.RoundtripKind).ToKoreanTime().ToString("g"), r[1],
                     r[2]);
         }
+        if (SelectedTab == inboxPage)
+        {
+            long selected = inboxRows.SelectedItems.Count == 1 ? (long)inboxRows.SelectedItems[0].Tag : -1L;
+            inboxRows.BeginUpdate();
+            try
+            {
+                inboxRows.Items.Clear();
+                foreach (var record in store.ListPendingAiRequests().Where(r => !r.IsReady))
+                {
+                    string title = record.Input.Replace('\n', ' ').Replace('\r', ' ').Trim();
+                    if (title.Length == 0)
+                        title = "첨부 자료 #" + record.Id;
+                    Row(inboxRows, record.Id, title, "캡처 " + record.ImageCount + "장 · 파일 " + record.DocumentCount + "개",
+                        record.AnalysisFailed ? "재시도 대기" : "분석 대기");
+                    if (record.Id == selected)
+                        inboxRows.Items[inboxRows.Items.Count - 1].Selected = true;
+                }
+            }
+            finally { inboxRows.EndUpdate(); }
+        }
         if (SelectedTab == reviewPage)
         {
+            var selectedReview = review.SelectedItems.Count == 1 ? ReviewIdentity(review.SelectedItems[0]) : null;
             review.Items.Clear();
             foreach (var h in store.ListHabitProposals().Where(h => h.State == "pending"))
                 Row(review, h, "학습 제안", h.Title, h.IntervalDays + "일 간격");
@@ -418,8 +486,25 @@ internal sealed partial class WorkspaceDashboard : TabControl
                     Row(review, r, proposal.DateStatus == AiDateStatus.Inferred ? "추정 날짜" : "등록 확인",
                         proposal.Title,
                         proposal.DueDate.HasValue ? TaskStore.CalendarDate(proposal.DueDate.Value) : "");
+            if (selectedReview != null)
+                foreach (ListViewItem item in review.Items)
+                    if (ReviewIdentity(item) == selectedReview) { item.Selected = true; break; }
         }
     }
+    private static string ReviewIdentity(ListViewItem item)
+    {
+        object tag = item.Tag;
+        string key;
+        if (tag is HabitProposal) key = ((HabitProposal)tag).Id.ToString();
+        else if (tag is string[]) key = ((string[])tag)[0];
+        else if (tag is AnnualCancellationConfirmation) key = ((AnnualCancellationConfirmation)tag).TaskId.ToString();
+        else if (tag is ChatRow) key = ((ChatRow)tag).Value[0];
+        else if (tag is AnnualCandidate) key = ((AnnualCandidate)tag).Category;
+        else if (tag is AiRegistrationRequest) key = ((AiRegistrationRequest)tag).Id.ToString();
+        else key = tag.ToString();
+        return key + "\t" + String.Join("\t", item.SubItems.Cast<ListViewItem.ListViewSubItem>().Select(c => c.Text));
+    }
+
     private IEnumerable<KeyValuePair<DateTime, string>> CalendarEntries(List<SampleTask> tasks,
                                                                         IReadOnlyDictionary<long, DateTime> due)
     {
@@ -489,7 +574,7 @@ internal sealed partial class WorkspaceDashboard : TabControl
                                  Margin = new Padding(1),
                                  BackColor = date == ScheduleClock.Today ? Color.LightCyan : Color.White,
                                  ForeColor = date.Month == viewing.Month ? Color.Black : Color.Gray,
-                                 Text = date.Day + (items.Length == 0 ? "" : "\n" + String.Join(" · ", items)) };
+                                 Text = date.Day + (KoreanHolidayTable.GetName(date) == null ? "" : " " + KoreanHolidayTable.GetName(date)) + (items.Length == 0 ? "" : "\n" + String.Join(" · ", items)) };
                 cell.FlatAppearance.BorderColor = Color.Gainsboro;
                 cell.Click += delegate
                 {

@@ -642,19 +642,10 @@ namespace ScheduleHelperSample
             if (!CanEditSource() || request == null)
                 return;
             AiRegistrationRequest submitted;
-            IReadOnlyList<AiAnalysisImage> submittedImages;
-            string input;
-            AiReviewMode mode;
             try
             {
-                EngineRouting.RequireClaude(store);
                 SaveMemo();
                 submitted = ReadRequest(request.Id);
-                submittedImages = store.ReadAiRequestImages(submitted.Id, submitted.Revision);
-                mode = store.ReadAiReviewMode();
-                input = BuildAnalysisInput(submitted, submittedImages.Count);
-                if (input.Length > AiTaskClient.MaxInputLength)
-                    throw new InvalidOperationException("본문과 메모가 분석 한도를 초과합니다. 메모를 줄이거나 원본을 나눠 주세요.");
             }
             catch (Exception error)
             {
@@ -666,32 +657,45 @@ namespace ScheduleHelperSample
             analysis = attempt;
             UpdateButtons();
             RunUi(RefreshInbox);
-            ShowNotice("Claude Code 분석 중…");
             string errorText = null;
             bool markFailed = false;
+            bool savedReceipt = false;
             int automaticallyRegistered = 0;
             try
             {
-                AiTaskProposal[] result = await EngineRouting.AnalyzeAsync(store, input, submittedImages, attempt.Token);
-                attempt.Token.ThrowIfCancellationRequested();
-                if (!closed && !IsDisposed)
+                AiReceiptReplay replay = store.ReplayAiReceipt(submitted.Id, submitted.Revision);
+                if (replay == AiReceiptReplay.Missing)
                 {
-                    bool saved = false;
-                    try { saved = store.SaveAiResponse(submitted.Id, result, submitted.Revision, mode); }
-                    catch (Exception error)
+                    EngineRouting.RequireClaude(store);
+                    var submittedImages = store.ReadAiRequestImages(submitted.Id, submitted.Revision);
+                    string input = BuildAnalysisInput(submitted, submittedImages.Count);
+                    if (input.Length > AiTaskClient.MaxInputLength)
+                        throw new InvalidOperationException("본문과 메모가 분석 한도를 초과합니다. 메모를 줄이거나 원본을 나눠 주세요.");
+                    AiReviewMode mode = store.ReadAiReviewMode();
+                    ShowNotice("Claude Code 분석 중…");
+                    string response = await EngineRouting.AnalyzeReceiptAsync(store, input, submittedImages, attempt.Token);
+                    attempt.Token.ThrowIfCancellationRequested();
+                    if (closed || IsDisposed) return;
+                    savedReceipt = store.SaveAiReceipt(submitted.Id, submitted.Revision, response, mode);
+                    if (!savedReceipt)
+                        throw new InvalidOperationException("자료가 바뀌어서 응답을 저장하지 못했습니다. 원본을 확인하세요.");
+                    replay = store.ReplayAiReceipt(submitted.Id, submitted.Revision);
+                }
+                if (replay == AiReceiptReplay.Applied)
+                {
+                    try { automaticallyRegistered = store.ApplyAiReviewPolicy(submitted.Id); }
+                    catch (Exception)
                     {
-                        errorText = "분석 결과를 저장하지 못했습니다. " + error.Message;
+                        errorText = "제안은 저장됐습니다. 자동 등록을 완료하지 못했습니다.";
                     }
-                    if (saved)
-                    {
-                        try { automaticallyRegistered = store.ApplyAiReviewPolicy(submitted.Id); }
-                        catch (Exception error)
-                        {
-                            errorText = "제안은 저장됐습니다. 자동 등록을 완료하지 못했습니다. " + error.Message;
-                        }
-                    }
-                    else if (errorText == null)
-                        errorText = "자료가 바뀌어서 응답을 저장하지 못했습니다. 원본을 확인하세요.";
+                }
+                else if (replay == AiReceiptReplay.Rejected)
+                {
+                    errorText = "Claude Code 응답 형식이 올바르지 않습니다. 원본은 자료함에 남아 있습니다.";
+                }
+                else
+                {
+                    errorText = "자료가 바뀌어서 응답을 반영하지 못했습니다. 원본을 확인하세요.";
                 }
             }
             catch (OperationCanceledException)
@@ -715,8 +719,9 @@ namespace ScheduleHelperSample
             }
             catch (Exception)
             {
-                markFailed = true;
-                errorText = "Claude Code 분석에 실패했습니다. 원본은 자료함에 남아 있습니다.";
+                markFailed = !savedReceipt;
+                errorText = savedReceipt ? "응답은 저장됐습니다. 다시 분석을 누르면 저장된 응답부터 확인합니다." :
+                    "Claude Code 분석에 실패했습니다. 원본은 자료함에 남아 있습니다.";
             }
             finally
             {
@@ -945,8 +950,9 @@ namespace ScheduleHelperSample
                     string firstLine = item.Input.Replace('\n', ' ').Replace('\r', ' ').Trim();
                     if (firstLine.Length > 54)
                         firstLine = firstLine.Substring(0, 54) + "…";
-                    var row = new ListViewItem("#" + item.Id + " · " + (firstLine.Length == 0 ? "캡처 자료" : firstLine)) { Tag = item.Id };
-                    row.SubItems.Add(item.ImageCount + "장");
+                    string kind = item.DocumentCount == 0 ? "캡처 자료" : "첨부 문서";
+                    var row = new ListViewItem("#" + item.Id + " · " + (firstLine.Length == 0 ? kind : firstLine)) { Tag = item.Id };
+                    row.SubItems.Add(item.ImageCount + "장" + (item.DocumentCount > 0 ? " · 문서 " + item.DocumentCount + "개" : ""));
                     row.SubItems.Add(item.CreatedUtc.HasValue ? item.CreatedUtc.Value.ToKoreanTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "—");
                     row.SubItems.Add(analysis != null && request != null && request.Id == item.Id ? "분석 중"
                         : item.IsReady ? "검토 대기" : item.AnalysisFailed ? "재시도 대기" : "미분석");
