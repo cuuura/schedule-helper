@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 from schedule_helper.desktop_store import DesktopStore
-from schedule_helper.operations import apply_auto
+from schedule_helper.operations import apply_auto, resume_analyses
 from schedule_helper.planning import PlanningStore
 from schedule_helper.store import TaskStore
 
@@ -107,6 +107,39 @@ class DesktopStoreTests(unittest.TestCase):
             self.assertTrue(store.dismiss_source(source))
             self.assertIsNone(store.source(source)["no_action_required"])
             self.assertEqual(store.tasks(), [])
+
+    def test_inconclusive_receipt_and_legacy_empty_review_recover_without_remote_calls(self):
+        with DesktopStore(self.path) as store:
+            pending = store.create_source("원본", [("image/png", PNG)], "메모")
+            empty = json.dumps({"tasks": [], "document": {"number": "123", "sender": None,
+                                                           "issued": None, "evidence": "공문번호 123"}})
+            self.assertTrue(store.save_receipt(pending, empty, review_mode=2))
+            legacy = store.create_source("기존 빈 검토")
+            db = store._connection
+            db.execute("UPDATE ai_registration_requests SET state='ready' WHERE id=?", (legacy,))
+            db.execute("INSERT INTO ai_registration_policy(request_id,mode) VALUES (?,2)", (legacy,))
+            db.execute("INSERT INTO ai_document_suggestions(request_id,number,evidence) VALUES (?,'1','번호 1')",
+                       (legacy,))
+            reference = store.create_source("참고 자료")
+            self.assertTrue(store.save_receipt(reference, '{"tasks":[],"no_action_required":"참고용"}'))
+            self.assertEqual(store.replay_receipt(reference), "applied")
+        with DesktopStore(self.path) as reopened:
+            self.assertEqual(resume_analyses(reopened), {pending: "no_proposals"})
+            self.assertEqual(resume_analyses(reopened), {})
+            self.assertEqual(reopened.source(reference)["state"], "ready")
+            self.assertEqual(reopened.source(reference)["no_action_required"], "참고용")
+            for ident in (pending, legacy):
+                record = reopened.source(ident)
+                self.assertEqual(record["state"], "pending")
+                self.assertTrue(record["failed"])
+                self.assertFalse(record["has_receipt"])
+                self.assertIsNone(record["suggested_number"])
+            record = reopened.source(pending)
+            self.assertEqual((record["input"], record["memo"], record["images"]),
+                             ("원본", "메모", [("image/png", PNG)]))
+            self.assertTrue(reopened.save_receipt(legacy, json.dumps({"tasks": [proposal("업무")]}), review_mode=2))
+            self.assertEqual(reopened.replay_receipt(legacy), "applied")
+            self.assertEqual(reopened.tasks(), [])
 
     def test_stale_receipt_is_replaced_without_discarding_a_current_receipt(self):
         raw = json.dumps({"tasks": [proposal("검토")]})

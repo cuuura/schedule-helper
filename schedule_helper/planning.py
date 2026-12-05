@@ -17,7 +17,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from .desktop_store import DesktopStore, _date, _title, _utc_now
+from ._desktop_schema import HISTORY_IMPORT_FILES_SCHEMA
+from .desktop_store import DesktopStore, _date, _documents, _title, _utc_now
 from .waiting import recheck_clock, recheck_moment, recheck_text, set_recheck_clock, waiting_join
 from .working_database import validate_workspace_snapshot
 
@@ -52,6 +53,12 @@ def _event(connection, task_id: int, event: str) -> None:
         "INSERT INTO task_history(task_id,title,event,at_utc) SELECT id,title,?,? FROM tasks WHERE id=?",
         (event, _utc_now(), task_id),
     )
+
+
+def _has_history_import_files(connection):
+    return connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_import_files'"
+    ).fetchone() is not None
 
 
 def parse_annual_tsv(text: str, academic: bool = False) -> list[tuple[str, ...]]:
@@ -95,16 +102,42 @@ class PlanningStore:
             db.executemany(statement, rows)
         return len(rows)
 
-    def start_history_draft(self, original: str) -> int:
+    def start_history_draft(self, original: str, *, document=None) -> int:
         if not original.strip() or "\0" in original or len(original.encode("utf-16-le")) // 2 > 8_000:
             raise ValueError("읽을 수 있는 업무일지 본문을 8,000자 이내로 선택하세요.")
+        if document is not None:
+            document = _documents((document,))[0]
+            if document["extracted_text"] != original:
+                raise ValueError("업무일지 원본과 추출한 본문이 일치하지 않습니다.")
         with self.store._write() as db:
-            return db.execute(
+            ident = db.execute(
                 "INSERT INTO history_import_drafts(original,state) VALUES (?,'pending')", (original,)
             ).lastrowid
+            if document is not None:
+                db.execute(HISTORY_IMPORT_FILES_SCHEMA)
+                db.execute("INSERT INTO history_import_files(draft_id,file_name,data,detail) VALUES (?,?,?,?)",
+                           (ident, document["file_name"], document["data"], document["detail"]))
+            return ident
 
     def history_drafts(self) -> list[dict]:
-        return self.rows("SELECT * FROM history_import_drafts WHERE state<>'done' ORDER BY id DESC")
+        if not _has_history_import_files(self.store._connection):
+            return self.rows("""
+                SELECT *,NULL AS file_name,NULL AS extraction_detail
+                FROM history_import_drafts WHERE state<>'done' ORDER BY id DESC
+            """)
+        return self.rows("""
+            SELECT d.*,f.file_name,f.detail AS extraction_detail FROM history_import_drafts d
+            LEFT JOIN history_import_files f ON d.id=f.draft_id
+            WHERE d.state<>'done' ORDER BY d.id DESC
+        """)
+
+    def history_draft_file(self, draft_id: int) -> bytes | None:
+        if not _has_history_import_files(self.store._connection):
+            return None
+        row = self.store._connection.execute(
+            "SELECT data FROM history_import_files WHERE draft_id=?", (draft_id,)
+        ).fetchone()
+        return row["data"] if row else None
 
     def save_history_draft(self, draft_id: int, text: str) -> bool:
         if "\0" in text or len(text.encode("utf-8")) > 4 * 1024 * 1024:
@@ -126,6 +159,8 @@ class PlanningStore:
             db.executemany("INSERT OR REPLACE INTO annual_observations(title,observed,category,anchor) VALUES (?,?,?,?)",
                            records)
             db.execute("UPDATE history_import_drafts SET state='done' WHERE id=?", (draft_id,))
+            if _has_history_import_files(db):
+                db.execute("DELETE FROM history_import_files WHERE draft_id=?", (draft_id,))
         return len(records)
 
     def annual_candidates(self, year: int) -> list[dict]:

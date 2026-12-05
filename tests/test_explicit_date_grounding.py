@@ -64,6 +64,33 @@ class ExplicitDateGroundingTests(unittest.TestCase):
                         self.assertEqual(store.approve(source, [0], {0: None}), 1)
                 self.assertTrue(all(task["due"] is None for task in store.tasks()))
 
+    def test_omitted_deadlines_require_review_after_restart(self):
+        cases = ("최종본 제출\n마감 2027-12-15", "최종본 제출 기한은 12월 15일까지입니다.",
+                 "최종본 제출은 다음 주 금요일까지입니다.", "최종본 제출: 12/15(화) 18:00",
+                 "최종본 제출: 2027. 12. 15.(수) 18시", "최종본 제출 · 수신 후 3영업일 이내")
+        reply = json.dumps({"tasks": [{"title": TITLE, "due_date": None, "date_status": "none",
+                                      "date_evidence": None}]}, ensure_ascii=False)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "omitted.sqlite"
+            with DesktopStore(path) as store:
+                sources = [store.create_source(line) for line in cases]
+                sources.append(store.create_source(TITLE, images=[("image/png", IMAGE.read_bytes())]))
+                sources.append(store.create_source(TITLE, documents=[{
+                    "file_name": "업무.txt", "data": b"original", "extracted_text": TITLE,
+                    "status": "partial", "detail": "일부만 판독",
+                }]))
+                no_deadline = store.create_source("시행일: 2027-12-01\n" + TITLE + " · 기한 없음")
+                for source in [*sources, no_deadline]:
+                    store.save_receipt(source, reply, review_mode=2)
+            with DesktopStore(path) as store:
+                resume_analyses(store)
+                self.assertEqual(store.source(no_deadline)["state"], "approved")
+                for source in sources:
+                    self.assertEqual(store.source(source)["state"], "ready")
+                    with self.assertRaisesRegex(ValueError, "마감일"):
+                        store.approve(source, [0])
+                    self.assertEqual(store.approve(source, [0], {0: DUE}), 1)
+
     def test_verified_text_and_extracted_attachment_allow_approval(self):
         line = "최종본 제출 마감 2030년 12월 31일"
         table = "업무\t제출기한\t공고일\n최종본\t2030-12-31\t2030-10-12"

@@ -3,9 +3,9 @@
 from sqlite3 import DatabaseError
 from threading import Event, Thread
 
-from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtCore import QIODevice, QSaveFile, Qt, Signal, Slot
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
+    QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
 from .claude import ClaudeError, session_block_reason
@@ -42,11 +42,23 @@ class HistoricalDraftDialog(QDialog):
                 known = None
         self.editor = QPlainTextEdit(known if known is not None else "\t".join(HEADER) + "\n")
         self.editor.setAccessibleName("검토할 탭 구분 업무일지 초안")
-        for name, widget in (("추출한 원문", original), ("표준 양식 · 날짜는 YYYY-MM-DD", self.editor)):
-            column = QVBoxLayout()
-            column.addWidget(QLabel(name))
-            column.addWidget(widget)
-            columns.addLayout(column)
+        source_column = QVBoxLayout()
+        source_column.addWidget(QLabel("추출한 원문"))
+        source_column.addWidget(original, 1)
+        if item.get("file_name"):
+            metadata = QLabel(f"{item['file_name']}\n{item['extraction_detail']}")
+            metadata.setTextFormat(Qt.TextFormat.PlainText)
+            metadata.setWordWrap(True)
+            metadata.setObjectName("muted")
+            source_column.addWidget(metadata)
+            self.save_original_button = self._button("원본 사본 저장…", self.save_original)
+            self.save_original_button.setToolTip("가져오기를 마치기 전 원본 파일 사본을 저장합니다.")
+            source_column.addWidget(self.save_original_button, 0, Qt.AlignmentFlag.AlignLeft)
+        columns.addLayout(source_column)
+        template_column = QVBoxLayout()
+        template_column.addWidget(QLabel("표준 양식 · 날짜는 YYYY-MM-DD"))
+        template_column.addWidget(self.editor, 1)
+        columns.addLayout(template_column)
 
         self.notice = QLabel("초안 제안을 요청하면 표시된 원문이 Claude Code 구독 CLI로 전송됩니다.")
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
@@ -160,6 +172,28 @@ class HistoricalDraftDialog(QDialog):
             return
         self.result_message = "업무일지 초안을 저장했습니다."
         self.accept()
+
+    @Slot()
+    def save_original(self):
+        filename, _ = QFileDialog.getSaveFileName(self, "업무일지 원본 사본 저장", self.item["file_name"])
+        if not filename:
+            return
+        try:
+            data = self.planning.history_draft_file(self.item["id"])
+            if data is None:
+                raise ValueError("저장된 업무일지 원본을 찾을 수 없습니다.")
+            output = QSaveFile(filename)
+            if not output.open(QIODevice.OpenModeFlag.WriteOnly):
+                raise OSError(output.errorString())
+            if output.write(data) != len(data):
+                output.cancelWriting()
+                raise OSError(output.errorString())
+            if not output.commit():
+                raise OSError(output.errorString())
+        except (ValueError, OSError, DatabaseError) as problem:
+            self.notice.setText(str(problem))
+            return
+        self.notice.setText("선택한 위치에 업무일지 원본 사본을 저장했습니다.")
 
     @Slot()
     def apply_draft(self):

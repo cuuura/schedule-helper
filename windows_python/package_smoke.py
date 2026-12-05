@@ -75,10 +75,11 @@ def check_installed_upgrade(previous, current, install, profile, expected, pdf, 
 
     subprocess.run([previous, *silent, "/SP-", f"/DIR={install}"], check=True, timeout=180)
     try:
-        assert registered_version() == "0.8.4"
+        assert registered_version() == "0.8.5"
         # Inno should recover the previous installation path from the shared AppId.
         subprocess.run([current, *silent, "/SP-"], check=True, timeout=180)
-        assert registered_version() == "0.8.5"
+        from schedule_helper import __version__
+        assert registered_version() == __version__
         verify(install / "ScheduleHelper.exe", profile, pdf, expected_tasks=expected)
         print("Existing installation upgraded in place and legacy task preserved", flush=True)
     finally:

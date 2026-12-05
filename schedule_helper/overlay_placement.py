@@ -58,6 +58,7 @@ class OverlaySettings:
     content: int = 3
     side: str = "right"
     hotkey: int = DEFAULT_HOTKEY
+    hover_transparency: int = 85
 
     @classmethod
     def read(cls, store):
@@ -73,9 +74,15 @@ class OverlaySettings:
                 hotkey = DEFAULT_HOTKEY
         except (ValueError, TypeError):
             hotkey = DEFAULT_HOTKEY
+        raw_transparency = store.get_setting("overlay_hover_transparency", "85")
+        try:
+            transparency = int(raw_transparency)
+        except (TypeError, ValueError):
+            transparency = 85
         return cls(int(placement) if placement in ("0", "1", "2") else 0,
                    int(content) if content in ("0", "1", "2", "3") else 3,
-                   side if side in ("left", "right") else "right", hotkey)
+                   side if side in ("left", "right") else "right", hotkey,
+                   transparency if 0 <= transparency <= 100 else 85)
 
 
 def select_tasks(tasks: tuple, mode: int, group) -> list:

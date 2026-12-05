@@ -5,6 +5,7 @@ from unittest import TestCase
 
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.desktop_timing import KST, ReminderRuntime, _stamp, read_workday_calendar
+from schedule_helper.planning import PlanningStore
 
 
 class NotificationPresenter:
@@ -89,6 +90,20 @@ class DesktopTimingTests(TestCase):
                 runtime.refresh(reopened.tasks())
         self.assertEqual([(name, detail) for name, detail, _ in self.presenter.cards],
                          [(title, f"알림 시각 도달\n{expected}")])
+
+    def test_oldest_local_deadline_and_recheck_do_not_block_current_reminders(self):
+        earliest = self.store.add_manual("이전 자료의 명시 마감", "0001-01-01")
+        self.store._connection.execute("UPDATE task_plan SET due_time='00:00' WHERE task_id=?", (earliest,))
+        waiting = self.store.add_manual("이전 자료의 대기 업무")
+        self.assertTrue(PlanningStore(self.store).set_waiting(waiting, date.min))
+        current = self.add_reminder("현재 업무 알림", 1)
+        self.store.set_setting(f"notification_task:{current}", "3")
+        self.tick()
+        statuses = {task["id"]: task for task in self.tick(1)}
+        self.assertEqual(statuses[earliest]["status"], "마감 초과")
+        self.assertEqual(statuses[earliest]["due"], "0001-01-01T00:00:00")
+        self.assertEqual(statuses[waiting]["status"], "기다리는 중")
+        self.assertEqual([title for title, _, _ in self.presenter.cards], ["현재 업무 알림"])
 
     def test_restart_distinguishes_queued_and_attempted_alerts(self):
         first = self.add_reminder("아직 발송 대기", 1)
@@ -180,6 +195,49 @@ class DesktopTimingTests(TestCase):
         self.assertEqual(self.tick()[0]["status"], "사전 경고")
         self.assertTrue(self.store.set_status(exact, "끝남"))
         self.assertEqual(self.tick()[0]["status"], "끝남")
+
+    def test_workday_subtraction_crosses_leap_day_weekends_and_observed_holidays(self):
+        self.store.set_setting("work_end", "18:00")
+        schedule = read_workday_calendar(self.store)
+        windows = (
+            (date(2028, 3, 2), (date(2028, 2, 29), date(2028, 2, 28), date(2028, 2, 25))),
+            (date(2026, 8, 18), (date(2026, 8, 14), date(2026, 8, 13), date(2026, 8, 12))),
+        )
+        for start, expected in windows:
+            with self.subTest(start=start):
+                self.assertEqual(tuple(schedule.subtract_workdays(start, count) for count in (1, 2, 3)), expected)
+                self.assertIsNone(schedule.cutoff(start - timedelta(days=1)))
+        self.store.set_setting("workday_override:2028-03-01", "short:13:30")
+        schedule = read_workday_calendar(self.store)
+        holiday = date(2028, 3, 1)
+        self.assertEqual(schedule.subtract_workdays(date(2028, 3, 2), 1), holiday)
+        self.assertEqual(schedule.cutoff(holiday), datetime(2028, 3, 1, 13, 30, tzinfo=KST))
+        self.assertEqual(schedule.cutoff(holiday, time(11)), datetime(2028, 3, 1, 11, tzinfo=KST))
+
+    def test_exact_holiday_deadline_dispatches_once_through_leap_day_clock_rollback(self):
+        self.now = datetime(2028, 2, 29, 23, 59, tzinfo=KST)
+        task = self.store.add_manual("공휴일 명시 마감", "2028-03-01")
+        self.store._connection.execute("UPDATE tasks SET created_at=? WHERE id=?", (_stamp(self.now), task))
+        self.store._connection.execute("UPDATE task_plan SET due_time='00:00' WHERE task_id=?", (task,))
+        self.store.set_setting("notification_quiet_hours", "23:58/00:00")
+        self.assertFalse(self.tick()[0]["deadline_overdue"])
+        self.assertEqual(self.presenter.cards, [])
+        self.assertTrue(self.tick(1)[0]["deadline_overdue"])
+        self.assertEqual(len(self.presenter.cards), 1)
+        self.assertEqual(self.presenter.cards[0][2]["task_id"], task)
+        checkpoint = self.store._connection.execute("SELECT through_utc FROM reminder_checkpoint").fetchone()[0]
+        self.assertEqual(checkpoint, "2028-02-29T15:00:00.0000000Z")
+        self.tick(-2)
+        self.runtime = self.new_runtime()
+        self.tick(1)
+        self.assertEqual(self.store._connection.execute("SELECT through_utc FROM reminder_checkpoint").fetchone()[0],
+                         checkpoint)
+        self.tick(1)
+        self.tick(1)
+        self.assertEqual(len(self.presenter.cards), 1)
+        self.assertEqual(self.store._connection.execute(
+            "SELECT intended_utc,state FROM notification_dispatch"
+        ).fetchone()[:], (checkpoint, "delivered"))
 
     def test_past_date_is_overdue_without_a_fabricated_deadline_signal(self):
         old = self.store.add_manual("이전 날짜 문서", "2026-06-15")

@@ -600,7 +600,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path)
     parser.add_argument("--dashboard",action="store_true")
-    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","planning","chat","inbox","reminder","connection","subscription","duplicate","materials","unverified"))
+    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","planning","chat","inbox","reminder","connection","subscription","duplicate","materials","unverified","omitted","history"))
     parser.add_argument("--output",type=Path)
     args = parser.parse_args(argv)
     if args.snapshot and (not args.output or args.db is None or args.db.resolve() == default_path().resolve()):
@@ -646,17 +646,28 @@ def main(argv=None):
         if args.snapshot:
             window.show()
             target = window
-            if args.snapshot in ("review", "capture", "duplicate", "unverified"):
+            if args.snapshot in ("review", "capture", "duplicate", "unverified", "omitted"):
                 sources = store.sources()
                 if args.snapshot == "capture":
                     source = next(s for s in sources if s["state"] == "pending" and s["image_count"])
                 else:
-                    want_unverified = args.snapshot == "unverified"
-                    source = next(s for s in sources if s["state"] == "ready" and
-                                  any(p.get("date_grounded") is False for p in store.source(s["id"])["proposals"])
-                                  == want_unverified)
+                    def review_kind(record):
+                        proposals = store.source(record["id"])["proposals"]
+                        if any(p.get("deadline_omitted") for p in proposals):
+                            return "omitted"
+                        if any(p.get("date_grounded") is False for p in proposals):
+                            return "unverified"
+                        return "review"
+                    kind = "review" if args.snapshot == "duplicate" else args.snapshot
+                    source = next(s for s in sources if s["state"] == "ready" and review_kind(s) == kind)
                 window.open_input(source["id"])
                 target = window.dialog
+            elif args.snapshot == "history":
+                from .qt_log_import import HistoricalDraftDialog
+                window.navigate("연간 업무·기록")
+                draft = next(d for d in window.planning.history_drafts() if d["file_name"])
+                target = HistoricalDraftDialog(window.planning, draft, window)
+                target.show()
             elif args.snapshot in ("settings", "planning"):
                 window.navigate("설정" if args.snapshot == "settings" else "연간 업무·기록")
             elif args.snapshot in ("connection", "subscription"):

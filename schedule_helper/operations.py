@@ -263,6 +263,7 @@ def apply_auto(store,source):
 
 def resume_analyses(store):
     """Replay committed local responses before opening the desktop."""
+    store.restore_inconclusive_reviews()
     replayed = store.replay_pending_receipts()
     for record in store.sources():
         if record["state"] == "ready":

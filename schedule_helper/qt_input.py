@@ -7,7 +7,7 @@ from html import escape
 from pathlib import Path
 from sqlite3 import DatabaseError
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut, QPixmap, QTextDocument, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
@@ -75,6 +75,8 @@ _REVIEW_ROLE = Qt.ItemDataRole.UserRole + 1
 _DATE_CONFIRM_ROLE = Qt.ItemDataRole.UserRole + 2
 _QUICK_INPUT_STYLE = """
 QDialog#quickInput {background:#f4f7fb;color:#172b43;}
+QScrollArea#quickViewport {border:0;}
+QWidget#quickCanvas {background:#f4f7fb;}
 QFrame#quickSource {background:white;border:1px solid #d6e0eb;border-radius:12px;}
 QLabel#quickSourceTitle {color:#203b59;font-size:12pt;font-weight:700;}
 QLabel#quickSection {color:#243e59;font-size:11pt;font-weight:700;}
@@ -182,10 +184,21 @@ class QuickInput(QDialog):
         self.setObjectName("quickInput")
         self.setStyleSheet(_QUICK_INPUT_STYLE)
         self.resize(760, 640)
-        self.workspace = QHBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("quickViewport")
+        self.scroll.setAccessibleName("빠른 입력 화면")
+        self.scroll.setWidgetResizable(True)
+        outer.addWidget(self.scroll)
+        canvas = QWidget()
+        canvas.setObjectName("quickCanvas")
+        self.workspace = QHBoxLayout(canvas)
         self.workspace.setContentsMargins(0, 0, 0, 0)
+        self.scroll.setWidget(canvas)
+        self._track_screen = False
         content = QWidget()
-        content.setMinimumWidth(540)
+        content.setMinimumWidth(500)
         self.workspace.addWidget(content, 1)
         layout = QVBoxLayout(content)
         layout.setContentsMargins(24, 21, 24, 20)
@@ -241,12 +254,14 @@ class QuickInput(QDialog):
         self.typed.setMaxLength(12000)
         self.typed.setPlaceholderText("업무 내용을 직접 입력한 뒤 Enter")
         self.typed.setAccessibleName("직접 입력할 원문")
+        self.typed.installEventFilter(self)
         self.typed.returnPressed.connect(self.commit_typed)
         self.typed.textChanged.connect(self.typed_changed)
         source.addWidget(self.typed)
         self.memo = QLineEdit()
         self.memo.setPlaceholderText("이 자료에 덧붙일 메모")
         self.memo.setAccessibleName("자료 메모")
+        self.memo.installEventFilter(self)
         source.addWidget(self.memo)
         self.voice_controls = voice.controls(self.receive_voice, self.can_capture_voice, self) if voice is not None else None
         if self.voice_controls is not None:
@@ -362,14 +377,36 @@ class QuickInput(QDialog):
             return True
         return not text
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._track_screen and self.windowHandle() is not None:
+            self.windowHandle().screenChanged.connect(self._fit_to_screen)
+            self._track_screen = True
+        self._fit_to_screen()
+
+    def _fit_to_screen(self, screen=None):
+        screen = screen or self.screen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        # Platform frame/title bar measurements can still be empty on first show.
+        chrome = self.frameGeometry().size() - self.size()
+        width = max(1, area.width() - max(14, chrome.width()))
+        height = max(1, area.height() - max(40, chrome.height()))
+        self.resize(min(self.width(), width), min(self.height(), height))
+        frame = self.frameGeometry()
+        self.move(max(area.left(), min(frame.left(), area.right() - frame.width() + 1)),
+                  max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)))
+
     def dock_chat(self, view):
         if self.workspace.indexOf(view) == -1:
             self.workspace.addWidget(view)
-            screen = self.screen()
-            available = screen.availableGeometry().width() if screen is not None else 1100
-            self.resize(min(1100, available), self.height())
+            self.resize(1100, self.height())
+            self._fit_to_screen()
         view.show()
         view.question.setFocus()
+        self.workspace.activate()
+        self.scroll.ensureWidgetVisible(view.question)
 
     def reload(self):
         record = self.store.source(self.source_id) if self.source_id else None
@@ -431,13 +468,17 @@ class QuickInput(QDialog):
             pos = proposal.get("position", i)
             needs_date = requires_date_confirmation(proposal)
             status = {"explicit": "원문 명시" if not needs_date else "원문 확인 필요",
-                      "inferred": "추정", "unreadable": "판독 불가", "none": "기한 없음"}[proposal["date_status"]]
+                      "inferred": "추정", "unreadable": "판독 불가",
+                      "none": "마감 누락 가능 · 원문 확인 필요" if needs_date else "기한 없음"}[proposal["date_status"]]
             due = proposal["due_date"]
             if pos in self.confirmed:
                 due, status = self.confirmed[pos], "사용자 확인"
             unresolved = needs_date and pos not in self.confirmed
             deadline = f"{'AI 날짜 제안' if unresolved else '마감'} {due} · {status}" if due else status
             details = []
+            if proposal.get("deadline_omitted"):
+                cue = proposal.get("omission_evidence")
+                details.append((f"원문 날짜 단서 · {cue}" if cue else "날짜가 있는지 캡처·첨부 원본을 확인하세요.", True))
             if proposal["date_evidence"]:
                 details.append((("AI 인용 · " if needs_date else "날짜 근거 · ") + proposal["date_evidence"], True))
             if proposal.get("due_time"):
@@ -526,24 +567,42 @@ class QuickInput(QDialog):
 
     def add(self, text="", images=(), documents=()):
         if self.cancel:
-            return
+            self.message.setText("분석이 끝난 뒤 자료를 추가하세요.")
+            return False
         try:
             record = self.store.source(self.source_id) if self.source_id else None
             if record and record["state"] != "pending":
                 raise ValueError("현재 자료 검토를 마친 뒤 새 빠른 입력에서 추가하세요.")
             if self.source_id:
+                self.save_memo()
                 if not self.store.append_source(self.source_id, text, images, documents=documents):
                     raise ValueError("자료가 변경되었습니다. 다시 여세요.")
             else:
                 self.source_id = self.store.create_source(text, images, self.memo.text(), documents=documents)
-            self.reload()
-            self.updated.emit()
-            return True
+        except DatabaseError:
+            self.message.setText("자료를 저장하지 못했습니다. 데이터베이스 상태를 확인하세요.")
+            return False
         except (OSError, ValueError, RuntimeError) as exc:
             self.message.setText(str(exc))
+            return False
+        self.reload()
+        self.updated.emit()
+        return True
+
+    def eventFilter(self, watched, event):
+        # A focused QLineEdit takes the standard paste shortcut before QShortcut.
+        # Keep its ordinary text editing, but use the capture path for an image.
+        if event.type() == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Paste):
+            mime = QApplication.clipboard().mimeData()
+            if mime is not None and mime.hasImage():
+                self.paste()
+                return True
+        return super().eventFilter(watched, event)
 
     def paste(self):
         mime = QApplication.clipboard().mimeData()
+        if mime is None:
+            return
         if self.typed.hasFocus() and mime.hasText() and not mime.hasImage():
             self.typed.insert(mime.text())
         elif self.memo.hasFocus() and mime.hasText() and not mime.hasImage():
@@ -558,27 +617,45 @@ class QuickInput(QDialog):
             self.add(text=mime.text())
 
     def attach(self):
+        from .documents import read_document
+        from .desktop_store import MAX_IMAGE_BYTES
+
         paths, _ = QFileDialog.getOpenFileNames(self, "원본 선택", "", "공문과 캡처 (*.pdf *.hwpx *.hwp *.docx *.xlsx *.txt *.tsv *.png *.jpg *.jpeg)")
+        if not paths:
+            return
+        saved = 0
+        notices = []
         for path in map(Path, paths):
             try:
                 if path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
-                    from .documents import read_document
                     document = read_document(path)
-                    self.add(documents=[document])
-                    self.message.setText(document["detail"])
-                    continue
-                if path.stat().st_size > 5 * 1024 * 1024:
-                    raise ValueError("파일당 5 MiB까지 추가할 수 있습니다.")
-                data = path.read_bytes()
-                if path.suffix.lower() in (".txt", ".tsv"):
-                    self.add(text=data.decode("utf-8-sig"))
-                elif not QImage.fromData(data).isNull():
-                    self.add(images=[("image/png" if path.suffix.lower() == ".png" else "image/jpeg", data)])
+                    added = self.add(documents=[document])
+                    if added and document["status"] != "extracted":
+                        notices.append(f"{path.name} · {document['detail']}")
                 else:
-                    raise ValueError("이미지를 읽을 수 없습니다.")
+                    if not path.is_file():
+                        raise ValueError("이미지는 일반 파일을 선택하세요.")
+                    with path.open("rb") as stream:
+                        data = stream.read(MAX_IMAGE_BYTES + 1)
+                    if len(data) > MAX_IMAGE_BYTES:
+                        raise ValueError("파일당 5 MiB까지 추가할 수 있습니다.")
+                    if QImage.fromData(data).isNull():
+                        raise ValueError("이미지를 읽을 수 없습니다.")
+                    media = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
+                    added = self.add(images=[(media, data)])
             except (ValueError, OSError) as exc:
-                self.message.setText(str(exc))
+                added = False
+                error = str(exc)
+            else:
+                error = self.message.text() if not added else ""
+            if not added:
+                notices.insert(0, f"{path.name} · {error}")
                 break
+            saved += 1
+        summary = f"파일 {saved}개 저장"
+        if saved < len(paths):
+            summary += f" · {len(paths) - saved}개 미저장"
+        self.message.setText("\n".join([summary, *notices]))
 
     def undo_registration(self):
         from .operations import undo_auto
@@ -694,6 +771,11 @@ class QuickInput(QDialog):
                 disable_ai_for_session("invalid_response")
                 self.reload()
                 return
+            if replay == "no_proposals":
+                self.reload()
+                self.message.setText(str(ClaudeError("no_proposals")))
+                self.updated.emit()
+                return
         if not record or record["state"] != "pending":
             return
         if session_block_reason():
@@ -762,6 +844,8 @@ class QuickInput(QDialog):
             if not self.store.save_receipt(source, raw, expected_revision=attempt.revision, review_mode=review_mode):
                 raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
             replay = self.store.replay_receipt(source)
+            if replay == "no_proposals":
+                raise ClaudeError("no_proposals")
             if replay != "applied":
                 if replay == "rejected":
                     disable_ai_for_session("invalid_response")

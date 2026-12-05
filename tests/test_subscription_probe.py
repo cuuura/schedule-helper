@@ -95,6 +95,19 @@ class SubscriptionProbeTests(unittest.TestCase):
         self.assertEqual(observed, [("KO-01", 10.0, False)])
         self.assertEqual(json.loads(console.getvalue())["registration"]["status"], "mismatch")
 
+    def test_real_registration_verifier_distinguishes_inconclusive_response(self):
+        from schedule_helper import registration_probe
+
+        case = probe.load_fixtures()[0][0]
+        with (
+            patch.object(registration_probe, "analyze_receipt", return_value='{"tasks":[]}'),
+            patch.object(registration_probe, "disable_ai_for_session") as disable,
+        ):
+            report = registration_probe.verify_registration(case, timeout=10.0, cancel=Event())
+        self.assertEqual(report, {"source_cases_attempted": 1,
+                                  "registration": {"status": "no_proposals", "verified": False}})
+        disable.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

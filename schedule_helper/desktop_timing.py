@@ -150,16 +150,21 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
 
     due_label = _deadline_label(task, calendar)
 
-    def signal(at: datetime, detail: str, urgent: bool = False) -> _Signal:
-        return _Signal(task["id"], at.astimezone(UTC), task["title"], detail, mode, urgent,
-                       completion_check=task.get("completion_check") or "", due_label=due_label)
+    def signal(at: datetime, detail: str, urgent: bool = False) -> Iterable[_Signal]:
+        try:
+            utc_at = at.astimezone(UTC)
+        except OverflowError:
+            # The local date can be valid even if its instant is before UTC year 1.
+            return
+        yield _Signal(task["id"], utc_at, task["title"], detail, mode, urgent,
+                      completion_check=task.get("completion_check") or "", due_label=due_label)
 
     recheck = task.get("recheck_date")
     if recheck:
-        yield signal(recheck_moment(recheck, task.get("recheck_time"), KST), "대기 재확인")
+        yield from signal(recheck_moment(recheck, task.get("recheck_time"), KST), "대기 재확인")
     reminder = _utc(task.get("reminder_utc"))
     if reminder:
-        yield signal(reminder, "알림 시각 도달")
+        yield from signal(reminder, "알림 시각 도달")
     if not task.get("due") or (mode == "normal" and reminder):
         return
     day = date.fromisoformat(task["due"])
@@ -170,8 +175,8 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
     if mode == "normal":
         advance = datetime.combine(day, time(17), KST)
         warning = exact is None and advance < cutoff
-        yield signal(advance if warning else cutoff, "오늘 마감 · 사전 경고" if warning else "마감 시각 도달",
-                     not warning or task.get("priority") == 2)
+        yield from signal(advance if warning else cutoff, "오늘 마감 · 사전 경고" if warning else "마감 시각 도달",
+                          not warning or task.get("priority") == 2)
     else:
         stages = aggressive_minutes if mode == "aggressive" else (10,)
         for minutes in stages:
@@ -180,7 +185,7 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
                 at = cutoff - timedelta(minutes=minutes)
             except OverflowError:
                 continue
-            yield signal(at, f"마감 {lead} 전", minutes == stages[-1])
+            yield from signal(at, f"마감 {lead} 전", minutes == stages[-1])
 
 
 def _deadline_parts(task: Mapping[str, Any], calendar: WorkdayCalendar) -> tuple[date | None, time | None, datetime | None]:
@@ -325,6 +330,9 @@ class ReminderRuntime:
         recovered_overdue = 0
         recovered_alerts = False
         open_tasks = {task["id"]: task for task in tasks if task.get("status") not in _CLOSED}
+        active_modes = {task_id: options.mode(task) for task_id, task in open_tasks.items()}
+        if hasattr(self.overlay, "sync_reminder_card"):
+            self.overlay.sync_reminder_card(active_modes)
         quiet_now = options.quiet_at(now)
         if hasattr(self.overlay, "set_quiet_reminders"):
             self.overlay.set_quiet_reminders(quiet_now)
@@ -342,7 +350,7 @@ class ReminderRuntime:
             snoozes = {task_id: (_utc(value), value) for task_id, value in db.execute("SELECT task_id,due_utc FROM notification_snoozes")}
             if previous is not None and now > previous:
                 for task_id, task in open_tasks.items():
-                    mode = options.mode(task)
+                    mode = active_modes[task_id]
                     created = _utc(task.get("created_utc"))
                     if recovery and task.get("due") and (created is None or created <= previous):
                         day, _, cutoff = _deadline_parts(task, calendar)

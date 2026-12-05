@@ -32,12 +32,13 @@ _FAILURES = {
     "failed": "검증을 완료하지 못했습니다.",
 }
 _STATUS = {"complete", "partial", "verified", *_FAILURES}
-_REGISTRATION_STATUSES = {"verified", "mismatch", "storage_failed", "fixture_integrity", *_FAILURES}
 _REGISTRATION_FAILURES = {
     "mismatch": "응답이 합성 자료의 정답 조건과 일치하지 않았습니다.",
+    "no_proposals": "합성 자료에서 등록할 업무를 추출하지 못했습니다.",
     "storage_failed": "임시 DB에서 업무와 원본 연결을 다시 확인하지 못했습니다.",
     "fixture_integrity": _FAILURES["fixture_error"],
 }
+_REGISTRATION_STATUSES = {"verified", *_REGISTRATION_FAILURES, *_FAILURES}
 _REPORT_METADATA = {
     "mode": {"offline", "offline-fixtures", "auth-only", "registration-only", "live"},
     "status": _STATUS,

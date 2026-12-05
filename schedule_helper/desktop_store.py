@@ -12,10 +12,10 @@ from pathlib import Path
 from typing import Iterable, Iterator, Mapping
 
 from ._desktop_schema import (
-    COLUMNS, DEADLINE_DETAILS_PURGE, DEADLINE_DETAILS_SCHEMA, PROPOSAL_CATEGORIES_PURGE,
-    PROPOSAL_CATEGORIES_SCHEMA, SCHEMA,
+    DEADLINE_DETAILS_PURGE, DEADLINE_DETAILS_SCHEMA, PROPOSAL_CATEGORIES_PURGE,
+    PROPOSAL_CATEGORIES_SCHEMA, workspace_schema_plan,
 )
-from .deadline_evidence import date_grounded, ground_details, normalize_details, requires_date_confirmation
+from .deadline_evidence import date_grounded, ground_details, normalize_details, omitted_deadline_cue, requires_date_confirmation
 from .task_chat import TaskChatStore
 from .waiting import waiting_join
 
@@ -32,29 +32,6 @@ _STATUS = {"할 일", "하는 중", "기다리는 중"}
 _COMPLETE = "끝남"
 _WAITING = "기다리는 중"
 _DATE_STATUS = ("none", "explicit", "inferred", "unreadable")
-
-# Released pre-v7 variants had these tables without the later additive columns.
-_ADDITIONS = {
-    "tasks": {"scheduled_utc": "TEXT"},
-    "ai_registration_requests": {
-        "memo": "TEXT NOT NULL DEFAULT ''",
-        "created_utc": "TEXT",
-        "revision": "INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0)",
-        "failed": "INTEGER NOT NULL DEFAULT 0 CHECK(failed IN (0,1))",
-    },
-    "ai_registration_items": {
-        "due_date": "TEXT",
-        "date_status": "INTEGER NOT NULL DEFAULT 0 CHECK(date_status IN (0,1,2,3))",
-        "date_evidence": "TEXT",
-        "approved": "INTEGER NOT NULL DEFAULT 0 CHECK(approved IN (0,1))",
-    },
-    "workspace_chat": {"instance": "TEXT"},
-    "task_board": {
-        "waiting_prior_state": "TEXT CHECK(waiting_prior_state IN ('할 일','하는 중'))",
-        "waiting_revision": "TEXT CHECK(length(waiting_revision)=32 AND waiting_revision NOT GLOB '*[^0-9A-F]*')",
-    },
-}
-
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
@@ -174,33 +151,7 @@ class DesktopStore(TaskChatStore):
 
     def _ensure_schema(self) -> None:
         with self._write() as connection:
-            existing = dict(connection.execute(
-                "SELECT name,type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
-            ))
-            if existing and existing.get("tasks") != "table":
-                raise ValueError("스케쥴 헬퍼 업무 데이터베이스를 선택하세요.")
-
-            alterations = []
-            for table, required in COLUMNS.items():
-                if table not in existing:
-                    continue
-                if existing[table] != "table":
-                    raise ValueError(f"데이터베이스에 올바른 {table} 테이블이 없습니다.")
-                columns = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')}
-                for column in required:
-                    if column in columns:
-                        continue
-                    definition = _ADDITIONS.get(table, {}).get(column)
-                    if definition is None:
-                        raise ValueError(f"데이터베이스에 필요한 열이 없습니다. {table}.{column}")
-                    alterations.append(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {definition}')
-
-            new_schema = []
-            for kind, name, sql in SCHEMA:
-                if name not in existing:
-                    new_schema.append(sql)
-                elif existing[name] != kind:
-                    raise ValueError(f"데이터베이스 항목 형식이 올바르지 않습니다. {name}")
+            existing, alterations, new_schema = workspace_schema_plan(connection)
 
             if not alterations and not new_schema:
                 return
@@ -540,7 +491,15 @@ class DesktopStore(TaskChatStore):
         if needs_evidence:
             originals, has_images = DesktopStore._source_evidence(connection, source_id)
             normalized_sources = [" ".join(text.split()) for text in originals if text]
+            incomplete = has_images or connection.execute(
+                "SELECT 1 FROM ai_registration_documents WHERE request_id=? AND status<>'extracted' LIMIT 1",
+                (source_id,),
+            ).fetchone() is not None
+            date_cue = omitted_deadline_cue(originals)
             for proposal in proposals:
+                if not proposal["approved"] and proposal["date_status"] == "none" and (incomplete or date_cue):
+                    proposal["deadline_omitted"] = True
+                    proposal["omission_evidence"] = date_cue
                 if not proposal["approved"] and proposal["date_status"] == "explicit":
                     proposal["date_grounded"] = date_grounded(
                         proposal["due_date"], proposal["date_evidence"], originals, title=proposal["title"],
@@ -648,17 +607,33 @@ class DesktopStore(TaskChatStore):
                 proposals = _normalize_proposals(parsed["tasks"])
                 suggestion, reason = _response_metadata(parsed)
             except (ClaudeError, ValueError, TypeError, KeyError, UnicodeError):
-                connection.execute("UPDATE ai_registration_requests SET failed=1 WHERE id=?", (source_id,))
-                connection.execute("DELETE FROM ai_registration_receipts WHERE request_id=?", (source_id,))
-                return "rejected"
-            self._persist_response(connection, source_id, proposals, suggestion, reason, row["review_mode"])
-            return "applied"
+                disposition = "rejected"
+            else:
+                if proposals or reason is not None:
+                    self._persist_response(connection, source_id, proposals, suggestion, reason, row["review_mode"])
+                    return "applied"
+                disposition = "no_proposals"
+            connection.execute("UPDATE ai_registration_requests SET failed=1 WHERE id=?", (source_id,))
+            connection.execute("DELETE FROM ai_registration_receipts WHERE request_id=?", (source_id,))
+            return disposition
 
     def replay_pending_receipts(self) -> dict[int, str]:
         source_ids = [row[0] for row in self._connection.execute(
             "SELECT request_id FROM ai_registration_receipts ORDER BY request_id"
         )]
         return {source_id: self.replay_receipt(source_id) for source_id in source_ids}
+
+    def restore_inconclusive_reviews(self) -> None:
+        """Older builds could leave an empty result in the review queue."""
+        with self._write() as connection:
+            source_ids = connection.execute("""
+                SELECT id FROM ai_registration_requests r WHERE state='ready'
+                    AND NOT EXISTS (SELECT 1 FROM ai_registration_items i WHERE i.request_id=r.id)
+                    AND NOT EXISTS (SELECT 1 FROM ai_reference_notices n WHERE n.request_id=r.id)
+                    AND NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=r.id)
+                """).fetchall()
+            connection.executemany("DELETE FROM ai_registration_policy WHERE request_id=?", source_ids)
+            connection.executemany("UPDATE ai_registration_requests SET state='pending',failed=1 WHERE id=?", source_ids)
 
     def save_proposals(self, source_id: int, proposals: Iterable[Mapping], expected_revision: int | None = None) -> bool:
         """Save manually supplied or test proposals through the same binding checks."""

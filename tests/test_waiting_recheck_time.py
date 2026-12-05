@@ -104,7 +104,7 @@ class WaitingRecheckTests(TestCase):
             self.assertFalse(changed._connection.execute("SELECT 1 FROM waiting_recheck_times").fetchall())
         self.store._connection.execute("UPDATE waiting_recheck_times SET revision=?", ("0" * 32,))
         invalid = self.path.with_name("stale-backup.sqlite3")
-        with self.assertRaisesRegex(ValueError, "읽을 수 없는 업무 또는 날짜"):
+        with self.assertRaisesRegex(ValueError, "읽을 수 없는 업무"):
             self.plan.backup(invalid)
         self.assertFalse(invalid.exists())
 

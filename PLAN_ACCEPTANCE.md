@@ -118,7 +118,7 @@ Get-Content -Encoding UTF8 .\claude-offline.json
 | Q57 민감정보 | 기본으로 민감정보 검사를 실행하지 않는다. 사용자가 분석을 요청한 원본만 해당 경로에 보낸다. [입력 처리](schedule_helper/qt_input.py) | 자료별 반출 판단은 기관 정책 적용 |
 | Q58 삭제와 사본 | 자동 백업은 30일 보관하고 공유 참조가 있는 원본은 유지한다. 수동 백업은 사용자가 관리한다. [백업·삭제](schedule_helper/planning_ui.py) · [보존 시험](tests/test_planning.py) | 삭제 확인창에도 자동 사본 최대 30일과 수동 사본 별도 관리를 표시 |
 | Q59 중단 복구 | 체크포인트와 발송 시도 상태를 저장하고 재기동 때 누락과 발송 미상을 구분한다. [복구 엔진](schedule_helper/desktop_timing.py) · [회귀 시험](tests/test_desktop_timing.py) | 실제 절전·복귀·강제 종료 뒤 화면과 알림음 |
-| Q60 혼합 업무일지 | 원본 선저장 → 표준 행 초안 → 수정·승인 → 이력 반영. [이관 화면](schedule_helper/qt_log_import.py) · [검증](tests/test_historical_log.py) | 실제 혼합 양식의 구독 초안 정확도 |
+| Q60 혼합 업무일지 | 선택한 파일과 추출 본문을 초안에 먼저 저장한다. 앱을 다시 열어도 원본 사본을 내보낼 수 있다. 검토한 표준 행을 이관하면 작업 DB에서 초안용 파일 사본을 정리한다. [이관 화면](schedule_helper/qt_log_import.py) · [검증](tests/test_historical_log.py) | 실제 혼합 양식의 구독 초안 정확도 |
 | Q61 패널 기본 | 오버레이가 기본이며 가장자리·AppBar를 제공한다. 두 실제 프로그램 사이의 클릭 전달·포커스 및 작업 영역 점유·복원이 Windows 러너를 통과했다. [배치](schedule_helper/overlay_placement.py) · [Windows 검사](https://github.com/cuuura/schedule-helper/actions/runs/47517696009) | 혼합 DPI·RDP·IME·Explorer 재시작 |
 | Q62 발표 모드 | 기존 전역 패널 숨기기 단축키와 변경·충돌 처리를 제공한다. [설정](schedule_helper/qt_preferences.py) · [오버레이](schedule_helper/qt_overlay.py) | 기관 단축키 충돌 |
 | Q63 설치 권한 | 설치 스크립트가 헬퍼 서명·게시자를 검사하고 현재 사용자 패키지 등록을 요청한다. [설치 절차](windows_voice/README.md) | 대상 PC에서 승인된 인증서 신뢰·비승격 설치 가능 여부 |
@@ -148,7 +148,9 @@ Python 후보 `572e82f`의 Windows 실행은 정상 종료했다. 설치형과 �
 공개 사전 릴리스에는 설치 EXE, 포터블 ZIP, 선택 음성 키트, 패키지 EXE의 화면 10장과 SHA-256 목록이 있다. 내려받은 실행본·ZIP·PNG 13개 파일의 해시와 음성 키트 공개 인증서 지문을 대조했다. 화면에는 합성 자료를 사용했다. [Windows 인수 실행](https://github.com/cuuura/schedule-helper/actions/runs/47518757402) · [배포 파일과 실제 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v0.8.1-preview)
 
 
-Codex CLI 0.172.0-alpha.2의 `exec --help`와 `app-server generate-json-schema` 출력 및 공식 문서를 대조했다. `--ignore-user-config`는 사용자 `config.toml` 로드를 건너뛰고, 읽기 전용 샌드박스는 명령 실행 권한을 제한한다. `features.shell_tool`·`features.apps`·`web_search`는 각각 명령·연결 앱·검색을 제어한다. 앱 서버의 `config/read`는 디스크 설정의 계층을, `thread/start`는 읽은 지시 파일의 경로를, `mcpServerStatus/list`는 MCP 서버의 도구를 확인한다. 공식 SDK가 사용하는 CLI·앱 서버에는 원본을 제출하기 전 같은 실행에서 내장·호스팅 도구 전체를 차단하고 빈 목록을 검증하는 인터페이스를 확인하지 못했다. ChatGPT 로그인 토큰으로 추론하는 공식 예시는 공개 Responses API를 호출하므로 구독 CLI만 쓰는 범위에서 제외했다. Codex 경로는 정해진 버전·로그인 상태 명령으로 제한하고 원본 전송을 보류한다. [Codex 설정](https://developers.openai.com/codex/config-reference) · [Codex 명령](https://developers.openai.com/codex/cli/reference) · [앱 서버 프로토콜](https://developers.openai.com/codex/app-server) · [Codex SDK](https://developers.openai.com/codex/sdk) · [ChatGPT 로그인 추론](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+공식 패키지의 Codex CLI 안정판 0.174.0과 미리보기 0.176.0-alpha.18에서 `exec --help`와 일반·실험 앱 서버 스키마를 대조했다. `--ignore-user-config`는 사용자 `config.toml` 로드를 건너뛰고, 읽기 전용 샌드박스는 명령 실행 권한을 제한한다. `features.shell_tool`·`features.apps`·`web_search`는 각각 명령·연결 앱·검색을 제어한다. 로그인하지 않은 임시 프로필에서 같은 앱 서버 연결로 `thread/start`, `mcpServerStatus/list`, `skills/list`를 호출했다. 빈 `dynamicTools`를 지정한 실행에서 지시 파일과 MCP 목록은 비었으나 스킬은 6건이 조회됐고, 전체 목록을 확인하기 위해 보낸 `tools/list`는 알 수 없는 메서드로 거부됐다. 모델 턴은 실행하지 않았다.
+
+TypeScript SDK 0.174.0은 `codex exec`를 실행해 입력을 넘기고, Python SDK 0.174.0은 같은 버전의 앱 서버에서 스레드와 턴을 시작한다. 두 경로에서 원본을 제출하기 전에 내장·호스팅 도구 전체를 차단하고 빈 목록을 검증하는 공식 계약을 확인하지 못했다. ChatGPT 로그인 토큰으로 추론하는 공식 예시는 공개 Responses API를 호출하므로 구독 CLI만 쓰는 범위에서 제외했다. Codex 경로는 정해진 버전·로그인 상태 명령으로 제한하고 원본 전송을 보류한다. [Codex 설정](https://developers.openai.com/codex/config-reference) · [Codex 명령](https://developers.openai.com/codex/cli/reference) · [앱 서버 프로토콜](https://developers.openai.com/codex/app-server) · [Codex SDK](https://developers.openai.com/codex/sdk) · [ChatGPT 로그인 추론](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
 ### 0.8.3 취소와 알림 검증
 
@@ -167,3 +169,10 @@ Codex CLI 0.172.0-alpha.2의 `exec --help`와 `app-server generate-json-schema` 
 원문에 없는 날짜, 취소된 기한, 다른 업무·표 열의 날짜를 확정 마감으로 승인하는 경로를 검사한다. 저장한 자료를 다시 열어도 같은 날짜 근거를 적용한다. 캡처처럼 텍스트 근거를 독립적으로 대조할 수 없는 제안은 확인이 필요하다. 합성 기한의 확인 화면과 미처리 자료함을 Windows 실행본으로 캡처한다.
 
 업무 상세에서 날짜 또는 시각을 바꾸면 변경 전후를 확인하고 사용자 지정 이력을 남긴다. 달력·진행판·상시 패널은 같은 마감 초과 판정을 사용한다. 종료 시각을 모르는 경우 날짜가 지난 뒤 초과로 표시한다. 중단 후 복귀 구간과 그동안 새로 초과한 업무는 복구 요약에서 확인한다. 연간 취소 응답은 다음 해 후보의 근거에 남기고 확인함은 해당 계획 연도를 연다. 실제 구독·기관 PC·음성 인수는 기존 현장 검증 범위다.
+
+### 1.0 RC1 인수 점검
+
+- AI가 연도 없는 날짜나 상대 기한을 누락하거나 자료가 일부만 판독된 경우, 자동 등록과 일반 승인은 검토자가 날짜 또는 기한 없음을 확인할 때까지 기다린다. 참고 사유와 업무 제안이 모두 비어 있으면 원본과 메모를 유지하고 재시도 대기에 남긴다.
+- 실제 업무 DB에서 500개 반복 회차 생성 도중 별도 연결로 백업하고 작성 프로세스를 종료한다. 재실행·복원 뒤 기존 업무와 명목 날짜의 유일성을 확인한다. 불완전한 스키마와 잘못된 시각이 담긴 복원 사본은 업무 DB로 채택하기 전에 검출한다.
+- 빠른 입력의 편집 컨트롤에서 캡처 붙여넣기, 고배율 작업 영역과 키보드 이동, 일부 첨부 실패 뒤 저장된 파일 보존, 완료된 업무의 지속 알림 교체를 회귀 시험한다. Windows 설치 검사는 직전 0.8.5에서 같은 설치 경로로 업데이트한다.
+- 실제 로그인된 구독의 분석 품질, 두 번째 어댑터의 원본 전송 전 격리, 기관 PC의 설치·음성·화면 동작, 비식별 자료 50건과 2주 실사용, 원본 AT-01~32 대조는 정식 출시 전 남은 항목이다.

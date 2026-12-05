@@ -57,6 +57,12 @@ def main(folder):
     with DesktopStore(folder/"sample.sqlite3") as store:
         from schedule_helper.planning import PlanningStore
         planning = PlanningStore(store)
+        log_text = "지난해 12월 3일, 시설팀과 난방기 정기점검을 진행했습니다."
+        draft = planning.start_history_draft(log_text, document={
+            "file_name": "시설팀 업무일지.txt", "data": log_text.encode(), "extracted_text": log_text,
+            "status": "extracted", "detail": "이 PC에서 본문을 읽었습니다.",
+        })
+        planning.save_history_draft(draft, f"난방기 정기점검\t{today().year - 1}-12-03\t시설")
         year = today().year
         planning.import_annual(f"학기말 점검 회의\t{year - 1}-12-01\t교무\t종강")
         planning.import_annual(f"종강\t{year - 1}-12-18\n종강\t{year}-12-17", academic=True)
@@ -94,6 +100,12 @@ def main(folder):
             "date_evidence":"2030년 12월 31일까지 제출"}]}, ensure_ascii=False))
         assert store.replay_receipt(unverified) == "applied"
         assert store.source(unverified)["proposals"][0]["date_grounded"] is False
+        omitted = store.create_source("예산서 제출 안내\n제출 기한은 수신 후 3영업일 이내입니다.")
+        store.save_receipt(omitted, json.dumps({"tasks": [{
+            "title": "예산서 제출", "due_date": None, "date_status": "none", "date_evidence": None,
+        }]}, ensure_ascii=False), review_mode=2)
+        assert store.replay_receipt(omitted) == "applied"
+        assert store.source(omitted)["proposals"][0]["deadline_omitted"]
         excluded = store.create_source("학과 회람 · 참고용 행사 안내")
         assert store.dismiss_source(excluded)
         retry = store.create_source("교과목 변경 신청서 제출")

@@ -36,7 +36,10 @@ def verify_registration(case, *, timeout, cancel):
                     return outcome("cancelled")
                 if not store.save_receipt(source, raw, expected_revision=store.source(source)["revision"]):
                     return outcome("storage_failed")
-                if store.replay_receipt(source) != "applied":
+                replay = store.replay_receipt(source)
+                if replay == "no_proposals":
+                    return outcome(replay)
+                if replay != "applied":
                     disable_ai_for_session("invalid_response")
                     return outcome("invalid_response")
                 proposals = store.source(source)["proposals"]

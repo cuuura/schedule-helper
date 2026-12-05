@@ -35,6 +35,16 @@ AFTER INSERT ON ai_deleted_sources
 BEGIN DELETE FROM ai_registration_categories WHERE request_id=NEW.request_id; END
 """
 
+HISTORY_IMPORT_FILES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS history_import_files (
+    draft_id INTEGER PRIMARY KEY REFERENCES history_import_drafts(id) ON DELETE CASCADE,
+    file_name TEXT NOT NULL CHECK(typeof(file_name)='text' AND length(file_name) BETWEEN 1 AND 255
+        AND instr(file_name,'/')=0 AND instr(file_name,char(92))=0 AND instr(file_name,char(0))=0),
+    data BLOB NOT NULL CHECK(typeof(data)='blob' AND length(data) BETWEEN 1 AND 20*1024*1024),
+    detail TEXT NOT NULL CHECK(typeof(detail)='text' AND length(detail)<=1000)
+)
+"""
+
 SCHEMA = (
     ('table', 'tasks', 'CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL, reminder_at TEXT, completed_at TEXT, scheduled_utc TEXT)'),
     ('table', 'reminder_checkpoint', 'CREATE TABLE reminder_checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), through_utc TEXT NOT NULL)'),
@@ -115,6 +125,7 @@ COLUMNS = {
     'task_instances': ('task_id', 'instance'),
     'workspace_chat': ('id', 'task_id', 'title', 'original_due', 'question', 'answer', 'action', 'new_due', 'state', 'applied_at', 'instance', 'session'),
     'history_import_drafts': ('id', 'original', 'draft', 'state'),
+    'history_import_files': ('draft_id', 'file_name', 'data', 'detail'),
     'task_plan': ('task_id', 'internal_due', 'due_time', 'condition', 'completion_check', 'priority', 'lead_days', 'anchor_task', 'anchor_event'),
     'workspace_cancelled': ('task_id', 'at_utc'),
     'task_board': ('task_id', 'state', 'category', 'recheck_date', 'waiting_prior_state', 'waiting_revision'),
@@ -134,3 +145,58 @@ COLUMNS = {
     'habit_evidence': ('proposal_id', 'task_id', 'completed_utc'),
     'habit_reminder_occurrences': ('proposal_id', 'local_day', 'task_id'),
 }
+
+
+# Released pre-v7 variants had these tables without the later additive columns.
+_ADDITIONS = {
+    "tasks": {"scheduled_utc": "TEXT"},
+    "ai_registration_requests": {
+        "memo": "TEXT NOT NULL DEFAULT ''",
+        "created_utc": "TEXT",
+        "revision": "INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0)",
+        "failed": "INTEGER NOT NULL DEFAULT 0 CHECK(failed IN (0,1))",
+    },
+    "ai_registration_items": {
+        "due_date": "TEXT",
+        "date_status": "INTEGER NOT NULL DEFAULT 0 CHECK(date_status IN (0,1,2,3))",
+        "date_evidence": "TEXT",
+        "approved": "INTEGER NOT NULL DEFAULT 0 CHECK(approved IN (0,1))",
+    },
+    "workspace_chat": {"instance": "TEXT"},
+    "task_board": {
+        "waiting_prior_state": "TEXT CHECK(waiting_prior_state IN ('할 일','하는 중'))",
+        "waiting_revision": "TEXT CHECK(length(waiting_revision)=32 AND waiting_revision NOT GLOB '*[^0-9A-F]*')",
+    },
+}
+
+
+def workspace_schema_plan(connection):
+    """Check existing workspace objects and list supported additive migrations."""
+    existing = dict(connection.execute(
+        "SELECT name,type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+    ))
+    if existing and existing.get("tasks") != "table":
+        raise ValueError("스케쥴 헬퍼 업무 데이터베이스를 선택하세요.")
+
+    alterations = []
+    for table, required in COLUMNS.items():
+        if table not in existing:
+            continue
+        if existing[table] != "table":
+            raise ValueError(f"데이터베이스에 올바른 {table} 테이블이 없습니다.")
+        columns = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')}
+        for column in required:
+            if column in columns:
+                continue
+            definition = _ADDITIONS.get(table, {}).get(column)
+            if definition is None:
+                raise ValueError(f"데이터베이스에 필요한 열이 없습니다. {table}.{column}")
+            alterations.append(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {definition}')
+
+    new_schema = []
+    for kind, name, sql in SCHEMA:
+        if name not in existing:
+            new_schema.append(sql)
+        elif existing[name] != kind:
+            raise ValueError(f"데이터베이스 항목 형식이 올바르지 않습니다. {name}")
+    return existing, alterations, new_schema

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+from datetime import date, datetime, time as local_time, timedelta
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from unittest.mock import patch
 
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.operations import resume_analyses
+from schedule_helper.planning import KST, PlanningStore
 
 ROOT = Path(__file__).resolve().parents[1]
 HAS_QT = importlib.util.find_spec("PySide6") is not None
@@ -27,6 +29,11 @@ PROPOSALS = [
     {"title": "회의록 점검", "due_date": None, "date_status": "none", "date_evidence": None},
 ]
 RECEIPT = json.dumps({"tasks": PROPOSALS}, ensure_ascii=False)
+RECURRENCE_START = date(2028, 2, 28)
+RECURRENCE_SEED = 7
+RECURRENCE_COUNT = 500
+RECURRENCE_HORIZON = datetime.combine(RECURRENCE_START + timedelta(days=RECURRENCE_COUNT - 1), local_time(12), KST)
+CONFIRMED_DATES = {1: None}  # The capture could contain a date for the second proposal.
 
 
 def _record_call(folder: Path, kind: str) -> None:
@@ -44,6 +51,27 @@ def _hold(folder: Path, phase: str) -> None:
 
 def _run_child(phase: str, folder: Path, source_id: int) -> None:
     db = folder / "working.sqlite3"
+
+    if phase == "inside-recurrence":
+        class PausedStore(DesktopStore):
+            def _insert_task(self, connection, title, due):
+                identifier = super()._insert_task(connection, title, due)
+                # Pause after inserting a task and before linking its occurrence.
+                if due == (RECURRENCE_START + timedelta(days=257)).isoformat():
+                    assert connection.in_transaction
+                    assert connection.execute("SELECT COUNT(*) FROM recurrence_occurrences").fetchone()[0] == 257
+                    assert connection.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 258
+                    _hold(folder, phase)
+                return identifier
+
+        with PausedStore(db) as store:
+            PlanningStore(store).refresh_today(RECURRENCE_HORIZON)
+        raise AssertionError("recurrence child exited before its interrupt boundary")
+
+    if phase == "backup-during-recurrence":
+        with DesktopStore(db, read_only=True) as store:
+            PlanningStore(store).backup(folder / "concurrent-backup.sqlite3")
+        return
 
     if phase in ("before-receipt", "after-receipt"):
         # Exercise the production QuickInput worker/receipt signal path with a
@@ -85,7 +113,7 @@ def _run_child(phase: str, folder: Path, source_id: int) -> None:
                     assert connection.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
                     _hold(folder, phase)
         with PausedStore(db) as store:
-            store.approve(source_id, [0, 1])
+            store.approve(source_id, [0, 1], CONFIRMED_DATES)
         raise AssertionError("approval child exited before its interrupt boundary")
 
     if phase == "restart":
@@ -123,7 +151,7 @@ class ProductCrashRecoveryTests(unittest.TestCase):
             cwd=ROOT, env=self.env, stdout=log, stderr=subprocess.STDOUT,
         )
 
-    def interrupt(self, phase: str):
+    def interrupt(self, phase: str, *, while_paused=None):
         boundary = self.folder / "boundary"
         boundary.unlink(missing_ok=True)
         log_path = self.folder / f"{phase}.log"
@@ -136,6 +164,9 @@ class ProductCrashRecoveryTests(unittest.TestCase):
                 if not boundary.exists() or child.poll() is not None:
                     self.fail(f"{phase} did not reach its crash boundary: {log_path.read_text(errors='replace')}")
                 self.assertEqual(boundary.read_text(encoding="utf-8"), phase)
+                if while_paused is not None:
+                    while_paused()
+                    self.assertIsNone(child.poll(), "writer exited before the concurrent operation completed")
             finally:
                 if child.poll() is None:
                     child.kill()
@@ -190,12 +221,14 @@ class ProductCrashRecoveryTests(unittest.TestCase):
             self.assertEqual(record["state"], "ready")
             self.assertFalse(record["has_receipt"])
             self.assertEqual([item["title"] for item in record["proposals"]], [item["title"] for item in PROPOSALS])
+            self.assertTrue(record["proposals"][0]["date_grounded"])
+            self.assertTrue(record["proposals"][1]["deadline_omitted"])
             self.assertEqual(store.tasks(), [])
-            self.assertEqual(store.approve(self.source_id, [0, 1]), 2)
+            self.assertEqual(store.approve(self.source_id, [0, 1], CONFIRMED_DATES), 2)
         self.assertEqual(self.restart(), {})
         with DesktopStore(self.db) as store:
             self.assert_original(store.source(self.source_id))
-            self.assertEqual(store.approve(self.source_id, [0, 1]), 0)
+            self.assertEqual(store.approve(self.source_id, [0, 1], CONFIRMED_DATES), 0)
             self.assertEqual([item["title"] for item in store.tasks()], [item["title"] for item in PROPOSALS])
             self.assertEqual([item["due"] for item in store.tasks()], ["2028-02-29", None])
             self.assertTrue(all(store.linked_sources(item["id"])[0]["id"] == self.source_id for item in store.tasks()))
@@ -214,11 +247,69 @@ class ProductCrashRecoveryTests(unittest.TestCase):
             self.assertEqual([item["approved"] for item in record["proposals"]], [False, False])
             self.assertEqual(store.tasks(), [])
             self.assertEqual(store.linked_sources(1), [])
-            self.assertEqual(store.approve(self.source_id, [0, 1]), 2)
+            self.assertEqual(store.approve(self.source_id, [0, 1], CONFIRMED_DATES), 2)
         with DesktopStore(self.db) as store:
-            self.assertEqual(store.approve(self.source_id, [0, 1]), 0)
+            self.assertEqual(store.approve(self.source_id, [0, 1], CONFIRMED_DATES), 0)
             self.assertEqual(len(store.tasks()), 2)
         self.assertFalse((self.folder / "engine.log").exists())
+
+    def test_recurrence_interruption_preserves_online_backup_and_replays_500_occurrences(self):
+        def occurrence_rows(store):
+            db = store._connection
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            return [tuple(row) for row in db.execute("""
+                SELECT o.occurrence_date,o.task_id,d.due_date,t.completed_at,COALESCE(b.state,'할 일')
+                FROM recurrence_occurrences o JOIN tasks t ON t.id=o.task_id
+                JOIN task_deadlines d ON d.task_id=t.id LEFT JOIN task_board b ON b.task_id=t.id
+                ORDER BY o.occurrence_date""")]
+
+        seeded_through = datetime.combine(RECURRENCE_START + timedelta(days=RECURRENCE_SEED - 1), local_time(12), KST)
+        with DesktopStore(self.db) as store:
+            planning = PlanningStore(store)
+            with patch("schedule_helper.planning.today", return_value=RECURRENCE_START - timedelta(days=1)):
+                planning.add_recurrence("일일 기록 검토", RECURRENCE_START, 1)
+            self.assertEqual(planning.refresh_today(seeded_through), (RECURRENCE_SEED, 0))
+            tasks = store.tasks()
+            self.assertTrue(store.set_status(tasks[0]["id"], "끝남"))
+            self.assertTrue(store.set_status(tasks[1]["id"], "하는 중"))
+            original_rows = occurrence_rows(store)
+
+        def concurrent_backup():
+            log_path = self.folder / "concurrent-backup.log"
+            with log_path.open("wb") as log:
+                child = self.launch("backup-during-recurrence", log)
+                try:
+                    result = child.wait(timeout=20)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait(timeout=10)
+            self.assertEqual(result, 0, log_path.read_text(errors="replace"))
+
+        self.interrupt("inside-recurrence", while_paused=concurrent_backup)
+        restored = PlanningStore.copy_database(self.folder / "concurrent-backup.sqlite3", self.folder / "restore.sqlite3")
+        with DesktopStore(restored) as backup:
+            self.assert_original(backup.source(self.source_id))
+            self.assertEqual(occurrence_rows(backup), original_rows)
+            self.assertEqual(len(backup.tasks()), RECURRENCE_SEED)
+
+        with DesktopStore(self.db) as reopened:
+            self.assert_original(reopened.source(self.source_id))
+            self.assertEqual(occurrence_rows(reopened), original_rows)
+            self.assertEqual(len(reopened.tasks()), RECURRENCE_SEED)
+            planning = PlanningStore(reopened)
+            self.assertEqual(planning.refresh_today(RECURRENCE_HORIZON), (RECURRENCE_COUNT - RECURRENCE_SEED, 0))
+            all_rows = occurrence_rows(reopened)
+            self.assertEqual(all_rows[:RECURRENCE_SEED], original_rows)
+            days = [(RECURRENCE_START + timedelta(days=offset)).isoformat() for offset in range(RECURRENCE_COUNT)]
+            self.assertEqual([row[0] for row in all_rows], days)
+            self.assertEqual([row[2] for row in all_rows], days)
+            self.assertEqual(len({row[1] for row in all_rows}), RECURRENCE_COUNT)
+            self.assertEqual(len(reopened.tasks()), RECURRENCE_COUNT)
+            self.assertEqual(planning.refresh_today(seeded_through), (0, 0))
+            self.assertEqual(planning.refresh_today(RECURRENCE_HORIZON), (0, 0))
+            self.assertEqual(occurrence_rows(reopened), all_rows)
 
 
 if __name__ == "__main__":

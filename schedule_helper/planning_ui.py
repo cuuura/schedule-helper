@@ -337,7 +337,7 @@ class PlanningPanel(QWidget):
             material = read_document(filename)
             if not material["extracted_text"].strip():
                 raise ValueError(material["detail"])
-            draft_id = self.planning.start_history_draft(material["extracted_text"])
+            draft_id = self.planning.start_history_draft(material["extracted_text"], document=material)
             self._edit_history_draft(next(item for item in self.planning.history_drafts() if item["id"] == draft_id))
         except (ValueError, OSError, DatabaseError) as exc:
             self.feedback.setText(str(exc))
@@ -352,7 +352,7 @@ class PlanningPanel(QWidget):
         layout = QFormLayout(dialog)
         choices = QComboBox()
         for item in drafts:
-            brief = item["original"].splitlines()[0][:55]
+            brief = item["file_name"] or item["original"].splitlines()[0][:55]
             choices.addItem(f"#{item['id']} · {brief}", item)
         layout.addRow("초안", choices)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Open | QDialogButtonBox.StandardButton.Cancel)

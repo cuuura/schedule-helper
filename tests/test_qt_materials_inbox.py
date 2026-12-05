@@ -43,6 +43,37 @@ class MaterialsInboxTests(TestCase):
             QTest.qWait(10)
         self.assertTrue(predicate(), "The analysis did not reach the expected state.")
 
+    def test_multi_file_intake_reports_unsaved_attachments_and_keeps_saved_prefix(self):
+        directory = self.database.parent
+        captures = []
+        for name in ("첫 안내.txt", "둘째 안내.txt", "이전 안내.hwp", "넷째 안내.txt", "한도 초과.txt"):
+            path = directory / name
+            path.write_bytes(name.encode("utf-8"))
+            captures.append(path)
+        skipped = directory / "이후 자료.png"
+        skipped.write_bytes(b"not examined after the attachment limit")
+        window = self.open_inbox()
+        window.open_input()
+        dialog = window.dialog
+        with mock.patch("schedule_helper.qt_input.QFileDialog.getOpenFileNames",
+                        return_value=([str(path) for path in [*captures, skipped]], "")):
+            dialog.attach()
+        source_id = dialog.source_id
+        self.assertIn("파일 4개 저장 · 2개 미저장", dialog.message.text())
+        self.assertIn("한도 초과.txt", dialog.message.text())
+        self.assertIn("자료마다 캡처 5장과 문서 4개까지", dialog.message.text())
+        self.assertIn("이전 안내.hwp", dialog.message.text())
+        self.assertEqual(window.inbox.filters.tabText(0), "미처리 1")
+        dialog.close()
+        with DesktopStore(self.database) as reopened:
+            record = reopened.source(source_id)
+            self.assertEqual(record["state"], "pending")
+            self.assertEqual([document["file_name"] for document in record["documents"]],
+                             [path.name for path in captures[:4]])
+            self.assertEqual([document["data"] for document in record["documents"]],
+                             [path.read_bytes() for path in captures[:4]])
+            self.assertEqual(record["images"], [])
+
     def test_excluded_source_can_be_read_after_restart_without_opening_processing(self):
         ordinary = self.store.create_source("새로 붙여넣은 자료")
         document = {"file_name": "운영 계획.pdf", "data": b"sample", "status": "partial",
@@ -163,3 +194,31 @@ class MaterialsInboxTests(TestCase):
         self.assertEqual(inbox.filters.tabText(2), "재시도 대기 1")
         self.assertEqual(self.store.source(ident)["state"], "pending")
         self.assertEqual(self.store.tasks(), [])
+
+    def test_empty_analysis_keeps_retry_available_and_reference_success_separate(self):
+        from schedule_helper import claude
+
+        original = "다시 읽을 공문"
+        ident = self.store.create_source(original, memo="확인 메모")
+        window = self.open_inbox()
+        window.open_input(ident)
+        quick = window.dialog
+        self.addCleanup(quick.close)
+        with mock.patch.object(claude, "_SESSION", claude._SessionPolicy()):
+            quick.engine = mock.Mock(side_effect=['{"tasks":[]}',
+                                                 '{"tasks":[],"no_action_required":"참고용 일정입니다."}'])
+            quick.analyze_button.click()
+            self.wait_for_analysis(lambda: quick.attempt is None)
+            self.assertIsNone(claude.session_block_reason())
+            self.assertIn("업무를 추출하지 못했습니다", quick.message.text())
+            self.assertEqual(quick.original.toPlainText(), original)
+            self.assertTrue(quick.analyze_button.isEnabled() and quick.manual.isEnabled())
+            self.assertEqual(window.inbox.filters.tabText(2), "재시도 대기 1")
+            self.assertEqual(self.store.source(ident)["memo"], "확인 메모")
+            quick.analyze_button.click()
+            self.wait_for_analysis(lambda: quick.attempt is None)
+            self.assertEqual(quick.engine.call_count, 2)
+            self.assertEqual(window.inbox.filters.tabText(2), "재시도 대기 0")
+            self.assertEqual(self.store.source(ident)["state"], "ready")
+            self.assertEqual(quick.reference_notice.text(), "참고용 일정입니다.")
+            self.assertEqual(self.store.tasks(), [])

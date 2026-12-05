@@ -4,6 +4,7 @@ import unittest
 import zipfile
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.planning import KST, PlanningStore, parse_annual_tsv, today
@@ -118,6 +119,32 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual(self.store.tasks()[0]["id"], occurrence)
         self.assertTrue(self.planner.stop_recurrence(rule, horizon))
         self.assertEqual(self.planner.refresh_today(datetime.combine(horizon + timedelta(days=30), time.min)), (0, 0))
+
+    def test_500_daily_dates_and_weekly_dates_survive_utc_boundary_backward_clock_and_restore(self):
+        start = date(2028, 2, 27)
+        end = start + timedelta(days=499)
+        expected = {
+            "매일 회차": [start + timedelta(days=step) for step in range(500)],
+            "매주 회차": [start + timedelta(days=step) for step in range(0, 500, 7)],
+        }
+        with patch("schedule_helper.planning.today", return_value=start - timedelta(days=1)):
+            self.planner.add_recurrence("매일 회차", start, 1)
+            self.planner.add_recurrence("매주 회차", start, 7)
+        midnight = datetime.combine(end, time.min, KST).astimezone(timezone.utc)
+        self.assertEqual(self.planner.refresh_today(midnight - timedelta(microseconds=1)), (571, 0))
+        self.assertEqual(self.planner.refresh_today(midnight), (1, 0))
+        original = self.store.tasks()
+        for title, days in expected.items():
+            self.assertEqual([task["due"] for task in original if task["title"] == title],
+                             [value.isoformat() for value in days])
+        backup = self.planner.backup(self.path.with_name("recurrence-snapshot.sqlite3"))
+        with DesktopStore(backup) as restored:
+            planner = PlanningStore(restored)
+            for offset in (-365, -1, 0):
+                self.assertEqual(planner.refresh_today(midnight + timedelta(days=offset)), (0, 0))
+                self.assertEqual(restored.tasks(), original)
+            self.assertEqual(planner.refresh_today(midnight + timedelta(days=7)), (8, 0))
+            self.assertEqual(restored.tasks()[:len(original)], original)
 
     def test_habit_requires_three_dated_completions_and_explicit_timed_approval(self):
         for offset in (3, 10, 17):

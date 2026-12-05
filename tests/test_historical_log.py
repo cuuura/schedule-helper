@@ -9,6 +9,11 @@ from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.historical_log import draft_history, draft_to_tsv
 from schedule_helper.planning import PlanningStore, parse_annual_tsv
 
+try:
+    from PySide6.QtWidgets import QApplication
+except ImportError:
+    QApplication = None
+
 ORIGINAL = "2024년 5월 12일\n교육활동 안전 점검 완료.\n기한이 없는 민원 정리."
 ROW = dict(title="교육활동 안전 점검", observed="2024-05-12", category="시설",
            anchor="", evidence="교육활동 안전 점검 완료.")
@@ -42,6 +47,47 @@ class HistoricalLogTests(unittest.TestCase):
             with self.subTest(unsafe=unsafe), self.assertRaises(ClaudeError):
                 draft_to_tsv(ORIGINAL, json.dumps({"observations": [unsafe]}))
         self.assertEqual(parse_annual_tsv(draft_to_tsv(ORIGINAL, '{"observations":[]}')), [])
+
+    @unittest.skipIf(QApplication is None, "Qt requires PySide6")
+    def test_document_import_can_export_exact_original_after_restart_until_apply(self):
+        from schedule_helper.planning_ui import PlanningPanel
+        from schedule_helper.qt_log_import import HistoricalDraftDialog
+
+        app = QApplication.instance() or QApplication(["schedule-history", "-platform", "offscreen"])
+        text = draft_to_tsv(ORIGINAL, json.dumps({"observations": [ROW]}))
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "지난 업무일지.txt"
+            database = root / "history.db"
+            original_bytes = ORIGINAL.replace("\n", "\r\n").encode("utf-8-sig")
+            source.write_bytes(original_bytes)
+            with DesktopStore(database) as store:
+                panel = PlanningPanel(store, lambda: None)
+                with patch("schedule_helper.planning_ui.QFileDialog.getOpenFileName", return_value=(str(source), "")), \
+                        patch.object(panel, "_edit_history_draft") as edit:
+                    panel._import_mixed()
+                    draft = edit.call_args.args[0]
+                    self.assertEqual(draft["file_name"], source.name)
+                    self.assertEqual(draft["state"], "pending")
+                panel.close()
+            source.unlink()
+            with DesktopStore(database) as reopened:
+                planning = PlanningStore(reopened)
+                item = planning.history_drafts()[0]
+                dialog = HistoricalDraftDialog(planning, item)
+                copied = root / "saved.txt"
+                with patch("schedule_helper.qt_log_import.QFileDialog.getSaveFileName", return_value=(str(copied), "")):
+                    dialog.save_original_button.click()
+                self.assertEqual(copied.read_bytes(), original_bytes)
+                self.assertTrue(planning.save_history_draft(item["id"], text))
+                with self.assertRaises(ValueError):
+                    planning.apply_history_draft(item["id"], text.replace("시설", "다른 분류"))
+                self.assertEqual(planning.history_draft_file(item["id"]), original_bytes)
+                self.assertEqual(planning.apply_history_draft(item["id"], text), 1)
+                self.assertIsNone(planning.history_draft_file(item["id"]))
+                self.assertEqual(planning.history_drafts(), [])
+                dialog.close()
+                app.processEvents()
 
 
 if __name__ == "__main__":

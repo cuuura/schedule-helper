@@ -250,6 +250,7 @@ class OverlayController(QObject):
         self._urgent_count = 0
         self._complete_buttons: list[QPushButton] = []
         self._alert: QWidget | None = None
+        self._alert_subject: tuple[Any, str] | None = None
         self._tray: QSystemTrayIcon | None = None
         self._tray_unconfirmed: Callable[[], Any] | None = None
         self._after_resume: Callable[[], Any] | None = None
@@ -399,10 +400,7 @@ class OverlayController(QObject):
         self.header.close()
         self.body.close()
         self._release_tray()
-        if self._alert is not None:
-            self._alert.close()
-            self._alert.deleteLater()
-            self._alert = None
+        self._close_reminder_card()
 
     def _install_shortcuts(self) -> None:
         if self._events is not None:
@@ -471,6 +469,8 @@ class OverlayController(QObject):
                 self._place()
                 raise ValueError("Windows 작업 영역을 확보하지 못했습니다.")
             self._poll_pointer()
+        if before.hover_transparency != requested.hover_transparency and self._hovered:
+            self._set_body_opacity(True)
         if before.content != requested.content:
             self._draw_tasks()
 
@@ -557,11 +557,15 @@ class OverlayController(QObject):
         if self._windows is not None and not self._passive_window(prior) and self._passive_window(self._windows.foreground()):
             self._windows.restore(prior)
 
+    def _set_body_opacity(self, hovered: bool) -> None:
+        normal = 0.99 if self._windows else 1.0
+        self.body.setWindowOpacity(min(normal, 1 - self._preferences.hover_transparency / 100) if hovered else normal)
+
     def _set_input(self, editing: bool) -> None:
         for widget in (self.header, self.body):
             _visual_state(widget, "editing", editing)
         self.body.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not editing)
-        self.body.setWindowOpacity(0.99 if self._windows else 1.0)
+        self._set_body_opacity(False)
         self._hovered = False
         if self._windows:
             self._windows.style(int(self.header.winId()), passive=True)
@@ -597,7 +601,7 @@ class OverlayController(QObject):
         hovered = self.body.isVisible() and not self._editing and self.body.frameGeometry().contains(cursor)
         if hovered != self._hovered:
             self._hovered = hovered
-            self.body.setWindowOpacity(0.15 if hovered else (0.99 if self._windows else 1.0))
+            self._set_body_opacity(hovered)
             if self._windows:
                 self._windows.style(int(self.body.winId()), passive=True, transparent=True)
 
@@ -845,6 +849,20 @@ class OverlayController(QObject):
             return self._tray is None
         return self._alert is None or not self._alert.isVisible()
 
+    def sync_reminder_card(self, active_modes: Mapping[Any, str]) -> None:
+        if self._alert_subject is not None:
+            task_id, mode = self._alert_subject
+            if active_modes.get(task_id) != mode:
+                self._close_reminder_card()
+
+    def _close_reminder_card(self) -> None:
+        alert, self._alert = self._alert, None
+        self._alert_subject = None
+        if alert is not None:
+            alert.close()
+            alert.deleteLater()
+        self._alert_hwnd = 0
+
     def set_quiet_reminders(self, quiet: bool) -> None:
         if quiet:
             self._release_tray(unconfirmed=True)
@@ -893,11 +911,9 @@ class OverlayController(QObject):
             callback()
 
     def _show_reminder_card(self, title, detail, mode, task_id, snooze, delivered=None) -> bool:
-        if self._alert is not None:
-            self._alert.close()
-            self._alert.deleteLater()
-        self._alert_hwnd = 0
+        self._close_reminder_card()
         alert = self._alert = self._window("업무 알림", "overlayAlert")
+        self._alert_subject = (task_id, mode) if task_id is not None else None
         persistent = mode == "persistent"
         alert.setProperty("tone", "persistent" if persistent else "normal")
         layout = QVBoxLayout(alert)

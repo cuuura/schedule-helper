@@ -58,7 +58,8 @@ Do not invent dates, times or conditions or use other files and tools.
 Optionally include document with exactly number, sender, issued and evidence. A field may be null if unreadable
 or missing (issued is YYYY-MM-DD or null). Give a short evidence quote or omit the entire document object.
 For an expressly reference-only notice having no required work, use tasks:[] and add no_action_required with
-a short reason in the source language. An unclear original is insufficient for no_action_required.
+a short reason in the source language. If no work can be reliably extracted and the original is unclear,
+return tasks:[] without no_action_required.
 Respond with JSON only. For the isolation preflight, return exactly {"tasks":[]}."""
 MESSAGES = {
     "unavailable": "공식 Claude Code CLI를 찾지 못했습니다.",
@@ -68,6 +69,7 @@ MESSAGES = {
     "timeout": "Claude Code 응답 제한 시간이 지났습니다.",
     "cancelled": "Claude Code 분석을 취소했습니다.",
     "invalid_response": "Claude Code 응답 형식이 올바르지 않습니다.",
+    "no_proposals": "업무를 추출하지 못했습니다. 원본은 자료함에 남아 있습니다. 더 선명한 캡처로 다시 분석하거나 직접 등록하세요.",
     "limit": "Claude Code 구독 사용 한도에 도달했습니다.",
     "cli_error": "Claude Code를 시작하거나 분석을 완료하지 못했습니다.",
 }

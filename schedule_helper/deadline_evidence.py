@@ -118,9 +118,36 @@ def _table_deadline(lines, index, due):
     return None
 
 
+# An omitted deadline can only be cleared by the reviewer. These cues also cover
+# yearless and relative deadlines for which the application cannot infer a day.
+_NO_DEADLINE = re.compile(r"(?:마감(?:일)?|기한)\s*(?:은|는|이|이란)?\s*[:：]?\s*(?:없(?:음|습니다|어요|다)|제한\s*없음)|무기한")
+_DEADLINE_CUE = re.compile(r"마감|기한|제출일|회신일|까지|deadline|\bdue\s+(?:date|by)\b", re.I)
+
+
+_CALENDAR_CUE = re.compile(
+    r"(?<![0-9])(?:[0-9]{1,2}\s*월\s*[0-9]{1,2}\s*일|[0-9]{1,2}\s*[/.-]\s*[0-9]{1,2}(?![0-9])|"
+    r"[0-9]+\s*(?:영업일|근무일|일|주|개월)\s*이내|(?:[01]?[0-9]|2[0-3]):[0-5][0-9])|내일|모레|오늘|다음\s*주|[월화수목금토일]요일"
+)
+
+
+def omitted_deadline_cue(originals):
+    """Return the source line that warrants review, without inferring a date."""
+    for text in originals:
+        for raw in text.splitlines():
+            line = _flat(raw)
+            remainder = _NO_DEADLINE.sub("", line)
+            if _DEADLINE_CUE.search(remainder):
+                return line[:300]
+            if remainder == line and _CALENDAR_CUE.search(line) and not re.match(
+                    r"^(?:시행|발행|작성|공고)\s*일(?:자)?\s*[:：]", line):
+                return line[:300]
+    return None
+
+
 def requires_date_confirmation(proposal):
     status = proposal["date_status"]
-    return status in ("inferred", "unreadable") or (status == "explicit" and not proposal.get("date_grounded"))
+    return (status in ("inferred", "unreadable") or proposal.get("deadline_omitted", False)
+            or (status == "explicit" and not proposal.get("date_grounded")))
 
 
 def normalize_details(proposal):

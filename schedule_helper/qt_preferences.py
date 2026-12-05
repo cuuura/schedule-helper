@@ -15,7 +15,7 @@ from PySide6.QtCore import QDate, QTime, Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QPushButton,
-    QTimeEdit, QVBoxLayout, QWidget,
+    QSpinBox, QTimeEdit, QVBoxLayout, QWidget,
 )
 
 from .desktop_timing import KST, MODE_LABELS, NotificationPreferences, reminder_stages
@@ -265,6 +265,10 @@ class PreferencesPanel(QWidget):
         side.addItem("오른쪽", "right")
         side.addItem("왼쪽", "left")
         side.setAccessibleName("패널 위치")
+        transparency = QSpinBox()
+        transparency.setRange(0, 100)
+        transparency.setSuffix(" %")
+        transparency.setAccessibleName("포인터가 본문 위에 있을 때 패널 투명도")
         shortcut = QKeySequenceEdit()
         shortcut.setMaximumSequenceLength(1)
         shortcut.setAccessibleName("패널 숨김 단축키")
@@ -272,6 +276,7 @@ class PreferencesPanel(QWidget):
         def load():
             value = OverlaySettings.read(self.store)
             side.setCurrentIndex(side.findData(value.side))
+            transparency.setValue(value.hover_transparency)
             shortcut.setKeySequence(QKeySequence(hotkey_text(value.hotkey)))
 
         def save():
@@ -280,7 +285,7 @@ class PreferencesPanel(QWidget):
             except ValueError as exc:
                 self._notice.setText(str(exc))
                 return
-            self._save_panel(overlay, side=side.currentData(), hotkey=hotkey)
+            self._save_panel(overlay, side=side.currentData(), hotkey=hotkey, hover_transparency=transparency.value())
 
         def toggle():
             live = overlay() if overlay else None
@@ -288,6 +293,7 @@ class PreferencesPanel(QWidget):
                 live._toggle_visible()
 
         form.addRow("패널 위치", side)
+        form.addRow("포인터가 본문 위에 있을 때 투명도", transparency)
         form.addRow("숨김 단축키", _line(shortcut, _button("기본 단축키", lambda: shortcut.setKeySequence(
             QKeySequence(hotkey_text(DEFAULT_HOTKEY))))))
         actions = [_button("패널 설정 저장", save)]

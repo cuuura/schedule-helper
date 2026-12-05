@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, time
 import json
 import os
 from pathlib import Path
@@ -12,6 +12,7 @@ import sqlite3
 import tempfile
 from typing import Callable, Iterator
 
+from ._desktop_schema import workspace_schema_plan
 from .desktop_lock import database_lock
 from .waiting import recheck_clock
 
@@ -51,17 +52,38 @@ def _validate_selected(candidate: Path) -> None:
         raise ValueError("복원 파일을 올바른 SQLite 데이터베이스로 읽을 수 없습니다.") from error
 
 
+def _validate_schedule_settings(database: sqlite3.Connection) -> None:
+    for key, value in database.execute("""
+        SELECT key,value FROM sample_settings
+        WHERE key IN ('work_end','notification_quiet_hours') OR key GLOB 'workday_override:*'
+    """):
+        if key == "work_end":
+            recheck_clock(value)
+        elif key == "notification_quiet_hours":
+            if value:
+                start, end = value.split("/")
+                if not recheck_clock(start) or not recheck_clock(end) or start == end:
+                    raise ValueError("조용한 시간의 시작과 종료 시각을 확인하세요.")
+        else:
+            day = key.split(":", 1)[1]
+            if date.fromisoformat(day).isoformat() != day:
+                raise ValueError("날짜별 근무 예외를 읽을 수 없습니다.")
+            if value not in {"holiday", "workday"} and not (value.startswith("short:") and recheck_clock(value[6:])):
+                raise ValueError("날짜별 근무 예외의 종료 시각을 확인하세요.")
+
+
 def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = False) -> None:
     pragma = "PRAGMA integrity_check" if full else "PRAGMA quick_check"
     if database.execute(pragma).fetchall() != [("ok",)]:
         raise ValueError("SQLite 무결성을 확인하지 못했습니다.")
     if database.execute("PRAGMA foreign_key_check").fetchone():
         raise ValueError("복원 파일의 연결된 업무 정보가 올바르지 않습니다.")
-    objects = dict(database.execute("SELECT name,type FROM sqlite_master"))
-    columns = {entry[1] for entry in database.execute("PRAGMA table_info(tasks)")}
-    if objects.get("tasks") != "table" or not {"id", "title", "created_at", "reminder_at", "completed_at"} <= columns:
+    objects, _, _ = workspace_schema_plan(database)
+    if "tasks" not in objects:
         raise ValueError("스케쥴 헬퍼 업무 데이터베이스를 선택하세요.")
     try:
+        if "sample_settings" in objects:
+            _validate_schedule_settings(database)
         for (_, title, created, reminder, completed) in database.execute(
             "SELECT id,title,created_at,reminder_at,completed_at FROM tasks"
         ):
@@ -74,15 +96,32 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
             "task_deadlines": ("due_date",), "task_plan": ("internal_due",),
             "task_board": ("recheck_date",), "academic_events": ("day",),
             "annual_observations": ("observed",),
+            "recurrence_rules": ("first_date",), "recurrence_occurrences": ("occurrence_date",),
+            "habit_reminder_occurrences": ("local_day",),
+            "ai_registration_items": ("due_date",), "ai_document_suggestions": ("issued",),
+            "source_document_keys": ("issued",),
         }.items():
             if table not in objects:
                 continue
-            if objects[table] != "table":
-                raise ValueError(f"{table} 항목을 테이블로 읽을 수 없습니다.")
+            columns = {entry[1] for entry in database.execute(f"PRAGMA table_info({table})")}
             for field in fields:
+                if field not in columns:  # Older AI proposal rows have no date column.
+                    continue
                 for (value,) in database.execute(f"SELECT {field} FROM {table} WHERE {field} IS NOT NULL"):
                     if date.fromisoformat(value).isoformat() != value:
                         raise ValueError(f"{table} 날짜를 읽을 수 없습니다.")
+        if "task_plan" in objects:
+            for (value,) in database.execute("SELECT due_time FROM task_plan WHERE due_time IS NOT NULL"):
+                if time.fromisoformat(value).strftime("%H:%M") != value:
+                    raise ValueError("업무 마감 시각을 읽을 수 없습니다.")
+        for table, column in (
+            ("reminder_checkpoint", "through_utc"), ("missed_reminders", "reminder_utc"),
+            ("notification_dispatch", "intended_utc"), ("notification_snoozes", "due_utc"),
+        ):
+            if table in objects:
+                for (value,) in database.execute(f"SELECT {column} FROM {table}"):
+                    if datetime.fromisoformat(value).utcoffset() is None:
+                        raise ValueError("알림 시각에 시간대가 없습니다.")
         if "waiting_recheck_times" in objects:
             if objects["waiting_recheck_times"] != "table":
                 raise ValueError("대기 재확인 시각 테이블을 읽을 수 없습니다.")
@@ -97,7 +136,7 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
                         or stored_archive != archived):
                     raise ValueError("현재 대기 업무와 재확인 시각이 일치하지 않습니다.")
     except (sqlite3.Error, TypeError, ValueError) as error:
-        raise ValueError("복원 파일에 앱에서 읽을 수 없는 업무 또는 날짜가 있습니다.") from error
+        raise ValueError("복원 파일에 앱에서 읽을 수 없는 업무, 날짜 또는 설정이 있습니다.") from error
 
 
 def _write_choice(pointer: Path, candidate: Path) -> None:

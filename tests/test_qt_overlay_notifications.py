@@ -1,5 +1,8 @@
 import os
 import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -8,6 +11,9 @@ try:
 except ModuleNotFoundError:
     QApplication = None
 else:
+    from schedule_helper.desktop_store import DesktopStore
+    from schedule_helper.desktop_timing import KST, ReminderRuntime, _stamp
+    from schedule_helper.planning import PlanningStore
     from schedule_helper.qt_overlay import OverlayController, _PANEL_WIDTH
 
 
@@ -36,6 +42,30 @@ class OverlayNotificationTests(unittest.TestCase):
         dashboard = overlay.header.findChild(QPushButton, "dashboard")
         self.assertEqual(dashboard.accessibleName(), "대시보드 열기")
         self.assertTrue(overlay.header.rect().contains(dashboard.geometry()))
+
+    def test_hover_transparency_updates_live_and_survives_restart(self):
+        from PySide6.QtWidgets import QSpinBox
+        from schedule_helper.overlay_placement import OverlaySettings
+        from schedule_helper.qt_preferences import PreferencesPanel
+        with TemporaryDirectory() as folder:
+            database = Path(folder) / "settings.sqlite3"
+            with DesktopStore(database) as store:
+                overlay = OverlayController(lambda: None, lambda: None, lambda _: None, settings=store)
+                panel = PreferencesPanel(store, lambda: None, overlay=lambda: overlay, ordinary_workspace=False)
+                try:
+                    field = panel.findChild(QSpinBox)
+                    self.assertEqual(field.value(), 85)
+                    overlay._hovered = True
+                    field.setValue(60)
+                    next(b for b in panel.findChildren(QPushButton) if b.text() == "패널 설정 저장").click()
+                    self.assertAlmostEqual(overlay.body.windowOpacity(), 0.4, delta=0.01)
+                    overlay._set_input(True)
+                    self.assertGreater(overlay.body.windowOpacity(), 0.98)
+                finally:
+                    panel.close()
+                    overlay.close()
+            with DesktopStore(database) as reopened:
+                self.assertEqual(OverlaySettings.read(reopened).hover_transparency, 60)
 
     def test_urgent_outline_clears_without_replacing_actual_due_and_preparation_labels(self):
         overlay = OverlayController(lambda: None, lambda: None, lambda _: None)
@@ -91,3 +121,43 @@ class OverlayNotificationTests(unittest.TestCase):
         self.assertEqual(alert.findChild(QLabel, "alertDeadline").text(), "기한 2026-12-09 18:00")
         next(button for button in alert.findChildren(QPushButton) if button.text() == "상세").click()
         self.assertEqual(opened, [7])
+
+    def test_retired_persistent_card_immediately_releases_next_queued_alert(self):
+        def silence(store, task):
+            store.set_setting(f"notification_task:{task}", "0")
+
+        retirements = {
+            "completed": lambda store, task: store.set_status(task, "끝남"),
+            "archived": lambda store, task: PlanningStore(store).archive_task(task),
+            "quiet preset": silence,
+        }
+        for reason, retire in retirements.items():
+            with self.subTest(reason=reason), TemporaryDirectory() as directory, DesktopStore(Path(directory) / "alert.db") as store:
+                store.set_setting("notification_mode", "3")
+                start = now = datetime(2027, 2, 8, 9, tzinfo=KST)
+                first = store.add_manual("먼저 울린 업무")
+                second = store.add_manual("다음 알림 업무")
+                for offset, task in enumerate((first, second), start=1):
+                    store._connection.execute("UPDATE tasks SET created_at=?,reminder_at=? WHERE id=?",
+                                              (_stamp(start), _stamp(start + timedelta(minutes=offset)), task))
+                with patch("schedule_helper.qt_overlay._WindowsInput", return_value=None):
+                    overlay = OverlayController(lambda: None, lambda: None, lambda _: None)
+                try:
+                    runtime = ReminderRuntime(store, overlay, clock=lambda: now)
+                    runtime.refresh(store.tasks())
+                    now += timedelta(minutes=1)
+                    runtime.refresh(store.tasks())
+                    previous = overlay._alert
+                    self.assertEqual(previous.findChild(QLabel, "alertTitle").text(), "먼저 울린 업무")
+                    now += timedelta(minutes=1)
+                    runtime.refresh(store.tasks())
+                    self.assertIs(overlay._alert, previous)
+                    retire(store, first)
+                    runtime.refresh(store.tasks())
+                    self.assertFalse(previous.isVisible())
+                    self.assertTrue(overlay._alert.isVisible())
+                    self.assertEqual(overlay._alert.findChild(QLabel, "alertTitle").text(), "다음 알림 업무")
+                    journal = store._connection.execute("SELECT task_id,state FROM notification_dispatch ORDER BY id")
+                    self.assertEqual([tuple(row) for row in journal], [(first, "delivered"), (second, "delivered")])
+                finally:
+                    overlay.close()
