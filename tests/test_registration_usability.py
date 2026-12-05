@@ -9,7 +9,6 @@ from pathlib import Path
 from runpy import run_path
 import sys
 from tempfile import TemporaryDirectory
-from time import monotonic
 from unittest import TestCase, mock, skipIf
 
 
@@ -57,7 +56,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--local-fixture"]:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PySide6.QtCore import QDate, Qt
+    from PySide6.QtCore import QDate, QEventLoop, Qt, QTimer
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import (
         QApplication, QCalendarWidget, QDialog, QDialogButtonBox, QFileDialog, QLineEdit, QMessageBox,
@@ -133,9 +132,17 @@ class RegistrationUsabilityTests(TestCase):
         self.assertTrue(dialog.analyze_button.isEnabled())
         dialog.analyze_button.click()
         self.assertIsNotNone(dialog.attempt)
-        until = monotonic() + 10
-        while dialog.attempt is not None and monotonic() < until:
-            QTest.qWait(20)
+        # Run the same Qt event loop as the desktop so its CLI and pipe-reader
+        # threads can acquire the interpreter while waiting for the queued result.
+        loop = QEventLoop()
+        timer = QTimer(singleShot=True)
+        timer.timeout.connect(loop.quit)
+        dialog.analysis_changed.connect(loop.quit)
+        timer.start(30000)
+        if dialog.attempt is not None:
+            loop.exec()
+        dialog.analysis_changed.disconnect(loop.quit)
+        timer.stop()
         self.assertIsNone(dialog.attempt, dialog.message.text())
 
     def assert_reopened(self, source_id, title, due, input_text):

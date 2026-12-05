@@ -344,7 +344,7 @@ class SubscriptionProbeDialog(QDialog):
             if values:
                 lines.append(f"{name} 유효 응답 {values.get('valid_receipts', 0)}/{values.get('cases', 0)}건")
         if text:
-            lines.append(f"명시 마감 일치 {text.get('exact_explicit_date_cases', 0)}/{text.get('cases', 0)}건")
+            lines.append(f"업무·명시 마감 일치 {text.get('exact_explicit_date_cases', 0)}/{text.get('cases', 0)}건")
             lines.append(f"문서번호 일치 {text.get('matched_document_numbers', 0)}/{text.get('readable_document_numbers', 0)}건")
         for key, title in (("document_number", "이미지 문서번호"), ("deadline", "이미지 기한")):
             values = images.get(key, {})

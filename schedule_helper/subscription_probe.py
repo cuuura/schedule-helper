@@ -89,6 +89,17 @@ def _expected_dates(case):
     return {item["date"] for item in case["expected"]["explicit_deadlines"] or ()}
 
 
+def _matches_task_deadlines(case, parsed):
+    # Keep duplicate deadlines distinct, with the annotated owner of each date.
+    def owner(title):
+        return "".join(title.casefold().split())
+    wanted = Counter((owner(row["applies_to"]), row["date"])
+                     for row in case["expected"]["explicit_deadlines"] or ())
+    observed = Counter((owner(row["title"]), row["due_date"])
+                       for row in parsed["tasks"] if row["date_status"] == "explicit")
+    return wanted == observed
+
+
 def _fixture_reply(case, *, image=False):
     """Feed the production validator the fixture answers without a network or model."""
     if image:
@@ -173,7 +184,7 @@ def measure(text_cases, image_cases, *, live=False, timeout=150.0, cancel=None, 
     metrics = {
         "text": {
             "cases": len(text_cases), "attempted": tried_text, "valid_receipts": len(valid_text),
-            "exact_explicit_date_cases": sum(_dates(parsed, explicit_only=True) == _expected_dates(case)
+            "exact_explicit_date_cases": sum(_matches_task_deadlines(case, parsed)
                                              for case, parsed in verified_text),
             "unexpected_calendar_dates_when_none_expected": sum(
                 not _expected_dates(case) and bool(_dates(parsed)) for case, parsed in verified_text

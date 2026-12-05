@@ -32,6 +32,14 @@ class SubscriptionProbeTests(unittest.TestCase):
             self.assertEqual(json.loads(output.read_text(encoding="utf-8")), report)
             self.assertEqual(list(output.parent.glob("*.tmp")), [])
 
+    def test_swapped_task_deadlines_are_not_an_exact_case(self):
+        case = next(c for c in probe.load_fixtures()[0] if c["id"] == "KO-09")
+        parsed = json.loads(probe._fixture_reply(case))
+        self.assertTrue(probe._matches_task_deadlines(case, parsed))
+        first, second = parsed["tasks"]
+        first["title"], second["title"] = second["title"], first["title"]
+        self.assertFalse(probe._matches_task_deadlines(case, parsed))
+
     def test_auth_failure_report_sanitized_and_never_transmits_material(self):
         with (
             patch.object(probe, "check_subscription", side_effect=ClaudeError("auth", "synthetic secret")),

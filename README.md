@@ -2,9 +2,11 @@
 
 ## Windows 실행
 
-Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc4/ScheduleHelper-Python-Setup.exe) · [후보 무설치판과 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc4) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
+Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc5/ScheduleHelper-Python-Setup.exe) · [후보 무설치판과 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc5) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
 
 **설정 → AI 연결·등록**에서 **Claude 구독 로그인…**을 누르면 공식 Windows CLI의 로그인 창이 열립니다. CLI가 없다면 **Claude 설치 안내…**를 엽니다. 로그인 창을 마치면 앱이 연결을 확인하며, **Claude 연결 확인**으로 다시 검사할 수 있습니다. 시험 분석은 **고급 연결 진단 → Claude 구독 검증…**에서 실행합니다. 합성 공문 1건 등록 검사는 로그인한 Claude CLI의 구독 사용량을 사용하며, 별도 임시 데이터베이스에 결과를 저장하고 다시 열어 확인합니다.
+
+앱은 기본 설치 폴더와 Windows `PATH`에서 공식 네이티브 `claude.exe`를 찾습니다. 명령 스크립트만 설치되어 있으면 공식 네이티브 설치 안내가 표시됩니다.
 
 **설정 → 일반 → 세부 설정**에서 포인터가 패널 본문 위에 있을 때의 투명도를 조절할 수 있습니다. 날짜가 적힌 자료를 AI가 기한 없음으로 제안하면 원문을 확인하고 날짜를 입력하거나 기한 없음을 직접 선택합니다.
 
