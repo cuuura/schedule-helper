@@ -7,7 +7,7 @@ from unittest import TestCase, mock, skipIf
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox, QPushButton
+    from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QInputDialog, QMessageBox, QPushButton
     from schedule_helper.desktop import Workspace
 except ImportError:
     QApplication = None
@@ -18,6 +18,33 @@ from schedule_helper.desktop_store import DesktopStore
 
 @skipIf(QApplication is None, "Qt desktop is unavailable")
 class CommandWindowTests(TestCase):
+    def test_task_notification_setting_can_be_restored_from_workspace_records(self):
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as temp, DesktopStore(Path(temp) / "timing.db") as store:
+            task = store.add_manual("안전 순찰")
+            window = Workspace(store)
+            window.clock.stop()
+            window.navigate("설정")
+            try:
+                mode = next(field for field in window.findChildren(QComboBox)
+                            if field.accessibleName() == "업무별 알림 강도")
+                mode.setCurrentIndex(1)
+                next(button for button in mode.parentWidget().findChildren(QPushButton)
+                     if button.text() == "저장").click()
+                key = f"notification_task:{task}"
+                self.assertEqual(store.get_setting(key), "0")
+                window.navigate("업무 기록")
+                records = window.plan_panel
+                records.record_kind.setCurrentText("변경 이력")
+                records.records.selectRow(0)
+                self.assertIn("업무별 알림 강도", records.records.item(0, 2).text())
+                with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                    records._open_record()
+                self.assertIsNone(store.get_setting(key))
+            finally:
+                window.close()
+                app.processEvents()
+
     def test_ambiguous_submission_keeps_draft_and_exact_target_approval(self):
         app = QApplication.instance() or QApplication([])
         with TemporaryDirectory() as temp, DesktopStore(Path(temp) / "operations.db") as store, \

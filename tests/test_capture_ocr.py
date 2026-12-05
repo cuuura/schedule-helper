@@ -3,9 +3,10 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipIf, skipUnless
 from unittest.mock import patch
 import os
+import subprocess
 import sys
 
-from schedule_helper.capture_ocr import (LocalOcrError, LocalOcrUnavailable, OcrLine, _redact_lines,
+from schedule_helper.capture_ocr import (LocalOcrError, LocalOcrUnavailable, OcrLine, _redact_lines, _tesseract,
                                          examine, installed_languages, recognize)
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.transmission import TransmissionError, _inspect, authorize, prepare, set_policy
@@ -148,12 +149,22 @@ class LocalCaptureTests(TestCase):
         self.assertTrue(any("010-1234-5678" in line.replace(" ", "") for line in texts), texts)
         prepared, hits = examine([original], masking=True, redact=_inspect)
         self.assertEqual(hits, 2)
-        derived = QImage.fromData(prepared[0][1])
-        output = " ".join(line.text for line in recognize(derived))
-        self.assertIn("Safety Inspection Report", output)
-        self.assertNotIn("1234", output)
-        self.assertNotIn("5678", output)
-        self.assertNotIn("example", output)
+        # Inspect all text returned by the real engine, even text it scores poorly.
+        # The production confidence threshold applies to material awaiting external transmission.
+        executable, tessdata, languages = _tesseract()
+        with TemporaryDirectory() as folder:
+            derived = Path(folder) / "derived.png"
+            derived.write_bytes(prepared[0][1])
+            response = subprocess.run(
+                [str(executable), str(derived), "stdout", "--tessdata-dir", str(tessdata),
+                 "-l", "+".join(sorted(languages)), "--psm", "6"],
+                capture_output=True, check=True, timeout=10,
+            )
+        output = " ".join(response.stdout.decode("utf-8").casefold().split())
+        self.assertIn("safety inspection report", output)
+        compact = output.replace(" ", "")
+        for forbidden in ("010", "1234", "5678", "example"):
+            self.assertNotIn(forbidden, compact)
 
     def test_korean_ocr_reads_title_and_detects_sensitive_phone(self):
         if "한국어" not in installed_languages():

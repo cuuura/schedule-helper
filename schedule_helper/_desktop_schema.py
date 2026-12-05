@@ -136,6 +136,7 @@ COLUMNS = {
     'ai_registration_auto_tasks': ('request_id', 'position', 'task_id', 'created_utc'),
     'ai_registration_documents': ('request_id', 'position', 'file_name', 'data', 'extracted_text', 'status', 'detail'),
     'ai_registration_receipts': ('request_id', 'revision', 'review_mode', 'response'),
+    'source_voice_spans': ('request_id', 'ordinal', 'start_char', 'end_char'),
     'ai_document_suggestions': ('request_id', 'number', 'sender', 'issued', 'evidence'),
     'ai_reference_notices': ('request_id', 'reason'),
     'task_instances': ('task_id', 'instance'),

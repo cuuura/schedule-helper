@@ -206,6 +206,59 @@ class CommandOperationTests(TestCase):
             self.assertEqual(service.restore_transaction(status_change["transaction"]), 1)
             self.assertEqual(reopened.tasks()[0]["status"], "할 일")
 
+    def test_manual_task_notification_override_undo_preserves_policy_precedence(self):
+        from schedule_helper.desktop_timing import MODES, NotificationPreferences
+
+        task = self.store.add_manual("안전 순찰")
+        category = self.store.categories()[0]
+        self.store.assign_category(task, category["id"])
+        self.store.set_setting("notification_mode", "3")
+        self.store.set_setting("notification_category:" + category["name"], "1")
+        key = f"notification_task:{task}"
+        self.store.set_setting(key, "2")
+        with DesktopStore(self.path, product_profile=True, file_attachments=False) as reopened:
+            service = CommandService(reopened)
+            changed = service.recent_task_change(task)
+            self.assertIn("업무별 알림 강도", changed["event"])
+            self.assertEqual(NotificationPreferences(reopened).mode(reopened.tasks()[0]), MODES[2])
+            reopened.set_setting("notification_category:" + category["name"], "0")
+            self.assertEqual(service.restore_transaction(changed["transaction"]), 1)
+            self.assertIsNone(reopened.get_setting(key))
+            self.assertEqual(NotificationPreferences(reopened).mode(reopened.tasks()[0]), MODES[0])
+            reopened.set_setting(key, "3")
+            reopened.set_setting(key, None)
+            inherited = service.recent_task_change(task)
+            self.assertEqual(service.restore_transaction(inherited["transaction"]), 1)
+            self.assertEqual(reopened.get_setting(key), "3")
+
+    def test_task_notification_edit_revert_invalidates_an_old_undo(self):
+        task = self.store.add_manual("안전 순찰")
+        key = f"notification_task:{task}"
+        self.store.set_setting(key, "0")
+        transaction = self.commands.recent_task_change(task)["transaction"]
+        self.store.set_setting(key, "2")
+        self.store.set_setting(key, "0")
+        count = len(self.commands.task_change_history())
+        self.store.set_setting(key, "0")
+        self.assertEqual(len(self.commands.task_change_history()), count)
+        with self.assertRaises(ValueError):
+            self.commands.restore_transaction(transaction)
+        self.assertEqual(self.store.get_setting(key), "0")
+
+    def test_legacy_state_undo_does_not_clear_a_preexisting_notification_override(self):
+        task = self.store.add_manual("안전 순찰")
+        key = f"notification_task:{task}"
+        self.store.set_setting(key, "3")
+        self.store.set_status(task, "하는 중")
+        history = self.commands.recent_task_change(task)
+        self.store._connection.execute("""UPDATE change_log SET
+            before_json=json_remove(before_json,'$.state.notification_override'),
+            after_json=json_remove(after_json,'$.state.notification_override') WHERE transaction_id=?""",
+            (history["transaction"],))
+        self.assertEqual(self.commands.restore_transaction(history["transaction"]), 1)
+        self.assertEqual(self.store.tasks()[0]["status"], "할 일")
+        self.assertEqual(self.store.get_setting(key), "3")
+
     def test_policy_change_rejects_existing_approval_and_keeps_legacy_scope(self):
         from schedule_helper.command_store import registration_review_mode, set_review_mode
 

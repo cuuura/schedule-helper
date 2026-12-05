@@ -210,8 +210,9 @@ class _Pipe:
 
 
 class _Session:
-    def __init__(self, mode: str):
+    def __init__(self, mode: str, target):
         self.mode = mode
+        self.target = target
         self.stopped = threading.Event()
         self.discard = False
         self.stop_tick = 0
@@ -361,7 +362,7 @@ class VoiceInputController(QObject):
         if self.target is None or not self.target[2]():
             self._status("자료 검토나 분석을 마친 뒤 음성을 입력하세요.")
             return
-        run = self.session = _Session(mode)
+        run = self.session = _Session(mode, self.target)
         if mode == "C":
             self._ptt.start()
         self._status("한국어 음성 인식을 준비하고 있습니다.")
@@ -452,8 +453,8 @@ class VoiceInputController(QObject):
         self.session = None
         self._ptt.stop()
         self._status(message)
-        if text and not run.discard and self.target is not None and self.target[2]():
-            self.target[1](text)
+        if text and not run.discard and self.target is run.target:
+            run.target[1](text)
 
     def close(self) -> None:
         self._closed = True

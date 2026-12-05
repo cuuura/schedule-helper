@@ -17,7 +17,7 @@ from ._desktop_schema import (
 )
 from .deadline_evidence import date_grounded, ground_details, normalize_details, omitted_deadline_cue, requires_date_confirmation
 from .task_chat import TaskChatStore
-from .workspace_settings import settings_table
+from .workspace_settings import TASK_NOTIFICATION_PREFIX, settings_table, write_setting
 from . import attachments
 from .workspace_metadata import (
     SEED_CATEGORIES, WorkspaceMetadata, attach_work_group, ensure_workspace_metadata, group_proposal_fields,
@@ -26,6 +26,7 @@ from .workspace_metadata import (
 from .habit_learning import has_habit_learning
 from .task_recommendations import adopt_schedule, normalize_schedule, read_proposal_schedules, store_proposal_schedules
 from .waiting import waiting_join
+from . import voice_transcripts
 
 MAX_IMAGES = 5
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -298,13 +299,23 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         return row[0] if row is not None else default
 
     def set_setting(self, key: str, value: str | None) -> None:
-        if value is None:
-            self._connection.execute(f"DELETE FROM {settings_table(self._connection)} WHERE key=?", (key,))
-        else:
-            self._connection.execute(
-                f"INSERT INTO {settings_table(self._connection)}(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (key, value),
-            )
+        if not key.startswith(TASK_NOTIFICATION_PREFIX):
+            write_setting(self._connection, key, value)
+            return
+        from .command_store import record_task_change, task_change_before
+
+        suffix = key[len(TASK_NOTIFICATION_PREFIX):]
+        if (not suffix.isascii() or not suffix.isdecimal() or len(suffix) > 19 or suffix.startswith("0")
+                or int(suffix) > 2**63 - 1 or value not in (None, "0", "1", "2", "3")):
+            raise ValueError("업무별 알림 설정을 확인하세요.")
+        task_id = int(suffix)
+        if self.get_setting(key) == value:
+            return
+        with self._write() as connection:
+            before = task_change_before(connection, task_id)
+            if before is not None:
+                write_setting(connection, key, value)
+                record_task_change(connection, task_id, before, "notification-policy")
 
     @staticmethod
     def _insert_task(connection: sqlite3.Connection, title: str, due: str | None) -> int:
@@ -384,8 +395,9 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             return True
 
     def create_source(self, text: str = "", images: Iterable[tuple[str, bytes]] = (), memo: str = "",
-                      *, documents: Iterable[Mapping] = (), attachment_paths: Mapping | None = None) -> int:
-        text = _bounded(text, MAX_SOURCE_TEXT, "원문")
+                      *, documents: Iterable[Mapping] = (), attachment_paths: Mapping | None = None,
+                      voice: bool = False) -> int:
+        text = _bounded(text, MAX_SOURCE_TEXT, "원문", nonempty=voice)
         memo = _bounded(memo, MAX_MEMO, "메모")
         images = _images(images)
         documents = _documents(documents)
@@ -400,6 +412,8 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 connection.execute("INSERT INTO source_retention_choices(request_id,discard_text) VALUES (?,?)",
                                    (source_id, int(self.get_setting("source_retention") == "extracted")))
             self._insert_attachments(connection, source_id, images, documents, attachment_paths=attachment_paths)
+            if voice:
+                voice_transcripts.record_span(connection, source_id, 0, len(text))
             return source_id
 
     def _insert_attachments(self, connection, source_id, images, documents, image_offset=0, document_offset=0,
@@ -433,8 +447,9 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         )
 
     def append_source(self, source_id: int, text: str = "", images: Iterable[tuple[str, bytes]] = (),
-                      *, documents: Iterable[Mapping] = (), attachment_paths: Mapping | None = None) -> bool:
-        text = _bounded(text, MAX_SOURCE_TEXT, "원문")
+                      *, documents: Iterable[Mapping] = (), attachment_paths: Mapping | None = None,
+                      voice: bool = False) -> bool:
+        text = _bounded(text, MAX_SOURCE_TEXT, "원문", nonempty=voice)
         images = _images(images)
         documents = _documents(documents)
         with self._write() as connection:
@@ -443,7 +458,9 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 SELECT input,(SELECT COUNT(*) FROM ai_registration_images WHERE request_id=r.id),
                     (SELECT COUNT(*) FROM ai_registration_documents WHERE request_id=r.id)
                 FROM ai_registration_requests r WHERE id=? AND state='pending'
-                """, (source_id,)
+                    AND (NOT ? OR NOT EXISTS (SELECT 1 FROM ai_registration_receipts a
+                        WHERE a.request_id=r.id AND a.revision=r.revision))
+                """, (source_id, voice)
             ).fetchone()
             if row is None:
                 return False
@@ -452,7 +469,12 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             original = row[0]
             if text.strip():
                 original = (original + "\n\n" if original else "") + text
-            _bounded(original, MAX_SOURCE_TEXT, "원문")
+            try:
+                _bounded(original, MAX_SOURCE_TEXT, "원문")
+            except ValueError:
+                if voice:
+                    return False
+                raise
             if row[1] + len(images) > MAX_IMAGES or row[2] + len(documents) > MAX_DOCUMENTS:
                 raise ValueError("자료마다 캡처 5장과 문서 4개까지 저장할 수 있습니다.")
             self._insert_attachments(connection, source_id, images, documents, row[1], row[2],
@@ -461,6 +483,36 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 "UPDATE ai_registration_requests SET input=?,revision=revision+1,failed=0 WHERE id=?",
                 (original, source_id),
             )
+            if voice:
+                voice_transcripts.record_span(connection, source_id, len(original) - len(text), len(original))
+            return True
+
+    def correct_voice_input(self, source_id: int, ordinal: int, text: str, *, expected_revision: int) -> bool:
+        text = _bounded(text, MAX_SOURCE_TEXT, "받아쓰기", nonempty=True)
+        if type(source_id) is not int or type(ordinal) is not int or type(expected_revision) is not int:
+            raise ValueError("교정할 받아쓰기와 자료를 확인하세요.")
+        with self._write() as connection:
+            row = connection.execute("""
+                SELECT input FROM ai_registration_requests r
+                WHERE id=? AND state='pending' AND revision=?
+                    AND NOT EXISTS (SELECT 1 FROM ai_registration_receipts a
+                        WHERE a.request_id=r.id AND a.revision=r.revision)
+            """, (source_id, expected_revision)).fetchone()
+            if row is None:
+                return False
+            original = row["input"]
+            segment = next((item for item in voice_transcripts.spans(connection, source_id, original)
+                            if item["ordinal"] == ordinal), None)
+            if segment is None:
+                return False
+            if text == segment["text"]:
+                return True
+            start, end = segment["start"], segment["end"]
+            corrected = _bounded(original[:start] + text + original[end:], MAX_SOURCE_TEXT, "원문")
+            voice_transcripts.shift_spans(connection, source_id, ordinal, len(text) - (end - start))
+            connection.execute("""
+                UPDATE ai_registration_requests SET input=?, revision=revision+1, failed=0 WHERE id=?
+            """, (corrected, source_id))
             return True
 
     def relink_attachment(self, source_id, kind, position, path):
@@ -542,6 +594,8 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             if row is None:
                 return None
             result = dict(row)
+            result["voice_segments"] = (voice_transcripts.spans(self._connection, source_id, result["input"])
+                                        if result["state"] == "pending" else [])
             images = {r["position"]: dict(r) for r in self._connection.execute(
                 "SELECT position,media_type,data FROM ai_registration_images WHERE request_id=? ORDER BY position", (source_id,)
             )}

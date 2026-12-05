@@ -207,6 +207,8 @@ class QuickInput(QDialog):
         self.store = store
         self.source_id = source_id
         self.engine = analyze
+        self.voice = voice
+        self._editing_voice = False
         self.cancel = None
         self.attachment_job = None
         self.last_preview = None
@@ -321,6 +323,8 @@ class QuickInput(QDialog):
         self.original.setOpenExternalLinks(False)
         self.original.setMinimumHeight(96)
         layout.addWidget(self.original, 1)
+        self.voice_correction = button("받아쓰기 교정…", self.edit_voice)
+        layout.addWidget(self.voice_correction, alignment=Qt.AlignLeft)
         self.results = QListWidget()
         self.results.setObjectName("quickResults")
         self.results.setAccessibleName("등록할 업무 제안")
@@ -485,6 +489,9 @@ class QuickInput(QDialog):
         self.inspect_button.setEnabled(bool(record))
         self.dismiss_button.setEnabled(bool(record) and record["state"] in ("pending","ready") and self.cancel is None)
         self.original.setVisible(pending)
+        self.voice_correction.setVisible(bool(record and record["voice_segments"]))
+        self.voice_correction.setEnabled(bool(record and record["voice_segments"] and not record["has_receipt"]
+                                               and not self.cancel and self.attachment_job is None))
         if pending:
             contents = [record["input"], *(d["file_name"]+"\n"+(d["extracted_text"] or d["detail"]) for d in record["documents"])] if record else []
             self.original.setPlainText("\n\n".join(value for value in contents if value))
@@ -613,10 +620,78 @@ class QuickInput(QDialog):
                 self.store.set_source_memo(self.source_id, self.memo.text())
 
     def can_capture_voice(self):
-        return self.isVisible() and self.cancel is None and not self.memo.isReadOnly()
+        return self.isVisible() and self.cancel is None and not self._editing_voice and not self.memo.isReadOnly()
+
+    def voice_capture_active(self):
+        return getattr(self.voice, "session", None) is not None
 
     def receive_voice(self, text):
-        self.add(text=text)
+        if not text.strip() or self.store.closed:
+            return
+        try:
+            if self.source_id is None and self.cancel is None and not self._editing_voice:
+                self.source_id = self.store.create_source(text, memo=self.memo.text(), voice=True)
+            elif (self.source_id is not None and self.cancel is None and not self._editing_voice
+                  and self.store.append_source(self.source_id, text, voice=True)):
+                pending_memo = self.memo.text()
+                self.reload()
+                self.memo.setText(pending_memo)
+                self.updated.emit()
+                self.message.setText("받아쓰기를 저장했습니다. 교정한 뒤 분석할 수 있습니다.")
+                return
+            else:
+                self.store.create_source(text, voice=True)
+                self.updated.emit()
+                self.message.setText("받아쓰기를 별도 미처리 자료로 저장했습니다.")
+                return
+        except (DatabaseError, OSError, ValueError, RuntimeError) as error:
+            self.message.setText(f"받아쓰기를 저장하지 못했습니다. {error}")
+            return
+        self.reload()
+        self.updated.emit()
+        self.message.setText("받아쓰기를 저장했습니다. 교정한 뒤 분석할 수 있습니다.")
+
+    def edit_voice(self):
+        from PySide6.QtWidgets import QInputDialog
+
+        if (not self.source_id or self.cancel or self.voice_capture_active() or self.attachment_job is not None
+                or self._editing_voice):
+            return
+        ident = self.source_id
+        record = self.store.source(ident)
+        if not record or record["state"] != "pending" or record["has_receipt"] or not record["voice_segments"]:
+            return
+        segments = record["voice_segments"]
+        labels = [f"받아쓰기 {index}" for index in range(1, len(segments) + 1)]
+        self._editing_voice = True
+        try:
+            if len(segments) == 1:
+                selected = segments[0]
+            else:
+                chosen, ok = QInputDialog.getItem(self, "받아쓰기 교정", "교정할 받아쓰기를 선택하세요.",
+                                                 labels, len(labels) - 1, False)
+                if not ok:
+                    return
+                selected = segments[labels.index(chosen)]
+            corrected, ok = QInputDialog.getMultiLineText(self, "받아쓰기 교정",
+                                                         "받아쓴 본문을 수정하세요.", selected["text"])
+            if not ok or self.source_id != ident or self.cancel or self.store.closed:
+                return
+            if not self.store.correct_voice_input(ident, selected["ordinal"], corrected,
+                                                  expected_revision=record["revision"]):
+                self.reload()
+                self.message.setText("자료가 변경됐거나 분석 응답이 저장되었습니다. 자료를 다시 확인하세요.")
+                return
+        except (DatabaseError, OSError, ValueError, RuntimeError) as error:
+            self.message.setText(str(error))
+            return
+        finally:
+            self._editing_voice = False
+        pending_memo = self.memo.text()
+        self.reload()
+        self.memo.setText(pending_memo)
+        self.updated.emit()
+        self.message.setText("교정한 받아쓰기를 저장했습니다.")
 
     def add(self, text="", images=(), documents=(), *, attachment_paths=None):
         if self.cancel:
@@ -724,6 +799,7 @@ class QuickInput(QDialog):
 
     def dismiss(self):
         if (self.source_id and not self.cancel and self.attachment_job is None
+                and not self.voice_capture_active() and not self._editing_voice
                 and QMessageBox.question(self, "처리 제외", "이 자료를 처리 대기열에서 제외할까요?") == QMessageBox.Yes):
             self.store.dismiss_source(self.source_id)
             self.updated.emit()
@@ -844,6 +920,9 @@ class QuickInput(QDialog):
         dialog.exec()
 
     def start(self):
+        if self.voice_capture_active() or self._editing_voice:
+            self.message.setText("받아쓰기를 마친 뒤 분석하세요.")
+            return
         if self.cancel or self.attachment_job is not None or not self.commit_typed() or not self.source_id:
             return
         self.save_memo()
@@ -896,7 +975,8 @@ class QuickInput(QDialog):
         def original_is_current():
             latest = self.store.source(original_id)
             return (self.source_id == original_id and latest is not None and latest["state"] == "pending"
-                    and latest["revision"] == original_revision
+                    and latest["revision"] == original_revision and not latest["has_receipt"]
+                    and not self.voice_capture_active() and not self._editing_voice
                     and not any(item["state"] in ("changed", "unavailable")
                                 for item in latest.get("attachment_files", ())))
         try:
@@ -923,6 +1003,7 @@ class QuickInput(QDialog):
         attempt = self.attempt = _AnalysisAttempt(self.source_id, record["revision"],
                                                   registration_review_mode(self.store), self.cancel, defaults)
         self.analyze_button.setEnabled(False)
+        self.voice_correction.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.cancel_button.show()
         self.manual.setEnabled(False)
@@ -1236,7 +1317,8 @@ class QuickInput(QDialog):
         return None
 
     def manual_task(self):
-        if self.cancel or self.attachment_job is not None or not self.commit_typed():
+        if (self.cancel or self.voice_capture_active() or self._editing_voice
+                or self.attachment_job is not None or not self.commit_typed()):
             return
         item = self.results.currentItem()
         pos = item.data(Qt.ItemDataRole.UserRole)[0] if item else None

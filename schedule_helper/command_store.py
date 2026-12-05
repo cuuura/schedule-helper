@@ -15,7 +15,7 @@ from .task_chat import requested_deadlines
 from .task_semantics import save_deadline
 from .waiting import recheck_moment, set_recheck_clock
 from .workspace_habit_commands import HABIT_COMMANDS, habit_command_explicit
-from .workspace_settings import settings_table
+from .workspace_settings import TASK_NOTIFICATION_PREFIX, settings_table, write_setting
 
 KST = timezone(timedelta(hours=9))
 MODES = ("confirm", "auto", "risk")
@@ -126,6 +126,17 @@ def _ensure(db):
     if not _exists(db, "command_batches"):
         for statement in _SCHEMA:
             db.execute(statement)
+    setting_table = settings_table(db)
+    for event, rows in (("INSERT", ("NEW",)), ("UPDATE", ("OLD", "NEW")), ("DELETE", ("OLD",))):
+        references = " UNION ".join(f"SELECT {row}.key" for row in rows)
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS command_version_task_notifications_{event.lower()}
+            AFTER {event} ON {setting_table} BEGIN
+                INSERT INTO task_change_versions(task_id,version)
+                    SELECT task_id,1 FROM ({references}) AS setting
+                    JOIN task_instances ti ON ti.task_id=CAST(substr(setting.key,{len(TASK_NOTIFICATION_PREFIX) + 1}) AS INTEGER)
+                    WHERE setting.key='{TASK_NOTIFICATION_PREFIX}' || CAST(ti.task_id AS TEXT)
+                ON CONFLICT(task_id) DO UPDATE SET version=version+1;
+            END""")
     if _exists(db, "work_categories"):
         db.execute(_ENTITY_VERSION_SCHEMA)
         for event, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
@@ -159,7 +170,18 @@ def _snapshot(db, task_id):
             state[table] = dict(record) if record is not None else None
             if table == "task_deadline_data":
                 state[table]["raw_expression"] = None
+    override = db.execute(f"SELECT value FROM {settings_table(db)} WHERE key=?",
+                          (TASK_NOTIFICATION_PREFIX + str(task_id),)).fetchone()
+    state["notification_override"] = override[0] if override is not None else None
     return dict(instance=row[0], version=version[0] if version else 0, state=state)
+
+
+def _matches_snapshot(kind, actual, expected):
+    if kind == "task" and actual and expected and "notification_override" not in expected["state"]:
+        state = actual["state"].copy()
+        state.pop("notification_override", None)
+        actual = {**actual, "state": state}
+    return actual == expected
 
 
 def _title(snapshot):
@@ -588,7 +610,7 @@ class CommandService:
             kind = "repeat" if "repeat_id" in selected else "task"
             key = selected[f"{kind}_id"]
             actual = _entity_snapshot(db, kind, key)
-            if actual != selected["snapshot"]:
+            if not _matches_snapshot(kind, actual, selected["snapshot"]):
                 raise ValueError("대상 업무가 변경되었습니다. 새 요청으로 다시 확인하세요.")
             before[(kind, key)] = actual
         for item in commands:
@@ -752,12 +774,18 @@ def _describe_task_change(before, after):
         new = (after["state"][table] or {}).get(field)
         if old != new:
             lines.append(f"{label} {old or '없음'} → {new or '없음'}")
+    old, new = (snapshot["state"].get("notification_override") for snapshot in (before, after))
+    if old != new:
+        from .desktop_timing import MODE_LABELS
+
+        labels = {None: "상속", **{str(i): label for i, label in enumerate(MODE_LABELS)}}
+        lines.append(f"업무별 알림 강도 {labels.get(old, '상속')} → {labels.get(new, '상속')}")
     return " · ".join(lines) or "업무 상세 변경"
 
 
 def _reverse_rows(db, rows, batch):
-    if not rows or any(_entity_snapshot(db, row["entity_kind"], row["entity_id"]) != json.loads(row["after_json"])
-                       for row in rows):
+    if not rows or any(not _matches_snapshot(row["entity_kind"], _entity_snapshot(db, row["entity_kind"], row["entity_id"]),
+                                              json.loads(row["after_json"])) for row in rows):
         raise ValueError("이후 변경이 있거나 되돌릴 수 있는 기록이 없습니다.")
     for row in rows:
         _restore_entity(db, row["entity_kind"], row["entity_id"], json.loads(row["before_json"]), json.loads(row["after_json"]))
@@ -782,7 +810,13 @@ def _restore_entity(db, kind, key, before, after):
             db.execute("DELETE FROM task_deadlines WHERE task_id=?", (key,))
             db.execute("DELETE FROM tasks WHERE id=?", (key,))
         else:
-            _restore(db, key, before["state"])
+            original, current = before["state"].copy(), after["state"].copy()
+            old = original.pop("notification_override", None)
+            new = current.pop("notification_override", None)
+            if original != current:
+                _restore(db, key, original)
+            if old != new:
+                write_setting(db, TASK_NOTIFICATION_PREFIX + str(key), old)
     elif kind == "category":
         if before is None:
             if any(after["references"].values()) or after["notification"] is not None:

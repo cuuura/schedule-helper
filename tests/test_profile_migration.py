@@ -43,7 +43,7 @@ class ProductProfileMigrationTests(TestCase):
                 old.adopt(same_user)
             previous = same_user.read_bytes()
             with working_database(target, legacy=legacy) as profile:
-                self.assertEqual(profile.path, target)
+                self.assertTrue(profile.path.samefile(target))
                 with DesktopStore(profile.path, product_profile=True) as migrated:
                     self.assertEqual([item["title"] for item in migrated.tasks()], ["사용 중인 업무"])
                     self.assertEqual(migrated.get_setting("first_run_notice"), "1")

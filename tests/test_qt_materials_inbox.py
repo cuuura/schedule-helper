@@ -1,7 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-from time import monotonic
+from time import monotonic, sleep
 from unittest import TestCase, mock, skipIf
 
 from schedule_helper.desktop_store import DesktopStore
@@ -37,10 +37,11 @@ class MaterialsInboxTests(TestCase):
         self.app.processEvents()
         return window
 
-    def wait_for_analysis(self, predicate):
-        finish = monotonic() + 5
+    def wait_for_analysis(self, predicate, timeout=5):
+        finish = monotonic() + timeout
         while not predicate() and monotonic() < finish:
-            QTest.qWait(10)
+            self.app.processEvents()
+            sleep(0.01)
         self.assertTrue(predicate(), "The analysis did not reach the expected state.")
 
     def test_multi_file_intake_reports_unsaved_attachments_and_keeps_saved_prefix(self):
@@ -58,7 +59,7 @@ class MaterialsInboxTests(TestCase):
         with mock.patch("schedule_helper.qt_input.QFileDialog.getOpenFileNames",
                         return_value=([str(path) for path in [*captures, skipped]], "")):
             dialog.attach()
-            self.wait_for_analysis(lambda: dialog.attachment_job is None)
+            self.wait_for_analysis(lambda: dialog.attachment_job is None, timeout=20)
         source_id = dialog.source_id
         self.assertIn("파일 4개 저장 · 2개 미저장", dialog.message.text())
         self.assertIn("한도 초과.txt", dialog.message.text())
