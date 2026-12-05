@@ -34,6 +34,7 @@ from .overlay_placement import (DEFAULT_HOTKEY, OverlaySettings, WindowsAppBar,
 _PANEL_WIDTH = 352
 _PANEL_HEIGHT = 420
 _HEADER_HEIGHT = 48
+_QT_MAX_WIDGET_SIZE = 16777215
 _GROUPS = ("마감 초과", "알림 도달", "24시간 이내", "미리 챙길 일", "기다리는 중", "마감일 없음")
 _TOOL_FLAGS = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
 
@@ -262,8 +263,8 @@ class OverlayController(QObject):
         self._heading = _button("업무 비서", "headerAction", self._toggle_edit)
         self._heading.setAccessibleDescription("패널 조작 모드 전환")
         self._heading.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._heading.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        head.addWidget(self._heading)
+        self._heading.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        head.addWidget(self._heading, 1)
         self._count = _text("미완료 0", "countChip")
         head.addWidget(self._count)
         dashboard = _button("≡", "dashboard", self._visit_dashboard)
@@ -508,6 +509,9 @@ class OverlayController(QObject):
             if reserved:
                 x, y, width, height = reserved
                 head = min(round(_HEADER_HEIGHT * scale), max(1, height - 1))
+                for part in (self.header, self.body):
+                    part.setMinimumWidth(0)
+                    part.setMaximumWidth(_QT_MAX_WIDGET_SIZE)
                 if self._appbar.place(self._hotkey_window, x, y, width, head) and self._appbar.place(
                         self._body_hwnd, x, y + head, width, max(1, height - head)):
                     self._actual_placement = 2
@@ -532,6 +536,10 @@ class OverlayController(QObject):
         else:
             x = max(area.left(), area.right() + 1 - width - margin)
         y = min(area.top() + 16, area.bottom() + 1 - header_height - body_height)
+        # Both floating windows share one width. Platform fonts and style changes
+        # may otherwise make the header layout resize its top-level window.
+        for part in (self.header, self.body):
+            part.setFixedWidth(width)
         self.header.setGeometry(x, y, width, header_height)
         self.body.setGeometry(x, y + header_height, width, body_height)
 

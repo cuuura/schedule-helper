@@ -103,3 +103,17 @@ class DashboardCalendarBoardTests(TestCase):
             QTest.mouseDClick(rows.viewport(), Qt.MouseButton.LeftButton, pos=coords)
             QTest.keyClick(rows, Qt.Key.Key_Return)
             self.assertEqual([call.args[2]["id"] for call in opened.call_args_list], [ident, ident])
+
+    def test_compact_header_wraps_larger_type_and_long_status(self):
+        self.app.setStyleSheet(STYLE.replace("font-size:10pt", "font-size:14pt")
+                              .replace("font-size:9pt", "font-size:14pt"))
+        self.addCleanup(self.app.setStyleSheet, STYLE)
+        window = self.workspace(chat=True)
+        window.backup_failure = "자동 백업을 완료하지 못했습니다. 설정에서 저장 위치를 확인하세요."
+        window.refresh()
+        self.app.processEvents()
+        self.assertEqual((window.width(), window.height()), (1024, 768))
+        self.assertTrue(window.chat.isVisible())
+        self.assertIn(window.backup_failure, window.summary.text())
+        self.assertGreaterEqual(window.summary.height(), window.summary.heightForWidth(window.summary.width()))
+        self.assertEqual(sum(rows.isVisible() for rows in window._dashboard_board_rows.values()), 4)

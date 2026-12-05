@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-    QPushButton, QScrollArea, QTabWidget, QStyle, QSystemTrayIcon,
+    QPushButton, QScrollArea, QSizePolicy, QTabWidget, QStyle, QSystemTrayIcon,
     QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -145,6 +145,10 @@ class Workspace(QMainWindow):
         self.title = heading(self.section)
         bar.addWidget(self.title)
         self.summary = label("", "muted")
+        self.summary.setWordWrap(True)
+        summary_size = self.summary.sizePolicy()
+        summary_size.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        self.summary.setSizePolicy(summary_size)
         bar.addSpacing(6)
         bar.addWidget(self.summary, 1)
         bar.addWidget(button("AI 대화", self.toggle_chat))
@@ -172,6 +176,7 @@ class Workspace(QMainWindow):
         self.search.textChanged.connect(self.refresh)
         self.category = QComboBox()
         self.category.setAccessibleName("업무 구분")
+        self.category.setMaximumWidth(200)
         self.category.addItem("전체 구분", "")
         self.category.currentIndexChanged.connect(self.refresh)
         tools.addWidget(self.category)
