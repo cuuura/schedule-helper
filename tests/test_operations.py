@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.operations import (
-    apply_auto, calendar_entries, confirm_key, link_source, matches, resume_analyses, save_details, undo_auto,
+    apply_auto, calendar_entries, confirm_key, link_source, matches, resume_analyses, save_details, task_plan, undo_auto,
 )
 from schedule_helper.planning import PlanningStore
 
@@ -41,15 +41,42 @@ class WorkspaceActions(TestCase):
     def test_auto_undo_and_invalidation(self):
         source = self.candidate()
         self.assertEqual(apply_auto(self.store, source), 1)
+        ident = self.store.tasks()[0]["id"]
+        self.assertEqual(task_plan(self.store, ident)["completion_check"], "‘확인서 취합’ 업무를 완료하셨나요?")
         self.assertEqual(apply_auto(self.store, source), 0)
         self.assertEqual(undo_auto(self.store, source), 1)
         self.assertEqual(self.store.source(source)["state"], "ready")
         self.assertFalse(self.store.tasks())
+        self.assertEqual(task_plan(self.store, ident), {})
         source = self.candidate()
         self.assertEqual(apply_auto(self.store, source), 1)
         self.store.set_status(self.store.tasks()[0]["id"], "하는 중")
         with self.assertRaises(ValueError):
             undo_auto(self.store, source)
+
+    def test_completion_question_is_editable_and_auto_undo_checks_the_saved_plan(self):
+        source = self.candidate("발송 완료")
+        self.assertEqual(apply_auto(self.store, source), 1)
+        task = self.store.tasks()[0]
+        self.assertEqual(task["completion_check"], "‘발송 완료’ 업무를 완료하셨나요?")
+        custom = "공문 발송 기록을 확인하셨나요?"
+        self.store._connection.execute("UPDATE task_plan SET completion_check=? WHERE task_id=?", (custom, task["id"]))
+        with self.assertRaises(ValueError):
+            undo_auto(self.store, source)
+        saved = task_plan(self.store, task["id"])
+        saved["completion_check"] = "발송 결과를 기록하셨나요?"
+        save_details(self.store, self.store.tasks()[0], task["title"], task["due"], saved, "")
+        with DesktopStore(self.store.path) as reopened:
+            self.assertEqual(reopened.tasks()[0]["completion_check"], saved["completion_check"])
+
+    def test_direct_registration_uses_the_final_task_title_with_or_without_a_source(self):
+        first = self.store.add_manual("결재 올림")
+        source = self.store.create_source("공문 원문")
+        self.assertTrue(self.store.register_source_manually(source, "발송 완료"))
+        self.assertEqual(task_plan(self.store, first)["completion_check"], "‘결재 올림’ 업무를 완료하셨나요?")
+        last = self.store.tasks()[-1]
+        self.assertEqual(last["completion_check"], "‘발송 완료’ 업무를 완료하셨나요?")
+        self.assertEqual(self.store.linked_sources(last["id"])[0]["id"], source)
 
     def test_match_before_auto_register(self):
         first = self.candidate()
@@ -134,8 +161,10 @@ class WorkspaceActions(TestCase):
         source = self.candidate()
         with patch("schedule_helper.desktop_store._utc_now", return_value="2099-01-01T00:00:00+00:00"):
             self.assertEqual(apply_auto(self.store, source), 1)
-        self.assertEqual(undo_auto(self.store, source), 1)
+        # Automatic registrations from older databases have no task plan row.
+        self.store._connection.execute("DELETE FROM task_plan WHERE task_id=?", (self.store.tasks()[0]["id"],))
         with DesktopStore(self.store.path) as reopened:
+            self.assertEqual(undo_auto(reopened, source), 1)
             resume_analyses(reopened)
             self.assertFalse(reopened.tasks())
             self.assertEqual(reopened.approve(source, [0]), 1)

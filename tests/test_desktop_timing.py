@@ -56,8 +56,7 @@ class DesktopTimingTests(TestCase):
         first = self.add_reminder("공문 A", 1)
         self.add_reminder("공문 B", 2)
         self.store._connection.execute(
-            "INSERT INTO task_plan(task_id,condition,completion_check,priority,lead_days) VALUES (?, '', ?, 0, 0)",
-            (first, "결재 완료 확인"),
+            "UPDATE task_plan SET completion_check=? WHERE task_id=?", ("결재 완료 확인", first),
         )
         self.tick()
         for _ in range(5):
@@ -66,9 +65,30 @@ class DesktopTimingTests(TestCase):
         self.assertEqual(self.store._connection.execute("SELECT COUNT(*) FROM notification_dispatch").fetchone()[0], 0)
         self.tick(1)
         self.assertEqual([(title, detail) for title, detail, _ in self.presenter.cards],
-                         [("챙길 업무 2건", "공문 A · 결재 완료 확인\n공문 B")])
+                         [("챙길 업무 2건", "공문 A · 결재 완료 확인\n공문 B · ‘공문 B’ 업무를 완료하셨나요?")])
         self.assertEqual([row[0] for row in self.store._connection.execute("SELECT state FROM notification_dispatch")],
                          ["delivered", "delivered"])
+
+    def test_reminder_reuses_question_generated_when_a_proposal_was_registered(self):
+        title = "결재 올림"
+        source = self.store.create_source(title)
+        self.store.save_proposals(source, [{"title": title, "due_date": None,
+                                           "date_status": "none", "date_evidence": None}])
+        self.assertEqual(self.store.approve(source, [0]), 1)
+        task = self.store.tasks()[0]
+        expected = "‘결재 올림’ 업무를 완료하셨나요?"
+        self.assertEqual(task["completion_check"], expected)
+        self.store._connection.execute("UPDATE tasks SET reminder_at=?,created_at=? WHERE id=?", (
+            _stamp(self.now + timedelta(minutes=1)), _stamp(self.now), task["id"],
+        ))
+        with DesktopStore(self.store.path) as reopened:
+            runtime = ReminderRuntime(reopened, self.presenter, clock=lambda: self.now)
+            runtime.refresh(reopened.tasks())
+            for _ in range(7):
+                self.now += timedelta(minutes=1)
+                runtime.refresh(reopened.tasks())
+        self.assertEqual([(name, detail) for name, detail, _ in self.presenter.cards],
+                         [(title, f"알림 시각 도달\n{expected}")])
 
     def test_restart_distinguishes_queued_and_attempted_alerts(self):
         first = self.add_reminder("아직 발송 대기", 1)
@@ -104,8 +124,7 @@ class DesktopTimingTests(TestCase):
         urgent = self.store.add_manual("긴급 마감", self.now.date().isoformat())
         self.store._connection.execute("UPDATE tasks SET created_at=? WHERE id=?", (_stamp(self.now), urgent))
         self.store._connection.execute(
-            "INSERT INTO task_plan(task_id,due_time,condition,completion_check,priority,lead_days) VALUES (?,?, '', '', 2, 0)",
-            (urgent, "16:36"),
+            "UPDATE task_plan SET due_time=?,priority=2 WHERE task_id=?", ("16:36", urgent),
         )
         self.tick()
         for _ in range(6):

@@ -118,7 +118,7 @@ COLUMNS = {
     'task_plan': ('task_id', 'internal_due', 'due_time', 'condition', 'completion_check', 'priority', 'lead_days', 'anchor_task', 'anchor_event'),
     'workspace_cancelled': ('task_id', 'at_utc'),
     'task_board': ('task_id', 'state', 'category', 'recheck_date', 'waiting_prior_state', 'waiting_revision'),
-    'waiting_recheck_times': ('task_id', 'revision', 'local_time'),
+    'waiting_recheck_times': ('task_id', 'revision', 'local_time', 'archived'),
     'task_history': ('id', 'task_id', 'title', 'event', 'at_utc'),
     'annual_observations': ('title', 'category', 'observed', 'anchor'),
     'academic_events': ('name', 'day'),

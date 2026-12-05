@@ -13,6 +13,7 @@ import tempfile
 from typing import Callable, Iterator
 
 from .desktop_lock import database_lock
+from .waiting import recheck_clock
 
 _PROFILE_FILE = "working-database.json"
 _PROFILE_LOCK = "working-database-profile"
@@ -82,6 +83,19 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
                 for (value,) in database.execute(f"SELECT {field} FROM {table} WHERE {field} IS NOT NULL"):
                     if date.fromisoformat(value).isoformat() != value:
                         raise ValueError(f"{table} 날짜를 읽을 수 없습니다.")
+        if "waiting_recheck_times" in objects:
+            if objects["waiting_recheck_times"] != "table":
+                raise ValueError("대기 재확인 시각 테이블을 읽을 수 없습니다.")
+            for clock, revision, active_revision, state, day, completed, stored_archive, archived in database.execute("""
+                SELECT w.local_time,w.revision,b.waiting_revision,b.state,b.recheck_date,t.completed_at,
+                    w.archived,EXISTS(SELECT 1 FROM task_archive a WHERE a.task_id=w.task_id)
+                FROM waiting_recheck_times w LEFT JOIN task_board b ON b.task_id=w.task_id
+                LEFT JOIN tasks t ON t.id=w.task_id
+                """):
+                if (not recheck_clock(clock) or not revision or revision != active_revision
+                        or state != "기다리는 중" or day is None or completed is not None
+                        or stored_archive != archived):
+                    raise ValueError("현재 대기 업무와 재확인 시각이 일치하지 않습니다.")
     except (sqlite3.Error, TypeError, ValueError) as error:
         raise ValueError("복원 파일에 앱에서 읽을 수 없는 업무 또는 날짜가 있습니다.") from error
 

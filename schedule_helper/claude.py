@@ -207,7 +207,10 @@ def parse_receipt(raw):
             raise ClaudeError("invalid_response")
         title = _text(task["title"], 200)
         due = _date(task["due_date"])
-        evidence = _text(task["date_evidence"], 300, nullable=True)
+        try:
+            evidence = _quote(task["date_evidence"])
+        except ValueError:
+            raise ClaudeError("invalid_response") from None
         status = task["date_status"]
         dated = status in ("explicit", "inferred")
         key = (title.casefold(), due)

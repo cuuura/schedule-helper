@@ -9,6 +9,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
 from .korean_holidays import KOREAN_HOLIDAYS
+from .waiting import recheck_moment
 
 
 UTC = timezone.utc
@@ -155,7 +156,7 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
 
     recheck = task.get("recheck_date")
     if recheck:
-        yield signal(datetime.combine(date.fromisoformat(recheck), time.min, KST), "대기 재확인")
+        yield signal(recheck_moment(recheck, task.get("recheck_time"), KST), "대기 재확인")
     reminder = _utc(task.get("reminder_utc"))
     if reminder:
         yield signal(reminder, "알림 시각 도달")
@@ -348,7 +349,7 @@ class ReminderRuntime:
                         recovered_overdue += int(_overdue(day, cutoff, now) and not _overdue(day, cutoff, previous))
                     recheck = task.get("recheck_date")
                     if recovery and recheck:
-                        at = datetime.combine(date.fromisoformat(recheck), time.min, KST)
+                        at = recheck_moment(recheck, task.get("recheck_time"), KST)
                         recovered_rechecks += int(previous < at <= now and (created is None or created <= at))
                     signals = list(_signals(task, mode, calendar, options.aggressive_minutes))
                     if task_id in snoozes:

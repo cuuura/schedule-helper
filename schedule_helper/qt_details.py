@@ -8,6 +8,13 @@ from .operations import deadline_change, save_details, task_plan
 from .qt_input import button, heading
 
 
+def confirm_completion(parent, question):
+    dialog = QMessageBox(QMessageBox.Question, "업무 완료", question or "선택한 업무를 완료할까요?",
+                         QMessageBox.Yes | QMessageBox.No, parent)
+    dialog.setTextFormat(Qt.PlainText)
+    return dialog.exec() == QMessageBox.Yes
+
+
 def source_view(record):
     box = QWidget()
     layout = QVBoxLayout(box)
@@ -82,7 +89,14 @@ def show_task(parent,store,task):
     status.addItems(["할 일","하는 중","기다리는 중","끝남"])
     status.setCurrentText(task["status"])
     form.addRow("상태",status)
-    recheck=entry("대기 재확인",task["recheck_date"],"YYYY-MM-DD")
+    recheck=entry("대기 재확인 날짜",task["recheck_date"],"YYYY-MM-DD")
+    check_clock=entry("재확인 시각 (한국 시각)",task.get("recheck_time"),"HH:MM · 선택")
+    def update_recheck(*_):
+        waiting = status.currentText() == "기다리는 중"
+        recheck.setEnabled(waiting)
+        check_clock.setEnabled(waiting)
+    status.currentTextChanged.connect(update_recheck)
+    update_recheck()
     originals=QTabWidget()
     for src in store.linked_sources(task["id"]):
         record=store.source(src["id"])
@@ -98,8 +112,8 @@ def show_task(parent,store,task):
                      "completion_check":completion.text(),"priority":priority.currentIndex(),"lead_days":days.value(),
                      "anchor_task":anchor_value if isinstance(anchor_value,int) else None,
                      "anchor_event":anchor_value if isinstance(anchor_value,str) else None}
-            if status.currentText()=="끝남" and task["status"]!="끝남" and QMessageBox.question(
-                    dialog,"업무 완료",completion.text() or "선택한 업무를 완료할까요?")!=QMessageBox.Yes:
+            if (status.currentText() == "끝남" and task["status"] != "끝남"
+                    and not confirm_completion(dialog, completion.text())):
                 return
             _, _, change = deadline_change(task, due.text().strip(), cutoff.text().strip())
             if change and QMessageBox.question(
@@ -107,7 +121,7 @@ def show_task(parent,store,task):
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
             save_details(store,task,name.text(),due.text(),updated,category.text(),recheck.text(),instant,
-                         status=status.currentText())
+                         status=status.currentText(), recheck_time=check_clock.text().strip())
             dialog.accept()
         except (ValueError,RuntimeError) as exc:
             QMessageBox.warning(dialog,"입력 확인",str(exc))

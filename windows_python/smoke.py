@@ -64,9 +64,12 @@ def main(folder):
         for title, offset, status in (("기자재 수리 견적 회신",-1,"할 일"),("참여 교수 확인서 취합",1,"하는 중"),
                 ("강의실 변경 결재",2,"기다리는 중"),("수강 정정 공지",0,"끝남"),("교재 개발 결과보고서 제출",6,"할 일")):
             task = store.add_manual(title,(today()+timedelta(days=offset)).isoformat())
-            store.set_status(task,status)
+            if status == "기다리는 중":
+                assert planning.set_waiting(task, today() + timedelta(days=1), recheck_time="09:00")
+            else:
+                store.set_status(task,status)
             if status == "하는 중":
-                store._connection.execute("INSERT INTO task_plan(task_id,lead_days,condition,completion_check,priority) VALUES(?,?,'','',0)", (task, 2))
+                store._connection.execute("UPDATE task_plan SET lead_days=? WHERE task_id=?", (2, task))
                 store._connection.execute("UPDATE task_board SET category=? WHERE task_id=?", ("교무", task))
                 next_due = (today()+timedelta(days=4)).isoformat()
                 chat = store.start_task_chat(task, f"제출 기한을 {next_due}로 변경해 줘.")

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from .planning import PlanningStore
+from .planning import KST, PlanningStore
 from .waiting import recheck_text
 
 
@@ -33,7 +33,10 @@ def entries(store, *, current: date | datetime | None = None):
         moment = recheck_text(item["recheck_date"], item["recheck_time"])
         rows.append(dict(kind="waiting", target=item["id"], position=None, title=item["title"],
                          caption=f"대기 재확인 · {moment}", category=None))
-    annual_day = current.date() if isinstance(current, datetime) else current
+    annual_day = current
+    if isinstance(current, datetime):
+        local = current.astimezone(KST) if current.utcoffset() is not None else current
+        annual_day = local.date()
     period_year, basis = planning.current_annual_selection(annual_day)
     for item in planning.annual_period_candidates(period_year, basis):
         if item["state"] == "확인 대기":

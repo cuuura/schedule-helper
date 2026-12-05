@@ -3,8 +3,9 @@ from datetime import date, time
 import re
 import unicodedata
 
-from .desktop_store import _utc_now
+from .desktop_store import _utc_now, completion_question
 from .deadline_evidence import requires_date_confirmation
+from .waiting import recheck_clock, set_recheck_clock
 
 DATE_TOKEN = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?(?!\d)")
 _DOCUMENT_HEADER_LENGTH = 2048
@@ -41,12 +42,17 @@ def deadline_change(original, due, cutoff):
     return due, cutoff, change
 
 
-def save_details(store,original,title,due,details,category,recheck=None,reminder=None,status=None):
+def save_details(store,original,title,due,details,category,recheck=None,reminder=None,status=None, *, recheck_time=None):
     title=title.strip()
     if not title or len(title)>200 or len(category)>100 or any(ord(c)<32 for c in title):
         raise ValueError("업무명과 분류 길이를 확인하세요.")
     due, cutoff, change = deadline_change(original, due, details.get("due_time"))
     internal=iso_day(details.get("internal_due"))
+    waiting = (status or original["status"]) == "기다리는 중"
+    check_day = iso_day(recheck) if waiting else None
+    if waiting and not check_day:
+        raise ValueError("기다리는 중 상태에는 재확인 날짜가 필요합니다.")
+    clock = recheck_clock(recheck_time) if waiting else None
     task_id=original["id"]
     with store._write() as db:
         actual=next((t for t in store.tasks() if t["id"]==task_id),None)
@@ -73,8 +79,12 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
                    ON CONFLICT(task_id) DO UPDATE SET state=excluded.state,waiting_prior_state=excluded.waiting_prior_state,
                    waiting_revision=excluded.waiting_revision""",(task_id,status,prior if status=="기다리는 중" else None,status))
         db.execute("INSERT OR IGNORE INTO task_board(task_id,state) VALUES(?,'할 일')",(task_id,))
-        db.execute("UPDATE task_board SET category=?,recheck_date=? WHERE task_id=?",(category,
-                   iso_day(recheck) if (status or original["status"])=="기다리는 중" else None,task_id))
+        db.execute("""
+            UPDATE task_board SET category=?,recheck_date=?,waiting_revision=CASE
+                WHEN ? AND (recheck_date IS NOT ? OR ? OR waiting_revision IS NULL) THEN hex(randomblob(16))
+                ELSE waiting_revision END WHERE task_id=?
+            """, (category, check_day, waiting, check_day, original.get("recheck_time") != clock, task_id))
+        set_recheck_clock(db, task_id, clock)
         db.execute("""INSERT OR REPLACE INTO task_plan(task_id,internal_due,due_time,condition,completion_check,priority,
                     lead_days,anchor_task,anchor_event) VALUES(?,?,?,?,?,?,?,?,?)""",
                    (task_id,internal,cutoff,details["condition"][:500],details["completion_check"][:500],
@@ -242,8 +252,7 @@ def apply_auto(store,source):
                     or p.get("due_time") or p.get("condition") or p.get("category") or p.get("category_needs_review")
                     or not grounded(text,p,row["mode"])):
                 continue
-            task=store._insert_task(db,p["title"],p["due_date"])
-            db.execute("INSERT INTO ai_task_sources(task_id,request_id) VALUES(?,?)",(task,source))
+            task = store._add_source_task(db, source, p["title"], p["due_date"])
             db.execute("""INSERT INTO ai_registration_auto_tasks(request_id,position,task_id,created_utc)
                 SELECT ?,?,id,created_at FROM tasks WHERE id=?""",(source,p["position"],task))
             store._mark_approved(db,source,p["position"])
@@ -263,10 +272,13 @@ def resume_analyses(store):
 
 def undo_auto(store, source):
     with store._write() as db:
-        rows=list(db.execute("""SELECT a.task_id,a.position FROM ai_registration_auto_tasks a JOIN ai_registration_policy p
-            ON p.request_id=a.request_id WHERE p.undone_utc IS NULL AND a.request_id=? AND a.task_id IS NOT NULL""",(source,)))
+        rows=list(db.execute("""SELECT a.task_id,a.position,i.title FROM ai_registration_auto_tasks a
+            JOIN ai_registration_policy p ON p.request_id=a.request_id
+            JOIN ai_registration_items i ON i.request_id=a.request_id AND i.position=a.position
+            WHERE p.undone_utc IS NULL AND a.request_id=? AND a.task_id IS NOT NULL""",(source,)))
         for row in rows:
             ident=row[0]
+            # The generated completion question is the only plan field automatic registration sets.
             valid=db.execute("""SELECT 1 FROM tasks t JOIN ai_registration_auto_tasks a ON a.task_id=t.id
               JOIN ai_registration_items i ON i.request_id=a.request_id AND i.position=a.position
               LEFT JOIN task_deadlines d ON d.task_id=t.id WHERE t.id=? AND t.title=i.title AND d.due_date IS i.due_date
@@ -277,10 +289,13 @@ def undo_auto(store, source):
                   (SELECT MAX(h.id) FROM task_history h WHERE h.task_id=t.id AND h.event='등록')
               AND NOT EXISTS(SELECT 1 FROM task_board WHERE task_id=t.id)
               AND NOT EXISTS(SELECT 1 FROM task_archive WHERE task_id=t.id)
-              AND NOT EXISTS(SELECT 1 FROM task_plan WHERE task_id=t.id OR anchor_task=t.id)
+              AND NOT EXISTS(SELECT 1 FROM task_plan WHERE anchor_task=t.id OR (task_id=t.id AND NOT (
+                  internal_due IS NULL AND due_time IS NULL AND condition='' AND completion_check=?
+                  AND priority=0 AND lead_days=0 AND anchor_task IS NULL AND anchor_event IS NULL)))
               AND NOT EXISTS(SELECT 1 FROM recurrence_occurrences WHERE task_id=t.id)
               AND NOT EXISTS(SELECT 1 FROM notification_snoozes WHERE task_id=t.id)
-              AND NOT EXISTS(SELECT 1 FROM missed_reminders WHERE task_id=t.id)""",(ident,)).fetchone()
+              AND NOT EXISTS(SELECT 1 FROM missed_reminders WHERE task_id=t.id)""",
+                 (ident, completion_question(row["title"]))).fetchone()
             if not valid: raise ValueError("등록 뒤 변경된 업무가 있어 일괄 취소할 수 없습니다.")
         for row in rows:
             ident=row[0]

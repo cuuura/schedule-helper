@@ -223,7 +223,8 @@ def _task_caption(task, state, current, zone, overdue):
     details = []
     if state == "기다리는 중" and task.get("recheck_date"):
         check = date.fromisoformat(task["recheck_date"])
-        details.append(f"{check.month}/{check.day} 재확인")
+        clock = " " + task["recheck_time"] if task.get("recheck_time") else ""
+        details.append(f"{check.month}/{check.day}{clock} 재확인")
     if due:
         difference = (due - current).days
         date_label = "오늘" if difference == 0 else "내일" if difference == 1 else f"{due.month}/{due.day}"

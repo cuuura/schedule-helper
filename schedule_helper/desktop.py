@@ -556,19 +556,20 @@ class Workspace(QMainWindow):
 
     def wait_task(self, ident):
         from PySide6.QtWidgets import QInputDialog
-        value, ok = QInputDialog.getText(self, "대기 재확인", "결과를 다시 확인할 날짜 (YYYY-MM-DD)",
+        value, ok = QInputDialog.getText(self, "대기 재확인", "재확인 날짜와 선택 시각 (YYYY-MM-DD HH:MM, 한국 시각)",
                                          text=(today()+timedelta(days=1)).isoformat())
         if ok:
             try:
-                self.planning.set_waiting(ident,date.fromisoformat(value.strip()))
+                day, _, clock = value.strip().partition(" ")
+                self.planning.set_waiting(ident, date.fromisoformat(day), recheck_time=clock.strip())
                 self.refresh()
             except ValueError as error:
                 QMessageBox.information(self,"대기 재확인",str(error))
 
     def complete(self, ident):
         from .operations import task_plan
-        question = task_plan(self.store, ident).get("completion_check") or "선택한 업무를 완료할까요?"
-        if QMessageBox.question(self,"업무 완료",question) == QMessageBox.Yes:
+        from .qt_details import confirm_completion
+        if confirm_completion(self, task_plan(self.store, ident).get("completion_check")):
             self.store.set_status(ident,"끝남")
             self.refresh()
 

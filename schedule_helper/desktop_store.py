@@ -93,6 +93,10 @@ def _title(value: str) -> str:
     return value
 
 
+def completion_question(title: str) -> str:
+    return f"‘{title}’ 업무를 완료하셨나요?"
+
+
 def _category_name(value: str | None) -> str:
     value = _bounded(value, 100, "분류", nonempty=True)
     if value != value.strip() or any(unicodedata.category(char) in {"Cc", "Cf"} for char in value):
@@ -291,6 +295,10 @@ class DesktopStore(TaskChatStore):
         ).lastrowid
         if due is not None:
             connection.execute("INSERT INTO task_deadlines(task_id,due_date) VALUES (?,?)", (task_id, due))
+        connection.execute(
+            "INSERT INTO task_plan(task_id,condition,completion_check,priority,lead_days) VALUES (?,'',?,0,0)",
+            (task_id, completion_question(title)),
+        )
         return task_id
 
     def add_manual(self, title: str, due: str | None = None) -> int:
@@ -735,7 +743,7 @@ class DesktopStore(TaskChatStore):
 
     def _add_source_task(self, connection, source_id: int, title: str, due: str | None,
                          *, due_time: str | None = None, condition: str | None = None,
-                         category: str | None = None) -> None:
+                         category: str | None = None) -> int:
         task_id = self._insert_task(connection, title, due)
         connection.execute("INSERT INTO ai_task_sources(task_id,request_id) VALUES (?,?)", (task_id, source_id))
         if category is not None:
@@ -744,9 +752,10 @@ class DesktopStore(TaskChatStore):
             )
         if due_time is not None or condition is not None:
             connection.execute(
-                "INSERT INTO task_plan(task_id,due_time,condition,completion_check,priority,lead_days) VALUES (?,?,?,?,0,0)",
-                (task_id, due_time, condition or "", ""),
+                "UPDATE task_plan SET due_time=?,condition=? WHERE task_id=?",
+                (due_time, condition or "", task_id),
             )
+        return task_id
 
     def approve(self, source_id: int, indices: Iterable[int],
                 confirmed_dates: Mapping[int, str | None] | None = None, *,

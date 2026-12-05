@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from .planning import PlanningStore, parse_annual_tsv, today
+from .waiting import recheck_text
 
 
 def _button(title, action):
@@ -34,6 +35,14 @@ def _day_input(value):
     entry = QDateEdit(QDate(value.year, value.month, value.day))
     entry.setCalendarPopup(True)
     entry.setDisplayFormat("yyyy-MM-dd")
+    return entry
+
+
+def _clock_input():
+    entry = QLineEdit()
+    entry.setAccessibleName("재확인 시각 (한국 시각)")
+    entry.setPlaceholderText("HH:MM · 선택")
+    entry.setMaximumWidth(130)
     return entry
 
 
@@ -157,11 +166,13 @@ class PlanningPanel(QWidget):
 
     def _waiting_page(self):
         layout = self._page("대기 재확인")
-        self.waiting = _table(["업무", "재확인 날짜", "이전 상태"], "재확인할 대기 업무")
+        self.waiting = _table(["업무", "재확인 (한국 시각)", "이전 상태"], "재확인할 대기 업무")
+        self.waiting.setColumnWidth(1, 180)
         layout.addWidget(self.waiting, 1)
         self.next_recheck = _day_input(today() + timedelta(days=1))
-        layout.addLayout(_row(QLabel("다음 재확인"), self.next_recheck,
-                              _button("계속 대기", lambda: self._resolve_waiting("계속 대기")),
+        self.next_recheck_clock = _clock_input()
+        layout.addLayout(_row(QLabel("다음 재확인"), self.next_recheck, self.next_recheck_clock))
+        layout.addLayout(_row(_button("계속 대기", lambda: self._resolve_waiting("계속 대기")),
                               _button("이전 상태 복귀", lambda: self._resolve_waiting("이전 상태 복귀")),
                               _button("완료", lambda: self._resolve_waiting("완료")),
                               _button("업무를 대기로 전환…", self._set_waiting)))
@@ -243,7 +254,8 @@ class PlanningPanel(QWidget):
                     self._select_annual(selected)
                 _fill(self.cancellations, self.planning.annual_cancellations(), ("title", "year", "requested_utc"))
             elif mode == 1:
-                _fill(self.waiting, self.planning.waiting_reviews(), ("title", "recheck_date", "waiting_prior_state"))
+                _fill(self.waiting, self.planning.waiting_reviews(), (
+                    "title", lambda r: recheck_text(r["recheck_date"], r["recheck_time"]), "waiting_prior_state"))
             elif mode == 2:
                 _fill(self.repeats, self.planning.recurrences(),
                       ("title", "first_date", lambda r: "매일" if r["interval_days"] == 1 else "매주",
@@ -439,7 +451,8 @@ class PlanningPanel(QWidget):
             if action == "완료" and not self._confirm("업무 완료", f"{item['title']}을 끝냄으로 표시할까요?"):
                 return
             next_day = self.next_recheck.date().toPython() if action == "계속 대기" else None
-            self._run(lambda: self.planning.resolve_waiting(item, action, next_day))
+            self._run(lambda: self.planning.resolve_waiting(
+                item, action, next_day, recheck_time=self.next_recheck_clock.text().strip()))
 
     def _choose_task(self, title):
         dialog = QDialog(self)
@@ -451,18 +464,21 @@ class PlanningPanel(QWidget):
                 select.addItem(f"{task['title']} (#{task['id']})", task["id"])
         layout.addRow("업무", select)
         day = _day_input(today() + timedelta(days=1))
+        clock = _clock_input()
         if title != "업무 보관":
-            layout.addRow("재확인", day)
+            layout.addRow("재확인 날짜", day)
+            layout.addRow("재확인 시각 (한국 시각)", clock)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addRow(buttons)
-        return (select.currentData(), day.date().toPython()) if select.count() and dialog.exec() else (None, None)
+        return (select.currentData(), day.date().toPython(), clock.text().strip()) if (
+            select.count() and dialog.exec()) else (None, None, None)
 
     def _set_waiting(self):
-        task, day = self._choose_task("업무를 대기로 전환")
+        task, day, clock = self._choose_task("업무를 대기로 전환")
         if task is not None:
-            self._run(lambda: self.planning.set_waiting(task, day))
+            self._run(lambda: self.planning.set_waiting(task, day, recheck_time=clock))
 
     def _add_repeat(self):
         dialog = QDialog(self)
@@ -520,7 +536,7 @@ class PlanningPanel(QWidget):
             self._run(lambda: self.planning.stop_habit(item["id"]))
 
     def _choose_archive(self):
-        task, _ = self._choose_task("업무 보관")
+        task, _, _ = self._choose_task("업무 보관")
         if task is not None:
             self._run(lambda: self.planning.archive_task(task))
 

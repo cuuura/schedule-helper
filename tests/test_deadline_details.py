@@ -87,7 +87,9 @@ class DeadlineDetailsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.approve(identifier, [0])
             self.assertEqual(store.approve(identifier, [0], {0: None}), 1)
-            self.assertEqual(task_plan(store, store.tasks()[0]["id"]), {})
+            plan = task_plan(store, store.tasks()[0]["id"])
+            self.assertIsNone(plan["due_time"])
+            self.assertEqual(plan["condition"], "")
             for evidence in (
                 "2028년 2월 29일 17:00까지",
                 "2028년 2월 28일 15:30까지",

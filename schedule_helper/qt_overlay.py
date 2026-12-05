@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from .overlay_placement import (DEFAULT_HOTKEY, OverlaySettings, WindowsAppBar,
                                 hotkey_native, hotkey_text, select_tasks)
+from .waiting import recheck_text
 
 _PANEL_WIDTH = 352
 _PANEL_HEIGHT = 420
@@ -245,7 +246,7 @@ class OverlayController(QObject):
         self._hovered = False
         self._showing_from = 0
         self._previous = (0, None)
-        self._snapshot: tuple[tuple[Any, str, str, str, int, str], ...] = ()
+        self._snapshot: tuple[tuple[Any, str, str, str, int, str, str], ...] = ()
         self._urgent_count = 0
         self._complete_buttons: list[QPushButton] = []
         self._alert: QWidget | None = None
@@ -659,7 +660,8 @@ class OverlayController(QObject):
                     self._heading.setAccessibleDescription(str(error))
         active = [task for task in tasks if task.get("status") not in {"완료", "끝남", "취소", "보관"}]
         snapshot = tuple((task["id"], str(task["title"]), str(task.get("due") or ""), str(task.get("status") or ""),
-                          int(task.get("priority") or 0), str(task.get("recommended_start") or "")) for task in active)
+                          int(task.get("priority") or 0), str(task.get("recommended_start") or ""),
+                          recheck_text(task.get("recheck_date"), task.get("recheck_time"))) for task in active)
         urgent = sum(bool(task.get("urgent_alert")) for task in active)
         if urgent != self._urgent_count:
             self._urgent_count = urgent
@@ -693,7 +695,7 @@ class OverlayController(QObject):
                 item.widget().hide()
                 item.widget().deleteLater()
         shown = select_tasks(self._snapshot, self._preferences.content, self._group)
-        groups: list[list[tuple[Any, str, str, str, int, str]]] = [[] for _ in _GROUPS]
+        groups: list[list[tuple[Any, str, str, str, int, str, str]]] = [[] for _ in _GROUPS]
         for task in shown:
             groups[self._group(task[2], task[3], task[5])].append(task)
         self._waiting.setText(f"대기 {sum('대기' in task[3] or '기다리는' in task[3] for task in self._snapshot)}")
@@ -713,8 +715,9 @@ class OverlayController(QObject):
             heading.addWidget(_text(str(len(items)), "groupCount"))
             heading.addStretch()
             self._card_layout.addWidget(heading_row)
-            for identifier, title, due, status, priority, recommended_start in items:
-                self._card_layout.addWidget(self._task_card(identifier, title, due, status, tone, priority, recommended_start))
+            for identifier, title, due, status, priority, recommended_start, recheck in items:
+                self._card_layout.addWidget(self._task_card(identifier, title, due, status, tone, priority,
+                                                            recommended_start, recheck))
         self._card_layout.addStretch()
         self._card_layout.activate()
         if selected is not None:
@@ -724,7 +727,7 @@ class OverlayController(QObject):
                     break
 
     def _task_card(self, identifier: Any, title: str, due: str, status: str, tone: str, priority: int,
-                   recommended_start: str) -> QFrame:
+                   recommended_start: str, recheck: str) -> QFrame:
         card = QFrame()
         card.setObjectName("taskCard")
         card.setProperty("tone", tone)
@@ -763,6 +766,8 @@ class OverlayController(QObject):
             labels.addLayout(meta_row)
         if recommended_start:
             labels.addWidget(_text(f"권장 착수 · {recommended_start}", "recommendedStart", wrap=True))
+        if recheck:
+            labels.addWidget(_text(f"재확인 · {recheck}", "recommendedStart", wrap=True))
         row.addLayout(labels, 1)
         if self._editing:
             complete = _button("완료…", "completeAction", lambda: self._complete_task(identifier))
