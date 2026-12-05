@@ -19,6 +19,22 @@ AFTER INSERT ON ai_deleted_sources
 BEGIN DELETE FROM ai_registration_deadline_details WHERE request_id=NEW.request_id; END
 """
 
+PROPOSAL_CATEGORIES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ai_registration_categories (
+    request_id INTEGER NOT NULL, position INTEGER NOT NULL,
+    category TEXT NOT NULL CHECK(typeof(category)='text' AND length(category) BETWEEN 1 AND 100),
+    evidence TEXT NOT NULL CHECK(typeof(evidence)='text' AND length(evidence) BETWEEN 1 AND 300),
+    grounded INTEGER NOT NULL CHECK(grounded IN (0,1)),
+    PRIMARY KEY(request_id,position),
+    FOREIGN KEY(request_id,position) REFERENCES ai_registration_items(request_id,position) ON DELETE CASCADE
+)
+"""
+PROPOSAL_CATEGORIES_PURGE = """
+CREATE TRIGGER IF NOT EXISTS clear_ai_categories
+AFTER INSERT ON ai_deleted_sources
+BEGIN DELETE FROM ai_registration_categories WHERE request_id=NEW.request_id; END
+"""
+
 SCHEMA = (
     ('table', 'tasks', 'CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL, reminder_at TEXT, completed_at TEXT, scheduled_utc TEXT)'),
     ('table', 'reminder_checkpoint', 'CREATE TABLE reminder_checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), through_utc TEXT NOT NULL)'),
@@ -88,6 +104,7 @@ COLUMNS = {
     'ai_registration_items': ('request_id', 'position', 'title', 'due_date', 'date_status', 'date_evidence', 'approved'),
     'ai_registration_deadline_details': ('request_id', 'position', 'due_time', 'due_time_evidence',
                                          'condition', 'time_grounded', 'condition_grounded'),
+    'ai_registration_categories': ('request_id', 'position', 'category', 'evidence', 'grounded'),
     'ai_registration_images': ('request_id', 'position', 'media_type', 'data'),
     'ai_registration_policy': ('request_id', 'mode', 'applied_utc', 'undone_utc'),
     'ai_registration_auto_tasks': ('request_id', 'position', 'task_id', 'created_utc'),

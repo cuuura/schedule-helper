@@ -92,7 +92,7 @@ def _title(value: str) -> str:
     return value
 
 
-def _category_name(value: str) -> str:
+def _category_name(value: str | None) -> str:
     value = _bounded(value, 100, "분류", nonempty=True)
     if value != value.strip() or any(unicodedata.category(char) in {"Cc", "Cf"} for char in value):
         raise ValueError("업무 분류의 문자를 확인하세요.")
@@ -632,7 +632,8 @@ class DesktopStore(TaskChatStore):
         if has_details or has_categories:
             originals = [connection.execute("SELECT input FROM ai_registration_requests WHERE id=?", (source_id,)).fetchone()[0]]
             originals.extend(row[0] for row in connection.execute(
-                "SELECT extracted_text FROM ai_registration_documents WHERE request_id=? ORDER BY position", (source_id,),
+                "SELECT extracted_text FROM ai_registration_documents WHERE request_id=? "
+                "AND status IN ('extracted','partial') ORDER BY position", (source_id,),
             ))
             has_images = connection.execute(
                 "SELECT 1 FROM ai_registration_images WHERE request_id=? LIMIT 1", (source_id,),

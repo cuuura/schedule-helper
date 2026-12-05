@@ -18,13 +18,14 @@ def main(folder):
     with TemporaryDirectory() as temp:
         db = Path(temp)/"registration.sqlite3"
         with DesktopStore(db) as store:
+            store.set_setting("notification_category:교무", "2")
             ui = QuickInput(store)
             ui.show()
             quote = "성적 입력 점검표를 2027-03-15 17:00까지 제출 · 도착분만 인정"
             QApplication.clipboard().setText("교무처 공문 · "+quote)
             ui.paste()
             payload = {"tasks":[{"title":"성적 입력 점검표 제출","due_date":"2027-03-15","date_status":"explicit",
-                                 "date_evidence":quote, "due_time":"17:00", "due_time_evidence":quote, "condition":"도착분만 인정"}]}
+                                 "date_evidence":quote, "category":"교무", "category_evidence":"교무처 공문", "due_time":"17:00", "due_time_evidence":quote, "condition":"도착분만 인정"}]}
             ui.engine = lambda *a,**kw: json.dumps(payload, ensure_ascii=False)
             ui.start()
             from time import monotonic, sleep
@@ -36,7 +37,7 @@ def main(folder):
             ui.results.item(0).setCheckState(Qt.Checked)
             def confirm_time_and_condition():
                 dialog = app.activeModalWidget()
-                if dialog is None or dialog.windowTitle() != "마감 시각·조건 확인":
+                if dialog is None or dialog.windowTitle() != "마감 시각·조건·분류 확인":
                     app.exit(2)
                     return
                 for box in dialog.findChildren(QCheckBox):
@@ -47,6 +48,7 @@ def main(folder):
                 ui.approve()
         with DesktopStore(db) as store:
             assert len(store.tasks())==1 and store.tasks()[0]["due"]=="2027-03-15"
+            assert store.tasks()[0]["category"] == "교무"
             assert store.linked_sources(store.tasks()[0]["id"])
             from schedule_helper.operations import task_plan
             details = task_plan(store,store.tasks()[0]["id"])
@@ -65,14 +67,21 @@ def main(folder):
             store.set_status(task,status)
             if status == "하는 중":
                 store._connection.execute("INSERT INTO task_plan(task_id,lead_days,condition,completion_check,priority) VALUES(?,?,'','',0)", (task, 2))
+                store._connection.execute("UPDATE task_board SET category=? WHERE task_id=?", ("교무", task))
                 next_due = (today()+timedelta(days=4)).isoformat()
                 chat = store.start_task_chat(task, f"제출 기한을 {next_due}로 변경해 줘.")
                 store.save_task_chat(chat["id"], {"action":"DEADLINE","date":next_due,
                     "answer":"요청하신 날짜로 변경할 수 있습니다. 적용 전에 기한을 확인해 주세요."})
         evidence = "제출 기한 2027-03-15 17:00까지 도착분"
-        source=store.create_source("교재 개발 사업 안내\n제출 항목  결과보고서\n"+evidence)
-        store.save_receipt(source,json.dumps({"tasks":[{"title":"교재 개발 결과보고서 제출","due_date":"2027-03-15",
-            "date_status":"explicit","date_evidence":evidence,"due_time":"17:00","due_time_evidence":evidence,"condition":"도착분"}]},ensure_ascii=False))
+        header = "공문번호: 교무-137\n발신처: 교무처\n시행일: 2027-03-01"
+        prior = store.create_source(header)
+        from schedule_helper.operations import confirm_key
+        confirm_key(store, prior, "교무-137", "교무처", "2027-03-01")
+        store.register_source_manually(prior, "교재 개발 보고서 서식 확인")
+        source=store.create_source(header+"\n교무 · 교재 개발 사업 안내\n제출 항목  결과보고서\n"+evidence)
+        store.save_receipt(source,json.dumps({"document":{"number":"교무-137","sender":"교무처","issued":"2027-03-01","evidence":"공문번호: 교무-137"},
+            "tasks":[{"title":"교재 개발 결과보고서 제출","due_date":"2027-03-15",
+            "date_status":"explicit","date_evidence":evidence,"category":"교무","category_evidence":"교무 · 교재 개발 사업 안내","due_time":"17:00","due_time_evidence":evidence,"condition":"도착분"}]},ensure_ascii=False))
         assert store.replay_receipt(source)=="applied"
         store.create_source("학과 운영비 집행 계획 제출 안내\n담당자에게 제출 일정을 확인해 주세요.",
             images=[("image/png", (Path(__file__).resolve().parents[1]/"poc2_fixtures"/"table.png").read_bytes())])

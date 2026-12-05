@@ -543,7 +543,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path)
     parser.add_argument("--dashboard",action="store_true")
-    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","planning","chat","inbox","reminder","connection","subscription"))
+    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","planning","chat","inbox","reminder","connection","subscription","duplicate"))
     parser.add_argument("--output",type=Path)
     args = parser.parse_args(argv)
     if args.snapshot and (not args.output or args.db is None or args.db.resolve() == default_path().resolve()):
@@ -586,8 +586,8 @@ def main(argv=None):
         if args.snapshot:
             window.show()
             target = window
-            if args.snapshot in ("review","capture"):
-                state = "ready" if args.snapshot == "review" else "pending"
+            if args.snapshot in ("review","capture","duplicate"):
+                state = "pending" if args.snapshot == "capture" else "ready"
                 source = next(s for s in store.sources() if s["state"] == state)
                 window.open_input(source["id"])
                 target = window.dialog
@@ -622,6 +622,13 @@ def main(argv=None):
                         painter.drawPixmap(0,image.height(),body)
                         painter.end()
                         image = composed
+                    elif args.snapshot == "duplicate":
+                        prompt = QApplication.activeModalWidget()
+                        if not prompt or prompt.windowTitle() != "공문 중복 후보 확인":
+                            app.exit(2)
+                            return
+                        image = prompt.grab()
+                        prompt.reject()
                     else:
                         image = target.grab()
                     app.exit(0 if image.save(str(args.output)) else 2)
@@ -638,6 +645,10 @@ def main(argv=None):
                 target._finished.connect(checked, Qt.QueuedConnection)
                 QTimer.singleShot(0, target.offline.click)
                 QTimer.singleShot(15000, lambda: app.exit(2))
+            elif args.snapshot == "duplicate":
+                target.results.item(0).setCheckState(Qt.Checked)
+                QTimer.singleShot(0, target.approve)
+                QTimer.singleShot(700, capture)
             else:
                 QTimer.singleShot(700,capture)
         if not args.snapshot and args.db is None and not store.get_setting("first_run_notice"):

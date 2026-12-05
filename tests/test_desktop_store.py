@@ -7,6 +7,8 @@ from contextlib import closing
 from pathlib import Path
 
 from schedule_helper.desktop_store import DesktopStore
+from schedule_helper.operations import apply_auto
+from schedule_helper.planning import PlanningStore
 from schedule_helper.store import TaskStore
 
 
@@ -170,6 +172,65 @@ class DesktopStoreTests(unittest.TestCase):
                 self.assertEqual(record["memo"], "수정")
                 self.assertEqual(record["images"], [("image/png", PNG)] * 2)
             self.assertEqual(store.source(source)["memo"], "수정")
+
+    def test_category_confirmed_batch_uses_only_current_exact_proposals(self):
+        with DesktopStore(self.path) as store:
+            store.set_setting("notification_category:학사", "default")
+            store.set_setting("notification_category:시설", "default")
+            self.assertEqual(store.ai_categories(), ["시설", "학사"])
+            source = store.create_source("출석부 제출\n시설 점검")
+            items = [dict(proposal("출석부 제출"), category="학사", category_evidence="출석부  제출"),
+                     dict(proposal("시설 점검"), category="시설", category_evidence="시설 점검")]
+            self.assertTrue(store.save_proposals(source, items))
+        with DesktopStore(self.path) as store:
+            first, second = store.source(source)["proposals"]
+            self.assertEqual((first["category"], first["category_evidence"], first["category_grounded"]),
+                             ("학사", "출석부 제출", True))
+            self.assertTrue(second["category_grounded"])
+            store._connection.execute("DELETE FROM sample_settings WHERE key='notification_category:시설'")
+            with self.assertRaises(ValueError):
+                store.approve(source, [0, 1], confirmed_categories={0: "학사", 1: "시설"})
+            self.assertFalse(store.tasks())
+            self.assertEqual(store.approve(source, [0, 1], confirmed_categories={0: "학사", 1: None}), 2)
+            self.assertEqual(store.approve(source, [0, 1], confirmed_categories={0: "학사", 1: None}), 0)
+            self.assertEqual([task["category"] for task in store.tasks()], ["학사", ""])
+
+    def test_category_unsupported_text_is_omitted_and_unknown_name_cannot_be_approved(self):
+        with DesktopStore(self.path) as store:
+            store.set_setting("notification_category:학사", "default")
+            source = store.create_source("회의 안내", memo="회의록 작성")
+            items = [dict(proposal("회의 확인"), category="학사", category_evidence="회의록 작성"),
+                     dict(proposal("안내 확인"), category="새 분류", category_evidence="회의 안내")]
+            self.assertTrue(store.save_proposals(source, items))
+            self.assertTrue(all("category" not in item for item in store.source(source)["proposals"]))
+            self.assertIsNone(store._connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='ai_registration_categories'"
+            ).fetchone())
+            with self.assertRaises(ValueError):
+                store.approve(source, [0], confirmed_categories={0: "학사"})
+            self.assertEqual(store.approve(source, [0, 1]), 2)
+
+    def test_image_category_stays_unverified_until_review_and_purges_with_original(self):
+        with DesktopStore(self.path) as store:
+            store.set_setting("notification_category:학사", "default")
+            source = store.create_source("제출 자료 마감 2028-02-29", [("image/png", PNG)])
+            item = dict(proposal("제출 자료", "2028-02-29", "explicit", "제출 자료 마감 2028-02-29"),
+                        category="학사", category_evidence="수업 운영계획")
+            self.assertTrue(store.save_receipt(source, json.dumps({"tasks": [item]}), review_mode=1))
+            self.assertEqual(store.replay_receipt(source), "applied")
+            suggested = store.source(source)["proposals"][0]
+            self.assertEqual(suggested["category"], "학사")
+            self.assertFalse(suggested["category_grounded"])
+            self.assertEqual(apply_auto(store, source), 0)
+            self.assertEqual(store.approve(source, [0], confirmed_categories={0: "학사"}), 1)
+            task = store.tasks()[0]
+            self.assertEqual(task["category"], "학사")
+            planning = PlanningStore(store)
+            self.assertTrue(planning.archive_task(task["id"]))
+            self.assertEqual(planning.delete_archive_sources(task["id"], (1, 0)), (1, 0))
+            self.assertFalse(store._connection.execute(
+                "SELECT 1 FROM ai_registration_categories WHERE request_id=?", (source,)
+            ).fetchone())
 
     def test_manual_tasks_validate_dates_and_keep_completed_timestamp(self):
         with DesktopStore(self.path) as store:
