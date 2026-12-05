@@ -1,0 +1,667 @@
+"""The desktop SQLite store, sharing the C# v0.7.1 on-disk format."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+import tempfile
+from contextlib import closing, contextmanager
+from datetime import date, datetime, timezone
+from pathlib import Path
+from typing import Iterable, Iterator, Mapping
+
+from ._desktop_schema import COLUMNS, SCHEMA
+
+MAX_IMAGES = 5
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_DOCUMENTS = 4
+MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
+MAX_SOURCE_TEXT = 8_000
+MAX_MEMO = 2_000
+MAX_RECEIPT_BYTES = 64 * 1024
+
+_STATUS = {"할 일", "하는 중", "기다리는 중"}
+_COMPLETE = "끝남"
+_WAITING = "기다리는 중"
+_DATE_STATUS = ("none", "explicit", "inferred", "unreadable")
+
+# Released pre-v7 variants had these tables without the later additive columns.
+_ADDITIONS = {
+    "tasks": {"scheduled_utc": "TEXT"},
+    "ai_registration_requests": {
+        "memo": "TEXT NOT NULL DEFAULT ''",
+        "created_utc": "TEXT",
+        "revision": "INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0)",
+        "failed": "INTEGER NOT NULL DEFAULT 0 CHECK(failed IN (0,1))",
+    },
+    "ai_registration_items": {
+        "due_date": "TEXT",
+        "date_status": "INTEGER NOT NULL DEFAULT 0 CHECK(date_status IN (0,1,2,3))",
+        "date_evidence": "TEXT",
+        "approved": "INTEGER NOT NULL DEFAULT 0 CHECK(approved IN (0,1))",
+    },
+    "workspace_chat": {"instance": "TEXT"},
+    "task_board": {
+        "waiting_prior_state": "TEXT CHECK(waiting_prior_state IN ('할 일','하는 중'))",
+        "waiting_revision": "TEXT CHECK(length(waiting_revision)=32 AND waiting_revision NOT GLOB '*[^0-9A-F]*')",
+    },
+}
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def _date(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("날짜를 YYYY-MM-DD 형식으로 입력하세요.")
+    try:
+        normalized = date.fromisoformat(value).isoformat()
+    except ValueError as exc:
+        raise ValueError("날짜를 YYYY-MM-DD 형식으로 입력하세요.") from exc
+    if normalized != value:
+        raise ValueError("날짜를 YYYY-MM-DD 형식으로 입력하세요.")
+    return normalized
+
+
+def _bounded(value: str, limit: int, label: str, *, nonempty: bool = False) -> str:
+    if not isinstance(value, str) or "\0" in value or (nonempty and not value.strip()):
+        raise ValueError(f"{label}을 확인하세요.")
+    try:
+        length = len(value.encode("utf-16-le")) // 2
+    except UnicodeError as exc:
+        raise ValueError(f"{label}에 잘못된 문자가 있습니다.") from exc
+    if length > limit:
+        raise ValueError(f"{label}은 {limit:,}자 이내로 입력하세요.")
+    return value
+
+
+def _title(value: str) -> str:
+    value = _bounded(value, 200, "업무명", nonempty=True).strip()
+    if any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value):
+        raise ValueError("업무명에 잘못된 문자가 있습니다.")
+    return value
+
+
+def _images(values: Iterable[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
+    results = []
+    for media, data in values:
+        if not isinstance(data, (bytes, bytearray)) or not 0 < len(data) <= MAX_IMAGE_BYTES:
+            raise ValueError("캡처는 한 장당 최대 5MB입니다.")
+        if not ((media == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n"))
+                or (media == "image/jpeg" and data.startswith(b"\xff\xd8\xff")
+                    and data.endswith(b"\xff\xd9"))):
+            raise ValueError("PNG 또는 JPEG 캡처를 선택하세요.")
+        results.append((media, bytes(data)))
+        if len(results) > MAX_IMAGES:
+            raise ValueError("캡처는 자료마다 최대 5장입니다.")
+    return results
+
+
+class DesktopStore:
+    """Open a native desktop database without changing the legacy verification CLI."""
+
+    def __init__(self, path: str | Path, *, read_only: bool = False):
+        self.path = Path(path).expanduser().resolve()
+        self.migration_backup: Path | None = None
+        existed = self.path.exists() and self.path.stat().st_size > 0
+        if not read_only:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._connection = sqlite3.connect(
+            self.path.as_uri() + "?mode=ro" if read_only else self.path,
+            uri=read_only,
+            timeout=5,
+            isolation_level=None,
+        )
+        self._connection.row_factory = sqlite3.Row
+        try:
+            self._connection.execute("PRAGMA foreign_keys=ON")
+            if not read_only:
+                self._connection.execute("PRAGMA secure_delete=ON")
+                self._ensure_schema(existed)
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self) -> DesktopStore:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._connection.close()
+
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        self._connection.execute("BEGIN IMMEDIATE")
+        try:
+            yield self._connection
+            self._connection.commit()
+        except BaseException:
+            self._connection.rollback()
+            raise
+
+    def _ensure_schema(self, existed: bool) -> None:
+        with self._write() as connection:
+            existing = dict(connection.execute(
+                "SELECT name,type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+            ))
+            if existing and existing.get("tasks") != "table":
+                raise ValueError("스케쥴 헬퍼 업무 데이터베이스를 선택하세요.")
+
+            alterations = []
+            for table, required in COLUMNS.items():
+                if table not in existing:
+                    continue
+                if existing[table] != "table":
+                    raise ValueError(f"데이터베이스에 올바른 {table} 테이블이 없습니다.")
+                columns = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')}
+                for column in required:
+                    if column in columns:
+                        continue
+                    definition = _ADDITIONS.get(table, {}).get(column)
+                    if definition is None:
+                        raise ValueError(f"데이터베이스에 필요한 열이 없습니다. {table}.{column}")
+                    alterations.append(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {definition}')
+
+            new_schema = []
+            for kind, name, sql in SCHEMA:
+                if name not in existing:
+                    new_schema.append(sql)
+                elif existing[name] != kind:
+                    raise ValueError(f"데이터베이스 항목 형식이 올바르지 않습니다. {name}")
+
+            if not alterations and not new_schema:
+                return
+            if existed:
+                self.migration_backup = self._snapshot_before_migration()
+
+            for statement in alterations:
+                connection.execute(statement)
+            for statement in new_schema:
+                connection.execute(statement)
+
+            connection.execute(
+                "INSERT OR IGNORE INTO task_instances(task_id,instance) SELECT id,hex(randomblob(16)) FROM tasks"
+            )
+            connection.execute(
+                """
+                UPDATE task_board SET waiting_prior_state=COALESCE(waiting_prior_state,'할 일'),
+                    waiting_revision=COALESCE(waiting_revision,hex(randomblob(16)))
+                WHERE state='기다리는 중' AND (waiting_prior_state IS NULL OR waiting_revision IS NULL)
+                """
+            )
+            connection.execute(
+                """
+                UPDATE workspace_chat SET state='dismissed'
+                WHERE instance IS NULL AND state IN ('pending','review','applied')
+                """
+            )
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO ai_task_sources(task_id,request_id)
+                SELECT task_id,request_id FROM ai_registration_auto_tasks WHERE task_id IS NOT NULL
+                """
+            ) if "ai_task_sources" not in existing else None
+
+    def _snapshot_before_migration(self) -> Path:
+        # The writer holds RESERVED. A separate read-only connection can take a
+        # consistent snapshot and still includes any committed WAL contents.
+        with tempfile.NamedTemporaryFile(
+            prefix=f"{self.path.stem}.pre-python-migration-",
+            suffix=".sqlite3",
+            dir=self.path.parent,
+            delete=False,
+        ) as destination:
+            path = Path(destination.name)
+        try:
+            with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=5)) as source:
+                with closing(sqlite3.connect(path, timeout=5)) as target:
+                    source.backup(target)
+                    target.execute("PRAGMA journal_mode=DELETE")
+                    if target.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                        raise OSError("업그레이드 전 백업 무결성을 확인하지 못했습니다.")
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        return path
+
+    def tasks(self) -> list[dict]:
+        return [dict(row) for row in self._connection.execute(
+            """
+            SELECT t.id,t.title,d.due_date AS due,
+                CASE WHEN t.completed_at IS NULL THEN COALESCE(b.state,'할 일') ELSE '끝남' END AS status,
+                COALESCE(b.category,'') AS category,t.reminder_at AS reminder_utc,t.completed_at AS completed_utc,
+                t.created_at AS created_utc,b.recheck_date,p.due_time,p.internal_due,p.priority
+            FROM tasks t LEFT JOIN task_deadlines d ON d.task_id=t.id
+            LEFT JOIN task_board b ON b.task_id=t.id LEFT JOIN task_plan p ON p.task_id=t.id
+            WHERE NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)
+            ORDER BY t.id
+            """
+        )]
+
+    @staticmethod
+    def _insert_task(connection: sqlite3.Connection, title: str, due: str | None) -> int:
+        task_id = connection.execute(
+            "INSERT INTO tasks(title,created_at) VALUES (?,?)", (title, _utc_now())
+        ).lastrowid
+        if due is not None:
+            connection.execute("INSERT INTO task_deadlines(task_id,due_date) VALUES (?,?)", (task_id, due))
+        return task_id
+
+    def add_manual(self, title: str, due: str | None = None) -> int:
+        title, due = _title(title), _date(due)
+        with self._write() as connection:
+            return self._insert_task(connection, title, due)
+
+    def set_status(self, task_id: int, status: str) -> bool:
+        if status == "완료":
+            status = _COMPLETE
+        if status not in _STATUS and status != _COMPLETE:
+            raise ValueError("업무 상태를 확인하세요.")
+        with self._write() as connection:
+            task = connection.execute(
+                """
+                SELECT t.title,t.completed_at,b.state,b.recheck_date,b.waiting_prior_state
+                FROM tasks t LEFT JOIN task_board b ON b.task_id=t.id WHERE t.id=?
+                AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)
+                """, (task_id,)
+            ).fetchone()
+            if task is None:
+                return False
+            if status == _COMPLETE:
+                connection.execute(
+                    "UPDATE tasks SET completed_at=COALESCE(completed_at,?) WHERE id=?", (_utc_now(), task_id)
+                )
+                return True
+            if task["completed_at"] is not None:
+                connection.execute(
+                    "INSERT INTO task_history(task_id,title,event,at_utc) VALUES (?,?,'이전 완료',?)",
+                    (task_id, task["title"], task["completed_at"]),
+                )
+                connection.execute("UPDATE tasks SET completed_at=NULL WHERE id=?", (task_id,))
+            if (task["state"] or "할 일") == status:
+                return True
+            recheck = task["recheck_date"] if status == _WAITING else None
+            prior = (task["waiting_prior_state"] or task["state"] or "할 일") if status == _WAITING else None
+            connection.execute(
+                """
+                INSERT INTO task_board(task_id,state,recheck_date,waiting_prior_state,waiting_revision)
+                VALUES (?,?,?,?,CASE WHEN ?='기다리는 중' THEN hex(randomblob(16)) END)
+                ON CONFLICT(task_id) DO UPDATE SET state=excluded.state,recheck_date=excluded.recheck_date,
+                    waiting_prior_state=excluded.waiting_prior_state,waiting_revision=excluded.waiting_revision
+                """, (task_id, status, recheck, prior, status)
+            )
+            connection.execute(
+                "INSERT INTO task_history(task_id,title,event,at_utc) VALUES (?,?,?,?)",
+                (task_id, task["title"], status, _utc_now()),
+            )
+            return True
+
+    def create_source(self, text: str = "", images: Iterable[tuple[str, bytes]] = (), memo: str = "",
+                      *, documents: Iterable[Mapping] = ()) -> int:
+        text = _bounded(text, MAX_SOURCE_TEXT, "원문")
+        memo = _bounded(memo, MAX_MEMO, "메모")
+        images = _images(images)
+        documents = _documents(documents)
+        if not text.strip() and not images and not documents:
+            raise ValueError("텍스트, 캡처 또는 문서를 추가하세요.")
+        with self._write() as connection:
+            source_id = connection.execute(
+                "INSERT INTO ai_registration_requests(input,state,memo,created_utc) VALUES (?,'pending',?,?)",
+                (text, memo, _utc_now()),
+            ).lastrowid
+            self._insert_attachments(connection, source_id, images, documents)
+            return source_id
+
+    @staticmethod
+    def _insert_attachments(connection, source_id, images, documents, image_offset=0, document_offset=0):
+        connection.executemany(
+            "INSERT INTO ai_registration_images(request_id,position,media_type,data) VALUES (?,?,?,?)",
+            ((source_id, index, media, data) for index, (media, data) in enumerate(images, image_offset)),
+        )
+        connection.executemany(
+            """
+            INSERT INTO ai_registration_documents(request_id,position,file_name,data,extracted_text,status,detail)
+            VALUES (?,?,?,?,?,?,?)
+            """,
+            ((source_id, index, doc["file_name"], doc["data"], doc["extracted_text"], doc["status"], doc["detail"])
+             for index, doc in enumerate(documents, document_offset)),
+        )
+
+    def append_source(self, source_id: int, text: str = "", images: Iterable[tuple[str, bytes]] = (),
+                      *, documents: Iterable[Mapping] = ()) -> bool:
+        text = _bounded(text, MAX_SOURCE_TEXT, "원문")
+        images = _images(images)
+        documents = _documents(documents)
+        with self._write() as connection:
+            row = connection.execute(
+                """
+                SELECT input,(SELECT COUNT(*) FROM ai_registration_images WHERE request_id=r.id),
+                    (SELECT COUNT(*) FROM ai_registration_documents WHERE request_id=r.id)
+                FROM ai_registration_requests r WHERE id=? AND state='pending'
+                """, (source_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            if not text.strip() and not images and not documents:
+                return True
+            original = "\n\n".join(value for value in (row[0], text) if value.strip())
+            _bounded(original, MAX_SOURCE_TEXT, "원문")
+            if row[1] + len(images) > MAX_IMAGES or row[2] + len(documents) > MAX_DOCUMENTS:
+                raise ValueError("자료마다 캡처 5장과 문서 4개까지 저장할 수 있습니다.")
+            self._insert_attachments(connection, source_id, images, documents, row[1], row[2])
+            connection.execute(
+                "UPDATE ai_registration_requests SET input=?,revision=revision+1,failed=0 WHERE id=?",
+                (original, source_id),
+            )
+            return True
+
+    def set_source_memo(self, source_id: int, memo: str) -> bool:
+        memo = _bounded(memo, MAX_MEMO, "메모")
+        return self._connection.execute(
+            """
+            UPDATE ai_registration_requests SET memo=?1,revision=revision+(memo<>?1),
+                failed=CASE WHEN memo<>?1 THEN 0 ELSE failed END WHERE id=?2 AND state='pending'
+            """, (memo, source_id)
+        ).rowcount == 1
+
+    def sources(self) -> list[dict]:
+        return [dict(row) for row in self._connection.execute(
+            """
+            SELECT r.*,(SELECT COUNT(*) FROM ai_registration_images i WHERE i.request_id=r.id) AS image_count,
+                (SELECT COUNT(*) FROM ai_registration_documents d WHERE d.request_id=r.id) AS document_count,
+                (SELECT COUNT(*) FROM ai_registration_items p WHERE p.request_id=r.id AND p.approved=0) AS proposal_count,
+                EXISTS (SELECT 1 FROM ai_registration_receipts a WHERE a.request_id=r.id) AS has_receipt
+            FROM ai_registration_requests r WHERE r.state IN ('pending','ready') ORDER BY r.id DESC
+            """
+        )]
+
+    def source(self, source_id: int) -> dict | None:
+        # The selected source, attachments and normalized response share one read snapshot.
+        self._connection.execute("BEGIN")
+        try:
+            row = self._connection.execute(
+                """
+                SELECT r.*,n.reason AS no_action_required,s.number AS suggested_number,
+                    s.sender AS suggested_sender,s.issued AS suggested_issued,s.evidence AS suggested_evidence,
+                    EXISTS (SELECT 1 FROM ai_registration_receipts a WHERE a.request_id=r.id) AS has_receipt
+                FROM ai_registration_requests r
+                LEFT JOIN ai_reference_notices n ON n.request_id=r.id
+                LEFT JOIN ai_document_suggestions s ON s.request_id=r.id
+                WHERE r.id=? AND NOT EXISTS (SELECT 1 FROM ai_deleted_sources WHERE request_id=r.id)
+                """, (source_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            result = dict(row)
+            result["images"] = [tuple(r) for r in self._connection.execute(
+                "SELECT media_type,data FROM ai_registration_images WHERE request_id=? ORDER BY position", (source_id,)
+            )]
+            result["documents"] = [dict(r) for r in self._connection.execute(
+                "SELECT file_name,data,extracted_text,status,detail FROM ai_registration_documents "
+                "WHERE request_id=? ORDER BY position", (source_id,)
+            )]
+            result["proposals"] = self._proposals(self._connection, source_id)
+            return result
+        finally:
+            self._connection.rollback()
+
+    @staticmethod
+    def _proposals(connection, source_id: int) -> list[dict]:
+        proposals = []
+        for row in connection.execute(
+            "SELECT position,title,due_date,date_status,date_evidence,approved "
+            "FROM ai_registration_items WHERE request_id=? ORDER BY position", (source_id,)
+        ):
+            proposal = dict(row)
+            proposal["date_status"] = _DATE_STATUS[proposal["date_status"]]
+            proposal["approved"] = bool(proposal["approved"])
+            proposals.append(proposal)
+        return proposals
+
+    def linked_sources(self, task_id: int) -> list[dict]:
+        return [dict(row) for row in self._connection.execute(
+            """
+            SELECT r.id,r.input,r.memo,r.state,r.created_utc,k.number,k.sender,k.issued
+            FROM ai_task_sources s JOIN ai_registration_requests r ON r.id=s.request_id
+            LEFT JOIN source_document_keys k ON k.request_id=r.id
+            WHERE s.task_id=? AND NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=r.id)
+            ORDER BY r.id DESC
+            """, (task_id,)
+        )]
+
+    def save_receipt(self, source_id: int, response: str, expected_revision: int | None = None,
+                     review_mode: int = 0) -> bool:
+        if review_mode not in (0, 1, 2):
+            raise ValueError("AI 등록 확인 방식을 선택하세요.")
+        if not isinstance(response, str) or "\0" in response or len(response.encode("utf-8")) > MAX_RECEIPT_BYTES:
+            raise ValueError("AI 응답 저장 한도를 넘었습니다.")
+        return self._connection.execute(
+            """
+            INSERT INTO ai_registration_receipts(request_id,revision,review_mode,response)
+            SELECT id,revision,?,? FROM ai_registration_requests r
+            WHERE id=? AND state='pending' AND (? IS NULL OR revision=?)
+                AND NOT EXISTS (SELECT 1 FROM ai_registration_receipts a WHERE a.request_id=r.id)
+            """, (review_mode, response, source_id, expected_revision, expected_revision)
+        ).rowcount == 1
+
+    def mark_analysis_failed(self, source_id: int, expected_revision: int | None = None) -> bool:
+        return self._connection.execute(
+            "UPDATE ai_registration_requests SET failed=1 WHERE id=? AND state='pending' "
+            "AND (? IS NULL OR revision=?)", (source_id, expected_revision, expected_revision)
+        ).rowcount == 1
+
+    def replay_receipt(self, source_id: int, expected_revision: int | None = None) -> str:
+        from .claude import ClaudeError, parse_receipt
+
+        with self._write() as connection:
+            row = connection.execute(
+                """
+                SELECT a.response,a.review_mode FROM ai_registration_receipts a
+                JOIN ai_registration_requests r ON r.id=a.request_id AND r.revision=a.revision
+                WHERE r.id=? AND r.state='pending' AND (? IS NULL OR r.revision=?)
+                """, (source_id, expected_revision, expected_revision)
+            ).fetchone()
+            if row is None:
+                return "missing"
+            try:
+                parsed = parse_receipt(row["response"])
+                proposals = _normalize_proposals(parsed["tasks"])
+                suggestion, reason = _response_metadata(parsed)
+            except (ClaudeError, ValueError, TypeError, KeyError, UnicodeError):
+                connection.execute("UPDATE ai_registration_requests SET failed=1 WHERE id=?", (source_id,))
+                connection.execute("DELETE FROM ai_registration_receipts WHERE request_id=?", (source_id,))
+                return "rejected"
+            self._persist_response(connection, source_id, proposals, suggestion, reason, row["review_mode"])
+            return "applied"
+
+    def replay_pending_receipts(self) -> dict[int, str]:
+        source_ids = [row[0] for row in self._connection.execute(
+            "SELECT request_id FROM ai_registration_receipts ORDER BY request_id"
+        )]
+        return {source_id: self.replay_receipt(source_id) for source_id in source_ids}
+
+    def save_proposals(self, source_id: int, proposals: Iterable[Mapping], expected_revision: int | None = None) -> bool:
+        """Save manually supplied or test proposals through the same binding checks."""
+        normalized = _normalize_proposals(proposals)
+        with self._write() as connection:
+            original = connection.execute(
+                "SELECT revision FROM ai_registration_requests WHERE id=? AND state='pending'", (source_id,)
+            ).fetchone()
+            if original is None or (expected_revision is not None and expected_revision != original[0]):
+                return False
+            self._persist_response(connection, source_id, normalized, None, None, 0)
+            return True
+
+    @staticmethod
+    def _persist_response(connection, source_id, proposals, suggestion, reason, review_mode):
+        connection.executemany(
+            "INSERT INTO ai_registration_items(request_id,position,title,due_date,date_status,date_evidence) "
+            "VALUES (?,?,?,?,?,?)",
+            ((source_id, index, title, due, status, evidence)
+             for index, (title, due, status, evidence) in enumerate(proposals)),
+        )
+        connection.execute("UPDATE ai_registration_requests SET state='ready',failed=0 WHERE id=?", (source_id,))
+        if review_mode != 0:
+            connection.execute(
+                "INSERT INTO ai_registration_policy(request_id,mode) VALUES (?,?)", (source_id, review_mode)
+            )
+        if suggestion is not None:
+            connection.execute(
+                "INSERT INTO ai_document_suggestions(request_id,number,sender,issued,evidence) VALUES (?,?,?,?,?)",
+                (source_id, *suggestion),
+            )
+        if reason is not None:
+            connection.execute("INSERT INTO ai_reference_notices(request_id,reason) VALUES (?,?)", (source_id, reason))
+
+    @staticmethod
+    def _mark_approved(connection, source_id: int, position: int) -> None:
+        connection.execute(
+            "UPDATE ai_registration_items SET approved=1 WHERE request_id=? AND position=?", (source_id, position)
+        )
+
+    @staticmethod
+    def _finish_source(connection, source_id: int) -> None:
+        connection.execute(
+            """
+            UPDATE ai_registration_requests SET state='approved',failed=0 WHERE id=?
+            AND NOT EXISTS (SELECT 1 FROM ai_registration_items WHERE request_id=? AND approved=0)
+            """, (source_id, source_id)
+        )
+
+    def _add_source_task(self, connection, source_id: int, title: str, due: str | None) -> None:
+        task_id = self._insert_task(connection, title, due)
+        connection.execute("INSERT INTO ai_task_sources(task_id,request_id) VALUES (?,?)", (task_id, source_id))
+
+    def approve(self, source_id: int, indices: Iterable[int],
+                confirmed_dates: Mapping[int, str | None] | None = None) -> int:
+        selected = set(indices)
+        if not selected:
+            return 0
+        if any(type(item) is not int or item < 0 for item in selected):
+            raise ValueError("AI 제안 선택을 확인하세요.")
+        confirmed = confirmed_dates or {}
+        with self._write() as connection:
+            if connection.execute(
+                "SELECT 1 FROM ai_registration_requests WHERE id=? AND state='ready'", (source_id,)
+            ).fetchone() is None:
+                return 0
+            proposals = self._proposals(connection, source_id)
+            if max(selected) >= len(proposals):
+                raise ValueError("AI 제안 선택을 확인하세요.")
+            approved = 0
+            for position in sorted(selected):
+                item = proposals[position]
+                if item["approved"]:
+                    continue
+                due = item["due_date"]
+                if position in confirmed:
+                    due = _date(confirmed[position])
+                elif item["date_status"] in ("inferred", "unreadable"):
+                    raise ValueError("추정하거나 읽을 수 없는 날짜는 직접 확인하세요.")
+                self._add_source_task(connection, source_id, item["title"], due)
+                self._mark_approved(connection, source_id, position)
+                approved += 1
+            if approved:
+                self._finish_source(connection, source_id)
+            return approved
+
+    def register_source_manually(self, source_id: int, title: str, due: str | None = None,
+                                 position: int | None = None) -> bool:
+        title, due = _title(title), _date(due)
+        with self._write() as connection:
+            state = connection.execute(
+                "SELECT state FROM ai_registration_requests WHERE id=? AND state IN ('pending','ready')", (source_id,)
+            ).fetchone()
+            if state is None:
+                return False
+            proposals = self._proposals(connection, source_id)
+            if position is None:
+                if proposals:
+                    raise ValueError("직접 등록할 AI 제안을 선택하세요.")
+            elif type(position) is not int or not 0 <= position < len(proposals):
+                raise ValueError("직접 등록할 AI 제안을 선택하세요.")
+            elif proposals[position]["approved"]:
+                return False
+            self._add_source_task(connection, source_id, title, due)
+            if position is not None:
+                self._mark_approved(connection, source_id, position)
+            self._finish_source(connection, source_id)
+            return True
+
+    def dismiss_source(self, source_id: int) -> bool:
+        return self._connection.execute(
+            "UPDATE ai_registration_requests SET state='dismissed',failed=0 "
+            "WHERE id=? AND state IN ('pending','ready')", (source_id,)
+        ).rowcount == 1
+
+
+def _normalize_proposals(proposals: Iterable[Mapping]) -> list[tuple[str, str | None, int, str | None]]:
+    results = []
+    seen = set()
+    for proposal in proposals:
+        if len(results) >= 20:
+            raise ValueError("AI 제안은 최대 20건입니다.")
+        title = _title(proposal["title"])
+        due = _date(proposal["due_date"])
+        raw_status = proposal["date_status"]
+        if raw_status not in _DATE_STATUS:
+            raise ValueError("AI 제안의 날짜 상태를 확인하세요.")
+        status = _DATE_STATUS.index(raw_status)
+        evidence = proposal["date_evidence"]
+        if evidence is not None:
+            evidence = _bounded(evidence, 300, "날짜 근거", nonempty=True).strip()
+        dated = raw_status in ("explicit", "inferred")
+        if dated != (due is not None) or (dated and not evidence) or (raw_status == "none" and evidence is not None):
+            raise ValueError("AI 제안의 날짜와 근거를 확인하세요.")
+        if (title, due) in seen:
+            raise ValueError("제목과 날짜가 같은 제안이 반복되었습니다.")
+        seen.add((title, due))
+        results.append((title, due, status, evidence))
+    return results
+
+
+def _response_metadata(parsed: Mapping):
+    document = parsed.get("document")
+    if document is not None:
+        document = (
+            _bounded(document["number"], 160, "문서 번호", nonempty=True).strip() if document["number"] is not None else None,
+            _bounded(document["sender"], 160, "발신처", nonempty=True).strip() if document["sender"] is not None else None,
+            _date(document["issued"]),
+            _bounded(document["evidence"], 300, "문서 근거", nonempty=True).strip(),
+        )
+        if document[:3] == (None, None, None):
+            raise ValueError("문서 식별 제안을 확인하세요.")
+    reason = parsed.get("no_action_required")
+    if reason is not None:
+        if isinstance(reason, Mapping):
+            reason = reason["reason"]
+        reason = _bounded(reason, 300, "참고 사유", nonempty=True).strip()
+        if parsed["tasks"]:
+            raise ValueError("참고 자료에는 등록 제안을 함께 둘 수 없습니다.")
+    return document, reason
+
+
+def _documents(documents: Iterable[Mapping]) -> list[dict]:
+    results = []
+    for doc in documents:
+        name = _bounded(doc["file_name"], 255, "파일 이름", nonempty=True)
+        if Path(name).name != name or "/" in name or "\\" in name or any(ord(char) < 32 for char in name):
+            raise ValueError("파일 이름을 확인하세요.")
+        data = doc["data"]
+        if not isinstance(data, (bytes, bytearray)) or not 0 < len(data) <= MAX_DOCUMENT_BYTES:
+            raise ValueError("문서 한 개의 파일 크기는 최대 20MB입니다.")
+        status = doc["status"]
+        extraction = _bounded(doc.get("extracted_text", ""), 32_000, "문서 추출 결과")
+        detail = _bounded(doc.get("detail", ""), 1000, "문서 상태 설명")
+        if status not in ("extracted", "partial", "unprocessed") or (status == "unprocessed") != (not extraction.strip()):
+            raise ValueError("문서의 추출 상태를 확인하세요.")
+        results.append({"file_name": name, "data": bytes(data), "extracted_text": extraction,
+                        "status": status, "detail": detail})
+        if len(results) > MAX_DOCUMENTS:
+            raise ValueError("첨부 문서는 자료마다 최대 4개입니다.")
+    return results

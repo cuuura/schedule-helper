@@ -1,0 +1,55 @@
+"""Exercise actual Qt inputs against a temporary DB, then seed release screenshots."""
+import json
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QMessageBox
+from schedule_helper.desktop import Workspace, STYLE, today
+from schedule_helper.desktop_store import DesktopStore
+from schedule_helper.qt_input import QuickInput
+
+def main(folder):
+    folder.mkdir(parents=True, exist_ok=False)
+    app = QApplication([])
+    app.setStyleSheet(STYLE)
+    with TemporaryDirectory() as temp:
+        db = Path(temp)/"registration.sqlite3"
+        with DesktopStore(db) as store:
+            ui = QuickInput(store)
+            ui.show()
+            QApplication.clipboard().setText("교무처 공문 · 성적 입력 점검표를 2027-03-15까지 제출")
+            ui.paste()
+            payload = {"tasks":[{"title":"성적 입력 점검표 제출","due_date":"2027-03-15","date_status":"explicit",
+                                 "date_evidence":"2027-03-15까지 제출"}]}
+            ui.engine = lambda *a,**kw: json.dumps(payload, ensure_ascii=False)
+            ui.start()
+            from time import monotonic, sleep
+            cutoff=monotonic()+10
+            while ui.cancel and monotonic()<cutoff:
+                app.processEvents()
+                sleep(.01)
+            assert ui.results.count()==1, ui.message.text()
+            ui.results.item(0).setCheckState(Qt.Checked)
+            with patch.object(QMessageBox,"question",return_value=QMessageBox.Yes):
+                ui.approve()
+        with DesktopStore(db) as store:
+            assert len(store.tasks())==1 and store.tasks()[0]["due"]=="2027-03-15"
+            assert store.linked_sources(store.tasks()[0]["id"])
+            assert store.approve(ui.source_id,[0])==0
+    with DesktopStore(folder/"sample.sqlite3") as store:
+        from datetime import timedelta
+        for title, offset, status in (("기자재 수리 견적 회신",-1,"할 일"),("참여 교수 확인서 취합",1,"하는 중"),
+                ("강의실 변경 결재",2,"기다리는 중"),("수강 정정 공지",0,"끝남"),("교재 개발 결과보고서 제출",6,"할 일")):
+            task = store.add_manual(title,(today()+timedelta(days=offset)).isoformat())
+            store.set_status(task,status)
+        source=store.create_source("교재 개발 사업 안내\n제출 항목  결과보고서\n제출 기한  2027-03-15")
+        store.save_receipt(source,json.dumps({"tasks":[{"title":"교재 개발 결과보고서 제출","due_date":"2027-03-15",
+            "date_status":"explicit","date_evidence":"제출 기한  2027-03-15"}]},ensure_ascii=False))
+        assert store.replay_receipt(source)=="applied"
+        store.create_source("학과 운영비 집행 계획 제출 안내\n담당자에게 제출 일정을 확인해 주세요.")
+    print("PASS Qt paste, local receipt, selected approval, durable linked task after restart")
+if __name__=="__main__":
+    main(Path(sys.argv[1]))

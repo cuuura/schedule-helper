@@ -1,0 +1,602 @@
+"""The always-on desktop panel and its Windows input boundary."""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+from collections.abc import Callable, Iterable, Mapping
+from ctypes import wintypes
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QPoint, QRect, QTimer, Qt
+from PySide6.QtGui import QCursor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QStyle,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+_TEAL = "#14685D"
+_PANEL_WIDTH = 352
+_PANEL_HEIGHT = 420
+_HEADER_HEIGHT = 48
+_GROUPS = ("마감 초과", "알림 도달", "24시간 이내", "예정 업무", "기다리는 중", "마감일 없음")
+_TOOL_FLAGS = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+
+_STYLE = """
+QWidget#overlayHeader { background: #14685d; color: white; border-radius: 8px; }
+QWidget#overlayBody, QWidget#overlayAlert { background: #f8fbf9; border: 1px solid #c9dfd8; border-radius: 8px; }
+QLabel#countChip { background: #25796d; color: white; border-radius: 9px; padding: 3px 8px; }
+QPushButton#headerAction { background: transparent; color: white; border: none; padding: 5px 4px; text-align: left; font-weight: 700; }
+QPushButton#dashboard { background: #25796d; color: white; border: none; border-radius: 5px; padding: 5px 8px; }
+QPushButton#dashboard:hover, QPushButton#headerAction:hover { background: #307f73; }
+QWidget#taskList, QScrollArea#taskScroll { background: transparent; border: none; }
+QLabel#groupTitle { color: #37534d; font-weight: 700; padding: 7px 1px 2px 1px; }
+QFrame#taskCard { background: white; border: 1px solid #dce9e4; border-radius: 6px; }
+QFrame#taskCard[tone="late"] { background: #fff0ed; border-color: #efcbc3; border-left: 3px solid #a74432; }
+QFrame#taskCard[tone="soon"] { background: #fff7e7; border-color: #f1dfb8; border-left: 3px solid #9c601b; }
+QLabel#taskTitle { color: #1a2d27; font-weight: 650; }
+QLabel#taskMeta, QLabel#empty { color: #48655d; }
+QLabel#taskMeta[tone="late"] { color: #912f23; }
+QLabel#taskMeta[tone="soon"] { color: #865217; }
+QWidget#overlayFooter { background: #e6f2ed; border-radius: 6px; }
+QPushButton#footerAction, QPushButton#completeAction { color: #145d51; background: white; border: 1px solid #c3dcd3; border-radius: 5px; padding: 4px 8px; }
+QPushButton#footerAction:hover, QPushButton#completeAction:hover { background: #edf8f3; }
+QPushButton#footerAction:focus, QPushButton#completeAction:focus { border-color: #14685d; }
+"""
+
+
+def _text(value: str, name: str = "", *, wrap: bool = False) -> QLabel:
+    label = QLabel(value)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setObjectName(name)
+    label.setWordWrap(wrap)
+    return label
+
+
+def _button(text: str, name: str, action: Callable[[], Any]) -> QPushButton:
+    button = QPushButton(text)
+    button.setObjectName(name)
+    button.clicked.connect(action)
+    return button
+
+
+class _WindowsInput:
+    """Only the HWND styles, activation and global shortcuts use Win32."""
+
+    _EX_STYLE = -20
+    _TRANSPARENT = 0x00000020
+    _TOOL = 0x00000080
+    _APP_WINDOW = 0x00040000
+    _LAYERED = 0x00080000
+    _NO_ACTIVATE = 0x08000000
+    _FRAME_WITHOUT_ACTIVATION = 0x0037
+
+    def __init__(self) -> None:
+        win = self.win = ctypes.WinDLL("user32", use_last_error=True)
+        hwnd = wintypes.HWND
+        signatures = (
+            ("GetWindowLongW", (hwnd, ctypes.c_int), wintypes.LONG),
+            ("SetWindowLongW", (hwnd, ctypes.c_int, wintypes.LONG), wintypes.LONG),
+            ("SetWindowPos", (hwnd, hwnd, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT), wintypes.BOOL),
+            ("ShowWindow", (hwnd, ctypes.c_int), wintypes.BOOL),
+            ("GetForegroundWindow", (), hwnd),
+            ("SetForegroundWindow", (hwnd,), wintypes.BOOL),
+            ("IsWindowVisible", (hwnd,), wintypes.BOOL),
+            ("GetWindowThreadProcessId", (hwnd, ctypes.POINTER(wintypes.DWORD)), wintypes.DWORD),
+            ("RegisterHotKey", (hwnd, ctypes.c_int, wintypes.UINT, wintypes.UINT), wintypes.BOOL),
+            ("UnregisterHotKey", (hwnd, ctypes.c_int), wintypes.BOOL),
+        )
+        for name, argtypes, restype in signatures:
+            member = getattr(win, name)
+            member.argtypes = argtypes
+            member.restype = restype
+
+    def style(self, hwnd: int, *, passive: bool, transparent: bool = False) -> None:
+        old = self.win.GetWindowLongW(hwnd, self._EX_STYLE)
+        value = (old | self._TOOL) & ~(self._APP_WINDOW | self._TRANSPARENT | self._NO_ACTIVATE)
+        if passive:
+            value |= self._NO_ACTIVATE
+        if transparent:
+            value |= self._LAYERED | self._TRANSPARENT
+        if value != old:
+            self.win.SetWindowLongW(hwnd, self._EX_STYLE, value)
+            self.win.SetWindowPos(hwnd, None, 0, 0, 0, 0, self._FRAME_WITHOUT_ACTIVATION)
+
+    def foreground(self) -> int:
+        return int(self.win.GetForegroundWindow() or 0)
+
+    def identity(self, hwnd: int) -> tuple[int, int]:
+        process = wintypes.DWORD()
+        thread = self.win.GetWindowThreadProcessId(hwnd, ctypes.byref(process))
+        return int(thread), int(process.value)
+
+    def restore(self, hwnd: int, identity: tuple[int, int] | None = None) -> None:
+        if hwnd and self.win.IsWindowVisible(hwnd) and (identity is None or identity == self.identity(hwnd)):
+            self.win.SetForegroundWindow(hwnd)
+
+
+class _WindowsEvents(QAbstractNativeEventFilter):
+    def __init__(self, controller: OverlayController) -> None:
+        super().__init__()
+        self.controller = controller
+
+    def nativeEventFilter(self, event_type: bytes, message: Any) -> tuple[bool, int]:
+        if event_type not in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
+            return False, 0
+        event = wintypes.MSG.from_address(int(message))
+        if event.hWnd != self.controller._hotkey_window and event.message == 0x0312:
+            return False, 0
+        if event.message == 0x0312:
+            callback = self.controller._hotkeys.get(int(event.wParam))
+            if callback is not None:
+                QTimer.singleShot(0, callback)
+                return True, 0
+        hwnd = int(event.hWnd or 0)
+        if hwnd and self.controller._passive_window(hwnd):
+            if event.message == 0x0021:
+                return True, 3  # MA_NOACTIVATE; do not consume the button click.
+            if event.message == 0x0006 and event.wParam & 0xFFFF:
+                prior = int(event.lParam) or self.controller._showing_from
+                QTimer.singleShot(0, lambda: self.controller._restore_if_taken(prior))
+        return False, 0
+
+
+class OverlayController(QObject):
+    """Own two top-level windows. complete_task receives the original task ID."""
+
+    def __init__(self, open_dashboard: Callable[[], Any], open_quick: Callable[[], Any],
+                 complete_task: Callable[[Any], Any]) -> None:
+        app = QApplication.instance()
+        if app is None:
+            raise RuntimeError("Create a QApplication before the overlay.")
+        super().__init__(app)
+        self._app = app
+        self._open_dashboard = open_dashboard
+        self._open_quick = open_quick
+        self._complete_task = complete_task
+        self._windows = _WindowsInput() if sys.platform == "win32" else None
+        self._events = _WindowsEvents(self) if self._windows else None
+        self._installed = False
+        self._hotkey_window = 0
+        self._hotkeys: dict[int, Callable[[], Any]] = {}
+        self._fallbacks: list[QShortcut] = []
+        self._editing = False
+        self._visible = False
+        self._hovered = False
+        self._showing_from = 0
+        self._previous = (0, None)
+        self._snapshot: tuple[tuple[Any, str, str, str], ...] = ()
+        self._complete_buttons: list[QPushButton] = []
+        self._alert: QWidget | None = None
+        self._tray: QSystemTrayIcon | None = None
+        self._screen = None
+        self._recovery: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._acknowledge: Callable[[], Any] | None = None
+
+        self.header = self._window("업무 비서 · 오버레이 헤더", "overlayHeader")
+        self.header.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus, True)
+        head = QHBoxLayout(self.header)
+        head.setContentsMargins(11, 5, 9, 5)
+        head.setSpacing(8)
+        self._heading = _button("업무 비서", "headerAction", self._toggle_edit)
+        self._heading.setAccessibleDescription("패널 조작 모드 전환")
+        self._heading.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._heading.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        head.addWidget(self._heading)
+        self._count = _text("미완료 0", "countChip")
+        head.addWidget(self._count)
+        dashboard = _button("≡", "dashboard", self._visit_dashboard)
+        dashboard.setAccessibleName("대시보드 열기")
+        dashboard.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        head.addWidget(dashboard)
+
+        self.body = self._window("업무 비서 · 오버레이 본문", "overlayBody")
+        layout = QVBoxLayout(self.body)
+        layout.setContentsMargins(11, 8, 11, 10)
+        layout.setSpacing(8)
+        scroll = QScrollArea()
+        scroll.setAccessibleName("오버레이 업무")
+        scroll.setObjectName("taskScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._cards = QWidget()
+        self._cards.setObjectName("taskList")
+        self._card_layout = QVBoxLayout(self._cards)
+        self._card_layout.setContentsMargins(0, 0, 2, 1)
+        self._card_layout.setSpacing(5)
+        scroll.setWidget(self._cards)
+        layout.addWidget(scroll, 1)
+        footer = QWidget()
+        footer.setObjectName("overlayFooter")
+        footer_layout = QHBoxLayout(footer)
+        footer_layout.setContentsMargins(7, 5, 7, 5)
+        self._waiting = _text("대기 0")
+        footer_layout.addWidget(self._waiting)
+        footer_layout.addStretch()
+        self._quick_button = _button("빠른 입력…", "footerAction", self._visit_quick)
+        footer_layout.addWidget(self._quick_button)
+        self._recovery_button = _button("복구 요약…", "footerAction", self.open_recovery)
+        self._recovery_button.hide()
+        footer_layout.addWidget(self._recovery_button)
+        layout.addWidget(footer)
+
+        escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.body)
+        escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        escape.activated.connect(lambda: self._leave_edit(True))
+        self._timer = QTimer(self)
+        self._timer.setInterval(90)
+        self._timer.timeout.connect(self._poll_pointer)
+        self._app.aboutToQuit.connect(self.close)
+        self._draw_tasks()
+
+    @staticmethod
+    def _window(accessible_name: str, object_name: str) -> QWidget:
+        window = QWidget(None, _TOOL_FLAGS)
+        window.setObjectName(object_name)
+        window.setWindowTitle(accessible_name)
+        window.setAccessibleName(accessible_name)
+        window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        window.setStyleSheet(_STYLE)
+        return window
+
+    def show(self) -> None:
+        if self._visible:
+            return
+        if not self._installed:
+            self._install_shortcuts()
+        self._screen = self._app.screenAt(QCursor.pos()) or self._app.primaryScreen()
+        self._place()
+        self._showing_from = self._windows.foreground() if self._windows else 0
+        try:
+            self._set_input(False)
+            self.body.show()
+            self.header.show()
+            if self._windows:
+                self._set_input(False)
+                for window in (self.body, self.header):
+                    self._windows.win.ShowWindow(int(window.winId()), 4)  # SW_SHOWNOACTIVATE
+                self._restore_if_taken(self._showing_from)
+        finally:
+            self._showing_from = 0
+        self._visible = True
+        self._timer.start()
+        self._poll_pointer()
+
+    def hide(self) -> None:
+        self._leave_edit(True)
+        self._timer.stop()
+        self.header.hide()
+        self.body.hide()
+        self._visible = False
+
+    def close(self) -> None:
+        self.hide()
+        for hotkey in self._hotkeys:
+            if self._windows:
+                self._windows.win.UnregisterHotKey(self._hotkey_window, hotkey)
+        self._hotkeys.clear()
+        self._hotkey_window = 0
+        for shortcut in self._fallbacks:
+            shortcut.setEnabled(False)
+            shortcut.deleteLater()
+        self._fallbacks.clear()
+        if self._installed and self._events is not None:
+            self._app.removeNativeEventFilter(self._events)
+        self._installed = False
+        self.header.close()
+        self.body.close()
+        if self._tray is not None:
+            self._tray.hide()
+            self._tray.deleteLater()
+            self._tray = None
+        if self._alert is not None:
+            self._alert.close()
+            self._alert.deleteLater()
+            self._alert = None
+
+    def _install_shortcuts(self) -> None:
+        if self._events is not None:
+            self._app.installNativeEventFilter(self._events)
+            self._hotkey_window = int(self.header.winId())
+        for identifier, modifiers, key, sequence, callback in (
+            (0x245, 0x4002, 0x20, "Ctrl+Space", self._visit_quick),
+            (0x246, 0x4003, 0x48, "Ctrl+Alt+H", self._toggle_visible),
+        ):
+            if self._windows and self._windows.win.RegisterHotKey(self._hotkey_window, identifier, modifiers, key):
+                self._hotkeys[identifier] = callback
+            else:
+                shortcut = QShortcut(QKeySequence(sequence), self.header)
+                shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+                shortcut.activated.connect(callback)
+                self._fallbacks.append(shortcut)
+        self._installed = True
+
+    def _toggle_visible(self) -> None:
+        self.hide() if self._visible else self.show()
+
+    def _place(self) -> None:
+        area = self._screen.availableGeometry()
+        width = min(_PANEL_WIDTH, area.width())
+        header_height = min(_HEADER_HEIGHT, max(1, area.height() // 4))
+        body_height = min(_PANEL_HEIGHT, max(1, area.height() - header_height - 24))
+        x = max(area.left(), area.right() + 1 - width - 16)
+        y = min(area.top() + 16, area.bottom() + 1 - header_height - body_height)
+        self.header.setGeometry(x, y, width, header_height)
+        self.body.setGeometry(x, y + header_height, width, body_height)
+
+    def _passive_window(self, hwnd: int) -> bool:
+        windows = (self.header,) if self._editing else (self.header, self.body)
+        if self._alert is not None:
+            windows += (self._alert,)
+        return any(window.testAttribute(Qt.WidgetAttribute.WA_WState_Created) and int(window.winId()) == hwnd for window in windows)
+
+    def _restore_if_taken(self, prior: int) -> None:
+        if self._windows is not None and not self._passive_window(prior) and self._passive_window(self._windows.foreground()):
+            self._windows.restore(prior)
+
+    def _set_input(self, editing: bool) -> None:
+        self.body.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not editing)
+        self.body.setWindowOpacity(0.99 if self._windows else 1.0)
+        self._hovered = False
+        if self._windows:
+            self._windows.style(int(self.header.winId()), passive=True)
+            self._windows.style(int(self.body.winId()), passive=not editing, transparent=not editing)
+        else:
+            geometry, visible = self.body.geometry(), self.body.isVisible()
+            self.body.setWindowFlag(Qt.WindowType.WindowTransparentForInput, not editing)
+            self.body.setGeometry(geometry)
+            if visible:
+                self.body.show()
+        self._quick_button.setEnabled(editing)
+        self._recovery_button.setEnabled(editing)
+
+    def _poll_pointer(self) -> None:
+        if self._screen not in self._app.screens():
+            self._screen = self._app.screenAt(QCursor.pos()) or self._app.primaryScreen()
+            self._place()
+        hovered = not self._editing and self.body.frameGeometry().contains(QCursor.pos())
+        if hovered != self._hovered:
+            self._hovered = hovered
+            self.body.setWindowOpacity(0.15 if hovered else (0.99 if self._windows else 1.0))
+            if self._windows:
+                self._windows.style(int(self.body.winId()), passive=True, transparent=True)
+
+    def _toggle_edit(self) -> None:
+        if self._editing:
+            self._leave_edit(True)
+            return
+        if self._windows:
+            prior = self._windows.foreground()
+            if not self._passive_window(prior):
+                self._previous = prior, self._windows.identity(prior)
+        self._editing = True
+        self._heading.setText("조작 중 · Esc로 닫기")
+        self._set_input(True)
+        self._draw_tasks()
+        self.body.activateWindow()
+        if self._windows:
+            self._windows.win.SetForegroundWindow(int(self.body.winId()))
+        (self._complete_buttons[0] if self._complete_buttons else self._quick_button).setFocus()
+
+    def _leave_edit(self, restore_focus: bool) -> None:
+        if not self._editing:
+            return
+        was_foreground = bool(self._windows and self._windows.foreground() == int(self.body.winId()))
+        self._editing = False
+        self._heading.setText("업무 비서")
+        self._set_input(False)
+        self._draw_tasks()
+        if restore_focus and was_foreground and self._windows:
+            self._windows.restore(*self._previous)
+        self._previous = 0, None
+        self._poll_pointer()
+
+    def _visit_dashboard(self) -> None:
+        self._leave_edit(False)
+        self._open_dashboard()
+
+    def _visit_quick(self) -> None:
+        self._leave_edit(False)
+        self._open_quick()
+
+    def update(self, tasks: Iterable[Mapping[str, Any]]) -> None:
+        snapshot = tuple((task["id"], str(task["title"]), str(task.get("due") or ""), str(task.get("status") or ""))
+                         for task in tasks if task.get("status") not in {"완료", "취소", "보관"})
+        if snapshot != self._snapshot:
+            self._snapshot = snapshot
+            self._draw_tasks()
+
+    @staticmethod
+    def _group(due: str, status: str) -> int:
+        if "초과" in status:
+            return 0
+        if "알림 도달" in status:
+            return 1
+        if any(word in status for word in ("임박", "24시간", "사전 경고")):
+            return 2
+        if "대기" in status or "기다리는" in status:
+            return 4
+        return 3 if due else 5
+
+    def _draw_tasks(self) -> None:
+        focused = QApplication.focusWidget()
+        selected = focused.property("taskId") if focused in self._complete_buttons else None
+        self._complete_buttons.clear()
+        while self._card_layout.count():
+            item = self._card_layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().hide()
+                item.widget().deleteLater()
+        self._count.setText(f"미완료 {len(self._snapshot)}")
+        groups: list[list[tuple[Any, str, str, str]]] = [[] for _ in _GROUPS]
+        for task in self._snapshot:
+            groups[self._group(task[2], task[3])].append(task)
+        self._waiting.setText(f"대기 {sum('대기' in task[3] or '기다리는' in task[3] for task in self._snapshot)}")
+        if not self._snapshot:
+            self._card_layout.addWidget(_text("미완료 업무가 없습니다.", "empty"))
+        for number, items in enumerate(groups):
+            if not items:
+                continue
+            self._card_layout.addWidget(_text(f"{_GROUPS[number]} {len(items)}", "groupTitle"))
+            tone = "late" if number == 0 else "soon" if number <= 2 else "normal"
+            for identifier, title, due, status in items:
+                self._card_layout.addWidget(self._task_card(identifier, title, due, status, tone))
+        self._card_layout.addStretch()
+        if selected is not None:
+            for button in self._complete_buttons:
+                if button.property("taskId") == selected:
+                    button.setFocus()
+                    break
+
+    def _task_card(self, identifier: Any, title: str, due: str, status: str, tone: str) -> QFrame:
+        card = QFrame()
+        card.setObjectName("taskCard")
+        card.setProperty("tone", tone)
+        row = QHBoxLayout(card)
+        row.setContentsMargins(9, 6, 8, 6)
+        labels = QVBoxLayout()
+        labels.setSpacing(2)
+        labels.addWidget(_text(title, "taskTitle", wrap=True))
+        if due:
+            try:
+                has_time = "T" in due or " " in due
+                parsed = datetime.fromisoformat(due)
+                due = f"{parsed.month}/{parsed.day}"
+                if has_time:
+                    due += parsed.strftime(" %H:%M")
+            except ValueError:
+                pass
+        description = " · ".join(part for part in (due, status) if part)
+        if description:
+            meta = _text(description, "taskMeta", wrap=True)
+            meta.setProperty("tone", tone)
+            labels.addWidget(meta)
+        row.addLayout(labels, 1)
+        if self._editing:
+            complete = _button("완료…", "completeAction", lambda: self._complete_task(identifier))
+            complete.setProperty("taskId", identifier)
+            complete.setAccessibleName(f"{title} 완료")
+            self._complete_buttons.append(complete)
+            row.addWidget(complete)
+        return card
+
+    def show_recovery(self, missed: int = 0, unknown: int = 0, rechecks: int = 0, occurrences: int = 0,
+                      *, acknowledge: Callable[[], Any] | None = None) -> None:
+        """Offer the recovery summary without opening an activating dialog automatically."""
+        self._recovery = missed, unknown, rechecks, occurrences
+        self._acknowledge = acknowledge
+        self._recovery_button.setVisible(any(self._recovery))
+
+    def open_recovery(self) -> None:
+        missed, unknown, rechecks, occurrences = self._recovery
+        summary = (f"놓친 알림 {missed}건 · 표시 여부 미상 {unknown}건\n"
+                   f"대기 재확인 {rechecks}건 · 새 반복 회차 {occurrences}건")
+        box = QMessageBox(self.body if self._editing else None)
+        box.setWindowTitle("알림 복구 요약")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(summary)
+        confirm = box.addButton("요약 확인", QMessageBox.ButtonRole.AcceptRole)
+        close = box.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(close)
+        box.exec()
+        if box.clickedButton() == confirm:
+            if self._acknowledge is not None:
+                self._acknowledge()
+            self.show_recovery()
+
+    def show_reminder(self, title: str, detail: str = "", *, mode: str = "normal", task_id: Any = None) -> bool:
+        """Display one alert, returning whether a visible notification path was available."""
+        if mode == "quiet":
+            return False
+        if mode in {"normal", "aggressive"} and QSystemTrayIcon.isSystemTrayAvailable():
+            if self._tray is None:
+                icon = self._app.windowIcon()
+                if icon.isNull():
+                    icon = self._app.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation)
+                self._tray = QSystemTrayIcon(QIcon(icon), self)
+                self._tray.setToolTip("업무 비서 · 알림")
+                self._tray.messageClicked.connect(self._visit_dashboard)
+                self._tray.show()
+            self._tray.showMessage(title, detail or "알림 시각에 도달했습니다.", QSystemTrayIcon.MessageIcon.Information)
+            return True
+        if self._alert is not None:
+            self._alert.close()
+            self._alert.deleteLater()
+        alert = self._alert = self._window("업무 알림", "overlayAlert")
+        layout = QVBoxLayout(alert)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.addWidget(_text(title, "taskTitle", wrap=True))
+        if detail:
+            layout.addWidget(_text(detail, "taskMeta", wrap=True))
+        actions = QHBoxLayout()
+        if task_id is not None:
+            actions.addWidget(_button("완료…", "completeAction", lambda: self._complete_task(task_id)))
+        actions.addWidget(_button("확인", "footerAction", alert.hide))
+        layout.addLayout(actions)
+        alert.resize(_PANEL_WIDTH, max(115, alert.sizeHint().height()))
+        screen = self._app.screenAt(QCursor.pos()) or self._app.primaryScreen()
+        area = screen.availableGeometry()
+        alert.move(max(area.left(), area.right() - alert.width() - 15), max(area.top(), area.bottom() - alert.height() - 15))
+        prior = self._windows.foreground() if self._windows else 0
+        if self._windows:
+            self._windows.style(int(alert.winId()), passive=True)
+        alert.show()
+        self._restore_if_taken(prior)
+        if mode != "persistent":
+            QTimer.singleShot(8000, alert, alert.hide)
+        return True
+
+
+def _snapshot(path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    overlay = OverlayController(lambda: None, lambda: None, lambda _: None)
+    overlay.update([
+        {"id": 1, "title": "기자재 수리 견적 회신", "due": "2026-12-08", "status": "마감 초과"},
+        {"id": 2, "title": "참여 교수 7명 확인서 취합", "due": "2026-12-09T16:00:00", "status": "알림 도달"},
+        {"id": 3, "title": "교재 개발 결과보고서 제출", "due": "2026-12-15", "status": "할 일"},
+        {"id": 4, "title": "강의실 변경 결재", "due": None, "status": "기다리는 중"},
+    ])
+    overlay.show()
+    screen = overlay.header.screen()
+    QCursor.setPos(screen.geometry().topLeft() + QPoint(8, 8))
+
+    def capture() -> None:
+        bounds = overlay.header.frameGeometry().united(overlay.body.frameGeometry())
+        if sys.platform == "win32":
+            area = QRect(bounds).translated(-screen.geometry().topLeft())
+            image = screen.grabWindow(0, area.x(), area.y(), area.width(), area.height())
+        else:
+            image = QPixmap(bounds.size())
+            image.fill(Qt.GlobalColor.white)
+            with QPainter(image) as painter:
+                painter.drawPixmap(0, 0, overlay.header.grab())
+                painter.drawPixmap(0, overlay.header.height(), overlay.body.grab())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ok = not image.isNull() and image.width() >= 300 and image.height() >= 300 and image.save(str(path), "PNG")
+        overlay.close()
+        app.exit(0 if ok else 1)
+
+    QTimer.singleShot(250, capture)
+    if app.exec() != 0:
+        raise RuntimeError("The overlay screenshot could not be saved.")
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--snapshot", type=Path, required=True)
+    _snapshot(parser.parse_args().snapshot)

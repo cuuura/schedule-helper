@@ -1,23 +1,21 @@
 # 스케쥴 헬퍼
 
-## Windows 샘플 v7.2
+## Python + PySide6 Windows 데스크톱
 
-Windows 10 버전 2004 이상 또는 Windows 11 x64와 .NET Framework 4.8이 필요합니다. [v7.2 릴리스와 다운로드](https://github.com/cuuura/schedule-helper/releases/tag/v0.7.2-sample)
+제품의 진입점은 `schedule_helper_app.py`입니다. Python에서 UI, SQLite 저장, 구독 CLI 호출과 승인 처리를 실행합니다. Windows 설치 프로그램과 포터블 패키지에는 Python과 Qt가 포함됩니다. 실제 인수 상태와 기기·구독 검증이 남은 항목은 [설계 인수 대조표](PLAN_ACCEPTANCE.md)에 기록합니다.
 
-| 파일 | 용도 |
-| --- | --- |
-| `ScheduleHelperSample-v7.2.exe` | 설치 없이 실행하는 업무 비서 |
-| `ScheduleHelperSample-v7.2.sha256` | 포터블 실행 파일의 SHA-256 확인값 |
-| `ScheduleHelperSetup.exe` | 현재 사용자용 설치 프로그램. 기존 업무 DB가 있으면 업데이트 전에 백업합니다. |
-| `ScheduleHelper-voice-kit.zip` | 설치형 앱과 별도 음성 MSIX, 공개 인증서, 설치 스크립트 |
+```powershell
+py -3.12 -m pip install -r windows_python/requirements.txt
+py -3.12 schedule_helper_app.py --dashboard
+```
+
+`Ctrl+Space`로 빠른 입력을 열고 캡처·공문을 붙여넣습니다. **Claude로 분석**을 누르면 공식 CLI에서 구독 및 도구 차단 상태를 확인합니다. 제안 중 등록할 업무를 선택하고 추정 날짜는 직접 확인합니다. 로컬 업무 DB는 `%LOCALAPPDATA%\ScheduleHelperSample\tasks.sqlite3`입니다. 기존 Windows 앱과 같은 DB를 쓸 때는 한 앱만 엽니다.
+
+## 이전 C# 샘플
+
+공개한 0.7.1은 WinForms 기반 기술 샘플입니다. 아래는 해당 계열의 사용 설명입니다. [0.7.1 릴리스](https://github.com/cuuura/schedule-helper/releases/tag/v0.7.1-sample)
 
 실행하면 상시 패널과 알림 영역 아이콘이 표시됩니다. 패널 오른쪽 메뉴 또는 알림 영역의 **대시보드 열기**로 전체 화면을 열 수 있습니다. 헤더를 클릭하면 패널 조작 모드로 들어가고 `Esc`로 이전 작업 창에 돌아갑니다. 기본 `Ctrl+Alt+H`로 패널을 숨기거나 다시 표시하며, **설정 → 패널 숨김 단축키…**에서 바꿀 수 있습니다. 기본 SQLite 파일은 `%LOCALAPPDATA%\ScheduleHelperSample\tasks.sqlite3`에 있습니다.
-
-### Windows 실행 화면
-
-[대시보드](https://github.com/cuuura/schedule-helper/releases/download/v0.7.2-sample/ScheduleHelper-dashboard.png) · [상시 패널](https://github.com/cuuura/schedule-helper/releases/download/v0.7.2-sample/ScheduleHelper-overlay.png) · [AI 제안 검토](https://github.com/cuuura/schedule-helper/releases/download/v0.7.2-sample/ScheduleHelper-ai-review.png) · [등록 결과](https://github.com/cuuura/schedule-helper/releases/download/v0.7.2-sample/ScheduleHelper-ai-registered.png) · [연결 원본](https://github.com/cuuura/schedule-helper/releases/download/v0.7.2-sample/ScheduleHelper-task-sources.png)
-
-Windows 빌드는 합성 업무 자료로 화면을 열어 PNG를 생성하고 EXE와 함께 게시합니다. 대시보드 캡처에는 배포 EXE를 사용합니다. AI 검토 예시는 저장된 합성 응답으로 승인 동작을 재현합니다.
 
 ### 빠른 입력과 AI 분석
 
@@ -54,8 +52,8 @@ Windows 빌드는 합성 업무 자료로 화면을 열어 PNG를 생성하고 E
 Windows 자가검사는 임시 DB를 사용합니다. 구독 계정으로 실제 AI 등록을 검증하려면 대상 Windows PC에서 공식 Claude Code CLI에 로그인한 뒤 두 번째 명령을 실행합니다. 합성 공문 이미지 한 장을 전송하고, 결과를 다시 열어 승인과 중복 방지를 확인합니다. 이 검사의 종료 코드 0은 성공, 3은 구독 로그인 필요, 1은 그 밖의 실패입니다.
 
 ```powershell
-(Start-Process .\ScheduleHelperSample-v7.2.exe -ArgumentList '--self-test' -Wait -PassThru).ExitCode
-$probe = Start-Process .\ScheduleHelperSample-v7.2.exe -ArgumentList '--verify-ai-registration' -Wait -PassThru -RedirectStandardError .\schedule-helper-probe-error.txt
+(Start-Process .\ScheduleHelperSample-v7.1.exe -ArgumentList '--self-test' -Wait -PassThru).ExitCode
+$probe = Start-Process .\ScheduleHelperSample-v7.1.exe -ArgumentList '--verify-ai-registration' -Wait -PassThru -RedirectStandardError .\schedule-helper-probe-error.txt
 $probe.ExitCode
 ```
 

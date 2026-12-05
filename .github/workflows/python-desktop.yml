@@ -1,0 +1,60 @@
+name: Python desktop for Windows
+on:
+  workflow_dispatch:
+  push:
+    tags: ['python-v*']
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: windows_python/requirements.txt
+      - run: python -m pip install -r windows_python/requirements.txt
+      - name: Verify Python data, CLI and UI workflows
+        run: |
+          python -m unittest discover -s tests -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m windows_python.smoke "$env:RUNNER_TEMP\schedule-test"
+      - name: Bundle the desktop executable with replaceable Qt libraries
+        run: |
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name ScheduleHelper --collect-data pypdf --copy-metadata PySide6-Essentials --copy-metadata shiboken6 schedule_helper_app.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force release | Out-Null
+          $licenses = 'dist/ScheduleHelper/licenses'
+          New-Item -ItemType Directory -Force $licenses | Out-Null
+          python -m windows_python.licenses $licenses
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc windows_python/setup.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -Path dist/ScheduleHelper -DestinationPath release/ScheduleHelper-Python-Portable.zip
+      - name: Capture the actual packaged application
+        run: |
+          $app = (Resolve-Path 'dist/ScheduleHelper/ScheduleHelper.exe').Path
+          $db = "$env:RUNNER_TEMP\schedule-test\sample.sqlite3"
+          foreach ($screen in @('dashboard','review','capture','overlay')) {
+            $out = (Join-Path (Resolve-Path release) "ScheduleHelper-$screen.png")
+            $p = Start-Process $app -ArgumentList @('--db', ('"'+$db+'"'), '--snapshot', $screen, '--output', ('"'+$out+'"')) -PassThru
+            if (!$p.WaitForExit(35000)) { $p.Kill(); throw "Timed out capturing $screen" }
+            if ($p.ExitCode -ne 0 -or !(Test-Path $out)) { throw "Failed capturing $screen" }
+          }
+          Get-ChildItem release -File | ForEach-Object {
+            "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
+          } | Set-Content -Encoding ascii release/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-desktop-windows
+          path: release/*
+      - if: startsWith(github.ref, 'refs/tags/python-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload $env:GITHUB_REF_NAME (Get-ChildItem release -File).FullName

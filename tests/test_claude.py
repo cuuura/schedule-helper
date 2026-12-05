@@ -1,0 +1,104 @@
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+from time import monotonic, sleep
+import unittest
+from unittest.mock import patch
+from contextlib import contextmanager
+
+from schedule_helper import claude
+
+
+class ClaudeTransportTests(unittest.TestCase):
+    fixture = Path(__file__).with_name("claude_cli_fixture.py").resolve()
+    images = (("image/png", b"\x89PNG\r\n\x1a\n"),)
+    source = "한국어 합성 원문"
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.marker = Path(directory.name) / "received"
+
+    def call(self, mode, **options):
+        @contextmanager
+        def fixture_binary(_deadline):
+            yield [sys.executable, "-I", "-S", str(self.fixture), mode, str(self.marker)], sys.executable, None
+
+        with (
+            patch.object(claude, "_verified_binary", fixture_binary),
+            patch.object(claude, "_check_policy"),
+            patch.dict(os.environ, {"ANTHROPIC_API_KEY": "fake-secret", "ANTHROPIC_AUTH_TOKEN": "fake-token",
+                                    "OPENAI_API_KEY": "fake-key", "CLAUDE_CODE_OAUTH_TOKEN": "fake-token",
+                                    "ANTHROPIC_BASE_URL": "https://example.invalid", "PYTHONPATH": "unsafe-path"}),
+        ):
+            return claude.analyze_receipt(self.source, self.images, **options)
+
+    def assert_failure(self, mode, code, **options):
+        with self.assertRaises(claude.ClaudeError) as error:
+            self.call(mode, **options)
+        self.assertEqual(error.exception.code, code)
+        self.assertNotIn("fake", str(error.exception))
+
+    def test_korean_multimodal_and_document(self):
+        receipt = self.call("ok")
+        parsed = claude.parse_receipt(receipt)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(parsed["tasks"][0]["title"], "안전점검표 제출")
+        self.assertEqual(parsed["tasks"][0]["due_date"], "2028-05-12")
+        self.assertEqual(parsed["document"]["issued"], "2028-05-01")
+
+    def test_auth_and_tool_fail_closed_before_source(self):
+        for mode, code in (("auth", "auth"), ("tool_inventory", "isolation"), ("tool_block", "isolation")):
+            with self.subTest(mode=mode):
+                self.assert_failure(mode, code)
+                self.assertFalse(self.marker.exists())
+
+    def test_limit_and_oversized_output(self):
+        self.assert_failure("limit", "limit")
+        self.marker.unlink()
+        self.assert_failure("oversized", "invalid_response")
+
+    def test_receipt_precedes_validation(self):
+        receipt = self.call("malformed")
+        self.assertEqual(receipt, "{not json")
+        with self.assertRaises(claude.ClaudeError):
+            claude.parse_receipt(receipt)
+
+    def test_process_deadline_and_cancel(self):
+        before = monotonic()
+        self.assert_failure("stall", "timeout", timeout=2)
+        self.assertLess(monotonic() - before, 6)
+        self.assertTrue(self.marker.exists())
+        self.marker.unlink()
+
+        cancel = Event()
+
+        def cancel_after_cli_ready():
+            end = monotonic() + 5
+            while monotonic() < end and not self.marker.is_file():
+                sleep(0.02)
+            if self.marker.is_file():
+                cancel.set()
+
+        watcher = Thread(target=cancel_after_cli_ready, daemon=True)
+        watcher.start()
+        self.assert_failure("stall", "cancelled", timeout=7, cancel=cancel)
+        watcher.join(timeout=1)
+        self.assertTrue(cancel.is_set())
+
+    def test_strict_proposal_and_reference_schema(self):
+        for raw in (
+            '{"tasks":[],"delete":true}', '{"tasks":[],"tasks":[]}',
+            '{"tasks":[],"document":{"number":null,"sender":null,"issued":"2027-02-29","evidence":"x"}}',
+            '{"tasks":[],"no_action_required":"\ud800"}',
+            '{"tasks":[{"title":"일","due_date":"2028-02-29","date_status":"none","date_evidence":null}]}',
+        ):
+            with self.subTest(raw=ascii(raw)), self.assertRaises(claude.ClaudeError):
+                claude.parse_receipt(raw)
+        self.assertEqual(claude.parse_receipt('{"tasks":[],"no_action_required":"참고용 일정"}')["tasks"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
