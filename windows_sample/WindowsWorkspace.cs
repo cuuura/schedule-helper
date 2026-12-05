@@ -48,7 +48,8 @@ internal sealed partial class SampleWindow
         overlay = new NativeTaskOverlay(OpenDashboard, inbox, capture, ConfirmOverlayTask, delegate {
             OpenDashboard();
             dashboard.ShowReviews();
-        });
+        }, delegate(SampleTask task) { OpenDashboard(); TaskPlanEditor.Show(this, store, task); },
+           delegate(SampleTask task) { OpenDashboard(); dashboard.EditTask(task, true); });
         notifications = new NativeTaskNotifications(store, OpenDashboard, ConfirmOverlayTask, overlay.SetEmphasized);
         int mode = 1;
         int saved;

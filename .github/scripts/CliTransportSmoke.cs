@@ -30,7 +30,11 @@ internal static class CliTransportSmoke
 
     private static void Result(object tasks)
     {
-        string result = Json.Serialize(new { tasks = tasks });
+        SendResult(Json.Serialize(new { tasks = tasks }));
+    }
+
+    private static void SendResult(string result)
+    {
         Send(new { type = "result", subtype = "success", is_error = false, permission_denials = Empty, result = result });
     }
 
@@ -71,6 +75,64 @@ internal static class CliTransportSmoke
         }
     }
 
+    private static void VerifyDurableReceipt(string executable, AiAnalysisImage image)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "schedule-receipt-smoke-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            const string source = "합성 입력 · 점검표 제출";
+            string database = Path.Combine(folder, "test.sqlite3");
+            string malformedExecutable = Path.Combine(folder, "MalformedReceipt.exe");
+            File.Copy(executable, malformedExecutable);
+            var timeout = TimeSpan.FromSeconds(20);
+            var raw = AiTaskClient.AnalyzeReceiptWithExecutableAsync(executable, source, new[] { image },
+                timeout, CancellationToken.None).GetAwaiter().GetResult();
+            var malformed = AiTaskClient.AnalyzeReceiptWithExecutableAsync(malformedExecutable, source, new[] { image },
+                timeout, CancellationToken.None).GetAwaiter().GetResult();
+            Check(malformed == "{not valid JSON", "transport delivers bounded response before task validation");
+
+            long validId, malformedId, changedId, dismissedId;
+            using (var store = new TaskStore(database))
+            {
+                validId = store.CreateAiRequest(source);
+                malformedId = store.CreateAiRequest(source + " · 잘못된 응답");
+                changedId = store.CreateAiRequest(source + " · 수정 예정");
+                dismissedId = store.CreateAiRequest(source + " · 제외 예정");
+                var mode = AiReviewMode.AlwaysReview;
+                Check(store.SaveAiReceipt(validId, 0, raw, mode) && !store.SaveAiReceipt(validId, 0, malformed, mode),
+                    "first receipt for a revision wins");
+                Check(store.SaveAiReceipt(malformedId, 0, malformed, mode), "malformed receipt stored before validation");
+                Check(store.SaveAiReceipt(changedId, 0, raw, mode) && store.SaveAiRequestMemo(changedId, "새 메모") &&
+                    !store.SaveAiReceipt(changedId, 0, raw, mode), "source edit invalidates in-flight and saved responses");
+                Check(store.SaveAiReceipt(dismissedId, 0, raw, mode) && store.DismissAiRequest(dismissedId) &&
+                    !store.SaveAiReceipt(dismissedId, 0, raw, mode), "dismissed request clears receipts");
+                Check(store.ListPendingAiRequests().All(item => !item.IsReady) && store.List().Count == 0,
+                    "receipt commit leaves tasks and proposals untouched");
+            }
+            using (var store = new TaskStore(database))
+            {
+                store.SetAiEngine(AiEngine.Codex);
+                store.ReplayPendingAiReceipts();
+                var valid = store.ListPendingAiRequests().Single(item => item.Id == validId);
+                var invalid = store.ListPendingAiRequests().Single(item => item.Id == malformedId);
+                Check(valid.IsReady && valid.Proposals.Single().DueDate == new DateTime(2029, 3, 14) &&
+                    !invalid.IsReady && invalid.AnalysisFailed, "reopen applies valid receipt and marks invalid retryable");
+                Check(store.ReplayAiReceipt(validId) == AiReceiptReplay.Missing &&
+                    store.ReplayAiReceipt(malformedId) == AiReceiptReplay.Missing &&
+                    store.ReplayAiReceipt(changedId) == AiReceiptReplay.Missing &&
+                    store.ReplayAiReceipt(dismissedId) == AiReceiptReplay.Missing && store.List().Count == 0,
+                    "replay consumes each receipt once and requires approval");
+            }
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    private static void Check(bool value, string message)
+    {
+        if (!value) throw new Exception(message);
+    }
+
     private static int Main(string[] args)
     {
         Console.InputEncoding = new UTF8Encoding(false);
@@ -89,7 +151,8 @@ internal static class CliTransportSmoke
             if (items.Length != 1 || items[0].Title != "점검표 제출" || items[0].DueDate != new DateTime(2029, 3, 14))
                 throw new Exception("Unexpected child process response");
             VerifyCancellation(executable);
-            Console.WriteLine("PASS Windows child process protocol, Korean UTF-8, inline image and parsed response");
+            VerifyDurableReceipt(executable, image);
+            Console.WriteLine("PASS Windows child process protocol, Korean UTF-8, inline image, parsed response and offline receipt replay");
             return 0;
         }
         bool stall = Path.GetFileNameWithoutExtension(typeof(CliTransportSmoke).Assembly.Location) == "CancelSmoke";
@@ -127,6 +190,11 @@ internal static class CliTransportSmoke
         var actual = Console.ReadLine();
         if (actual == null || !actual.Contains("합성 입력") || !actual.Contains("image/png") || !actual.Contains("iVBORw0KGgo="))
             throw new Exception("Incorrect multimodal payload");
+        if (Path.GetFileNameWithoutExtension(typeof(CliTransportSmoke).Assembly.Location) == "MalformedReceipt")
+        {
+            SendResult("{not valid JSON");
+            return 0;
+        }
         Result(new[] { new { title = "점검표 제출", due_date = "2029-03-14", date_status = "explicit", date_evidence = "2029년 3월 14일까지" } });
         return 0;
     }

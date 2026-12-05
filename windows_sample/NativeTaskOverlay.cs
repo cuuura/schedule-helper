@@ -60,7 +60,7 @@ namespace ScheduleHelperSample
         }
 
         internal NativeTaskOverlay(Action openDashboard, Action openInbox, Action openQuickInput, Action<SampleTask> requestComplete,
-            Action openConfirmations)
+            Action openConfirmations, Action<SampleTask> openDetails = null, Action<SampleTask> waitTask = null)
         {
             this.openDashboard = openDashboard;
             this.openInbox = openInbox;
@@ -90,6 +90,16 @@ namespace ScheduleHelperSample
                 SampleTask selected = body.SelectedTask;
                 if (selected != null)
                     this.requestComplete(selected);
+            };
+            body.Details.Visible = openDetails != null;
+            body.Defer.Visible = waitTask != null;
+            body.Details.Click += delegate {
+                var selected = body.SelectedTask;
+                if (selected != null && openDetails != null) { EndEditing(false); openDetails(selected); }
+            };
+            body.Defer.Click += delegate {
+                var selected = body.SelectedTask;
+                if (selected != null && waitTask != null) { EndEditing(false); waitTask(selected); }
             };
             hover.Tick += ObservePointer;
         }
@@ -650,6 +660,8 @@ namespace ScheduleHelperSample
             internal readonly Button Inbox = new Button { AutoSize = true, FlatStyle = FlatStyle.Flat };
             internal readonly Button QuickInput = new Button { AutoSize = true, Text = "빠른 입력…" };
             internal readonly Button Complete = new Button { AutoSize = true, Text = "완료…", Enabled = false };
+            internal readonly Button Details = new Button { AutoSize = true, Text = "상세", Enabled = false };
+            internal readonly Button Defer = new Button { AutoSize = true, Text = "기다리는 중…", Enabled = false };
             internal event Action EscapeRequested;
 
             internal BodyWindow() : base("업무 비서 · 오버레이 본문")
@@ -663,7 +675,7 @@ namespace ScheduleHelperSample
                 tasks.Columns.Add("");
                 tasks.Columns.Add("");
                 tasks.Resize += delegate { SetColumnWidths(); };
-                tasks.SelectedIndexChanged += delegate { Complete.Enabled = IsEditing && SelectedTask != null; };
+                tasks.SelectedIndexChanged += delegate { Complete.Enabled = Defer.Enabled = Details.Enabled = IsEditing && SelectedTask != null; };
                 var counters = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Bottom, Padding = new Padding(7), BackColor = Color.FromArgb(232, 239, 250) };
                 foreach (Button button in new[] { Waiting, Confirmations, Inbox })
                 {
@@ -673,6 +685,8 @@ namespace ScheduleHelperSample
                 }
                 commands.Controls.Add(QuickInput);
                 commands.Controls.Add(Complete);
+                commands.Controls.Add(Defer);
+                commands.Controls.Add(Details);
                 Controls.Add(tasks);
                 Controls.Add(empty);
                 Controls.Add(commands);
@@ -700,7 +714,7 @@ namespace ScheduleHelperSample
                 IsEditing = value;
                 Native.ChangePassiveStyle(Handle, !value);
                 commands.Visible = value;
-                Complete.Enabled = value && SelectedTask != null;
+                Complete.Enabled = Defer.Enabled = Details.Enabled = value && SelectedTask != null;
             }
 
             internal void FocusTaskList()

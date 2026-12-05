@@ -595,7 +595,7 @@ internal sealed partial class WorkspaceDashboard : TabControl
         if (view.SelectedItems.Count == 1)
             EditTask((SampleTask)view.SelectedItems[0].Tag);
     }
-    private void EditTask(SampleTask task)
+    internal void EditTask(SampleTask task, bool enterWaiting = false)
     {
 
         using (var dialog = new Form { Text = task.Title, Width = 480, Height = 410,
@@ -607,7 +607,7 @@ internal sealed partial class WorkspaceDashboard : TabControl
             state.Items.AddRange(states);
             string current;
             store.ListBoardStates().TryGetValue(task.Id, out current);
-            state.SelectedItem = current ?? states[0];
+            state.SelectedItem = enterWaiting ? TaskStore.WaitingState : current ?? states[0];
             var date = new DateTimePicker { ShowCheckBox = true, Checked = false, Format = DateTimePickerFormat.Short,
                                             AccessibleName = "대기 재확인 날짜" };
             var previous =

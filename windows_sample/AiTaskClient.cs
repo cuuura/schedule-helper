@@ -44,7 +44,11 @@ namespace ScheduleHelperSample
             "For none set date_evidence to null. Do not invent a date from a partial, cropped or illegible document. " +
             "Do not use other files or tools. Return only a JSON object {\"tasks\":[{\"title\":\"…\"," +
             "\"due_date\":null,\"date_status\":\"none\",\"date_evidence\":null}]} with exactly those keys in each task. " +
-            "Do not add commentary or Markdown fences. If asked for the isolation preflight, return {\"tasks\":[]}.";
+            "Optionally include a document object with exactly number, sender, issued and evidence. Use a string or null for " +
+            "number and sender, YYYY-MM-DD or null for issued. Read only explicit document labels or clearly identifiable fields " +
+            "in the supplied original, keep missing or unreadable fields null, and quote the matching text as evidence. " +
+            "Omit document when no field is legible. Do not add commentary or Markdown fences. " +
+            "For the isolation preflight, return exactly {\"tasks\":[]}.";
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
         internal static Task<AiTaskProposal[]> AnalyzeAsync(string input, IEnumerable<AiAnalysisImage> images, CancellationToken token)
@@ -127,6 +131,12 @@ namespace ScheduleHelperSample
             return ExchangeAsync(executable,input,images,timeout,token,Instructions,ParseReceipt);
         }
 
+        internal static Task<string> AnalyzeReceiptWithExecutableAsync(string executable, string input,
+            IEnumerable<AiAnalysisImage> images, TimeSpan timeout, CancellationToken token)
+        {
+            return ExchangeAsync(executable, input, images, timeout, token, Instructions, response => response);
+        }
+
         private static async Task<T> ExchangeAsync<T>(string executable,string input,IEnumerable<AiAnalysisImage> images,
             TimeSpan timeout,CancellationToken token,string instructions,Func<string,T> parse)
         {
@@ -196,7 +206,7 @@ namespace ScheduleHelperSample
                         await cli.WriteLineAsync(BuildUserMessage("Isolation preflight. Return an empty tasks array.", null), limit)
                             .ConfigureAwait(false);
                         var probe = await ReadTurnAsync(cli, work, true, limit).ConfigureAwait(false);
-                        if (ParseReceipt(probe).Length != 0)
+                        if (ParseProposals(ReadObject(probe)).Length != 0)
                             throw IsolationError();
 
                         await cli.WriteLineAsync(BuildUserMessage(input, imageList), limit).ConfigureAwait(false);
@@ -432,7 +442,39 @@ namespace ScheduleHelperSample
 
         internal static AiTaskProposal[] ParseReceipt(string response)
         {
-            return ParseProposals(ReadObject(response));
+            AiDocumentSuggestion ignored;
+            return ParseReceipt(response, out ignored);
+        }
+
+        internal static AiTaskProposal[] ParseReceipt(string response, out AiDocumentSuggestion document)
+        {
+            var output = ReadObject(response);
+            document = null;
+            object suggestion;
+            if (output.TryGetValue("document", out suggestion))
+            {
+                var fields = suggestion as IDictionary<string, object>;
+                if (fields == null || fields.Count != 4 || !fields.ContainsKey("number") || !fields.ContainsKey("sender") ||
+                    !fields.ContainsKey("issued") || !fields.ContainsKey("evidence"))
+                    throw InvalidReply();
+                string number = BoundedText(fields["number"], 160, true);
+                string sender = BoundedText(fields["sender"], 160, true);
+                string evidence = BoundedText(fields["evidence"], 300, false);
+                DateTime issued;
+                DateTime? issueDate = null;
+                if (fields["issued"] != null)
+                {
+                    if (!DateTime.TryParseExact(fields["issued"] as string, "yyyy-MM-dd",
+                        CultureInfo.InvariantCulture, DateTimeStyles.None, out issued))
+                        throw InvalidReply();
+                    issueDate = issued;
+                }
+                if (number == null && sender == null && !issueDate.HasValue)
+                    throw InvalidReply();
+                document = new AiDocumentSuggestion(number, sender, issueDate, evidence);
+                output.Remove("document");
+            }
+            return ParseProposals(output);
         }
 
         private static string ResultText(IDictionary<string, object> reply)

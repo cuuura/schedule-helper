@@ -37,42 +37,60 @@ namespace ScheduleHelperSample
                     Images = ReadImages(imagePaths),
                     Documents = documentPaths.Select(LocalDocumentImporter.Read).ToArray()
                 });
-                if (closed || IsDisposed) return;
-                if (expectedId != (request == null ? (long?)null : request.Id))
-                    throw new InvalidOperationException("자료가 변경되었습니다. 원본에 다시 파일을 추가하세요.");
-
-                long id;
-                if (added.Documents.Length == 0)
+                OnInputWindow(delegate
                 {
-                    if (request == null)
-                        id = store.CreateAiRequest("", added.Images, memo: memo.Text);
-                    else
-                    {
-                        id = request.Id;
-                        if (!store.AppendAiRequestInput(id, "", added.Images))
-                            throw new InvalidOperationException("자료 상태가 변경되었습니다. 자료함에서 다시 여세요.");
-                    }
-                }
-                else if (request == null)
-                    id = store.CreateAiRequestWithDocuments(added.Documents, memo.Text, added.Images);
-                else
-                {
-                    id = request.Id;
-                    if (!store.AppendAiRequestDocuments(id, added.Documents, added.Images))
-                        throw new InvalidOperationException("자료 상태가 변경되었습니다. 자료함에서 다시 여세요.");
-                }
-
-                LoadRequest(id);
-                RefreshInbox();
-                ShowNotice(added.Documents.Any(document => document.Status != "extracted")
-                    ? "원본을 저장했습니다. 읽지 못한 영역은 캡처하거나 텍스트로 추가할 수 있습니다."
-                    : "원본을 자료함에 저장했습니다.");
+                    SaveImportedFiles(expectedId, added.Images, added.Documents);
+                });
             }
             finally
             {
-                importingFiles = false;
-                if (!closed && !IsDisposed) UpdateButtons();
+                OnInputWindow(delegate { importingFiles = false; UpdateButtons(); });
             }
+        }
+
+        private void OnInputWindow(Action action)
+        {
+            if (closed || IsDisposed || Disposing) return;
+            if (InvokeRequired)
+            {
+                try { Invoke((Action)delegate { if (!closed && !IsDisposed && !Disposing) action(); }); }
+                catch (InvalidOperationException) { if (!closed && !IsDisposed && !Disposing) throw; }
+                return;
+            }
+            action();
+        }
+
+        private void SaveImportedFiles(long? expectedId, AiAnalysisImage[] addedImages, ImportedDocument[] addedDocuments)
+        {
+            if (expectedId != (request == null ? (long?)null : request.Id))
+                throw new InvalidOperationException("자료가 변경되었습니다. 원본에 다시 파일을 추가하세요.");
+
+            long id;
+            if (addedDocuments.Length == 0)
+            {
+                if (request == null)
+                    id = store.CreateAiRequest("", addedImages, memo: memo.Text);
+                else
+                {
+                    id = request.Id;
+                    if (!store.AppendAiRequestInput(id, "", addedImages))
+                        throw new InvalidOperationException("자료 상태가 변경되었습니다. 자료함에서 다시 여세요.");
+                }
+            }
+            else if (request == null)
+                id = store.CreateAiRequestWithDocuments(addedDocuments, memo.Text, addedImages);
+            else
+            {
+                id = request.Id;
+                if (!store.AppendAiRequestDocuments(id, addedDocuments, addedImages))
+                    throw new InvalidOperationException("자료 상태가 변경되었습니다. 자료함에서 다시 여세요.");
+            }
+
+            LoadRequest(id);
+            RefreshInbox();
+            ShowNotice(addedDocuments.Any(document => document.Status != "extracted")
+                ? "원본을 저장했습니다. 읽지 못한 영역은 캡처하거나 텍스트로 추가할 수 있습니다."
+                : "원본을 자료함에 저장했습니다.");
         }
 
         private static bool IsImagePath(string path)
