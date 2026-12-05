@@ -136,3 +136,28 @@ class WorkspaceMetadataTests(unittest.TestCase):
         self.assertEqual(self.store.approve(source, [0, 1]), 2)
         self.assertEqual([(task["habit_start_days"], task["habit_clock"]) for task in self.store.tasks()],
                          [(2, "09:30"), (None, None)])
+
+    def test_repeated_explicit_corrections_are_scanned_and_approved_once_with_undo(self):
+        from schedule_helper.operations import save_details
+
+        title = "동일 결산 업무"
+        details = dict(condition="", completion_check="", priority=0, lead_days=0,
+                       habit_start_days=2, habit_clock="09:00", habit_split="separate")
+        for _ in range(3):
+            task_id = self.store.add_manual(title, "2030-12-31")
+            original = next(task for task in self.store.tasks() if task["id"] == task_id)
+            save_details(self.store, original, title, original["due"], details, "사업/예산")
+        self.assertEqual(self.store.habit_suggestions(), [])
+        self.store.refresh_habit_suggestions()
+        proposals = self.store.habit_suggestions()
+        self.assertEqual({(row["kind"], row["effect"]) for row in proposals},
+                         {("category", "2"), ("reminder_start", "2"), ("default_clock", "09:00"), ("split", "separate")})
+        proposal = next(row for row in proposals if row["kind"] == "category")
+        with DesktopStore(self.path) as reopened:
+            habit = reopened.accept_habit_suggestion(proposal["id"], proposal["revision"])
+            self.assertIsNotNone(habit)
+            self.assertIsNone(reopened.accept_habit_suggestion(proposal["id"], proposal["revision"]))
+            self.assertEqual(reopened.habits_for(title)["effects"], {"category": "2"})
+            accepted = next(row for row in reopened.habit_suggestions(include_resolved=True) if row["id"] == proposal["id"])
+            self.assertTrue(reopened.undo_habit_suggestion(accepted["id"], accepted["revision"]))
+            self.assertEqual(reopened.habits_for(title)["effects"], {})

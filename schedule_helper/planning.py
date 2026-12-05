@@ -303,8 +303,14 @@ class PlanningStore:
             return task_id
 
     def archive_task(self, task_id: int, *, cancel: bool = False) -> bool:
+        from .command_store import record_task_change, task_change_before
+
         with self.store._write() as db:
-            return self.archive_in_transaction(db, task_id, cancel=cancel)
+            before = task_change_before(db, task_id)
+            if not self.archive_in_transaction(db, task_id, cancel=cancel):
+                return False
+            record_task_change(db, task_id, before, "cancel" if cancel else "archive")
+            return True
 
     @staticmethod
     def archive_in_transaction(db, task_id: int, *, cancel: bool = False) -> bool:
@@ -333,11 +339,15 @@ class PlanningStore:
                          "LEFT JOIN workspace_cancelled c ON c.task_id=a.task_id ORDER BY a.archived_utc DESC")
 
     def restore_task(self, task_id: int) -> bool:
+        from .command_store import record_task_change, task_change_before
+
         with self.store._write() as db:
+            before = task_change_before(db, task_id)
             if not db.execute("DELETE FROM task_archive WHERE task_id=? AND annual_cancellation=0", (task_id,)).rowcount:
                 return False
             db.execute("DELETE FROM workspace_cancelled WHERE task_id=?", (task_id,))
             _event(db, task_id, "보관 해제")
+            record_task_change(db, task_id, before, "restore")
             return True
 
     def _archive_source_entries(self, task_id: int) -> list[dict]:
@@ -400,6 +410,8 @@ class PlanningStore:
             return True
 
     def set_waiting(self, task_id: int, recheck: date, *, recheck_time: str | None = None, auto_return=False) -> bool:
+        from .command_store import record_task_change, task_change_before
+
         if type(recheck) is not date:
             raise ValueError("재확인 날짜를 선택하세요.")
         day, clock = recheck.isoformat(), recheck_clock(recheck_time)
@@ -410,6 +422,7 @@ class PlanningStore:
             ).fetchone()
             if row is None:
                 return False
+            before = task_change_before(db, task_id)
             prior = row["waiting_prior_state"] if row["state"] == "기다리는 중" else row["state"]
             db.execute(
                 """
@@ -423,6 +436,7 @@ class PlanningStore:
             from .waiting import set_auto_return
             set_auto_return(db, task_id, auto_return)
             _event(db, task_id, "대기 재확인 설정 · " + recheck_text(day, clock))
+            record_task_change(db, task_id, before, "waiting")
             return True
 
     def waiting_reviews(self, as_of: date | datetime | None = None) -> list[dict]:
@@ -439,6 +453,8 @@ class PlanningStore:
 
     def resolve_waiting(self, expected: dict, action: str, next_day: date | None = None,
                         as_of: date | datetime | None = None, *, recheck_time: str | None = None) -> bool:
+        from .command_store import record_task_change, task_change_before
+
         instant = _review_time(as_of)
         clock = recheck_clock(recheck_time) if action == "계속 대기" else None
         if action not in ("계속 대기", "이전 상태 복귀", "완료"):
@@ -451,6 +467,7 @@ class PlanningStore:
             if expected not in self.waiting_reviews(instant):
                 return False
             task_id = expected["id"]
+            before = task_change_before(db, task_id)
             if action == "계속 대기":
                 db.execute("UPDATE task_board SET recheck_date=?,waiting_revision=hex(randomblob(16)) WHERE task_id=?",
                            (next_day.isoformat(), task_id))
@@ -463,6 +480,7 @@ class PlanningStore:
             if action != "완료":
                 _event(db, task_id, "대기 재확인 연기 · " + recheck_text(next_day.isoformat(), clock)
                        if next_day else "대기에서 복귀")
+            record_task_change(db, task_id, before, "waiting")
             return True
 
     def recurrences(self) -> list[dict]:
@@ -749,8 +767,12 @@ class PlanningStore:
             return self._materialize_recurrences(db, local.date()), self._materialize_habits(db, local)
 
     def _fill_legacy_annual_preparations(self, db) -> None:
+        from .annual_intake import enabled as has_annual_intake
+
         missing = ("AND NOT EXISTS (SELECT 1 FROM annual_preparations p WHERE p.task_id=d.task_id)"
                    if has_annual_preparations(db) else "")
+        if has_annual_intake(db):
+            missing += " AND NOT EXISTS (SELECT 1 FROM annual_source_conversions a WHERE a.task_id=d.task_id)"
         existing = defaultdict(set)
         for year, task_id in db.execute("SELECT d.year,d.task_id FROM annual_decisions d JOIN tasks t ON t.id=d.task_id "
                                         "WHERE d.state='올해도 진행' " + missing):

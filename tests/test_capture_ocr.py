@@ -4,7 +4,7 @@ from unittest import TestCase, skipIf, skipUnless
 from unittest.mock import patch
 import sys
 
-from schedule_helper.capture_ocr import LocalOcrError, OcrLine, examine, recognize
+from schedule_helper.capture_ocr import LocalOcrError, LocalOcrUnavailable, OcrLine, examine, recognize
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.transmission import TransmissionError, _inspect, authorize, prepare, set_policy
 
@@ -22,7 +22,7 @@ class LocalCaptureTests(TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
 
-    def make_capture(self):
+    def make_capture(self, *, marker=False):
         image = QImage(1150, 320, QImage.Format_RGB32)
         image.fill(Qt.white)
         image.setText("private-test-only", "original PNG metadata marker")
@@ -33,6 +33,8 @@ class LocalCaptureTests(TestCase):
         painter.drawText(60, 100, "Safety Inspection Report")
         painter.drawText(60, 180, "Call 010-1234-5678")
         painter.drawText(60, 260, "Mail person@example.invalid")
+        if marker:
+            painter.fillRect(1130, 300, 14, 14, Qt.blue)
         painter.end()
         buffer = QBuffer()
         buffer.open(QIODevice.WriteOnly)
@@ -40,7 +42,7 @@ class LocalCaptureTests(TestCase):
         return "image/png", bytes(buffer.data())
 
     def test_mask_prepares_only_fresh_pixels_and_blocks_entire_mixed_input_on_failure(self):
-        original = self.make_capture()
+        original = self.make_capture(marker=True)
         lines = (OcrLine("Safety Inspection Report", (60, 65, 446, 44)),
                  OcrLine("Call 010 - 1234 - 5678", (60, 148, 451, 39)),
                  OcrLine("Mail person @ example . invalid", (60, 217, 550, 45)))
@@ -52,12 +54,36 @@ class LocalCaptureTests(TestCase):
         self.assertFalse(derived.isNull())
         self.assertEqual(derived.textKeys(), [])
         self.assertNotIn(b"original PNG metadata marker", prepared[0][1])
+        self.assertEqual(QImage.fromData(original[1]).pixel(1134, 305) & 0xffffff, 0x0000ff)
+        self.assertEqual(derived.pixel(1134, 305) & 0xffffff, 0xffffff)
         with patch("schedule_helper.capture_ocr.recognize", side_effect=[lines, LocalOcrError()]):
             with self.assertRaisesRegex(TransmissionError, "원본을 보내지"):
                 prepare("mask", "본문", [original, original])
         with patch("schedule_helper.capture_ocr.recognize", return_value=()):
             with self.assertRaises(TransmissionError):
                 prepare("confirm", "본문", [original], confirm=lambda *_: self.fail("Unverified capture"))
+
+    def test_cancelling_local_capture_check_prevents_preparation(self):
+        from threading import Event
+
+        original = self.make_capture()
+        released = Event()
+        with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "workspace.sqlite3") as store:
+            source_id = store.create_source("보존할 원문")
+            set_policy(store, "mask")
+            def delayed_recognize(_):
+                released.wait(2)
+                raise LocalOcrError()
+            def cancel():
+                dialog = self.app.activeModalWidget()
+                dialog.reject()
+                released.set()
+            with patch("schedule_helper.capture_ocr.recognize", side_effect=delayed_recognize):
+                QTimer.singleShot(0, cancel)
+                with self.assertRaisesRegex(TransmissionError, "보내지 않았습니다"):
+                    authorize(store, None, "본문", [original], source_id=source_id,
+                              source_revision=0, include_guard=True)
+            self.assertEqual(store.source(source_id)["state"], "pending")
 
     def test_confirm_shows_actual_capture_and_ocr_findings(self):
         original = self.make_capture()
@@ -97,10 +123,14 @@ class LocalCaptureTests(TestCase):
     @skipUnless(sys.platform == "win32" or (sys.platform.startswith("linux") and Path("/usr/bin/tesseract").is_file()),
                 "Windows OCR or a locally installed Tesseract is required")
     def test_actual_local_ocr_rebuilds_capture_without_sensitive_tokens(self):
-        original = self.make_capture()
+        fixture = Path(__file__).parent / "fixtures" / "synthetic-sensitive-capture.png"
+        original = "image/png", fixture.read_bytes()
         raw = QImage.fromData(original[1])
-        texts = [line.text for line in recognize(raw)]
-        self.assertTrue(any("010-1234-5678" in line for line in texts), texts)
+        try:
+            texts = [line.text for line in recognize(raw)]
+        except LocalOcrUnavailable:
+            self.skipTest("No OCR language for the current Windows profile")
+        self.assertTrue(any("010-1234-5678" in line.replace(" ", "") for line in texts), texts)
         prepared, hits = examine([original], masking=True, redact=_inspect)
         self.assertEqual(hits, 2)
         derived = QImage.fromData(prepared[0][1])

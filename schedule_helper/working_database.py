@@ -28,22 +28,35 @@ _MIGRATION_FILE = "profile-migration.json"
 class WorkingDatabase:
     path: Path
     adopt: Callable[[Path], None] | None
+    create: bool = False
+    remember_opened: Callable[[], None] | None = None
+
+
+def recorded_database_path(pointer: Path) -> Path:
+    raw = json.loads(pointer.read_text(encoding="utf-8"))
+    location = raw["database"]
+    if not isinstance(location, str) or not Path(location).is_absolute():
+        raise ValueError("저장된 업무 DB 경로 형식이 올바르지 않습니다.")
+    return Path(location)
 
 
 def _selected_path(default: Path, pointer: Path) -> Path:
-    if not pointer.exists():
+    if not pointer.exists() and not pointer.is_symlink():
         return default
     try:
-        raw = json.loads(pointer.read_text(encoding="utf-8"))
-        location = raw["database"]
-        if not isinstance(location, str) or not Path(location).is_absolute():
-            raise ValueError("invalid working database path")
-        selected = Path(location).resolve()
-        if not selected.is_file():
-            raise FileNotFoundError(selected)
-        return selected
-    except (OSError, ValueError, TypeError, KeyError) as error:
-        raise OSError("선택한 복원 DB를 열 수 없습니다. 원래 DB는 --db 옵션으로 별도로 열 수 있습니다.") from error
+        selected = recorded_database_path(pointer).resolve()
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+        raise ValueError(f"업무 DB 선택 기록을 읽을 수 없습니다. {pointer}") from error
+    if not selected.is_file():
+        raise FileNotFoundError(f"선택한 업무 DB를 찾을 수 없습니다. {selected}")
+    return selected
+
+
+def _backup_history(default: Path) -> bool:
+    directory = default.parent / (default.stem + "-automatic-backups")
+    return (any(directory.glob("automatic-*.sqlite3"))
+            or any(default.parent.glob(f"{default.stem}.pre-python-migration-*.sqlite3"))
+            or any(default.with_name(default.name + suffix).exists() for suffix in ("-wal", "-journal", "-shm")))
 
 
 def _validate_selected(candidate: Path) -> None:
@@ -88,8 +101,8 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
     objects, _, _ = workspace_schema_plan(database)
     if "tasks" not in objects:
         raise ValueError("스케쥴 헬퍼 업무 데이터베이스를 선택하세요.")
+    attachments.validate(database)
     try:
-        attachments.validate(database)
         validate_workspace_metadata(database)
         validate_recurrences(database, objects)
         if "sample_settings" in objects or "workspace_settings" in objects:
@@ -103,10 +116,11 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
                 if value is not None and datetime.fromisoformat(value).utcoffset() is None:
                     raise ValueError("업무 시각에 시간대가 없습니다.")
         for table, fields in {
-            "task_deadlines": ("due_date",), "task_plan": ("internal_due",),
+            "task_deadlines": ("due_date",), "task_plan": ("internal_due",), "task_deadline_data": ("estimated_due",),
             "task_board": ("recheck_date",), "academic_events": ("day",),
             "annual_observations": ("observed",),
             "annual_preparations": ("preparation_date",),
+            "annual_source_conversions": ("preparation_date",),
             "recurrence_rules": ("first_date",), "recurrence_occurrences": ("occurrence_date",),
             "habit_reminder_occurrences": ("local_day",),
             "ai_registration_items": ("due_date",), "ai_document_suggestions": ("issued",),
@@ -128,11 +142,21 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
         for table, column in (
             ("reminder_checkpoint", "through_utc"), ("missed_reminders", "reminder_utc"),
             ("notification_dispatch", "intended_utc"), ("notification_snoozes", "due_utc"),
+            ("command_batches", "created_utc"), ("command_receipts", "received_utc"),
+            ("change_transactions", "occurred_utc"),
         ):
             if table in objects:
                 for (value,) in database.execute(f"SELECT {column} FROM {table}"):
                     if datetime.fromisoformat(value).utcoffset() is None:
                         raise ValueError("알림 시각에 시간대가 없습니다.")
+        command_tables = {"command_batches", "command_items", "command_receipts", "task_change_versions", "change_transactions", "change_log"}
+        if command_tables & objects.keys():
+            if not command_tables <= objects.keys() or database.execute("""SELECT 1 FROM change_log
+                WHERE schema_version<>1 OR entity_kind NOT IN ('task','category','habit','repeat')
+                    OR NOT COALESCE(json_valid(before_json),0) OR NOT COALESCE(json_valid(after_json),0)
+                    OR json_type(before_json) NOT IN ('object','null') OR json_type(after_json) NOT IN ('object','null')
+                LIMIT 1""").fetchone():
+                raise ValueError("변경 이력의 구조를 확인할 수 없습니다.")
         if "waiting_recheck_times" in objects:
             if objects["waiting_recheck_times"] != "table":
                 raise ValueError("대기 재확인 시각 테이블을 읽을 수 없습니다.")
@@ -180,13 +204,18 @@ def _migrate_legacy_profile(legacy: Path, target: Path) -> None:
     with database_lock(legacy.parent / _PROFILE_LOCK):
         pointer = legacy.parent / _PROFILE_FILE
         source = _selected_path(legacy, pointer)
+        journal = target.parent / _MIGRATION_FILE
+        previous_migration = _migration_state(target)
+        if previous_migration and previous_migration["state"] == "published":
+            raise FileNotFoundError(f"이전이 끝난 업무 DB를 찾을 수 없습니다. {target}")
+        if previous_migration and Path(previous_migration["source"]) != source:
+            raise ValueError(f"이전 중이던 원본과 현재 선택한 원본이 다릅니다. {previous_migration['source']}")
         if not source.exists():
-            if (target.parent / _MIGRATION_FILE).exists():
-                raise OSError("이전 중이던 업무 DB를 찾을 수 없습니다.")
+            if previous_migration or _backup_history(source):
+                raise FileNotFoundError(f"이전 업무 DB를 찾을 수 없습니다. {source}")
             return
         if source == target:
             return
-        journal = target.parent / _MIGRATION_FILE
         state = {"version": 1, "source": str(source), "state": "copying"}
         _write_profile_state(journal, state)
         with database_lock(source), database_lock(target):
@@ -220,13 +249,25 @@ def _migrate_legacy_profile(legacy: Path, target: Path) -> None:
                     previous.unlink(missing_ok=True)
 
 
-def _finish_interrupted_migration(target: Path) -> None:
+def _migration_state(target: Path) -> dict | None:
     journal = target.parent / _MIGRATION_FILE
-    if not journal.exists():
+    if not journal.exists() and not journal.is_symlink():
+        return None
+    try:
+        state = json.loads(journal.read_text(encoding="utf-8"))
+        if (not isinstance(state, dict) or state.get("version") != 1
+                or state.get("state") not in ("copying", "verified", "published")
+                or not isinstance(state.get("source"), str) or not Path(state["source"]).is_absolute()):
+            raise ValueError("잘못된 이전 기록")
+    except (OSError, ValueError) as error:
+        raise ValueError(f"업무 DB 이전 기록 형식을 확인할 수 없습니다. {journal}") from error
+    return state
+
+
+def _finish_interrupted_migration(target: Path) -> None:
+    state = _migration_state(target)
+    if state is None:
         return
-    state = json.loads(journal.read_text(encoding="utf-8"))
-    if not isinstance(state, dict) or state.get("version") != 1:
-        raise ValueError("업무 DB 이전 기록 형식을 확인할 수 없습니다.")
     if state.get("state") == "published":
         return
     if state.get("state") != "verified":
@@ -235,7 +276,7 @@ def _finish_interrupted_migration(target: Path) -> None:
         if hashlib.file_digest(raw, "sha256").hexdigest() != state.get("sha256"):
             raise ValueError("이전을 재개하기 전에 새 DB와 검증한 사본이 일치하는지 확인하세요.")
         _validate_selected(target)
-        _write_profile_state(journal, dict(state, state="published"))
+        _write_profile_state(target.parent / _MIGRATION_FILE, dict(state, state="published"))
 
 
 @contextmanager
@@ -248,7 +289,8 @@ def working_database(default: Path, explicit: Path | None = None, *, legacy: Pat
     """
     if explicit is not None:
         path = explicit.expanduser().resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.is_file():
+            raise FileNotFoundError(f"지정한 업무 DB를 찾을 수 없습니다. {path}")
         with database_lock(path):
             yield WorkingDatabase(path, None)
         return
@@ -257,16 +299,23 @@ def working_database(default: Path, explicit: Path | None = None, *, legacy: Pat
     default.parent.mkdir(parents=True, exist_ok=True)
     pointer = default.parent / _PROFILE_FILE
     with database_lock(default.parent / _PROFILE_LOCK):
-        if legacy is not None and not pointer.exists() and not default.exists():
+        unselected = not pointer.exists() and not pointer.is_symlink()
+        if unselected and not default.exists() and _backup_history(default):
+            raise FileNotFoundError(f"기존 백업은 있지만 업무 DB를 찾을 수 없습니다. {default}")
+        if legacy is not None and unselected and not default.exists():
             legacy = legacy.expanduser().resolve()
             if legacy.parent != default.parent and legacy.parent.is_dir():
                 _migrate_legacy_profile(legacy, default)
             elif (default.parent / _MIGRATION_FILE).exists():
-                raise OSError("이전 중이던 업무 DB의 폴더를 찾을 수 없습니다.")
-        if legacy is not None and not pointer.exists() and default.exists():
+                raise FileNotFoundError(f"이전 중이던 업무 DB의 폴더를 찾을 수 없습니다. {legacy.parent}")
+        if legacy is not None and unselected and default.exists():
             _finish_interrupted_migration(default)
         path = _selected_path(default, pointer)
         with database_lock(path):
+            def remember_opened() -> None:
+                if unselected:
+                    _write_choice(pointer, path)
+
             def adopt_restored(candidate: Path) -> None:
                 candidate = candidate.expanduser().resolve()
                 if candidate == path:
@@ -275,4 +324,5 @@ def working_database(default: Path, explicit: Path | None = None, *, legacy: Pat
                     _validate_selected(candidate)
                     _write_choice(pointer, candidate)
 
-            yield WorkingDatabase(path, adopt_restored)
+            yield WorkingDatabase(path, adopt_restored, create=unselected and not path.exists(),
+                                  remember_opened=remember_opened)

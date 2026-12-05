@@ -63,7 +63,9 @@ class AiSettings(QGroupBox):
         self.transmission_policy.setCurrentIndex(self.transmission_policy.findData(store.get_setting("transmission_policy", "plain")))
         self.transmission_policy.currentIndexChanged.connect(self._save_transmission_policy)
         form.addRow("AI 전송 정책", self.transmission_policy)
-        form.addRow(_line("가림은 감지한 텍스트에 적용합니다. 가림이 켜져 있으면 캡처가 포함된 분석은 중단합니다. 기관이 전송을 금지하면 ‘외부 AI 전송 금지’를 선택하세요."))
+        form.addRow(_line("가림을 선택하면 로컬에서 감지한 민감정보를 가리고 캡처를 새 이미지로 만듭니다. "
+                          "가림이나 확인에서 캡처 글자를 판독할 수 없으면 전송을 중단합니다. "
+                          "기관이 전송을 금지하면 ‘외부 AI 전송 금지’를 선택하세요."))
         form.addRow("Codex", _line("설치·ChatGPT 로그인 확인 전용 · 자료 분석 보류"))
 
         self.advanced_toggle = QToolButton()

@@ -419,3 +419,18 @@ class DesktopTimingTests(TestCase):
         self.runtime = self.new_runtime()
         self.tick(1)
         self.assertEqual(self.presenter.newly_overdue, 0)
+
+    def test_estimate_has_a_review_signal_and_never_becomes_an_actual_deadline(self):
+        from schedule_helper.desktop_timing import decorate_tasks
+        cal = read_workday_calendar(self.store)
+        task = {"id": 1, "title": "금주 중 제출", "status": "할 일", "due": None,
+                "estimated_due": "2026-06-19", "estimate_status": "inferred"}
+        signals = list(_signals(task, "normal", cal))
+        self.assertEqual([signal.detail for signal in signals], ["추정 기한 확인"])
+        after = datetime(2026, 6, 20, 12, tzinfo=KST)
+        row = decorate_tasks([task], cal, after)[0]
+        self.assertEqual(row["status"], "추정 기한 경과")
+        self.assertFalse(row["deadline_overdue"])
+        self.assertIsNone(row["due"])
+        task["estimate_status"] = "unverified"
+        self.assertFalse(list(_signals(task, "normal", cal)))

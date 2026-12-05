@@ -67,3 +67,29 @@ class MetadataCommandsTests(unittest.TestCase):
         self.assertFalse(self.store.work_habits()[0]["enabled"])
         self.assertEqual(self.service.undo(reviewed[0]), 1)
         self.assertEqual((self.store.work_habits()[0]["enabled"], self.store.work_habits()[0]["effect"]), (1, "10:30"))
+
+    def test_habit_create_edit_delete_are_reviewed_and_restore_history(self):
+        create = self.offer("회의록 습관을 기본 시각 09:30으로 추가해 줘", "CREATE_HABIT",
+                            {"kind": "default_clock", "match_text": "회의록", "effect": "09:30"})
+        self.assertEqual(self.store.work_habits(), [])
+        self.assertEqual(self.service.apply(*create), 1)
+        ident = self.store.work_habits()[0]["id"]
+        edit = self.offer("회의록 습관 기본 시각을 10:30으로 수정해 줘", "EDIT_HABIT",
+                          {"habit_id": ident, "kind": "default_clock", "match_text": "회의록", "effect": "10:30"})
+        self.assertEqual(self.service.apply(*edit), 1)
+        self.assertEqual(self.store.work_habits()[0]["effect"], "10:30")
+        delete = self.offer("회의록 습관을 삭제해 줘", "DELETE_HABIT", {"habit_id": ident})
+        self.assertEqual(self.service.apply(*delete), 1)
+        self.assertFalse(self.store.work_habits()[0]["enabled"])
+        self.assertEqual(self.service.undo(delete[0]), 1)
+        self.assertEqual(self.store.work_habits()[0]["effect"], "10:30")
+        self.assertTrue(self.store.work_habits()[0]["enabled"])
+
+    def test_rule_command_cannot_invent_scope_or_effect(self):
+        from schedule_helper.workspace_habit_commands import habit_command_explicit
+
+        data = {"kind": "default_clock", "match_text": "회의록", "effect": "09:30"}
+        for question in ("회의록 습관으로 09:30 가능할까요?", "회의록 습관을 08:30으로 추가해 줘",
+                         "보고서 습관을 09:30으로 추가해 줘", "회의록 습관을 09:30으로 추가하지 마"):
+            with self.subTest(question=question):
+                self.assertFalse(habit_command_explicit(question, "CREATE_HABIT", data))

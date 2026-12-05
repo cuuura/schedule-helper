@@ -10,7 +10,7 @@ from threading import Thread
 from PySide6.QtCore import QDate, QDateTime, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
-    QFileDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
+    QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
     QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -261,7 +261,7 @@ class PlanningPanel(QWidget):
 
         layout = self._page("검색·기록·보고")
         self.record_kind = QComboBox()
-        self.record_kind.addItems(["업무 자료 검색", "업무 기록", "기간 보고"])
+        self.record_kind.addItems(["업무 기록", "변경 이력", "업무 자료 검색", "기간 보고"])
         self.record_kind.currentTextChanged.connect(self.refresh)
         self.term = QLineEdit()
         self.term.setPlaceholderText("제목 · 구분 · 원본 · 업무 기록")
@@ -786,14 +786,34 @@ class PlanningPanel(QWidget):
 
     def _refresh_records(self):
         kind = self.record_kind.currentText()
-        self._refresh_search_categories()
+        searching = kind == "업무 자료 검색"
+        report = kind == "기간 보고"
+        self.term.setVisible(not report)
+        for control in (self.search_category, self.search_status, self.search_priority, self.search_field,
+                        self.search_period, self.search_range, self.natural_search):
+            control.setVisible(searching)
+        self.earliest.setVisible(report or searching)
+        self.latest.setVisible(report or searching)
+        if searching:
+            self._refresh_search_categories()
+        header = self.records.horizontalHeader()
+        header.setStretchLastSection(False)
+        for column in range(4):
+            expand = kind == "기간 보고" or column in (1, 2)
+            header.setSectionResizeMode(column, QHeaderView.Stretch if expand else QHeaderView.ResizeToContents)
         if kind == "기간 보고":
             self.records.setHorizontalHeaderLabels(["분류", "등록", "완료", "보관"])
             _fill(self.records, self.planning.report(self.earliest.date().toPython(), self.latest.date().toPython()),
                   ("분류", "등록", "완료", "보관"))
+        elif kind == "변경 이력":
+            from .command_store import CommandService
+
+            self.records.setHorizontalHeaderLabels(["시각", "업무", "변경 전후", "복구"])
+            changes = CommandService(self.store).task_change_history(self.term.text())
+            _fill(self.records, changes, ("at_utc", "title", "event", lambda row: "처리됨" if row["closed"] else "복구…"))
         elif kind == "업무 기록":
-            self.records.setHorizontalHeaderLabels(["시각", "업무", "기록", "업무 번호"])
-            _fill(self.records, self.planning.history(self.term.text()), ("at_utc", "title", "event", "task_id"))
+            self.records.setHorizontalHeaderLabels(["한국 시각", "업무", "기록", "업무 번호"])
+            _fill(self.records, self.planning.history(self.term.text()), (lambda row: self.planning._display_timestamp(row["at_utc"]), "title", "event", "task_id"))
         else:
             self.records.setHorizontalHeaderLabels(["종류", "제목", "내용", "시각"])
             first = last = None
@@ -880,6 +900,12 @@ class PlanningPanel(QWidget):
     def _open_record(self, *_):
         item = _selected(self.records)
         if not item:
+            return
+        if "transaction" in item:
+            from .command_store import CommandService
+
+            if not item["closed"] and self._confirm("업무 변경 복구", f"{item['title']}\n{item['event']}\n\n이 변경을 되돌릴까요?"):
+                self._run(lambda: CommandService(self.store).restore_transaction(item["transaction"]), "업무 변경을 복구했습니다.")
             return
         if item.get("kind") in ("업무", "기록"):
             from .qt_details import show_task

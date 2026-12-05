@@ -184,3 +184,40 @@ class CommandOperationTests(TestCase):
         self.assertEqual(self.store.tasks()[0]["title"], "성적표 제출")
         self.assertEqual(self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"]), 2)
         self.assertEqual((self.store.tasks()[0]["title"], self.store.tasks()[0]["status"]), ("성적표 정리", "끝남"))
+
+    def test_manual_deadline_and_status_use_shared_history_after_restart(self):
+        from schedule_helper.operations import save_details
+
+        task = self.store.add_manual("안전 점검", "2028-04-05")
+        transaction = save_details(self.store, self.store.tasks()[0], "안전 점검", "2028-04-06",
+                                   dict(condition="", completion_check="", priority=0, lead_days=0), "")
+        self.assertGreater(transaction, 0)
+        with DesktopStore(self.path) as reopened:
+            service = CommandService(reopened)
+            row = service.task_change_history()[0]
+            self.assertIn("2028-04-05", row["event"])
+            self.assertIn("2028-04-06", row["event"])
+            self.assertEqual(service.restore_transaction(transaction), 1)
+            self.assertEqual(service.restore_transaction(transaction), 0)
+            self.assertEqual(reopened.tasks()[0]["due"], "2028-04-05")
+            reopened.set_status(task, "하는 중")
+            status_change = service.recent_task_change(task)
+            self.assertIn("할 일 → 하는 중", status_change["event"])
+            self.assertEqual(service.restore_transaction(status_change["transaction"]), 1)
+            self.assertEqual(reopened.tasks()[0]["status"], "할 일")
+
+    def test_policy_change_rejects_existing_approval_and_keeps_legacy_scope(self):
+        from schedule_helper.command_store import registration_review_mode, set_review_mode
+
+        self.store.set_setting("ai_review_mode", "0")
+        task = self.store.add_manual("회의 계획")
+        request = self.commands.begin("회의 계획 완료", [task])
+        self.commands.save(request["id"], response(request,
+            dict(id="finish", action="SET_STATUS", target="t1", payload={"status": "DONE"})))
+        self.assertEqual(registration_review_mode(self.store), 0)
+        set_review_mode(self.store, "risk")
+        self.assertEqual(registration_review_mode(self.store), 1)
+        set_review_mode(self.store, "confirm")
+        with self.assertRaises(ValueError):
+            self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"])
+        self.assertEqual(self.store.tasks()[0]["status"], "할 일")

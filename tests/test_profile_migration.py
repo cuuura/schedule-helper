@@ -9,6 +9,24 @@ from schedule_helper.working_database import working_database
 
 
 class ProductProfileMigrationTests(TestCase):
+    def test_missing_published_database_does_not_remigrate_older_data(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            legacy = root / "ScheduleHelperSample" / "tasks.sqlite3"
+            target = root / "ScheduleHelper" / "data" / "schedule.db"
+            with DesktopStore(legacy) as old:
+                old.add_manual("업데이트 전 업무")
+            preserved = legacy.read_bytes()
+            with working_database(target, legacy=legacy):
+                with DesktopStore(target, product_profile=True) as latest:
+                    latest.add_manual("업데이트 후 업무")
+            target.unlink()
+            with self.assertRaises(OSError):
+                with working_database(target, legacy=legacy):
+                    self.fail("A completed upgrade cannot silently reopen an older workspace.")
+            self.assertFalse(target.exists())
+            self.assertEqual(legacy.read_bytes(), preserved)
+
     def test_migrate_selected_legacy_database_without_changing_original(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

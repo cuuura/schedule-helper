@@ -123,6 +123,24 @@ class AttachmentObjectTests(TestCase):
                 self.assertEqual(PlanningStore(store).history_draft_file(draft), data)
                 self.assertEqual(store.source(request)["documents"][0]["data"], data)
 
+    def test_backup_with_missing_original_or_manifest_reference_is_rejected(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with DesktopStore(root / "schedule.db", product_profile=True) as store:
+                source = store.create_source(images=[("image/png", CAPTURE)])
+                planner = PlanningStore(store)
+                for index, sql in enumerate((
+                        "UPDATE ai_registration_images SET data=X'' WHERE request_id=?",
+                        "DELETE FROM source_attachment_files WHERE request_id=?")):
+                    with self.subTest(sql=sql):
+                        backup = planner.backup(root / f"damaged-{index}.sqlite3")
+                        with closing(sqlite3.connect(backup, isolation_level=None)) as damaged:
+                            damaged.execute(sql, (source,))
+                        destination = root / "restore.sqlite3"
+                        with self.assertRaisesRegex(ValueError, "백업"):
+                            PlanningStore.copy_database(backup, destination)
+                        self.assertFalse(destination.exists())
+
     def test_legacy_work_log_blob_migrates_without_losing_pending_draft(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "schedule.db"

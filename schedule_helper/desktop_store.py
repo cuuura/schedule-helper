@@ -23,6 +23,7 @@ from .workspace_metadata import (
     SEED_CATEGORIES, WorkspaceMetadata, attach_work_group, ensure_workspace_metadata, group_proposal_fields,
     has_workspace_metadata, save_habit_request, store_group_proposals, store_habit_defaults,
 )
+from .habit_learning import has_habit_learning
 from .waiting import waiting_join
 
 MAX_IMAGES = 5
@@ -116,15 +117,16 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
     """Open a native desktop database without changing the legacy verification CLI."""
 
     def __init__(self, path: str | Path, *, read_only: bool = False, product_profile: bool = False,
-                 file_attachments: bool | None = None):
+                 file_attachments: bool | None = None, require_existing: bool = False):
         self.path = Path(path).expanduser().resolve()
         self.closed = False
         self.migration_backup: Path | None = None
-        if not read_only:
+        if not read_only and not require_existing:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+        mode = "ro" if read_only else "rw" if require_existing else ""
         self._connection = sqlite3.connect(
-            self.path.as_uri() + "?mode=ro" if read_only else self.path,
-            uri=read_only,
+            self.path.as_uri() + "?mode=" + mode if mode else self.path,
+            uri=bool(mode),
             timeout=5,
             isolation_level=None,
         )
@@ -134,7 +136,8 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             if not read_only:
                 self._connection.execute("PRAGMA secure_delete=ON")
                 self._ensure_schema(product_profile=product_profile,
-                                    file_attachments=product_profile if file_attachments is None else file_attachments)
+                                    file_attachments=product_profile if file_attachments is None else file_attachments,
+                                    require_existing=require_existing)
         except BaseException:
             self.close()
             raise
@@ -160,11 +163,13 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             self._connection.rollback()
             raise
 
-    def _ensure_schema(self, *, product_profile=False, file_attachments=False) -> None:
+    def _ensure_schema(self, *, product_profile=False, file_attachments=False, require_existing=False) -> None:
         from .recurrence_schedule import has_schema as has_repeat_schema, prepare_schema as prepare_repeat_schema
 
         with self._write() as connection:
             existing, alterations, new_schema = workspace_schema_plan(connection)
+            if require_existing and not existing:
+                raise ValueError(f"업무 DB에 저장 구조가 없습니다. {self.path}")
 
             rename_settings = product_profile and "workspace_settings" not in existing
             metadata_upgrade = (product_profile or not existing) and not has_workspace_metadata(connection)
@@ -238,6 +243,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         return path
 
     def tasks(self) -> list[dict]:
+        from .annual_intake import enabled as has_annual_intake
         from .annual_preparation import has_annual_preparations
         from .task_semantics import task_semantics_query
 
@@ -245,7 +251,12 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         has_preparation = has_annual_preparations(self._connection)
         preparation_date = "ap.preparation_date" if has_preparation else "NULL"
         preparation_join = "LEFT JOIN annual_preparations ap ON ap.task_id=t.id" if has_preparation else ""
+        if has_annual_intake(self._connection):
+            preparation_date = f"CASE WHEN ai.task_id IS NULL THEN {preparation_date} END"
+            preparation_join += " LEFT JOIN annual_source_conversions ai ON ai.task_id=t.id"
         metadata = has_workspace_metadata(self._connection)
+        habit_split = "hs.preference" if has_habit_learning(self._connection) else "NULL"
+        habit_split_join = "LEFT JOIN work_task_split_preferences hs ON hs.task_id=t.id" if habit_split != "NULL" else ""
         metadata_fields = (
             "wc.id AS category_id,wc.color AS category_color,COALESCE(wc.show_calendar,1) AS category_calendar,"
             "COALESCE(wc.show_board,1) AS category_board,g.group_id,wg.title AS group_title,"
@@ -268,12 +279,13 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 t.created_at AS created_utc,b.recheck_date,
                 CASE WHEN t.completed_at IS NULL THEN {recheck_clock} ELSE NULL END AS recheck_time,
                 p.due_time,p.internal_due,p.priority,p.completion_check,{preparation_date} AS annual_preparation,
-                {metadata_fields}, {deadline_fields}
+                {metadata_fields}, {deadline_fields}, {habit_split} AS habit_split
             FROM tasks t LEFT JOIN task_deadlines d ON d.task_id=t.id
             LEFT JOIN task_board b ON b.task_id=t.id LEFT JOIN task_plan p ON p.task_id=t.id
             {recheck_join}
             {preparation_join}
             {metadata_joins}
+            {habit_split_join}
             {deadline_joins}
             WHERE NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)
             ORDER BY t.id
@@ -317,6 +329,8 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             return task_id
 
     def set_status(self, task_id: int, status: str) -> bool:
+        from .command_store import record_task_change, task_change_before
+
         if status == "완료":
             status = _COMPLETE
         if status not in _STATUS and status != _COMPLETE:
@@ -331,10 +345,16 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             ).fetchone()
             if task is None:
                 return False
+            if (task["completed_at"] is not None and status == _COMPLETE) or (
+                task["completed_at"] is None and (task["state"] or "할 일") == status
+            ):
+                return True
+            before = task_change_before(connection, task_id)
             if status == _COMPLETE:
                 connection.execute(
                     "UPDATE tasks SET completed_at=COALESCE(completed_at,?) WHERE id=?", (_utc_now(), task_id)
                 )
+                record_task_change(connection, task_id, before, "status")
                 return True
             if task["completed_at"] is not None:
                 connection.execute(
@@ -343,6 +363,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 )
                 connection.execute("UPDATE tasks SET completed_at=NULL WHERE id=?", (task_id,))
             if (task["state"] or "할 일") == status:
+                record_task_change(connection, task_id, before, "status")
                 return True
             recheck = task["recheck_date"] if status == _WAITING else None
             prior = (task["waiting_prior_state"] or task["state"] or "할 일") if status == _WAITING else None
@@ -358,6 +379,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 "INSERT INTO task_history(task_id,title,event,at_utc) VALUES (?,?,?,?)",
                 (task_id, task["title"], status, _utc_now()),
             )
+            record_task_change(connection, task_id, before, "status")
             return True
 
     def create_source(self, text: str = "", images: Iterable[tuple[str, bytes]] = (), memo: str = "",
@@ -845,7 +867,9 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
     def approve(self, source_id: int, indices: Iterable[int],
                 confirmed_dates: Mapping[int, str | None] | None = None, *,
                 confirmed_details: Mapping[int, tuple[str | None, str | None]] | None = None,
-                confirmed_categories: Mapping[int, str | None] | None = None) -> int:
+                confirmed_categories: Mapping[int, str | None] | None = None,
+                annual_choices: Mapping[int, str | None] | None = None) -> int:
+        from . import annual_intake
         from .task_semantics import proposal_deadline
 
         selected = set()
@@ -891,10 +915,21 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 if category is not None and (not isinstance(category, str) or category != item.get("category")
                                              or category not in categories):
                     raise ValueError("확인한 분류가 원본 제안이나 현재 업무 분류와 일치하지 않습니다.")
-                task_id = self._add_source_task(connection, source_id, item["title"], due, due_time=due_time,
-                                                condition=condition, category=category, position=position)
-                proposal_deadline(connection, task_id, source_id, item, due, corrected=position in confirmed,
-                                  clock=due_time)
+                annual = annual_intake.choose(self, source_id, item["title"], due, category, position,
+                                              (annual_choices or {}).get(position, annual_intake.UNSPECIFIED),
+                                              clock=due_time)
+                if annual:
+                    task_id = annual_intake.register(self, connection, annual, source_id, item["title"], due,
+                                                     due_time=due_time, condition=condition, category=category, position=position)
+                else:
+                    task_id = self._add_source_task(connection, source_id, item["title"], due, due_time=due_time,
+                                                    condition=condition, category=category, position=position)
+                if not annual or not annual["existing_due"] or (
+                    due is not None and (due != annual["existing_due"] or
+                                         due_time is not None and due_time != annual["existing_time"])
+                ):
+                    proposal_deadline(connection, task_id, source_id, item, due, corrected=position in confirmed,
+                                      clock=due_time)
                 self._mark_approved(connection, source_id, position)
                 approved += 1
             if approved:
@@ -904,7 +939,8 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         return approved
 
     def register_source_manually(self, source_id: int, title: str, due: str | None = None,
-                                 position: int | None = None) -> bool:
+                                 position: int | None = None, *, annual_choice=Ellipsis) -> bool:
+        from . import annual_intake
         from .task_semantics import proposal_deadline
 
         title, due = _title(title), _date(due)
@@ -922,9 +958,14 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 raise ValueError("직접 등록할 AI 제안을 선택하세요.")
             elif proposals[position]["approved"]:
                 return False
-            task_id = self._add_source_task(connection, source_id, title, due, position=position)
-            proposal_deadline(connection, task_id, source_id, proposals[position] if position is not None else {},
-                              due, corrected=True)
+            annual = annual_intake.choose(self, source_id, title, due, None, position, annual_choice)
+            if annual:
+                task_id = annual_intake.register(self, connection, annual, source_id, title, due, position=position)
+            else:
+                task_id = self._add_source_task(connection, source_id, title, due, position=position)
+            if not annual or not annual["existing_due"] or due is not None and due != annual["existing_due"]:
+                proposal_deadline(connection, task_id, source_id, proposals[position] if position is not None else {},
+                                  due, corrected=True)
             if position is not None:
                 self._mark_approved(connection, source_id, position)
             self._finish_source(connection, source_id)

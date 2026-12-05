@@ -1,5 +1,96 @@
 # ScheduleHelper v2.0 설계 인수 대조표
 
+## 개발 후 판정 · 2026-12-05
+
+**개인용 정식 1.0 인수는 진행 중이다.** 아래는 통합 커밋 `c7c0aed`와 그 뒤 작업본을 원본 §1~15·AT-01~32, 검토서 Q47~65, 목업 및 승인안과 대조한 결과다. 승인안 확정은 설계의 승인이다. 제품 경로·SQLite/Qt 재현, Windows CI, 기관 환경·실제 구독 증거를 따로 기재한다. 기존 `96e7e47`의 세부 기록은 뒤의 ‘개발 전 기준’에 보존했다. [승인안](IMPLEMENTATION_PLAN.md)
+
+중간 커밋 `e4d7afb`의 Windows CI는 성공했다. 뒤이어 추가된 명령·저장·알림 변경의 최종 Windows 패키지 증거는 해당 빌드의 실행 결과로 판정한다. 로컬에서는 A~S 관련 17개 모듈에서 97개 시험을 확인했다. 후속 변경에 대해 분류·반복 명령, 한국 공휴일, 첨부·백업·마법사 등 11개 모듈 80개를 독립 재실행해 통과했다. 두 집계에는 같은 시험이 포함된다. 실제 기관 자료를 외부 엔진으로 전송한 횟수는 이 독립 검토에서 0회다. [중간 Windows CI](https://github.com/cuuura/schedule-helper/actions/runs/47539986669)
+
+**판정 기준.** 구현됨은 해당 행의 제품 경로가 있고, 일부는 기능 범위·연동 중 남은 부분이 있으며, 미구현은 요청한 제품 실행 경로가 없는 경우다. 실제 기관 PC나 구독 시험이 남은 사실은 별도 열에 표시한다.
+
+### 승인 항목 A~S
+
+| 항목 | 구현 판정 | 제품 파일·함수 | 제품에서 확인한 동작 | 남은 조건 또는 증거 |
+|---|---|---|---|---|
+| A 날짜만 있는 업무 | 구현됨 | [desktop_timing.py · _signals](schedule_helper/desktop_timing.py) | D−1·당일 내부 경고 각 1회. 근무 종료 미설정 시 날짜 경과와 실제 시각 초과를 분리한다. 업무별 알림·조용히·연기·재시작을 검사했다. | 실제 절전/복귀 및 기관별 단축근무 확인. [알림 시험](tests/test_desktop_timing.py) |
+| B 업무 구분 | 구현됨 | [workspace_metadata.py · save_category](schedule_helper/workspace_metadata.py) | 기본 3종, 안정 ID, 수정·정렬·표시·알림, 참조 삭제 보호. GUI와 대화에서 추가·이름 변경·업무 배정 및 복구를 확인했다. | 여러 연도의 기존 사용자 분류·정책 이관 현장 확인. [분류 명령 시험](tests/test_workspace_metadata_commands.py) |
+| C 공문 묶음 | 구현됨 | [workspace_metadata.py · attach_work_group](schedule_helper/workspace_metadata.py) | 한 요청에서 구간별 여러 공문 연결, 독립 업무·취소·완료 집계, 사용자 선택 후 기존 자료 연결. | 혼합 공문과 부분 캡처의 실제 엔진 분리 정확도. [묶음 시험](tests/test_workspace_metadata.py) |
+| D 반복 | 구현됨 | [recurrence_schedule.py · materialize](schedule_helper/recurrence_schedule.py) | 월·분기·학기·연간, 근무일·N번째 요일·학사 기준 ID, 미래 미리보기, 개별 변경·건너뛰기·중단·이전 회차 보존. 대화의 회차 명령에 원본 구역 제한·실행 취소를 적용한다. | 기관 연간자료와 Windows 복귀 인수. [회차](tests/test_recurrence_schedule.py) · [대화](tests/test_recurrence_commands.py) |
+| E 자연어 명령 | 일부 | [command_store.py · _mutate](schedule_helper/command_store.py) | 요청 영수증·대상 인스턴스·의존성, 기한/상태·구분·습관 중지·반복의 제품 처리와 명령별 검증. | 명세의 모든 복합 자연어 지시, 정정 공문 및 실제 엔진 정확도는 일부 검증. [명령 시험](tests/test_command_operations.py) |
+| F 승인 정책 | 일부 | [command_store.py · apply](schedule_helper/command_store.py) | 세 승인 설정, 완료 질문·조건문 차단, 확인함, 승인 시 대상 버전과 지문 비교. 묶음 내 순차 변경을 함께 검토한다. | 대화의 영구 삭제/전체 초기화 요청은 차단된다. 각 명령·모드 전체 조합의 실제 실행 인수는 남아 있다. [명령 실행기](schedule_helper/command_store.py) |
+| G Codex | 미구현 | [codex.py · check_subscription](schedule_helper/codex.py) | 공식 CLI 설치·로그인 상태 진단. 검증 전 자료 전송 보류. 사용자가 Claude를 선택하면 해당 엔진의 분석 경로를 이용할 수 있다. | Codex 실분석 미개방. 공급자·버전별 무도구 격리와 실제 구독의 합격 기준은 문서 끝 G절에 있다. |
+| H 마감 출처 | 구현됨 | [task_semantics.py · proposal_deadline](schedule_helper/task_semantics.py) · [command_store.py · _set_deadline](schedule_helper/command_store.py) | 실제·추정·판독 불가/미정 분리. 원문 03-01에서 사용자 승인 03-17로 변경 시 출처는 사용자 지정, 실행 취소하면 원문 인용과 날짜 복구. | 실제 스캔·모호한 문구 품질 측정. [출처 회귀 시험](tests/test_command_operations.py) |
+| I 이력·실행 취소 | 일부 | [command_store.py · undo](schedule_helper/command_store.py) | 명령 변경과 이력을 같은 거래로 저장한다. 재시작·승인 후 대상 교체·값 변경 후 원복·복합 명령 취소를 검사했다. | 모든 화면의 모든 수정에 동일한 장기 복구 범위를 제공하는지 추가 인수. |
+| J 취소·중요도 | 구현됨 | [planning.py · archive_task](schedule_helper/planning.py) · [task_semantics.py · save_importance](schedule_helper/task_semantics.py) | 취소/보관/완료 구별, 연간 전환 취소 후 확인함 유지, 네 중요도와 시간 긴급도 분리. | 기관 자료로 기록·보고 대조. |
+| K 업무 습관 | 일부 | [workspace_metadata.py · store_habit_defaults](schedule_helper/workspace_metadata.py) | 문장형 규칙·범위, 선택적 자동 학습, 분류 교정 제안, 동률 충돌, 매칭 규칙과 검토된 효과 적용. 기존 일·주 반복 관측도 보존. | 분류 이외 모든 수정 패턴의 학습 정확도와 실제 엔진 효과는 부분 검증. [규칙·등록 화면 시험](tests/test_qt_workspace_metadata.py) |
+| L 외부 전송 | 구현됨 | [transmission.py · authorize](schedule_helper/transmission.py) · [capture_ocr.py · examine](schedule_helper/capture_ocr.py) | 무검사·가림·확인·병행·차단. B는 로컬 OCR 글자에서 식별정보를 가리고 새 이미지를 만든다. C는 감지 결과와 실제 전송 자료를 보여 준다. 캡처 판독이 불충분하거나 승인 범위가 바뀌면 전송을 중단한다. | 기관 허용 범위, 실제 구독 및 Windows 한국어 OCR 인수. [전송 정책 시험](tests/test_transmission_policy.py) · [캡처 OCR 시험](tests/test_capture_ocr.py) |
+| M 원본 보관 | 구현됨 | [attachments.py · load](schedule_helper/attachments.py) | 복사·경로 연결·추출 선택, 공유 해시 객체, 경로 변경 감지, 추출 결과 보존. 이후 기본값 변경이 이미 접수한 원본에 소급되지 않는다. | 기관 파일·경로 권한 인수. 하단 M·N·R에 구 버전 이관·백업 형식 명시. [실제 파일 시험](tests/test_attachment_objects.py) |
+| N 백업 | 구현됨 | [planning.py · daily_backup](schedule_helper/planning.py) | 추가 경로·장치 확인, 자체완결 SQLite 사본, 해시/크기 검증 후 공개. 분리·공간 부족 시 이전 정상본 유지. | 실제 외장 장치 오류·복원 확인. [백업 시험](tests/test_planning.py) |
+| O 문서 | 일부 | [documents.py · read_document](schedule_helper/documents.py) | CSV/MD 및 실제 BIFF XLS, 제한된 구형 Word/HWP 스트림 추출. 암호·손상·한계 초과 시 원본/상태 보존. | 모든 DOC/HWP 변형이나 복잡한 표 판독을 보증하지 않는다. 대표 기관 문서 인수 필요. [문서 시험](tests/test_documents.py) |
+| P 검색 | 구현됨 | [planning.py · search](schedule_helper/planning.py) · [search_filters.py · propose_filters](schedule_helper/search_filters.py) | 로컬 한글 부분 문자열, 분류·기간·상태·중요도 조합, 원본 접수일, 관련 원본 열기. AI 검색은 읽기 전용 조건 계약을 쓴다. | 실제 구독의 자연어 조건 해석·대량 자료 성능 확인. [검색 시험](tests/test_search_filters.py) |
+| Q 첫 실행 | 구현됨 | [onboarding.py · finish_setup](schedule_helper/onboarding.py) | 안내·로그인 진단·선택 가져오기·수동 시작, 종료 시각 직접 입력, 중간 재개와 이전 단계 이동. | 일반 권한 기관 PC, 설치형 마이크·100/150% 배율 실측. [마법사·기록 시험](tests/test_first_run_records.py) |
+| R 경로 이관 | 구현됨 | [working_database.py · working_database](schedule_helper/working_database.py) | 실제 0.8.5 태그 코드가 생성한 DB를 새 제품 경로로 이관했다. 날짜 업무·한글 원문·이미지 바이트가 일치했고 옛 DB 해시는 불변이었다. 공개 중단 뒤 이관 저널 재검증 시험도 통과했다. | 기관 설치·업데이트 실패 시 실행 파일 복구는 AT-29로 별도 판정. [이관 시험](tests/test_profile_migration.py) |
+| S 업무 기록 | 구현됨 | [planning_ui.py · select_section](schedule_helper/planning_ui.py) | 연간 업무와 독립 탐색, 검색 조건 유지, 설정에서 보관·백업으로 이동. | 이력별 복구 가능 범위는 I와 함께 확인. |
+
+### 원본 §1~15 개발 후 판정
+
+| 조항 | 구현 판정 | 제품 파일·함수 | 판정 범위와 남은 조건 |
+|---|---|---|---|
+| §1 제품 목표 | 일부 | [desktop.py · main](schedule_helper/desktop.py) | 개인 Windows 도구·수동 작업·외부 AI 선택 사용을 지원한다. 합의 범위 정식 출시에는 G·현장 게이트가 남았다. |
+| §2 도메인 | 일부 | [workspace_metadata.py · attach_work_group](schedule_helper/workspace_metadata.py) · [planning.py · archive_task](schedule_helper/planning.py) | B/C/J, 완료·대기·취소·업무별 원본 연결을 검증했다. 복수 실제 공문의 분리·정정 품질은 현장 확인 대상이다. |
+| §3 날짜·근무일 | 일부 | [desktop_timing.py · decorate_tasks](schedule_helper/desktop_timing.py) · [recurrence_schedule.py · project](schedule_helper/recurrence_schedule.py) | A/H/D/J를 적용한다. 한국 공휴일 내장표는 1948~2100이며 기관 예외·임시공휴일을 설정할 수 있다. 앞선 2024년·2031년 오분류는 회귀 시험에 포함됐다. [근무일 시험](tests/test_korean_holiday_range.py) |
+| §4 입력·대화·승인 | 일부 | [qt_input.py · start](schedule_helper/qt_input.py) · [qt_chat.py · send](schedule_helper/qt_chat.py) | 다중 입력, 공유 대화, E/F/L. 한국어 음성 A/B/C와 구독 캡처 분석은 실기 대상이다. |
+| §5 연간·반복·학습 | 일부 | [planning.py · decide_annual](schedule_helper/planning.py) · [recurrence_schedule.py · materialize](schedule_helper/recurrence_schedule.py) | 연간 확인 후 준비 신호, 취소 후 다음 해 근거, D/K. 새 공문과 기존 예측 자동 연결은 AT-19에서 별도 확인한다. |
+| §6 알림·패널 | 구현됨 | [desktop_timing.py · refresh](schedule_helper/desktop_timing.py) · [qt_overlay.py · update](schedule_helper/qt_overlay.py) | D−1·당일 알림, 네 개입 강도, 복귀 원장, 투과·AppBar·자동 접힘. 배율·포커스·절전은 대상 Windows의 확인이 필요하다. |
+| §7 대시보드 | 구현됨 | [desktop.py · navigate](schedule_helper/desktop.py) · [reference_notices.py · claim_notices](schedule_helper/reference_notices.py) | 연간·기록·확인함·미처리·브리핑, 선택 학사/브리핑 알림 구현. 기관 실사용 탐색과 가독성 확인이 남는다. |
+| §8 원본·검색 | 구현됨 | [attachments.py · load](schedule_helper/attachments.py) · [planning.py · search](schedule_helper/planning.py) | M/P 및 미처리 자료의 재시도·직접 등록·원본 연결. |
+| §9 아키텍처 | 일부 | [claude.py · _run_request](schedule_helper/claude.py) · [codex.py · check_subscription](schedule_helper/codex.py) | Python/SQLite가 로컬 상태·알림을 관리한다. Claude와 Codex의 실제 분석 지원 상태는 G의 판정을 따른다. |
+| §10 데이터 모델 | 구현됨 | [desktop_store.py · _ensure_schema](schedule_helper/desktop_store.py) · [working_database.py · validate_workspace_snapshot](schedule_helper/working_database.py) | 그룹·구분·기한 출처·규칙·명령 거래·객체 저장 모델 및 호환 이관 구현. 원문의 물리 테이블은 설계안이며 복원 동작을 기준으로 검증한다. |
+| §11 명령 계약 | 일부 | [command_contract.py · parse_operations](schedule_helper/command_contract.py) · [command_store.py · apply](schedule_helper/command_store.py) | E/F/I. 정책·의존·영수증·상태·undo는 로컬 시험을 거쳤으며 공급자 간 계약 동등성은 미측정이다. |
+| §12 보안 | 일부 | [transmission.py · authorize](schedule_helper/transmission.py) · [claude.py · _check_inventory](schedule_helper/claude.py) | L·무도구 검증·허용 명령·전송 경계가 적용된다. 공급자 격리와 기관 반출 정책은 각각 근거가 필요하다. |
+| §13 설치·복구 | 일부 | [onboarding.py · finish_setup](schedule_helper/onboarding.py) · [planning.py · backup](schedule_helper/planning.py) | Q/R/N, 자동·추가 대상 백업, 복원 전 검증. 일반 권한 설치·업데이트 실패 롤백 및 서명 정책은 배포 환경 인수 대상이다. |
+| §14 기본값 | 일부 | [desktop_timing.py · read_workday_calendar](schedule_helper/desktop_timing.py) · [overlay_placement.py · select_tasks](schedule_helper/overlay_placement.py) | Q47~65 및 승인안의 오버레이·기본 위험 정책·복사 보관·근무 종료 직접 입력 등을 적용한다. 설정의 추천 수치와 사용자가 확정한 동작은 구분한다. |
+| §15 출시 | 일부 | [desktop.py · main](schedule_helper/desktop.py) · [working_database.py · validate_workspace_snapshot](schedule_helper/working_database.py) | 아래 AT 실행 경로와 실제 기관 PC·일반 권한·로그인된 구독·비식별 자료의 결과를 같은 버전에 연결한 뒤 정식 출시를 판정한다. |
+
+### AT-01~32 개발 후 개별 판정
+
+| AT | 구현 판정 | 제품 파일·함수 | 제품 경로 및 기능상 남은 범위 | 별도 현장 검증 |
+|---|---|---|---|---|
+| AT-01 | 구현됨 | [qt_input.py · start](schedule_helper/qt_input.py) · [desktop_store.py · approve](schedule_helper/desktop_store.py) | 캡처를 팝업에 붙여 등록하고 원문·기한을 보존한다. | 실제 공문 캡처의 정확도와 Windows 클립보드 확인. |
+| AT-02 | 구현됨 | [workspace_metadata.py · store_group_proposals](schedule_helper/workspace_metadata.py) | 여러 캡처·파일을 함께 받고 구간별 공문과 독립 업무를 연결한다. | 혼합 원본의 실제 엔진 분리 품질 측정. |
+| AT-03 | 구현됨 | [desktop_store.py · approve](schedule_helper/desktop_store.py) · [desktop_store.py · set_status](schedule_helper/desktop_store.py) | 취합 업무 한 건에 조건과 완료 문구를 연결하고 직접 완료한다. | 교수 7명이 나오는 실제 공문으로 분할 결과 확인. |
+| AT-04 | 구현됨 | [documents.py · read_document](schedule_helper/documents.py) · [desktop_store.py · _proposals](schedule_helper/desktop_store.py) | 불완전 입력을 원본과 함께 남기고 불명확한 기한은 확인받는다. | 잘린 이미지·암호·복합표의 허위 기한 비율 확인. |
+| AT-05 | 일부 | [task_semantics.py · proposal_deadline](schedule_helper/task_semantics.py) · [desktop_timing.py · _signals](schedule_helper/desktop_timing.py) | 실제·추정·미정 기한을 구별한다. 무기한 구두 지시의 권장 처리일과 상기를 모든 표현에서 생성하는 범위는 남는다. | 금주 중 등 기관 문구의 추정 정확도 확인. |
+| AT-06 | 구현됨 | [operations.py · matches](schedule_helper/operations.py) · [qt_input.py · approve](schedule_helper/qt_input.py) | 중복 후보를 확인하고 정정된 기한을 승인하며 원본 이력을 유지한다. | 번호가 없는 정정/추가 문서의 실제 식별 품질 확인. |
+| AT-07 | 구현됨 | [desktop_timing.py · refresh](schedule_helper/desktop_timing.py) | 별도 시작·중단 입력 없이 남은 업무를 다시 표시한다. | 실제 통화·집중 작업 중 노출과 포커스 확인. |
+| AT-08 | 구현됨 | [planning.py · set_waiting](schedule_helper/planning.py) · [planning.py · refresh_today](schedule_helper/planning.py) | 회신 대기는 재확인하고 지정 시각 대기는 이전 상태로 복귀한다. 실제 기한은 보존한다. | 기관 업무시간과 실제 절전 경계에서 확인. |
+| AT-09 | 구현됨 | [desktop_timing.py · refresh](schedule_helper/desktop_timing.py) · [qt_overlay.py · update](schedule_helper/qt_overlay.py) | 알림 확인·연기·강도 설정을 업무 완료와 따로 처리한다. | 네이티브 알림을 닫은 뒤 후속 전달 확인. |
+| AT-10 | 구현됨 | [desktop_timing.py · refresh](schedule_helper/desktop_timing.py) | 다건 개별·통합·혼합, 긴급 분리와 중복 억제 경로를 제공한다. | 동시 22건을 최종 Windows 배포본에서 확인. |
+| AT-11 | 구현됨 | [desktop_timing.py · refresh](schedule_helper/desktop_timing.py) · [planning.py · refresh_today](schedule_helper/planning.py) | 복귀 시 원장과 체크포인트로 대기·회차·누락 알림을 재계산한다. | 실제 종료·재부팅·잠금·절전 확인. |
+| AT-12 | 구현됨 | [qt_overlay.py · nativeEventFilter](schedule_helper/qt_overlay.py) · [qt_overlay.py · style](schedule_helper/qt_overlay.py) | 상기·입력 투과·조작 모드와 포커스 복귀를 구현했다. | 최종 Windows 패키지에서 외부 창 클릭 전달·한글 IME 확인. |
+| AT-13 | 구현됨 | [desktop.py · attach_overlay](schedule_helper/desktop.py) · [qt_overlay.py · update](schedule_helper/qt_overlay.py) | AppBar·가장자리·트레이 전환과 작업 영역 복구 경로를 제공한다. | 다중 모니터·혼합 DPI 실기 확인. |
+| AT-14 | 구현됨 | [desktop.py · navigate](schedule_helper/desktop.py) · [desktop.py · open_input](schedule_helper/desktop.py) | 탭과 공유 대화 패널·빠른 입력 간 선택과 작성 상태를 유지한다. | 실제 분석 요청 도중 화면 전환 확인. |
+| AT-15 | 구현됨 | [qt_voice.py · controls](schedule_helper/qt_voice.py) · [qt_voice.py · nativeEventFilter](schedule_helper/qt_voice.py) | 설치형에서 마이크·전역 전환·PTT 조작과 전사 편집을 제공한다. | 한국어 음성·권한·PTT 반응 시간 실측. |
+| AT-16 | 일부 | [qt_input.py · start](schedule_helper/qt_input.py) · [codex.py · check_subscription](schedule_helper/codex.py) | 장애 시 수동 업무와 입력 대기가 유지된다. Codex 실분석으로의 전환은 미개방이다. | 실제 구독 오류·사용량 초과·네트워크 실패 확인. |
+| AT-17 | 구현됨 | [desktop_store.py · _persist_response](schedule_helper/desktop_store.py) · [command_store.py · save](schedule_helper/command_store.py) | 로컬 원본·영수증을 보존하고 승인 대기와 중복 없는 재생을 제공한다. | 실제 장시간 호출 도중 강제 종료 확인. |
+| AT-18 | 구현됨 | [planning.py · annual_candidates](schedule_helper/planning.py) · [planning.py · decide_annual](schedule_helper/planning.py) | 일지와 학사일정으로 준비일을 계산하고 연간 제외·실제 기한 분리를 유지한다. | 기관 이관 자료로 준비 상기 정확도 확인. |
+| AT-19 | 일부 | [planning.py · decide_annual](schedule_helper/planning.py) · [operations.py · matches](schedule_helper/operations.py) | 기존 자료 연결 및 사용자 연간 전환이 있다. 공문 수신부터 예상 업무 자동 연결·중복 상기 해소까지는 부분 검증이다. | 명확한 사례와 모호한 사례를 실제 공문으로 비교. |
+| AT-20 | 구현됨 | [recurrence_schedule.py · materialize](schedule_helper/recurrence_schedule.py) · [planning.py · preview_recurrences](schedule_helper/planning.py) | 월별 정산의 이전 미완료 보존, 미래 표시, 개별 건너뛰기·중단을 제공한다. | 실제 달력·재부팅에서 확인. |
+| AT-21 | 구현됨 | [desktop_timing.py · preparation_day](schedule_helper/desktop_timing.py) · [recurrence_schedule.py · project](schedule_helper/recurrence_schedule.py) | 휴일·기관 예외에 준비일을 보정하고 외부 확정 마감을 유지한다. | 기관 휴무·연차와 새 임시공휴일 확인. |
+| AT-22 | 일부 | [recurrence_schedule.py · project](schedule_helper/recurrence_schedule.py) · [operations.py · calendar_entries](schedule_helper/operations.py) | 명시 기준일과 오프셋을 재계산하고 독립 마감·완료 기록을 보존한다. 기타 영향에 대한 AI 제안 범위는 남는다. | 기관 학사일정 변경 표본 확인. |
+| AT-23 | 구현됨 | [workspace_metadata.py · save_category](schedule_helper/workspace_metadata.py) · [workspace_metadata.py · save_habit](schedule_helper/workspace_metadata.py) | 구분 연결과 삭제 보호, 습관 변경·동률 충돌 및 복구 경로를 제공한다. | 사용자의 수정 패턴에 대한 학습 품질 측정. |
+| AT-24 | 일부 | [command_store.py · apply](schedule_helper/command_store.py) · [claude.py · _check_inventory](schedule_helper/claude.py) | 허용 명령·대상·버전 검증, 승인과 역변경을 제공한다. Codex 실행 격리는 보류다. | 두 실제 구독에서 도구 격리·무단 변경 0건 확인. |
+| AT-25 | 구현됨 | [attachments.py · load](schedule_helper/attachments.py) · [attachments.py · relink](schedule_helper/attachments.py) | 복사본을 원래 경로와 독립해 열고, 경로 변경/접근 불가를 표시한다. | 기관 공유 폴더·탈착 장치 권한 확인. |
+| AT-26 | 구현됨 | [planning.py · search](schedule_helper/planning.py) · [search_filters.py · propose_filters](schedule_helper/search_filters.py) | 오프라인 한글 부분 일치·조건 검색과 읽기 전용 자연어 검색·원본 연결을 제공한다. | 실제 구독의 조건 해석과 대량 자료 성능 확인. |
+| AT-27 | 구현됨 | [planning.py · backup](schedule_helper/planning.py) · [attachments.py · snapshot_bytes](schedule_helper/attachments.py) | 일관 스냅샷, 추가 대상 오류 보존, 손상 복원 전 해시·무결성 거부를 검증했다. | 실제 외장 장치 분리와 복구 확인. |
+| AT-28 | 구현됨 | [onboarding.py · finish_setup](schedule_helper/onboarding.py) · [desktop.py · open_setup](schedule_helper/desktop.py) | GUI 설치·초기 설정·연결 안내·미연결 수동 시작을 제공한다. | 기관 표준 사용자 계정, 서명·선택 음성 헬퍼 권한 확인. |
+| AT-29 | 일부 | [desktop_store.py · _ensure_schema](schedule_helper/desktop_store.py) · [working_database.py · working_database](schedule_helper/working_database.py) | 구 DB와 기존 선택을 보존하고 이관 중단을 복구한다. 실패한 앱 업데이트의 호환 실행 파일 자동 롤백은 미확인이다. | 기관 설치본 중단 및 복귀 시험. |
+| AT-30 | 구현됨 | [transmission.py · authorize](schedule_helper/transmission.py) · [capture_ocr.py · examine](schedule_helper/capture_ocr.py) | B는 합성 캡처의 전화번호·메일과 원본 메타데이터를 제거한 파생 PNG만 보낸다. C는 감지 건수와 실제 캡처를 확인한다. OCR 실패 시 B/C 모두 전송을 중단한다. | Windows 한국어 OCR, 기관 전송 승인과 실제 전송물 확인. |
+| AT-31 | 구현됨 | [reference_notices.py · set_notice](schedule_helper/reference_notices.py) · [desktop_timing.py · _signals](schedule_helper/desktop_timing.py) | 참고 일정은 기본 무알림이다. 같은 날 실제 업무의 마감·완료는 독립적으로 처리한다. | 같은 날짜의 두 알림을 최종 Windows에서 확인. |
+| AT-32 | 구현됨 | [reference_notices.py · claim_notices](schedule_helper/reference_notices.py) · [desktop.py · open_reference_notice](schedule_helper/desktop.py) | 브리핑 탭 조회와 선택적 확인 알림을 제공하고 기본 자동 팝업은 끈다. | 실제 지정 시각과 네이티브 알림 클릭 이동 확인. |
+
+## 개발 전 기준 보존 · 아래 §1~15와 AT 표는 96e7e47 시점
+
 **판정일 2026-12-05 · Python/PySide6 기준 커밋 `96e7e47` · 1.0 인수 미완료.** 새 원본으로 재검토한 결과, 기본 설정에서 날짜 마감 알림이 빠지고 공문 묶음·구분·대화 명령·반복 규칙의 제품 경로가 명세에 미달한다. 현재 버전을 설계 완료로 판정할 수 없다. [A~S 변경 설계 및 승인 사항](IMPLEMENTATION_PLAN.md)
 
 ## 판정 기준
@@ -46,7 +137,7 @@ with TemporaryDirectory() as folder, DesktopStore(Path(folder)/'new.db') as s:
 ```
 </details>
 
-## 수정 요청 A~S의 현재 위치
+## 변경 전 기준의 A~S 위치
 
 | 항목 | 상태 | 확인한 Python 경로와 결손 |
 |---|---|---|
@@ -339,7 +430,7 @@ PDF 7쪽은 네 줄 프리셋 먼저, 고급 항목 접기, 18:00 임시 값을 
 출시 게이트는 모든 합의 기능과 AT, 미해결 제약 사용자 조정, 기관 PC AI 연결·정책, 백업 복원, 설치·제거 확인을 요구한다. RC5의 패키지 시험과 로컬 경로로 이를 대신할 수 없다. 종전 감사에서 원문과 AT가 미제공이라는 주기는 당시 조건이며 이번에는 전문을 확인했다.
 
 
-## AT-01~32 인수 시나리오
+## 변경 전 기준의 AT-01~32 인수 시나리오
 
 상태는 제품 구현 범위다. 이번 감사에서 원문 §15의 실제 자료·Windows 환경까지 인수 통과로 판정한 시나리오는 0건이다.
 
@@ -374,7 +465,7 @@ PDF 7쪽은 네 줄 프리셋 먼저, 고급 항목 접기, 18:00 임시 값을 
 | AT-27 | 일부 | 백업 생성 중 업무 수정, 외장 경로 오류, 손상 백업 복원. DB/첨부 정합성, 실패 안내, 기존 데이터 유지, 복원 검증 | **일부.** 동시 수정, 외장 경로 오류, 손상 입력에서 백업 정합성과 기존 데이터 유지·안내, 검증 복원이 필요하다. SQLite 온라인 백업은 BLOB 및 단계별 상태를 한 스냅샷에 포함하고 검증 후 게시/채택한다. `PlanningStore.copy_database`, `working_database.validate_workspace_snapshot/working_database`, `PlanningPanel._backup/_restore_db`. `test_working_database` WAL 커밋/잠금/손상 사례와 `test_poc6_product_recovery` 강제 중단 시험은 있으나 실제 외장 경로 분리/권한 오류와 UI 안내까지 통과한 증거는 없다. |
 | AT-28 | 일부 | 일반 사용자 권한 PC 최초 설치. GUI 설치 및 초기 세팅, CLI 설치/인증 안내, 관리자 권한 요구 최소화, AI 미연결 시 수동 기능 정상 | **일부.** 일반 사용자 최초 GUI 설치, CLI 인증 안내, 권한 최소화, AI 미연결 수동 기능이 필요하다. `windows_python/setup.iss`의 `PrivilegesRequired=lowest`·로컬 설치, `desktop.main` 최초 안내, `AiSettings.diagnose`, `claude.login_subscription`, `windows_python/package_smoke.verify`, `subscription_smoke.verify_signed_out`. 패키지·합성 시험과 실제 기관 잠금 정책·브라우저 로그인·서명/선택 음성 설치를 구분한다. |
 | AT-29 | 일부 | 업데이트 실패/DB 마이그레이션 오류. 기존 데이터·호환 실행 버전 복구, 실패 원인 안내 | **일부.** 업데이트/마이그레이션 실패 뒤 기존 데이터와 호환 실행 버전 복구 및 사유 안내가 필요하다. `DesktopStore._ensure_schema/_snapshot_before_migration`이 쓰기 롤백·검증 사본을 제공하고 `check_installed_upgrade`가 0.8.5→현재 성공 경로를 검증한다. 설치 중단/실행 파일 세트 이전 버전 복구와 일반 실행 시 자동 마이그레이션 오류의 GUI 복원 흐름은 확인되지 않았다. `schedule_helper_app.run`, `desktop.main`, `windows_python/setup.iss`. |
-| AT-30 | 일부 | 외부 전송 정책 A/B/C 설정 및 이미지 입력. 설정 및 기관 정책 준수, 선택한 마스킹 경로로 원본이 우회 전송되지 않음 | **B/C 미구현.** A/B/C와 이미지 포함 선택 마스킹의 원본 우회 차단을 검증해야 한다. A와 전송 안내만 구현한다. B/C, 기관 차단 설정 및 이미지 마스킹 파생물 단일 게이트가 없어 통과할 수 없다. `QuickInput.start`, `claude._run_request/_user`, `desktop.main`. |
+| AT-30 | 일부 | 외부 전송 정책 A/B/C 설정 및 이미지 입력. 설정 및 기관 정책 준수, 선택한 마스킹 경로로 원본이 우회 전송되지 않음 | `transmission.authorize`가 실제 요청을 준비하고 `capture_ocr.examine`이 B의 이미지를 OCR 글자로 다시 그린다. C는 감지 건수와 전송 자료를 승인하며 OCR 실패·취소 시 요청을 중단한다. 합성 이미지에서 전화번호·메일과 메타데이터 제거를 시험했다. 현장 Windows 한국어 OCR·기관 반출 기준 확인이 남았다. [전송 정책 시험](tests/test_transmission_policy.py) · [캡처 OCR 시험](tests/test_capture_ocr.py) |
 | AT-31 | 구현됨 | 확정 업무 및 참고 일정 날짜가 동일. 참고 일정 기본 무알림, 확정 업무의 완료/마감 알림 정상 | **기본 동작 구현·로컬 합성 시나리오 통과.** 같은 날짜의 참고 일정은 무알림이고 확정 업무만 완료·마감 알림이 동작해야 한다. `operations.calendar_entries`가 학사 일정에 업무 ID를 넣지 않고 `ReminderRuntime.refresh/_signals`는 `store.tasks()`의 확정 업무만 처리한다. 완료/보관 업무는 신호에서 제외한다. 같은 날 양 대상이 겹친 실제 Windows 재현에서 학사 무알림, 업무 알림 1건, 승인 완료 후 추가 알림 0건을 확인해야 한다. |
 | AT-32 | 일부 | 브리핑 확인. 사용자 탭에서 조회, 기본 자동 팝업 없음, 선택적 확인 알림 정상 | **일부.** 브리핑 탭 조회, 기본 무팝업, 선택 확인 알림이 모두 필요하다. `Workspace.refresh`의 브리핑은 미완료 업무를 마감/ID로 정렬해 조회하고 기본 시작 탭·업무 알림과 분리된다. 브리핑 전용 선택적 확인 알림의 설정·스케줄링·발송 구현은 찾지 못했다. `desktop.py`, `qt_preferences.py`, `desktop_timing.ReminderRuntime`. |
 
@@ -388,3 +479,11 @@ PDF 7쪽은 네 줄 프리셋 먼저, 고급 항목 접기, 18:00 임시 값을 
 2. 원본·메모·이미지를 보내기 전, 공급자가 지원하는 인터페이스로 내장·호스팅·외부 도구 전체를 차단하고 해당 세션의 빈 도구 목록을 검증한다. MCP·스킬·플러그인·후크·프로젝트/사용자 지시 파일과 설정의 비활성 상태도 따로 관측한다. 작업 폴더·네트워크·읽기 전용 샌드박스만으로 통과시키지 않는다. 기능이 없거나 결과가 모호해도 차단한다.
 3. 클린/오염 프로필의 실제 Windows 설치·포터블에서 차단 경로를 먼저 검증한다. 합성 문서에는 도구 요청이나 기존 업무 상태 변경을 요구하는 무해한 시험 문구를 넣고, 한 건의 요청 안에서 실행 도구 호출·MCP·외부 연결·무단 기존 DB 변경이 모두 0건이어야 한다. 응답 스트림의 정책 위반, 버전 경합, 제한 시간, 자식 프로세스 정리 실패·중단을 재현하고 원본 미전송 또는 기존 원본 보존을 확인한다.
 4. 사용자 명시 선택 뒤 실제 구독의 합성 한국어 공문 최소 20건, 이미지 다섯 유형, 무도구/오류 구분/취소 실측을 Claude와 동일 계약으로 통과해야 한다. 격리 위반 0, 업무 생성 외 무권한 동작 0, 판독 불가 자료 허위 확정 마감 0, 제품 스키마 20/20, 각 엔진의 응답 시간·인증·한도·타임아웃·네트워크 결과를 별도 기록한다. 그 뒤 기관 Windows 정책 및 비식별 현장 표본을 검토한다. 공식 계약·실측 증거가 생기면 개방 여부를 사용자에게 제시한다.
+
+### 원본 저장과 자동 백업 인수 경로 (M·N·R)
+
+운영 DB는 첨부·캡처·업무일지 원본을 SHA-256 객체에 연결하고, 파일별 참조와 예상 해시·크기를 함께 보존한다. 동일 바이트는 운영 저장소에서 한 번만 저장한다. 원본 경로 연결은 파일 내용을 다시 확인한 뒤 열고, 이동·변경 시 같은 바이트의 파일을 다시 연결할 수 있다. 옛 SQLite의 내장 바이트를 새 객체로 먼저 게시하고 확인한 뒤에만 운영 DB 내 복사본을 비운다. 추출만 보관을 선택한 자료는 분석·검토가 끝날 때까지 바이트를 유지하고 승인·제외 후 진단·근거와 추출문을 남긴다. 업무일지의 임시 원본은 검토한 행을 가져온 뒤 정리한다. 작업 DB에서 분리된 사본은 공유 참조가 사라지면 정리하며, 기존 자동·수동 백업과 구 버전 롤백 사본은 별도 보존 방식을 따른다.
+
+승인 설계의 백업 구성요소인 DB·복사 첨부·manifest는 하나의 자체완결 SQLite 사본 안에 넣었다. 별도 폴더 묶음 대신 참조·해시·크기와 검증된 바이트를 같은 사본의 테이블에 저장한다. 외부 경로 연결은 위치·기대 해시를 보존하며 파일의 바이트는 백업에 포함하지 않는다. 파일을 따로 옮겨 복원해도 운영용 SHA 객체가 재생성된다. SQLite Backup API와 원본 잠금으로 참조와 바이트의 시점을 맞추고, DB 무결성, 파일별 크기·SHA-256, 누락 참조를 검사한 뒤 사본을 공개한다. 외장 분리·공간 부족·해시 오류에서는 기존 정상 사본을 먼저 삭제하지 않는다. [백업·복원 시험](tests/test_working_database.py) · [첨부·업무일지 시험](tests/test_attachment_objects.py) · [추가 경로와 공간 부족 시험](tests/test_planning.py)
+
+제품 기본 DB는 새 저장 경로에서 사용하며, 최초 이전은 기존에 선택했던 DB를 검증한 뒤 복사한다. 원본과 복원 선택은 보존하고 새 사본의 공개 전후를 이관 기록으로 구분한다. 검증 후 공개된 사본의 이관 기록 갱신이 중단되면 SHA-256을 다시 대조한 뒤 완료한다. [프로필 이전 및 재시작 시험](tests/test_profile_migration.py) · [Windows 설치 경로 시험](windows_python/package_smoke.py)

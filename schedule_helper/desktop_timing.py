@@ -25,6 +25,7 @@ _INACTIVE_KEY = "reminder_inactive_interval_v1"
 _INACTIVE_GAP = timedelta(minutes=2)
 _PREPARATION_NOTICE_TIME = time(9)
 DEFAULT_DATE_ONLY_ALERT_TIME = time(17)
+ANNUAL_SNOOZE_PREFIX = "annual_preparation_snooze:"
 
 
 def _time(value: str | None) -> time | None:
@@ -223,6 +224,10 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
         clock = _time(task.get("habit_clock")) or calendar.end_on(preparation)
         if clock is not None:
             yield from signal(datetime.combine(preparation, clock, KST), "업무 습관 · 권장 착수")
+    if not task.get("due") and not reminder and not recheck and task.get("estimate_status") == "inferred":
+        if estimate := task.get("estimated_due"):
+            check_at = datetime.combine(date.fromisoformat(estimate), date_only_alert, KST)
+            yield from signal(check_at, "추정 기한 확인")
     if not task.get("due") or (mode == "normal" and reminder):
         return
     day = date.fromisoformat(task["due"])
@@ -301,6 +306,10 @@ def decorate_tasks(tasks: Iterable[Mapping[str, Any]], calendar: WorkdayCalendar
             day, options.date_only_alert if options else DEFAULT_DATE_ONLY_ALERT_TIME, KST
         ) <= moment:
             label = "사전 경고" if cutoff else "알림 기준 경과"
+        elif not day and task.get("estimate_status") == "inferred" and task.get("estimated_due"):
+            delta = (date.fromisoformat(task["estimated_due"]) - moment.astimezone(KST).date()).days
+            if delta <= 0:
+                label = "추정 기한 경과" if delta < 0 else "추정 기한 확인"
         elif highlight:
             label = "1시간 이내"
         elif day and exact is None and not cutoff and day == moment.astimezone(KST).date():
@@ -331,17 +340,22 @@ class ReminderRuntime:
     def resume(self) -> None:
         self._recovering = True
 
-    def snooze(self, task_id: int, minutes: int = 10) -> None:
+    def snooze(self, task_id: int, minutes: int = 10, *, annual_preparation: bool = False) -> None:
         if minutes <= 0:
             raise ValueError("연기 시간은 양수여야 합니다.")
         due = _stamp(self._clock() + timedelta(minutes=minutes))
         with self.store._write() as db:
-            db.execute(
+            changed = db.execute(
                 """INSERT INTO notification_snoozes(task_id,due_utc)
                    SELECT id,? FROM tasks WHERE id=? AND completed_at IS NULL
                    AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=tasks.id)
                    ON CONFLICT(task_id) DO UPDATE SET due_utc=excluded.due_utc""", (due, task_id),
-            )
+            ).rowcount
+            key = ANNUAL_SNOOZE_PREFIX + str(task_id)
+            if changed and annual_preparation:
+                db.execute(f"INSERT OR REPLACE INTO {settings_table(db)}(key,value) VALUES (?,?)", (key, due))
+            else:
+                db.execute(f"DELETE FROM {settings_table(db)} WHERE key=?", (key,))
 
     @staticmethod
     def _load_queue(db, tasks, options, calendar) -> dict[int, tuple[_Signal, datetime]]:
@@ -434,6 +448,9 @@ class ReminderRuntime:
         active_modes = {task_id: options.mode(task) for task_id, task in open_tasks.items()}
         if hasattr(self.overlay, "sync_reminder_card"):
             self.overlay.sync_reminder_card(active_modes)
+        if hasattr(self.overlay, "sync_annual_preparation"):
+            self.overlay.sync_annual_preparation({task_id for task_id, task in open_tasks.items()
+                                                   if task.get("annual_preparation")})
         quiet_now = options.quiet_at(now)
         if hasattr(self.overlay, "set_quiet_reminders"):
             self.overlay.set_quiet_reminders(quiet_now)
@@ -465,6 +482,7 @@ class ReminderRuntime:
                         snoozed, encoded = snoozes[task_id]
                         if snoozed and snoozed <= now:
                             db.execute("DELETE FROM notification_snoozes WHERE task_id=? AND due_utc=?", (task_id, encoded))
+                            db.execute(f"DELETE FROM {settings_table(db)} WHERE key=?", (ANNUAL_SNOOZE_PREFIX + str(task_id),))
                             signals = [_Signal(task_id, snoozed, task["title"], "다시 확인할 업무", mode,
                                                snoozed=True, completion_check=task.get("completion_check") or "",
                                                due_label=_deadline_label(task, calendar))] if mode != "quiet" else []
@@ -541,7 +559,8 @@ class ReminderRuntime:
             batch.sort(key=lambda pair: (not pair[0].urgent, pair[0].at))
             first = batch[0][0]
             ids = [dispatch_id for _, dispatch_id in batch]
-            postponements = [(signal.task_id, 60 if signal.mode == "normal" else 10) for signal, _ in batch]
+            postponements = [(signal.task_id, 60 if signal.mode == "normal" else 10,
+                              signal.detail == "권장 착수일 도래") for signal, _ in batch]
             title = first.title if len(batch) == 1 else f"챙길 업무 {len(batch)}건"
             if len(batch) == 1:
                 detail = "\n".join(filter(None, (first.detail, first.due_label, first.completion_check)))
@@ -554,9 +573,9 @@ class ReminderRuntime:
                     db.executemany("UPDATE notification_dispatch SET state='delivered' WHERE id=? AND state='attempting'",
                                    ((identifier,) for identifier in ids))
 
-            def snooze(postponements: list[tuple[int, int]] = postponements) -> None:
-                for identifier, minutes in postponements:
-                    self.snooze(identifier, minutes)
+            def snooze(postponements: list[tuple[int, int, bool]] = postponements) -> None:
+                for identifier, minutes, annual_preparation in postponements:
+                    self.snooze(identifier, minutes, annual_preparation=annual_preparation)
 
             def undelivered(ids: list[int] = ids) -> None:
                 with self.store._write() as db:

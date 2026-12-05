@@ -699,6 +699,7 @@ def propose_task_commands(request, *, timeout=150.0, cancel=None, transmission_g
         'For isolation preflight return exactly {"tasks":[]}. For task changes use only supplied target refs. '
         'Use RESCHEDULE_TASK {date,time?}, SET_STATUS {status:TODO|IN_PROGRESS|DONE|CANCELLED}, '
         'UPDATE_TASK {title}, SET_WAITING {date,time?}, SET_REMINDER {date,time}, SET_CATEGORY {category_id}, '
+        'Only for an explicit request to turn off the selected task reminder, use SET_REMINDER {date:null,time:null}. '
         'CREATE_TASK {title,date?,time?}, QUERY_TASKS {query?,status?}, QUERY_HISTORY {query?}, '
         'GET_BRIEFING {}, CREATE_CATEGORY {name}, RENAME_CATEGORY {category_id,name}, DISABLE_HABIT {habit_id}. '
         'For an explicitly requested habit use CREATE_HABIT {kind,match_text,effect}, '

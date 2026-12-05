@@ -335,6 +335,8 @@ def snapshot_bytes(connection, db):
     """Materialize verified copies inside a self-contained SQLite backup."""
     if not enabled(connection):
         return
+    previous = connection.execute("SELECT embedded_utc FROM attachment_storage_format WHERE id=1").fetchone()
+    embedded_backup = previous is not None and previous[0] is not None
     for kind, table in _MAINTAINED.items():
         rows = connection.execute(f"""
             SELECT f.request_id,f.position,f.object_sha256,o.size_bytes,length(a.data)
@@ -346,6 +348,8 @@ def snapshot_bytes(connection, db):
             if embedded:
                 data = connection.execute(f"SELECT data FROM {table} WHERE request_id=? AND position=?",
                                           (source, position)).fetchone()[0]
+            elif embedded_backup:
+                raise ValueError("백업에서 원본 파일 사본을 찾을 수 없습니다.")
             else:
                 data = _read(_relative_to_root(db, digest))
             checked = _verified(data, digest, size)
@@ -354,7 +358,10 @@ def snapshot_bytes(connection, db):
                 raise ValueError("백업과 연결된 원본 항목이 없습니다.")
     for ident, name, detail, digest, locator, _, size in _history_rows(connection):
         if locator is None:
-            data = _verified(_history_blob(connection, ident) or _read(_relative_to_root(db, digest)), digest, size)
+            attached = _history_blob(connection, ident)
+            if attached is None and embedded_backup:
+                raise ValueError("백업에 업무일지 원본 사본이 없습니다.")
+            data = _verified(attached or _read(_relative_to_root(db, digest)), digest, size)
             connection.execute(HISTORY_IMPORT_FILES_SCHEMA)
             connection.execute("INSERT OR REPLACE INTO history_import_files(draft_id,file_name,data,detail) VALUES (?,?,?,?)",
                                (ident, name, data, detail))

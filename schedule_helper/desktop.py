@@ -743,11 +743,49 @@ class Workspace(QMainWindow):
                 QMessageBox.information(self,"대기 재확인",str(error))
 
     def complete(self, ident):
+        from .command_store import CommandService
         from .operations import task_plan
         from .qt_details import confirm_completion
         if confirm_completion(self, task_plan(self.store, ident).get("completion_check")):
-            self.store.set_status(ident,"끝남")
-            self.refresh()
+            commands = CommandService(self.store)
+            prior = commands.recent_task_change(ident)
+            if self.store.set_status(ident,"끝남"):
+                change = commands.recent_task_change(ident)
+                if change and (not prior or prior["transaction"] != change["transaction"]):
+                    self.offer_task_undo(change["transaction"])
+                self.refresh()
+
+    def offer_task_undo(self, transaction):
+        from .command_store import CommandService
+
+        bar = self.statusBar()
+        previous = getattr(self, "task_undo_button", None)
+        if previous is not None:
+            bar.removeWidget(previous)
+            previous.deleteLater()
+        action = QPushButton("변경 취소")
+        self.task_undo_button = action
+        bar.addPermanentWidget(action)
+        bar.showMessage("업무 변경을 저장했습니다.")
+        bar.show()
+
+        def hide():
+            if getattr(self, "task_undo_button", None) is action:
+                self.task_undo_button = None
+                bar.removeWidget(action)
+                action.deleteLater()
+                bar.hide()
+
+        def undo():
+            hide()
+            try:
+                CommandService(self.store).restore_transaction(transaction)
+                self.refresh()
+            except (OSError, ValueError, DatabaseError) as error:
+                QMessageBox.warning(self, "업무 변경 복구", str(error))
+
+        action.clicked.connect(undo)
+        QTimer.singleShot(5000, bar, hide)
 
     def _schedule_backup(self, now):
         if self.backup_job is not None:

@@ -3,6 +3,7 @@ import re
 import unicodedata
 
 HABIT_COMMANDS = {"CREATE_HABIT", "EDIT_HABIT", "DELETE_HABIT", "DISABLE_HABIT"}
+_UNCONFIRMED = re.compile(r"하지\s*마|말아|않|아니|라면|다면|할까|될까|가능한가|[?？]")
 
 
 def validate_habit_payload(action, data):
@@ -29,7 +30,7 @@ def _plain(text):
 
 
 def habit_command_explicit(question, action, data, habit=None, categories=()):
-    if "습관" not in question:
+    if "습관" not in question or _UNCONFIRMED.search(question):
         return False
     if action != "CREATE_HABIT" and (not habit or _plain(habit["match_text"]) not in _plain(question)):
         return False

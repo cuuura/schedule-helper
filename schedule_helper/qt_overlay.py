@@ -858,6 +858,11 @@ class OverlayController(QObject):
             if active_modes.get(task_id) != mode:
                 self._close_reminder_card()
 
+    def sync_annual_preparation(self, active_tasks: set[int]) -> None:
+        if (self._alert is not None and self._alert_subject is not None
+                and self._alert.property("annualPreparation") and self._alert_subject[0] not in active_tasks):
+            self._close_reminder_card()
+
     def _close_reminder_card(self) -> None:
         alert, self._alert = self._alert, None
         self._alert_subject = None
@@ -920,6 +925,7 @@ class OverlayController(QObject):
         self._close_reminder_card()
         alert = self._alert = self._window("업무 알림", "overlayAlert")
         self._alert_subject = (task_id, mode) if task_id is not None else None
+        alert.setProperty("annualPreparation", detail.split("\n", 1)[0] == "권장 착수일 도래")
         persistent = mode == "persistent"
         alert.setProperty("tone", "persistent" if persistent else "normal")
         layout = QVBoxLayout(alert)

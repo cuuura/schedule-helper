@@ -173,7 +173,7 @@ class WorkspaceMetadataPanel(QWidget):
                  _button("습관 중지", self._stop_habit), _button("변경 되돌리기", self._undo_habit))
         auto = QCheckBox("반복 수정에서 자동으로 습관 제안")
         auto.setChecked(store.get_setting("rule_auto_learning", "0") == "1")
-        auto.toggled.connect(lambda enabled: self._run(lambda: store.set_setting("rule_auto_learning", str(int(enabled)))))
+        auto.toggled.connect(self._toggle_learning)
         habits.addWidget(auto)
         habits.addWidget(self.notice)
         self.suggestion_rows = QListWidget()
@@ -181,8 +181,9 @@ class WorkspaceMetadataPanel(QWidget):
         self.suggestion_rows.setAccessibleName("반복 수정 기반 습관 제안")
         self.suggestion_rows.hide()
         habits.addWidget(self.suggestion_rows)
-        _actions(habits, _button("반복 수정 검토", self._load_suggestions),
-                 _button("선택 제안 검토…", self._review_suggestion), _button("제안 제외", self._dismiss_suggestion))
+        _actions(habits, _button("반복 수정 검토", self._scan_suggestions),
+                 _button("제안 승인…", self._review_suggestion), _button("제안 제외", self._dismiss_suggestion),
+                 _button("제안 승인 취소", self._undo_suggestion))
         layout.addStretch()
         self.refresh()
 
@@ -302,20 +303,49 @@ class WorkspaceMetadataPanel(QWidget):
     def _load_suggestions(self):
         self.suggestion_rows.show()
         self.suggestion_rows.clear()
-        for row in self.store.habit_suggestions():
-            self._row(self.suggestion_rows, f"‘{row['title']}’에 {row['name']} 구분 · {row['count']}건 수정", row)
+        categories = {str(item["id"]): item["name"] for item in self.store.categories(include_archived=True)}
+        for row in self.store.habit_suggestions(include_resolved=True):
+            value = row["effect"]
+            if row["kind"] == "category":
+                value = categories.get(value, "보관한 구분")
+            elif row["kind"] == "reminder_start":
+                value += "일 전"
+            elif row["kind"] == "split":
+                value = "한 업무로 묶기" if value == "combine" else "독립 결과물 분리"
+            state = " · 승인됨" if row["state"] == "accepted" else ""
+            caption = f"‘{row['match_text']}’ · {HABIT_LABELS[row['kind']]} {value} · {row['observations']}건 교정{state}"
+            self._row(self.suggestion_rows, caption, row)
         if not self.suggestion_rows.count():
             self._row(self.suggestion_rows, "검토할 반복 수정 제안이 없습니다.", None)
 
     def _review_suggestion(self):
         row = self._selected(self.suggestion_rows)
-        if row and self._habit({"kind": "category", "match_text": row["title"], "effect": str(row["category_id"])}):
-            self._run(lambda: self.store.dismiss_habit_suggestion(row["title"], row["category_id"]))
+        if row and row["state"] == "pending" and QMessageBox.question(
+            self, "습관 제안 승인", self.suggestion_rows.currentItem().text(),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) == QMessageBox.Yes:
+            self._run(lambda: self.store.accept_habit_suggestion(row["id"], row["revision"]))
 
     def _dismiss_suggestion(self):
         row = self._selected(self.suggestion_rows)
-        if row:
-            self._run(lambda: self.store.dismiss_habit_suggestion(row["title"], row["category_id"]))
+        if row and row["state"] == "pending":
+            self._run(lambda: self.store.dismiss_habit_suggestion(row["id"], row["revision"]))
+
+    def _undo_suggestion(self):
+        row = self._selected(self.suggestion_rows)
+        if row and row["state"] == "accepted":
+            self._run(lambda: self.store.undo_habit_suggestion(row["id"], row["revision"]))
+
+    def _scan_suggestions(self):
+        self._run(self.store.refresh_habit_suggestions)
+        self._load_suggestions()
+
+    def _toggle_learning(self, enabled):
+        def save():
+            self.store.set_setting("rule_auto_learning", str(int(enabled)))
+            if enabled:
+                self.store.refresh_habit_suggestions()
+        self._run(save)
 
 
 def show_work_groups(parent, store, identifiers):

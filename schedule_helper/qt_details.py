@@ -151,6 +151,22 @@ def show_task(parent,store,task):
     internal=entry("내부 취합 마감",plan.get("internal_due"),"YYYY-MM-DD")
     condition=entry("마감 조건",plan.get("condition"))
     completion=entry("완료 확인 문구",plan.get("completion_check"))
+    habits = QWidget()
+    habit_form = QFormLayout(habits)
+    habit_days = QSpinBox()
+    habit_days.setRange(-1, 366)
+    habit_days.setSpecialValueText("설정 없음")
+    habit_days.setValue(task["habit_start_days"] if task.get("habit_start_days") is not None else -1)
+    habit_form.addRow("알림 시작일 (마감 며칠 전)", habit_days)
+    habit_clock = QLineEdit(task.get("habit_clock") or "")
+    habit_clock.setPlaceholderText("HH:MM")
+    habit_form.addRow("기본 알림 시각", habit_clock)
+    habit_split = QComboBox()
+    for text, value in (("설정 없음", None), ("동일 목적은 한 업무", "combine"), ("독립 결과물은 별도 업무", "separate")):
+        habit_split.addItem(text, value)
+    habit_split.setCurrentIndex(max(0, habit_split.findData(task.get("habit_split"))))
+    habit_form.addRow("유사 자료의 업무 분리 기준", habit_split)
+    tabs.addTab(habits, "습관 교정")
     reminder=entry("알림 (한국 시각)",None,"YYYY-MM-DD HH:MM")
     kst=timezone(timedelta(hours=9))
     if task["reminder_utc"]:
@@ -220,8 +236,14 @@ def show_task(parent,store,task):
                     dialog, "실제 마감 변경", f"{change}\n실제 마감을 변경할까요?",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
-            save_details(store,task,name.text(),due.text(),updated,category.currentData(),recheck.text(),instant,
-                         status=status.currentText(), recheck_time=check_clock.text().strip())
+            corrected = {"habit_start_days": None if habit_days.value() < 0 else habit_days.value(),
+                         "habit_clock": habit_clock.text().strip() or None, "habit_split": habit_split.currentData()}
+            updated.update((key, value) for key, value in corrected.items() if value != task.get(key))
+            transaction = save_details(store,task,name.text(),due.text(),updated,category.currentData(),recheck.text(),instant,
+                                       status=status.currentText(), recheck_time=check_clock.text().strip())
+            owner = parent.window() if parent is not None else None
+            if transaction and hasattr(owner, "offer_task_undo"):
+                owner.offer_task_undo(transaction)
             dialog.accept()
         except (ValueError,RuntimeError) as exc:
             QMessageBox.warning(dialog,"입력 확인",str(exc))

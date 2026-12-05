@@ -63,3 +63,13 @@ class FirstRunRecordsTests(unittest.TestCase):
         self.assertFalse(self.window.plan_panel.term.isVisible())
         self.window.links["업무 기록"].trigger()
         self.assertEqual(self.window.plan_panel.term.text(), "정산")
+
+    def test_history_table_shows_local_time_and_allocates_space_to_titles(self):
+        from PySide6.QtWidgets import QHeaderView
+        self.store.add_manual("사업비 증빙자료 취합 및 학기말 연구비 정산")
+        panel = self.window.plan_panel
+        self.window.links["업무 기록"].trigger()
+        panel.record_kind.setCurrentText("업무 기록")
+        panel._refresh_records()
+        self.assertRegex(panel.records.item(0, 0).text(), r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+        self.assertEqual(panel.records.horizontalHeader().sectionResizeMode(1), QHeaderView.Stretch)

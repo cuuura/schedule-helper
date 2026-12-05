@@ -103,6 +103,15 @@ SCHEMA = (
 )
 
 COLUMNS = {
+    'command_batches': ('id', 'request_key', 'question', 'targets', 'mode', 'state', 'fingerprint', 'clarifications', 'summary', 'created_utc'),
+    'command_items': ('batch_id', 'operation_id', 'ordinal', 'spec', 'state'),
+    'command_receipts': ('batch_id', 'response', 'received_utc'),
+    'task_change_versions': ('task_id', 'version'),
+    'command_entity_versions': ('entity_kind', 'entity_id', 'version'),
+    'change_transactions': ('id', 'batch_id', 'actor', 'occurred_utc', 'undo_of'),
+    'change_log': ('transaction_id', 'ordinal', 'entity_kind', 'entity_id', 'instance', 'before_json', 'after_json', 'schema_version'),
+    'task_deadline_data': ('task_id', 'source_kind', 'raw_expression', 'source_id', 'source_position', 'estimated_due', 'estimate_status'),
+    'task_importance': ('task_id', 'level'),
     'tasks': ('id', 'title', 'created_at', 'reminder_at', 'completed_at', 'scheduled_utc'),
     'reminder_checkpoint': ('id', 'through_utc'),
     'missed_reminders': ('id', 'task_id', 'title', 'reminder_utc', 'acknowledged'),

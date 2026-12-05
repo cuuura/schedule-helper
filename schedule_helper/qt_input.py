@@ -1039,6 +1039,7 @@ class QuickInput(QDialog):
             return
         details = {}
         categories = {}
+        annual_choices = {}
         proposals = self.store.source(self.source_id)["proposals"]
         for pos in indices:
             proposal = proposals[pos]
@@ -1051,15 +1052,24 @@ class QuickInput(QDialog):
                     details[pos] = (due_time, condition)
                 if proposal.get("category"):
                     categories[pos] = category
+            keep_going, annual = self._annual_choice(
+                proposal["title"], self.confirmed.get(pos, proposal["due_date"]), pos,
+                category=categories.get(pos), clock=details.get(pos, (None, None))[0],
+            )
+            if not keep_going:
+                return
+            annual_choices[pos] = annual
         try:
             count = self.store.approve(self.source_id, indices, self.confirmed,
-                                       confirmed_details=details, confirmed_categories=categories)
+                                       confirmed_details=details, confirmed_categories=categories,
+                                       annual_choices=annual_choices)
         except ValueError as error:
             self.message.setText(str(error))
             return
         self.updated.emit()
         self.reload()
-        self.message.setText(f"{count}건을 등록했습니다.")
+        linked = sum(value is not None for value in annual_choices.values())
+        self.message.setText(f"{count}건을 등록했습니다." + (f" 연간 예상 업무 {linked}건을 연결했습니다." if linked else ""))
         if self.store.source(self.source_id)["state"] != "ready":
             self.accept()
 
@@ -1067,6 +1077,35 @@ class QuickInput(QDialog):
         from .operations import matches
 
         return matches(self.store, self.source_id) if self.source_id else []
+
+    def _annual_choice(self, title, due, position, *, category=None, clock=None):
+        from PySide6.QtWidgets import QInputDialog
+        from .annual_intake import options
+
+        candidates = options(self.store, self.source_id, title, due, category, position, clock)
+        if not candidates:
+            return True, None
+        clear = [item for item in candidates if item["clear"]]
+        if len(clear) == 1:
+            return True, clear[0]["token"]
+        choices = ["연결 방식을 선택하세요", "새 업무로 등록"]
+        for item in candidates:
+            previous = item["existing_due"]
+            if previous and item["existing_time"]:
+                previous += " " + item["existing_time"]
+            caption = f"{item['year']}년 · {item['title']} · {item['category'] or '구분 없음'}"
+            caption += f" · 준비 {item['preparation']}"
+            if previous:
+                changed = " ".join(filter(None, (due, clock))) or previous
+                caption += f" · 실제 기한 {previous} → {changed}"
+            choices.append(caption)
+        label = f"{title}의 연간 예상 업무 연결을 확인하세요."
+        selected, applied = QInputDialog.getItem(self, "연간 예상 업무 연결", label, choices, 0, False)
+        if not applied or selected == choices[0]:
+            return False, None
+        if selected == choices[1]:
+            return True, None
+        return True, candidates[choices.index(selected) - 2]["token"]
 
     def _confirm_registration(self, text, *, selected_positions, ordinary_confirmation=True):
         duplicates = self._duplicates()
@@ -1165,8 +1204,13 @@ class QuickInput(QDialog):
                                                   selected_positions=(pos,) if pos is not None else (),
                                                   ordinary_confirmation=False):
                     return
+                keep_going, annual = self._annual_choice(title, due, pos)
+                if not keep_going:
+                    return
                 try:
-                    added = self.store.register_source_manually(self.source_id, title, due, position=pos)
+                    added = self.store.register_source_manually(
+                        self.source_id, title, due, position=pos, annual_choice=annual,
+                    )
                 except ValueError as exc:
                     self.message.setText(str(exc))
                     return

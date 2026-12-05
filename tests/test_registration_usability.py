@@ -211,6 +211,7 @@ class RegistrationUsabilityTests(TestCase):
 
     def test_fixture_executable_submits_real_ui_task_once_with_visible_date_and_csv(self):
         with self.window() as (window, store):
+            store.set_setting("command_review_mode", "confirm")
             dialog = self.paste_new_notice(window, AI_SOURCE)
             source_id = dialog.source_id
             with self.executable_fixture(available=True):

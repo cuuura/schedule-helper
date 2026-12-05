@@ -70,9 +70,9 @@ def _payload(action, data):
                 raise ValueError("업무 명령의 날짜를 확인하세요.")
     if data.get("time") is not None and data.get("date") is None:
         raise ValueError("시각과 함께 날짜를 지정하세요.")
-    if action in ("SET_WAITING", "SET_REMINDER") and not data.get("date"):
+    if action == "SET_WAITING" and not data.get("date"):
         raise ValueError("예약할 날짜를 지정하세요.")
-    if action == "SET_REMINDER" and data.get("time") is None:
+    if action == "SET_REMINDER" and data.get("date") is not None and data.get("time") is None:
         raise ValueError("예약할 시각을 지정하세요.")
     if applies_recurrence(action):
         validate_repeat_fields(action, data)

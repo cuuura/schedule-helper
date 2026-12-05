@@ -6,7 +6,8 @@ import unicodedata
 from .desktop_store import _utc_now, completion_question
 from .deadline_evidence import requires_date_confirmation
 from .waiting import recheck_clock, set_recheck_clock
-from .workspace_metadata import attach_work_group, observe_category_edit
+from .workspace_metadata import attach_work_group
+from .habit_learning import record_task_habit_corrections
 
 DATE_TOKEN = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?(?!\d)")
 _DOCUMENT_HEADER_LENGTH = 2048
@@ -52,6 +53,7 @@ def deadline_change(original, due, cutoff):
 
 
 def save_details(store,original,title,due,details,category,recheck=None,reminder=None,status=None, *, recheck_time=None):
+    from .command_store import record_task_change, task_change_before
     from .task_semantics import save_deadline, save_importance
 
     from .recurrence_schedule import has_schema as has_repeat_schema
@@ -70,6 +72,7 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
         actual=next((t for t in store.tasks() if t["id"]==task_id),None)
         if actual != original:
             raise ValueError("업무가 변경되었습니다. 상세 화면을 다시 여세요.")
+        before = task_change_before(db, task_id)
         db.execute("UPDATE tasks SET title=?,reminder_at=?,scheduled_utc=CASE WHEN reminder_at IS ? THEN scheduled_utc ELSE NULL END WHERE id=?",
                    (title,reminder,reminder,task_id))
         if due:
@@ -96,7 +99,7 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
                 WHEN ? AND (recheck_date IS NOT ? OR ? OR waiting_revision IS NULL) THEN hex(randomblob(16))
                 ELSE waiting_revision END WHERE task_id=?
             """, (category, check_day, waiting, check_day, original.get("recheck_time") != clock, task_id))
-        observe_category_edit(db, task_id, title, original["category"], category)
+        record_task_habit_corrections(db, task_id, title, actual, category, details)
         set_recheck_clock(db, task_id, clock)
         db.execute("""INSERT OR REPLACE INTO task_plan(task_id,internal_due,due_time,condition,completion_check,priority,
                     lead_days,anchor_task,anchor_event) VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -119,6 +122,7 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
             save_importance(db, task_id, details["importance"])
         db.execute("INSERT INTO task_history(task_id,title,event,at_utc) VALUES(?,?,?,?)",
                    (task_id,title,event,_utc_now()))
+        return record_task_change(db, task_id, before, "detail")
 
 
 def _identity_value(text: str) -> str:
@@ -265,6 +269,7 @@ def grounded(text,p,mode):
 
 
 def apply_auto(store,source):
+    from .annual_intake import options as annual_options
     from .command_store import registration_review_mode
     from .task_semantics import proposal_deadline
 
@@ -283,7 +288,8 @@ def apply_auto(store,source):
         for p in store._proposals(db,source):
             if (p["approved"] or requires_date_confirmation(p) or p.get("details_need_review")
                     or p.get("due_time") or p.get("condition") or p.get("category") or p.get("category_needs_review")
-                    or not grounded(text,p,row["mode"])):
+                    or not grounded(text,p,row["mode"])
+                    or annual_options(store, source, p["title"], p["due_date"], position=p["position"])):
                 continue
             task = store._add_source_task(db, source, p["title"], p["due_date"], position=p["position"])
             proposal_deadline(db, task, source, p, p["due_date"])

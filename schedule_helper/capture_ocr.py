@@ -17,6 +17,7 @@ from .claude import IMAGE_SIGNATURES, MAX_IMAGE_BYTES, MAX_IMAGE_TOTAL, MAX_IMAG
 _MAX_EDGE = 2600
 _MAX_PIXELS = 5_000_000
 _TIMEOUT = 9
+_WINDOWS_TIMEOUT = 18
 _MAX_LINES = 120
 _MAX_TEXT = 16_000
 _FORMATS = {"image/png": b"PNG", "image/jpeg": b"JPEG"}
@@ -25,11 +26,13 @@ _FORMATS = {"image/png": b"PNG", "image/jpeg": b"JPEG"}
 # fixed by the application. WinRT requires language resources installed locally.
 _WINDOWS_OCR = r"""
 $ErrorActionPreference = 'Stop'
+[Console]::Error.WriteLine('OCR startup')
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
-[void][Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
-[void][Windows.Storage.FileAccessMode, Windows.Storage, ContentType=WindowsRuntime]
-[void][Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+[void][Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+[void][Windows.Security.Cryptography.CryptographicBuffer, Windows.Security.Cryptography, ContentType=WindowsRuntime]
 [void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime]
+[void][Windows.Graphics.Imaging.BitmapPixelFormat, Windows.Foundation, ContentType=WindowsRuntime]
+[void][Windows.Graphics.Imaging.BitmapAlphaMode, Windows.Foundation, ContentType=WindowsRuntime]
 [void][Windows.Graphics.Imaging.SoftwareBitmap, Windows.Foundation, ContentType=WindowsRuntime]
 [void][Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
 [void][Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType=WindowsRuntime]
@@ -39,18 +42,27 @@ $extension = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object
 } | Select-Object -First 1
 function Await($operation, [Type]$type) {
     $task = $extension.MakeGenericMethod($type).Invoke($null, @($operation))
+    if (-not $task.Wait(6000)) { exit 5 }
     return $task.GetAwaiter().GetResult()
 }
+[Console]::Error.WriteLine('OCR language')
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 if ($null -eq $engine) { exit 4 }
 function ReadCapture($name) {
-    $path = Join-Path ([Environment]::CurrentDirectory) $name
-    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
-    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    [Console]::Error.WriteLine('OCR memory stream')
+    $path = [IO.Path]::Combine([Environment]::CurrentDirectory, $name)
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $buffer = [Windows.Security.Cryptography.CryptographicBuffer]::CreateFromByteArray($bytes)
+    $stream = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
     try {
+        [void](Await ($stream.WriteAsync($buffer)) ([uint32]))
+        $stream.Seek(0)
+        [Console]::Error.WriteLine('OCR bitmap')
         $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-        $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $bitmap = Await ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,
+            [Windows.Graphics.Imaging.BitmapAlphaMode]::Ignore)) ([Windows.Graphics.Imaging.SoftwareBitmap])
         try {
+            [Console]::Error.WriteLine('OCR recognition')
             $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
             foreach ($line in $result.Lines) {
                 $left = $top = [double]::PositiveInfinity
@@ -70,6 +82,7 @@ function ReadCapture($name) {
     } finally { $stream.Dispose() }
 }
 $rows = @{original = @(ReadCapture 'capture.png'); check = @(ReadCapture 'check.png')}
+[Console]::Error.WriteLine('OCR result')
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::WriteLine((ConvertTo-Json -InputObject $rows -Depth 5 -Compress))
 """
@@ -77,6 +90,10 @@ $rows = @{original = @(ReadCapture 'capture.png'); check = @(ReadCapture 'check.
 
 class LocalOcrError(ValueError):
     """Capture recognition failed locally or lacks enough evidence for transmission."""
+
+
+class LocalOcrUnavailable(LocalOcrError):
+    """No installed OCR engine or profile language can process the capture."""
 
 
 @dataclass(frozen=True)
@@ -107,19 +124,37 @@ def _windows_lines(image, check, folder):
     shell = system / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     if not shell.is_file():
         raise LocalOcrError()
-    command = [str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+    command = [str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-MTA", "-EncodedCommand",
                b64encode(_WINDOWS_OCR.encode("utf-16-le")).decode("ascii")]
-    result = subprocess.run(command, executable=shell, cwd=folder, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                            env={"SystemRoot": str(system), "WINDIR": str(system),
-                                 "TEMP": str(folder), "TMP": str(folder)},
-                            creationflags=subprocess.CREATE_NO_WINDOW, timeout=_TIMEOUT, check=True)
+    try:
+        result = subprocess.run(command, executable=shell, cwd=folder, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                env={"SystemRoot": str(system), "WINDIR": str(system),
+                                     "TEMP": str(folder), "TMP": str(folder),
+                                     "PSModulePath": str(shell.parent / "Modules")},
+                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=_WINDOWS_TIMEOUT)
+    except subprocess.TimeoutExpired as error:
+        raise LocalOcrError(_windows_stage(error.stderr)) from None
+    if result.returncode == 4:
+        raise LocalOcrUnavailable()
+    if result.returncode:
+        raise LocalOcrError(_windows_stage(result.stderr))
     document = json.loads(result.stdout.decode("utf-8"))
     recognized = []
     for key, raster in (("original", image), ("check", check)):
         lines = tuple(OcrLine(row["text"], tuple(row["rect"])) for row in document[key])
         recognized.append(_checked(lines, raster.width(), raster.height()))
     return recognized
+
+
+def _windows_stage(stderr):
+    phase = "Windows OCR process"
+    stages = (b"OCR startup", b"OCR language", b"OCR memory stream", b"OCR bitmap",
+              b"OCR recognition", b"OCR result")
+    for line in (stderr or b"").splitlines():
+        if line in stages:
+            phase = line.decode("ascii")
+    return f"Local capture recognition stopped at {phase}."
 
 
 def _tesseract_lines(executable, image, path):
@@ -160,7 +195,7 @@ def recognize(image):
 
     linux_ocr = Path("/usr/bin/tesseract")
     if sys.platform != "win32" and (not sys.platform.startswith("linux") or not linux_ocr.is_file()):
-        raise LocalOcrError()
+        raise LocalOcrUnavailable()
     check = image.scaled(int(image.width() * .92), int(image.height() * .92),
                          Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
     try:
@@ -175,6 +210,8 @@ def recognize(image):
             else:
                 original_lines = _tesseract_lines(linux_ocr, image, original_path)
                 checked_lines = _tesseract_lines(linux_ocr, check, check_path)
+    except LocalOcrError:
+        raise
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, OverflowError) as error:
         raise LocalOcrError() from error
     original_text = [_normalize(line.text) for line in original_lines]
@@ -235,9 +272,11 @@ def _redact_lines(lines, redact):
 
 def _rebuild(image, lines, text):
     from PySide6.QtCore import QBuffer, QIODevice
-    from PySide6.QtGui import QFont, QFontMetrics, QImage, QPainter
+    from PySide6.QtGui import QFont, QFontMetrics, QGuiApplication, QImage, QPainter
 
     # Allow wrapped identifiers to collapse into a single marker without retaining their positions.
+    if QGuiApplication.instance() is None:
+        raise LocalOcrError()
     output = QImage(image.size(), QImage.Format_RGB32)
     if output.isNull():
         raise LocalOcrError()
