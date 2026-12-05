@@ -48,7 +48,7 @@ class AnnualReviewWindowTests(TestCase):
                 self.assertEqual((review["year"], review["period_year"], review["basis"]), (2026, 2025, "fiscal"))
                 window.open_row(window.entries.item(0))
                 selected = panel.annual.item(panel.annual.currentRow(), 0).data(Qt.ItemDataRole.UserRole)
-                self.assertEqual(window.section, "연간 업무·기록")
+                self.assertEqual(window.section, "연간 업무")
                 self.assertEqual((panel.year.value(), panel.year_basis.currentData()), (2025, "fiscal"))
                 self.assertEqual((selected["title"], selected["year"]), ("입학 자료 안내", 2026))
                 self.assertIn("2026-01-20 · D-4", panel.annual.item(panel.annual.currentRow(), 3).text())

@@ -164,7 +164,7 @@ class Workspace(QMainWindow):
         navigation.setMovable(False)
         navigation.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.links = {}
-        for section in ("통합 현황","달력","업무 진행판","일자별 업무","브리핑","연간 업무·기록","확인함","미처리 자료함","설정"):
+        for section in ("통합 현황","달력","업무 진행판","일자별 업무","브리핑","연간 업무","업무 기록","확인함","미처리 자료함","설정"):
             action = navigation.addAction(section)
             action.setCheckable(True)
             action.triggered.connect(lambda _, name=section: self.navigate(name))
@@ -261,6 +261,8 @@ class Workspace(QMainWindow):
         settings_layout = QVBoxLayout(options)
         settings_layout.addWidget(PreferencesPanel(store, self.refresh, overlay=lambda: self.overlay,
                                                    ordinary_workspace=adopt_restored is not None, diagnose=self.diagnose))
+        settings_layout.addWidget(button("처음 설정 다시 열기…", self.open_setup))
+        settings_layout.addWidget(button("보관 및 백업…", self.open_backup))
         general.setWidget(options)
         self.settings_page.addTab(general,"일반")
         ai = QScrollArea()
@@ -346,7 +348,22 @@ class Workspace(QMainWindow):
             self.chat_layout.addWidget(self.chat)
             self.chat.show()
 
+    def open_setup(self):
+        from .onboarding import SetupWizard
+        wizard = SetupWizard(self)
+        wizard.exec()
+        self.refresh_input_engine()
+        wizard.deleteLater()
+
+    def open_backup(self):
+        self.navigate("업무 기록")
+        self.plan_panel.tabs.setCurrentWidget(self.plan_panel.archive.parentWidget())
+
     def navigate(self, section):
+        if section == "연간 업무·기록":
+            section = "연간 업무"
+        if section in ("연간 업무", "업무 기록"):
+            self.plan_panel.select_section(section)
         self.section = section
         self.refresh()
 
@@ -438,7 +455,7 @@ class Workspace(QMainWindow):
         self.board.setVisible(show_board)
         self.board_title.setVisible(show_board and self.section == "통합 현황")
         self.category.setVisible(show_cal or show_board or self.section == "일자별 업무")
-        show_plan = self.section == "연간 업무·기록"
+        show_plan = self.section in ("연간 업무", "업무 기록")
         self.plan_panel.setVisible(show_plan)
         self.settings_page.setVisible(self.section == "설정")
         self.search.setVisible(self.section in ("일자별 업무","업무 진행판","통합 현황","달력","브리핑"))
@@ -546,12 +563,12 @@ class Workspace(QMainWindow):
                     self.toggle_chat()
                 self.chat.show_review(review["position"])
             elif kind == "annual":
-                self.navigate("연간 업무·기록")
+                self.navigate("연간 업무")
                 self.plan_panel.select_annual_review(review)
             else:
                 tab, table = {"annual_cancel":(0,self.plan_panel.cancellations),
                               "waiting":(1,self.plan_panel.waiting),"habit":(2,self.plan_panel.habits)}[kind]
-                self.navigate("연간 업무·기록")
+                self.navigate("연간 업무")
                 self.plan_panel.tabs.setCurrentIndex(tab)
                 for idx in range(table.rowCount()):
                     row = table.item(idx,0).data(Qt.UserRole)
@@ -559,7 +576,7 @@ class Workspace(QMainWindow):
                         table.selectRow(idx)
                         break
         elif isinstance(ident,str) and ident.startswith("tab/"):
-            self.navigate("연간 업무·기록")
+            self.navigate("연간 업무")
             self.plan_panel.tabs.setCurrentIndex(int(ident.split("/")[1]))
         elif isinstance(ident,str) and ident.startswith("chat/"):
             self.select_task(int(ident.split("/")[1]))
@@ -754,12 +771,12 @@ def main(argv=None):
                 target = window.dialog
             elif args.snapshot == "history":
                 from .qt_log_import import HistoricalDraftDialog
-                window.navigate("연간 업무·기록")
+                window.navigate("연간 업무")
                 draft = next(d for d in window.planning.history_drafts() if d["file_name"])
                 target = HistoricalDraftDialog(window.planning, draft, window)
                 target.show()
             elif args.snapshot in ("settings", "planning"):
-                window.navigate("설정" if args.snapshot == "settings" else "연간 업무·기록")
+                window.navigate("설정" if args.snapshot == "settings" else "연간 업무")
             elif args.snapshot == "advanced":
                 advanced_view = open_advanced(window)
             elif args.snapshot in ("connection", "subscription"):
@@ -822,11 +839,10 @@ def main(argv=None):
                 QTimer.singleShot(700, capture)
             else:
                 QTimer.singleShot(700,capture)
-        if not args.snapshot and args.db is None and not store.get_setting("first_run_notice"):
-            def introduction():
-                QMessageBox.information(window,"첫 실행 · 자료 처리 안내","업무와 원본은 이 PC에 저장합니다. AI 분석을 선택하면 입력한 자료가 공식 구독 CLI를 통해 외부로 전송됩니다. 기관의 자료 반출 기준을 확인한 뒤 사용하세요.")
-                store.set_setting("first_run_notice","1")
-            QTimer.singleShot(0,introduction)
+        if not args.snapshot and args.db is None:
+            from .onboarding import setup_needed
+            if setup_needed(store):
+                QTimer.singleShot(0, window.open_setup)
         result = app.exec()
         if getattr(window,"voice",None):
             window.voice.close()

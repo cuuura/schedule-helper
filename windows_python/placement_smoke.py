@@ -40,7 +40,7 @@ def _passive_taps(bounds) -> tuple[tuple[int, int], ...]:
 
 def external(root: Path) -> int:
     app = QApplication([sys.argv[0]])
-    screen = QWidget()
+    screen = QWidget(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
     screen.setWindowTitle("ScheduleHelper external click target")
     click = QPushButton("External click target")
     click.setFocusPolicy(Qt.FocusPolicy.StrongFocus)

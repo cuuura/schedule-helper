@@ -104,8 +104,26 @@ class PlanningPanel(QWidget):
         self._repeat_page()
         self._archive_page()
         self._records_page()
+        self._annual_tab = self.tabs.widget(0)
+        self._record_tab = self.tabs.widget(4)
+        self._record_pages = (self.tabs.widget(3), self.tabs.widget(4))
+        self._active_section = None
         self.tabs.currentChanged.connect(self.refresh)
         self.refresh()
+
+    def select_section(self, section):
+        if self._active_section == section:
+            return
+        current = self.tabs.currentWidget()
+        if self._active_section == "업무 기록":
+            self._record_tab = current
+        elif self._active_section == "연간 업무" or current not in self._record_pages:
+            self._annual_tab = current
+        records = section == "업무 기록"
+        for i in range(self.tabs.count()):
+            self.tabs.setTabVisible(i, (self.tabs.widget(i) in self._record_pages) == records)
+        self.tabs.setCurrentWidget(self._record_tab if records else self._annual_tab)
+        self._active_section = section
 
     def _page(self, title):
         page = QWidget()
