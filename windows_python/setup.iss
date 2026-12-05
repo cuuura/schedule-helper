@@ -1,6 +1,8 @@
 [Setup]
 AppId={{65966A63-A51F-479C-80A3-FE004E6D025F}
 AppName=ScheduleHelper Python
+SetupIconFile=..\schedule_helper\assets\calendar.ico
+UninstallDisplayIcon={app}\ScheduleHelper.exe
 AppVersion=0.8.1
 DefaultDirName={localappdata}\Programs\ScheduleHelperPython
 DefaultGroupName=ScheduleHelper Python

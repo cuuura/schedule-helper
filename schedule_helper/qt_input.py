@@ -211,7 +211,14 @@ class QuickInput(QDialog):
             due = proposal["due_date"]
             if pos in self.confirmed:
                 due, status = self.confirmed[pos], "사용자 확인"
-            item = QListWidgetItem(f"{proposal['title']}\n{due or '—'}  ·  {status}    {proposal['date_evidence'] or ''}")
+            detail_lines = [proposal["title"], f"{due or '—'}  ·  {status}    {proposal['date_evidence'] or ''}"]
+            if proposal.get("due_time"):
+                detail_lines.append("마감 시각 "+proposal["due_time"]+" · "+(proposal.get("due_time_evidence") or "원본 확인 필요"))
+            if proposal.get("condition"):
+                detail_lines.append("조건 · "+proposal["condition"])
+            if proposal.get("details_need_review") and not (proposal.get("due_time") or proposal.get("condition")):
+                detail_lines.append("본문에서 시각·조건을 확인할 수 없어 제외했습니다.")
+            item = QListWidgetItem("\n".join(detail_lines))
             item.setData(Qt.ItemDataRole.UserRole, (pos, proposal["date_status"], due))
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
@@ -474,12 +481,67 @@ class QuickInput(QDialog):
         if QMessageBox.question(self, "선택 업무 등록", "\n\n".join(i.text() for i in checked),
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        count = self.store.approve(self.source_id, indices, self.confirmed)
+        details = {}
+        proposals = self.store.source(self.source_id)["proposals"]
+        for pos in indices:
+            proposal = proposals[pos]
+            if proposal.get("due_time") or proposal.get("condition"):
+                accepted = self.review_details(proposal, self.confirmed.get(pos,proposal["due_date"]))
+                if accepted is None:
+                    return
+                details[pos] = accepted
+        try:
+            count = self.store.approve(self.source_id, indices, self.confirmed, confirmed_details=details)
+        except ValueError as error:
+            self.message.setText(str(error))
+            return
         self.updated.emit()
         self.reload()
         self.message.setText(f"{count}건을 등록했습니다.")
         if self.store.source(self.source_id)["state"] != "ready":
             self.accept()
+
+    def review_details(self, proposal, reviewed_day):
+        from PySide6.QtWidgets import QDialogButtonBox
+        dialog = QDialog(self)
+        dialog.setWindowTitle("마감 시각·조건 확인")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(heading("등록할 근거 선택"))
+        title = QLabel()
+        title.setTextFormat(Qt.PlainText)
+        title.setText(proposal["title"])
+        layout.addWidget(title)
+        clock = QCheckBox()
+        condition = QCheckBox()
+        if proposal.get("due_time"):
+            clock.setText("시각 "+proposal["due_time"]+" 사용")
+            clock.setEnabled(reviewed_day is not None and reviewed_day == proposal["due_date"])
+            layout.addWidget(clock)
+            explanation = QLabel()
+            explanation.setWordWrap(True)
+            explanation.setTextFormat(Qt.PlainText)
+            explanation.setText((proposal.get("due_time_evidence") or "")+"  ·  "+
+                ("본문 일치" if proposal["time_grounded"] else "캡처 원본 확인 필요") if clock.isEnabled()
+                else "날짜를 변경했으므로 시각은 업무 상세에서 새로 지정하세요.")
+            layout.addWidget(explanation)
+        if proposal.get("condition"):
+            condition.setText("마감 조건 사용")
+            layout.addWidget(condition)
+            quote = QLabel()
+            quote.setTextFormat(Qt.PlainText)
+            quote.setWordWrap(True)
+            quote.setText(proposal["condition"]+"  ·  "+("본문 일치" if proposal["condition_grounded"] else "캡처 원본 확인 필요"))
+            layout.addWidget(quote)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Save).setText("선택한 정보로 등록")
+        buttons.button(QDialogButtonBox.Cancel).setText("돌아가기")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec()==QDialog.Accepted:
+            return (proposal.get("due_time") if clock.isChecked() else None,
+                    proposal.get("condition") if condition.isChecked() else None)
+        return None
 
     def manual_task(self):
         if self.cancel or not self.commit_typed():

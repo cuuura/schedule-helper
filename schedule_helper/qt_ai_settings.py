@@ -21,7 +21,6 @@ class AiSettings(QGroupBox):
             form.addRow(label, field)
             return field
         engine = option("구독 엔진", "ai_engine", [("Claude Code","claude-code"),("Codex · 분석 검증 대기","codex")])
-        option("등록 방식", "ai_review_mode", [("모두 확인 후 등록","0"),("원문에 명시된 마감만 자동","1"),("기한 없는 명시 업무도 자동","2")])
         option("처리 후 원본", "source_retention", [("원본 보관","all"),("추출한 내용만 보관","extracted")])
         status = QLabel("연결 확인 전")
         status.setWordWrap(True)

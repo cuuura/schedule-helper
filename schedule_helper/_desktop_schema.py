@@ -1,5 +1,24 @@
 """Canonical SQLite schema captured from C# tag v0.7.1-sample (58f760c)."""
 
+DEADLINE_DETAILS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ai_registration_deadline_details (
+    request_id INTEGER NOT NULL, position INTEGER NOT NULL,
+    due_time TEXT, due_time_evidence TEXT, condition TEXT,
+    time_grounded INTEGER NOT NULL CHECK(time_grounded IN (0,1)),
+    condition_grounded INTEGER NOT NULL CHECK(condition_grounded IN (0,1)),
+    CHECK((due_time IS NULL AND due_time_evidence IS NULL AND time_grounded=0)
+       OR (due_time IS NOT NULL AND due_time_evidence IS NOT NULL)),
+    CHECK(condition IS NOT NULL OR condition_grounded=0),
+    PRIMARY KEY(request_id,position),
+    FOREIGN KEY(request_id,position) REFERENCES ai_registration_items(request_id,position) ON DELETE CASCADE
+)
+"""
+DEADLINE_DETAILS_PURGE = """
+CREATE TRIGGER IF NOT EXISTS clear_ai_deadline_details
+AFTER INSERT ON ai_deleted_sources
+BEGIN DELETE FROM ai_registration_deadline_details WHERE request_id=NEW.request_id; END
+"""
+
 SCHEMA = (
     ('table', 'tasks', 'CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL, reminder_at TEXT, completed_at TEXT, scheduled_utc TEXT)'),
     ('table', 'reminder_checkpoint', 'CREATE TABLE reminder_checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), through_utc TEXT NOT NULL)'),
@@ -67,6 +86,8 @@ COLUMNS = {
     'recurrence_occurrences': ('rule_id', 'occurrence_date', 'task_id'),
     'ai_registration_requests': ('id', 'input', 'state', 'memo', 'created_utc', 'revision', 'failed'),
     'ai_registration_items': ('request_id', 'position', 'title', 'due_date', 'date_status', 'date_evidence', 'approved'),
+    'ai_registration_deadline_details': ('request_id', 'position', 'due_time', 'due_time_evidence',
+                                         'condition', 'time_grounded', 'condition_grounded'),
     'ai_registration_images': ('request_id', 'position', 'media_type', 'data'),
     'ai_registration_policy': ('request_id', 'mode', 'applied_utc', 'undone_utc'),
     'ai_registration_auto_tasks': ('request_id', 'position', 'task_id', 'created_utc'),

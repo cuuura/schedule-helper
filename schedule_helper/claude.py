@@ -18,6 +18,7 @@ import unicodedata
 
 from ._claude_process import CliProcess, Deadline, MAX_LINE, ProcessInterrupted, open_executable
 from ._windows_signer import verify_publisher
+from .deadline_evidence import DETAIL_KEYS, normalize_details
 
 OFFICIAL_VERSION = "2.1.332"
 MAX_RECEIPT_BYTES = 64 * 1024
@@ -44,7 +45,10 @@ Return at most 20 tasks in the source language in the exact shape
 Classify a legible absolute date in the original as explicit, date arithmetic with a fully supplied reference
 as inferred, an apparent illegible date as unreadable, and no identifiable date as none. Use YYYY-MM-DD only.
 Set due_date to null for unreadable and none. For explicit or inferred, date_evidence quotes the source
-or explains the calculation. Use null for none. Do not invent dates or use other files and tools.
+or explains the calculation. Use null for none. Optionally add due_time as Korean local HH:MM only when an
+explicit deadline quote gives both its date and time; include that exact due_time_evidence quote. Optionally add condition
+as a short exact quote of the deadline or submission condition. Omit uncertain or unsupported details.
+Do not invent dates, times or conditions or use other files and tools.
 Optionally include document with exactly number, sender, issued and evidence. A field may be null if unreadable
 or missing (issued is YYYY-MM-DD or null). Give a short evidence quote or omit the entire document object.
 For an expressly reference-only notice having no required work, use tasks:[] and add no_action_required with
@@ -166,7 +170,8 @@ def parse_receipt(raw):
         raise ClaudeError("invalid_response")
     proposals, seen = [], set()
     for task in tasks:
-        if not isinstance(task, dict) or set(task) != {"title", "due_date", "date_status", "date_evidence"}:
+        required = {"title", "due_date", "date_status", "date_evidence"}
+        if not isinstance(task, dict) or not required <= set(task) <= required | DETAIL_KEYS:
             raise ClaudeError("invalid_response")
         title = _text(task["title"], 200)
         due = _date(task["due_date"])
@@ -178,7 +183,14 @@ def parse_receipt(raw):
             or (dated and evidence is None) or (status == "none" and evidence is not None) or key in seen):
             raise ClaudeError("invalid_response")
         seen.add(key)
-        proposals.append(dict(title=title, due_date=due, date_status=status, date_evidence=evidence))
+        proposal = dict(title=title, due_date=due, date_status=status, date_evidence=evidence)
+        try:
+            details = normalize_details(dict(task, due_date=due, date_status=status))
+        except ValueError:
+            raise ClaudeError("invalid_response") from None
+        if details is not None:
+            proposal.update(details)
+        proposals.append(proposal)
     result = {"tasks": proposals}
     if "document" in reply:
         document = reply["document"]

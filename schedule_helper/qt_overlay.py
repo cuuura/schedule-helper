@@ -172,7 +172,8 @@ class OverlayController(QObject):
 
     def __init__(self, open_dashboard: Callable[[], Any], open_quick: Callable[[], Any],
                  complete_task: Callable[[Any], Any], *, settings: Any = None,
-                 open_review: Callable[[], Any] | None = None, open_pending: Callable[[], Any] | None = None) -> None:
+                 open_review: Callable[[], Any] | None = None, open_pending: Callable[[], Any] | None = None,
+                 open_task: Callable[[int], Any] | None = None, wait_task: Callable[[int], Any] | None = None) -> None:
         app = QApplication.instance()
         if app is None:
             raise RuntimeError("Create a QApplication before the overlay.")
@@ -181,6 +182,8 @@ class OverlayController(QObject):
         self._open_dashboard = open_dashboard
         self._open_quick = open_quick
         self._complete_task = complete_task
+        self._open_task = open_task
+        self._wait_task = wait_task
         self._windows = _WindowsInput() if sys.platform == "win32" else None
         self._appbar = WindowsAppBar(self._windows.win) if self._windows else None
         self._settings_store = settings
@@ -676,7 +679,14 @@ class OverlayController(QObject):
             complete.setProperty("taskId", identifier)
             complete.setAccessibleName(f"{title} 완료")
             self._complete_buttons.append(complete)
-            row.addWidget(complete)
+            actions = QHBoxLayout()
+            actions.addWidget(complete)
+            if self._wait_task:
+                actions.addWidget(_button("대기…", "completeAction", lambda: self._wait_task(identifier)))
+            if self._open_task:
+                actions.addWidget(_button("상세", "completeAction", lambda: self._open_task(identifier)))
+            actions.addStretch()
+            labels.addLayout(actions)
         return card
 
     def show_recovery(self, missed: int = 0, unknown: int = 0, rechecks: int = 0, occurrences: int = 0,

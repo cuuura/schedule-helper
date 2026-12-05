@@ -33,7 +33,7 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\schedule-placement\placement-result.json"
       - name: Bundle the desktop executable with replaceable Qt libraries
         run: |
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name ScheduleHelper --collect-data pypdf --copy-metadata PySide6-Essentials --copy-metadata shiboken6 schedule_helper_app.py
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name ScheduleHelper --icon schedule_helper/assets/calendar.ico --add-data "schedule_helper/assets/calendar.ico:schedule_helper/assets" --collect-data pypdf --copy-metadata PySide6-Essentials --copy-metadata shiboken6 schedule_helper_app.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force release | Out-Null
           $licenses = 'dist/ScheduleHelper/licenses'

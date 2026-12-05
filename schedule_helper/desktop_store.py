@@ -10,7 +10,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterable, Iterator, Mapping
 
-from ._desktop_schema import COLUMNS, SCHEMA
+from ._desktop_schema import COLUMNS, DEADLINE_DETAILS_PURGE, DEADLINE_DETAILS_SCHEMA, SCHEMA
+from .deadline_evidence import ground_details, normalize_details
 from .task_chat import TaskChatStore
 
 MAX_IMAGES = 5
@@ -435,6 +436,18 @@ class DesktopStore(TaskChatStore):
             proposal["date_status"] = _DATE_STATUS[proposal["date_status"]]
             proposal["approved"] = bool(proposal["approved"])
             proposals.append(proposal)
+        if proposals and connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_registration_deadline_details'"
+        ).fetchone():
+            for details in connection.execute(
+                "SELECT position,due_time,due_time_evidence,condition,time_grounded,condition_grounded "
+                "FROM ai_registration_deadline_details WHERE request_id=?", (source_id,),
+            ):
+                data = dict(details)
+                position = data.pop("position")
+                data.update(time_grounded=bool(data["time_grounded"]),
+                            condition_grounded=bool(data["condition_grounded"]), details_need_review=True)
+                proposals[position].update(data)
         return proposals
 
     def linked_sources(self, task_id: int) -> list[dict]:
@@ -517,8 +530,27 @@ class DesktopStore(TaskChatStore):
             "INSERT INTO ai_registration_items(request_id,position,title,due_date,date_status,date_evidence) "
             "VALUES (?,?,?,?,?,?)",
             ((source_id, index, title, due, status, evidence)
-             for index, (title, due, status, evidence) in enumerate(proposals)),
+             for index, (title, due, status, evidence, _) in enumerate(proposals)),
         )
+        if any(details is not None for _, _, _, _, details in proposals):
+            connection.execute(DEADLINE_DETAILS_SCHEMA)
+            connection.execute(DEADLINE_DETAILS_PURGE)
+            originals = [connection.execute("SELECT input FROM ai_registration_requests WHERE id=?", (source_id,)).fetchone()[0]]
+            originals.extend(row[0] for row in connection.execute(
+                "SELECT extracted_text FROM ai_registration_documents WHERE request_id=? ORDER BY position", (source_id,),
+            ))
+            has_images = connection.execute(
+                "SELECT 1 FROM ai_registration_images WHERE request_id=? LIMIT 1", (source_id,),
+            ).fetchone() is not None
+            for index, (_, due, _, _, details) in enumerate(proposals):
+                if details is not None:
+                    verified = ground_details(details, due, originals, has_images)
+                    connection.execute(
+                        "INSERT INTO ai_registration_deadline_details(request_id,position,due_time,due_time_evidence,"
+                        "condition,time_grounded,condition_grounded) VALUES (?,?,?,?,?,?,?)",
+                        (source_id, index, verified["due_time"], verified["due_time_evidence"],
+                         verified["condition"], verified["time_grounded"], verified["condition_grounded"]),
+                    )
         connection.execute("UPDATE ai_registration_requests SET state='ready',failed=0 WHERE id=?", (source_id,))
         if review_mode != 0:
             connection.execute(
@@ -547,12 +579,19 @@ class DesktopStore(TaskChatStore):
             """, (source_id, source_id)
         )
 
-    def _add_source_task(self, connection, source_id: int, title: str, due: str | None) -> None:
+    def _add_source_task(self, connection, source_id: int, title: str, due: str | None,
+                         *, due_time: str | None = None, condition: str | None = None) -> None:
         task_id = self._insert_task(connection, title, due)
         connection.execute("INSERT INTO ai_task_sources(task_id,request_id) VALUES (?,?)", (task_id, source_id))
+        if due_time is not None or condition is not None:
+            connection.execute(
+                "INSERT INTO task_plan(task_id,due_time,condition,completion_check,priority,lead_days) VALUES (?,?,?,?,0,0)",
+                (task_id, due_time, condition or "", ""),
+            )
 
     def approve(self, source_id: int, indices: Iterable[int],
-                confirmed_dates: Mapping[int, str | None] | None = None) -> int:
+                confirmed_dates: Mapping[int, str | None] | None = None, *,
+                confirmed_details: Mapping[int, tuple[str | None, str | None]] | None = None) -> int:
         selected = set(indices)
         if not selected:
             return 0
@@ -577,7 +616,19 @@ class DesktopStore(TaskChatStore):
                     due = _date(confirmed[position])
                 elif item["date_status"] in ("inferred", "unreadable"):
                     raise ValueError("추정하거나 읽을 수 없는 날짜는 직접 확인하세요.")
-                self._add_source_task(connection, source_id, item["title"], due)
+                proposed_time, proposed_condition = item.get("due_time"), item.get("condition")
+                if (proposed_time is not None or proposed_condition is not None) and (
+                    confirmed_details is None or position not in confirmed_details
+                ):
+                    raise ValueError("마감 시각과 조건을 직접 확인하세요.")
+                details = (confirmed_details or {}).get(position, (None, None))
+                if not isinstance(details, (tuple, list)) or len(details) != 2:
+                    raise ValueError("확인한 마감 시각과 조건을 다시 선택하세요.")
+                due_time, condition = details
+                if (due_time not in (None, proposed_time) or condition not in (None, proposed_condition)
+                    or (due_time is not None and (due is None or due != item["due_date"]))):
+                    raise ValueError("확인한 마감 시각과 조건이 원본 제안과 일치하지 않습니다.")
+                self._add_source_task(connection, source_id, item["title"], due, due_time=due_time, condition=condition)
                 self._mark_approved(connection, source_id, position)
                 approved += 1
             if approved:
@@ -614,7 +665,7 @@ class DesktopStore(TaskChatStore):
         ).rowcount == 1
 
 
-def _normalize_proposals(proposals: Iterable[Mapping]) -> list[tuple[str, str | None, int, str | None]]:
+def _normalize_proposals(proposals: Iterable[Mapping]) -> list[tuple[str, str | None, int, str | None, dict | None]]:
     results = []
     seen = set()
     for proposal in proposals:
@@ -635,7 +686,8 @@ def _normalize_proposals(proposals: Iterable[Mapping]) -> list[tuple[str, str | 
         if (title, due) in seen:
             raise ValueError("제목과 날짜가 같은 제안이 반복되었습니다.")
         seen.add((title, due))
-        results.append((title, due, status, evidence))
+        details = normalize_details(dict(proposal, due_date=due, date_status=raw_status))
+        results.append((title, due, status, evidence, details))
     return results
 
 

@@ -50,9 +50,15 @@ def main(folder):
                 ("강의실 변경 결재",2,"기다리는 중"),("수강 정정 공지",0,"끝남"),("교재 개발 결과보고서 제출",6,"할 일")):
             task = store.add_manual(title,(today()+timedelta(days=offset)).isoformat())
             store.set_status(task,status)
-        source=store.create_source("교재 개발 사업 안내\n제출 항목  결과보고서\n제출 기한  2027-03-15")
+            if status == "하는 중":
+                next_due = (today()+timedelta(days=4)).isoformat()
+                chat = store.start_task_chat(task, f"제출 기한을 {next_due}로 변경해 줘.")
+                store.save_task_chat(chat["id"], {"action":"DEADLINE","date":next_due,
+                    "answer":"요청하신 날짜로 변경할 수 있습니다. 적용 전에 기한을 확인해 주세요."})
+        evidence = "제출 기한 2027-03-15 17:00까지 도착분"
+        source=store.create_source("교재 개발 사업 안내\n제출 항목  결과보고서\n"+evidence)
         store.save_receipt(source,json.dumps({"tasks":[{"title":"교재 개발 결과보고서 제출","due_date":"2027-03-15",
-            "date_status":"explicit","date_evidence":"제출 기한  2027-03-15"}]},ensure_ascii=False))
+            "date_status":"explicit","date_evidence":evidence,"due_time":"17:00","due_time_evidence":evidence,"condition":"도착분"}]},ensure_ascii=False))
         assert store.replay_receipt(source)=="applied"
         store.create_source("학과 운영비 집행 계획 제출 안내\n담당자에게 제출 일정을 확인해 주세요.",
             images=[("image/png", (Path(__file__).resolve().parents[1]/"poc2_fixtures"/"table.png").read_bytes())])

@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
@@ -66,6 +66,7 @@ def today():
 
 def label(text, name):
     result = QLabel(text)
+    result.setTextFormat(Qt.PlainText)
     result.setObjectName(name)
     return result
 
@@ -188,8 +189,7 @@ class Workspace(QMainWindow):
         options = QWidget()
         settings_layout = QVBoxLayout(options)
         settings_layout.addWidget(PreferencesPanel(store, self.refresh, overlay=lambda: self.overlay,
-                                                   ordinary_workspace=adopt_restored is not None))
-        settings_layout.addWidget(button("버전·저장소 진단", self.diagnose))
+                                                   ordinary_workspace=adopt_restored is not None, diagnose=self.diagnose))
         general.setWidget(options)
         self.settings_page.addTab(general,"일반")
         ai = QWidget()
@@ -404,7 +404,13 @@ class Workspace(QMainWindow):
             pane = QFrame()
             pane.setObjectName("lane")
             box = QVBoxLayout(pane)
+            if state == "끝남":
+                earliest = today()-timedelta(days=6)
+                group = [t for t in group if t["completed_utc"] and
+                         datetime.fromisoformat(t["completed_utc"]).astimezone(KST).date() >= earliest]
             cap = label(f"{state}   {len(group)}","laneHeader")
+            if state == "끝남":
+                cap.setToolTip("최근 7일간 완료한 업무")
             cap.setProperty("state",state)
             box.addWidget(cap)
             rows = QListWidget()
@@ -495,8 +501,21 @@ class Workspace(QMainWindow):
         self.dialog.show()
         self.dialog.activateWindow()
 
+    def wait_task(self, ident):
+        from PySide6.QtWidgets import QInputDialog
+        value, ok = QInputDialog.getText(self, "대기 재확인", "결과를 다시 확인할 날짜 (YYYY-MM-DD)",
+                                         text=(today()+timedelta(days=1)).isoformat())
+        if ok:
+            try:
+                self.planning.set_waiting(ident,date.fromisoformat(value.strip()))
+                self.refresh()
+            except ValueError as error:
+                QMessageBox.information(self,"대기 재확인",str(error))
+
     def complete(self, ident):
-        if QMessageBox.question(self,"업무 완료","선택한 업무를 완료할까요?") == QMessageBox.Yes:
+        from .operations import task_plan
+        question = task_plan(self.store, ident).get("completion_check") or "선택한 업무를 완료할까요?"
+        if QMessageBox.question(self,"업무 완료",question) == QMessageBox.Yes:
             self.store.set_status(ident,"끝남")
             self.refresh()
 
@@ -518,13 +537,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path)
     parser.add_argument("--dashboard",action="store_true")
-    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","planning","chat"))
+    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","planning","chat","inbox","reminder","connection"))
     parser.add_argument("--output",type=Path)
     args = parser.parse_args(argv)
     if args.snapshot and (not args.output or args.db is None or args.db.resolve() == default_path().resolve()):
         parser.error("--snapshot requires an explicit fixture --db and --output")
     app = QApplication(sys.argv[:1])
     app.setApplicationName("ScheduleHelper")
+    app.setWindowIcon(QIcon(str(Path(__file__).parent / "assets" / "calendar.ico")))
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     from .qt_overlay import OverlayController
@@ -538,13 +558,14 @@ def main(argv=None):
         from .qt_voice import VoiceInputController
         window.voice = VoiceInputController(window.open_input,window)
         window.overlay = OverlayController(window.open_dashboard, window.open_input, window.complete, settings=store,
-            open_review=lambda: window.open_queue("확인함"), open_pending=lambda: window.open_queue("미처리 자료함"))
+            open_review=lambda: window.open_queue("확인함"), open_pending=lambda: window.open_queue("미처리 자료함"),
+            open_task=window.detail, wait_task=window.wait_task)
         from .desktop_timing import ReminderRuntime
         window.runtime = ReminderRuntime(store,window.overlay)
         window.overlay.set_resume_callback(window.runtime.resume)
         window.refresh()
         window.overlay.show()
-        tray = QSystemTrayIcon(app.style().standardIcon(QStyle.SP_FileDialogListView),window)
+        tray = QSystemTrayIcon(app.windowIcon(),window)
         menu = QMenu()
         menu.addAction("대시보드",window.open_dashboard)
         menu.addAction("빠른 입력",window.open_input)
@@ -569,6 +590,16 @@ def main(argv=None):
                 target = window.dialog
             elif args.snapshot in ("settings", "planning"):
                 window.navigate("설정" if args.snapshot == "settings" else "연간 업무·기록")
+            elif args.snapshot == "connection":
+                window.navigate("설정")
+                window.settings_page.setCurrentIndex(1)
+            elif args.snapshot == "inbox":
+                window.navigate("확인함")
+            elif args.snapshot == "reminder":
+                task = next(t for t in store.tasks() if t["status"] == "하는 중")
+                window.overlay.show_reminder(task["title"], "마감 10분 전 · 확인서를 모두 취합했나요?",
+                    mode="persistent", task_id=task["id"], snooze=lambda: window.runtime.snooze(task["id"]))
+                target = window.overlay._alert
             elif args.snapshot == "chat":
                 window.select_task(next(task["id"] for task in store.tasks() if task["status"] == "하는 중"))
                 window.toggle_chat()

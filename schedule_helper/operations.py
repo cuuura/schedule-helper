@@ -135,7 +135,7 @@ def apply_auto(store,source):
             "SELECT extracted_text FROM ai_registration_documents WHERE request_id=? AND status='extracted'",(source,)))
         added=0
         for p in store._proposals(db,source):
-            if p["approved"] or not grounded(text,p,row["mode"]): continue
+            if p["approved"] or p.get("details_need_review") or p.get("due_time") or p.get("condition") or not grounded(text,p,row["mode"]): continue
             task=store._insert_task(db,p["title"],p["due_date"])
             db.execute("INSERT INTO ai_task_sources(task_id,request_id) VALUES(?,?)",(task,source))
             db.execute("""INSERT INTO ai_registration_auto_tasks(request_id,position,task_id,created_utc)
