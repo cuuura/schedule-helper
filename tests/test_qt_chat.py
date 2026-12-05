@@ -53,8 +53,8 @@ class NativeTaskChatTests(unittest.TestCase):
     def test_review_can_be_cancelled_then_confirmed(self):
         engine_calls = []
 
-        def engine(title, question, prior_date, *, cancel):
-            engine_calls.append((title, question, prior_date, cancel.is_set()))
+        def engine(title, question, prior_date, *, context, cancel):
+            engine_calls.append((title, question, prior_date, context, cancel.is_set()))
             return dict(action="DEADLINE", date="2028-05-12", answer="마감일을 확인하세요.")
 
         pane = self._pane(engine)
@@ -63,7 +63,7 @@ class NativeTaskChatTests(unittest.TestCase):
         pane.question.setText("마감을 2028-05-12로 변경해 주세요.")
         QTest.mouseClick(pane.send_button, Qt.MouseButton.LeftButton)
         self._until(lambda: pane.pending is not None)
-        self.assertEqual(engine_calls, [("시설 안전 점검", "마감을 2028-05-12로 변경해 주세요.", "2028-05-11", False)])
+        self.assertEqual(engine_calls, [("시설 안전 점검", "마감을 2028-05-12로 변경해 주세요.", "2028-05-11", [], False)])
         self.assertIn("2028-05-11 → 2028-05-12", pane.change.text())
         self.assertEqual(self.store.tasks()[0]["due"], "2028-05-11")
         self._answer_confirmation(pane, False)
@@ -71,6 +71,12 @@ class NativeTaskChatTests(unittest.TestCase):
         self._answer_confirmation(pane, True)
         self.assertEqual(self.store.tasks()[0]["due"], "2028-05-12")
         self.assertFalse(pane.review.isVisible())
+        self.assertTrue(pane.undo_button.isVisible())
+        QTimer.singleShot(50, lambda: QApplication.activeModalWidget().button(QMessageBox.StandardButton.Yes).click())
+        QTest.mouseClick(pane.undo_button, Qt.MouseButton.LeftButton)
+        self.assertEqual(self.store.tasks()[0]["due"], "2028-05-11")
+        QTest.mouseClick(pane.new_button, Qt.MouseButton.LeftButton)
+        self.assertEqual(pane.history.toPlainText(), "")
 
     def test_offline_failure_is_visible_and_no_action_runs(self):
         from schedule_helper.claude import ClaudeError

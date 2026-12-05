@@ -69,6 +69,35 @@ class TaskChatTests(unittest.TestCase):
         self.assertIsNotNone(self.task(self.first)["completed_utc"])
         self.assertIsNone(self.task(self.other)["completed_utc"])
 
+    def test_context_is_bounded_and_new_chat_resets_only_selected_task(self):
+        draft = dict(action="NONE", date=None, answer="대답" * 240)
+        for turn in range(12):
+            row = self.store.start_task_chat(self.first, f"질문 {turn} " + "업무" * 300)
+            self.store.save_task_chat(row["id"], draft)
+        for task_id in (self.first, self.other):
+            row = self.store.start_task_chat(task_id, "다음 질문")
+            self.assertLessEqual(len(row["context"]), 6)
+            self.assertLessEqual(sum(len(i["question"]) + len(i["answer"]) for i in row["context"]), 2400)
+            self.assertEqual(bool(row["context"]), task_id == self.first)
+        self.store.new_task_chat(self.first)
+        reset = self.store.start_task_chat(self.first, "새로운 질문")
+        self.assertEqual(reset["context"], [])
+        self.assertEqual(len(self.store.current_task_chat_rows(self.first)), 1)
+        self.assertGreater(len(self.store.task_chat_rows(self.first)), 1)
+
+    def test_undo_checks_identity_and_intervening_work(self):
+        row = self.date_proposal()
+        self.store.review_task_chat(row, approve=True, expected_action="DEADLINE", expected_date="2028-05-12")
+        self.assertTrue(self.store.undo_task_chat(row, expected_action="DEADLINE", expected_date="2028-05-12"))
+        self.assertFalse(self.store.undo_task_chat(row, expected_action="DEADLINE", expected_date="2028-05-12"))
+        self.assertEqual(self.task(self.first)["due"], "2028-05-11")
+        row = self.date_proposal()
+        self.store.review_task_chat(row, approve=True, expected_action="DEADLINE", expected_date="2028-05-12")
+        self.store.set_status(self.first, "하는 중")
+        with self.assertRaises(ValueError):
+            self.store.undo_task_chat(row, expected_action="DEADLINE", expected_date="2028-05-12")
+        self.assertEqual(self.task(self.first)["due"], "2028-05-12")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,7 +31,7 @@ def _utc(value: str | None) -> datetime | None:
 
 def _stamp(moment: datetime) -> str:
     # Match the seven decimal positions used by the installed Windows release.
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f0Z")
+    return moment.astimezone(UTC).isoformat(timespec="microseconds")[:-6] + "0Z"
 
 
 class WorkdayCalendar:
@@ -137,7 +137,8 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar) -> I
         yield signal(cutoff - timedelta(minutes=10), "마감 10분 전", True)
 
 
-def decorate_tasks(tasks: Iterable[Mapping[str, Any]], calendar: WorkdayCalendar, moment: datetime) -> list[dict]:
+def decorate_tasks(tasks: Iterable[Mapping[str, Any]], calendar: WorkdayCalendar, moment: datetime,
+                   options: NotificationPreferences | None = None) -> list[dict]:
     """Derive overlay status without mutating the editable workflow status."""
     result = []
     for original in tasks:
@@ -157,6 +158,8 @@ def decorate_tasks(tasks: Iterable[Mapping[str, Any]], calendar: WorkdayCalendar
             label = "알림 도달"
         elif cutoff and exact is None and datetime.combine(day, time(17), KST) <= moment:
             label = "사전 경고"
+        elif cutoff and cutoff - moment <= timedelta(hours=1) and options and options.mode(task) == "aggressive":
+            label = "1시간 이내"
         elif cutoff and cutoff - moment <= timedelta(hours=24):
             label = "24시간 이내"
         if label:
@@ -258,10 +261,11 @@ class ReminderRuntime:
             if previous is not None and now > previous:
                 for task_id, task in open_tasks.items():
                     mode = options.mode(task)
+                    created = _utc(task.get("created_utc"))
                     recheck = task.get("recheck_date")
                     if recovery and recheck:
                         at = datetime.combine(date.fromisoformat(recheck), time.min, KST)
-                        recovered_rechecks += int(previous < at <= now)
+                        recovered_rechecks += int(previous < at <= now and (created is None or created <= at))
                     signals = list(_signals(task, mode, calendar))
                     if task_id in snoozes:
                         snoozed, encoded = snoozes[task_id]
@@ -271,7 +275,8 @@ class ReminderRuntime:
                                                snoozed=True, completion_check=task.get("completion_check") or "")] if mode != "quiet" else []
                         else:
                             signals = []
-                    ready = [item for item in signals if previous < item.at <= now and not options.quiet_at(item.at)]
+                    ready = [item for item in signals if previous < item.at <= now and (created is None or created <= item.at)
+                             and not options.quiet_at(item.at)]
                     if recovery:
                         for item in {event.at: event for event in ready if event.detail != "대기 재확인"}.values():
                             self._missed(db, item)
@@ -293,7 +298,7 @@ class ReminderRuntime:
             self._occurrences += new_occurrences
         self._offer_recovery()
         self._display(deliveries)
-        return decorate_tasks(tasks, calendar, now)
+        return decorate_tasks(tasks, calendar, now, options)
 
     def _claim_released(self, db, queued, deliveries, now):
         available = getattr(self.overlay, "can_show_reminder", lambda _: True)
@@ -325,7 +330,7 @@ class ReminderRuntime:
             batch.sort(key=lambda pair: (not pair[0].urgent, pair[0].at))
             first = batch[0][0]
             ids = [dispatch_id for _, dispatch_id in batch]
-            task_ids = [signal.task_id for signal, _ in batch]
+            postponements = [(signal.task_id, 60 if signal.mode == "normal" else 10) for signal, _ in batch]
             title = first.title if len(batch) == 1 else f"챙길 업무 {len(batch)}건"
             detail = "\n".join(filter(None, (first.detail, first.completion_check))) if len(batch) == 1 else \
                 "\n".join(signal.title for signal, _ in batch[:5])
@@ -335,9 +340,9 @@ class ReminderRuntime:
                     db.executemany("UPDATE notification_dispatch SET state='delivered' WHERE id=? AND state='attempting'",
                                    ((identifier,) for identifier in ids))
 
-            def snooze(task_ids: list[int] = task_ids, mode: str = first.mode) -> None:
-                for identifier in task_ids:
-                    self.snooze(identifier, 60 if mode == "normal" else 10)
+            def snooze(postponements: list[tuple[int, int]] = postponements) -> None:
+                for identifier, minutes in postponements:
+                    self.snooze(identifier, minutes)
 
             def undelivered(ids: list[int] = ids) -> None:
                 with self.store._write() as db:

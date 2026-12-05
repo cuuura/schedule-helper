@@ -587,7 +587,7 @@ class OverlayController(QObject):
             return 0
         if "알림 도달" in status:
             return 1
-        if any(word in status for word in ("임박", "24시간", "사전 경고")):
+        if any(word in status for word in ("임박", "24시간", "1시간", "사전 경고")):
             return 2
         if "대기" in status or "기다리는" in status:
             return 4

@@ -26,14 +26,15 @@ STATES = ("할 일", "하는 중", "기다리는 중", "끝남")
 STYLE = """
 * { font-family: 'Malgun Gothic','Noto Sans CJK KR',sans-serif; font-size: 10pt; color:#253d3b; }
 QMainWindow,QDialog,QWidget#page {background:#f4f6f2;}
-QFrame#rail {background:#183f3b;} QLabel#brand {color:white;font-size:19pt;font-weight:700;padding:12px 4px 24px;}
+QFrame#rail {background:#183f3b;} QLabel#brand {color:white;font-size:19pt;font-weight:700;padding:0;}
 QPushButton {background:white;border:1px solid #d2ded6;border-radius:6px;padding:6px 12px;}
 QPushButton:hover {background:#e7f1ea;border-color:#6d9a87;} QPushButton:focus {border:2px solid #247259;}
 QPushButton:disabled {color:#899993;background:#edf0ec;}
 QPushButton[primary="true"] {background:#196c55;color:white;border:1px solid #196c55;font-weight:700;}
 QPushButton[primary="true"]:hover {background:#125641;} QPushButton[primary="true"]:disabled {background:#d4e1d9;color:#67776f;}
-QPushButton#nav {text-align:left;background:transparent;color:#d5e7dc;border:0;padding:11px 12px;font-weight:600;}
-QPushButton#nav:checked {background:#325e50;color:white;} QPushButton#nav:hover {background:#294f45;}
+QPushButton#nav {background:transparent;color:#36564a;border:0;border-radius:0;border-bottom:3px solid transparent;padding:9px 10px;font-weight:600;}
+QPushButton#nav:checked {border-bottom:3px solid #267c63;color:#124f3d;background:#edf5ef;} QPushButton#nav:hover {background:#e7f1ea;}
+QFrame#navigation {background:white;border-bottom:1px solid #d4e0d7;} QLabel#dateStamp {color:#c9e0d3;}
 QLabel#heading {font-size:21pt;font-weight:700;color:#163f36;}
 QLabel#subhead {font-size:13pt;font-weight:700;} QLabel#muted {color:#526e61;}
 QFrame#surface,QListWidget,QTextBrowser,QLineEdit,QComboBox {background:white;border:1px solid #d5dfd6;border-radius:6px;}
@@ -95,24 +96,35 @@ class Workspace(QMainWindow):
         self.resize(1240, 820)
         base = QWidget()
         self.setCentralWidget(base)
-        root = QHBoxLayout(base)
-        root.setContentsMargins(0,0,0,0)
-        root.setSpacing(0)
-        rail = QFrame()
-        rail.setObjectName("rail")
-        rail.setFixedWidth(156)
-        nav = QVBoxLayout(rail)
-        nav.setContentsMargins(12,22,12,18)
-        nav.addWidget(label("업무 비서", "brand"))
+        shell = QVBoxLayout(base)
+        shell.setContentsMargins(0,0,0,0)
+        shell.setSpacing(0)
+        mast = QFrame()
+        mast.setObjectName("rail")
+        masthead = QHBoxLayout(mast)
+        masthead.setContentsMargins(24,11,24,11)
+        masthead.addWidget(label("업무 비서", "brand"))
+        masthead.addStretch()
+        self.stamp = label("", "dateStamp")
+        masthead.addWidget(self.stamp)
+        shell.addWidget(mast)
+        navigation = QFrame()
+        navigation.setObjectName("navigation")
+        nav = QHBoxLayout(navigation)
+        nav.setContentsMargins(16,0,16,0)
+        nav.setSpacing(1)
         self.links = {}
-        for section in ("통합 현황","달력","업무 진행판","일자별 업무","확인함","미처리 자료함","연간 업무·기록","설정","브리핑"):
+        for section in ("통합 현황","달력","업무 진행판","일자별 업무","브리핑","연간 업무·기록","확인함","미처리 자료함","설정"):
             link = button(section, lambda _, name=section: self.navigate(name))
             link.setObjectName("nav")
             link.setCheckable(True)
             nav.addWidget(link)
             self.links[section] = link
         nav.addStretch()
-        root.addWidget(rail)
+        shell.addWidget(navigation)
+        root = QHBoxLayout()
+        root.setSpacing(0)
+        shell.addLayout(root,1)
         self.page = QWidget()
         self.page.setObjectName("page")
         root.addWidget(self.page,1)
@@ -274,6 +286,8 @@ class Workspace(QMainWindow):
         self.links["미처리 자료함"].setText(f"미처리 자료함   {pending_count}")
         for key, link in self.links.items():
             link.setChecked(key == self.section)
+        now = datetime.now(KST)
+        self.stamp.setText(f"{now.year}년 {now.month}월 {now.day}일  {'월화수목금토일'[now.weekday()]}요일    {now:%H:%M}")
         self.title.setText(self.section)
         self.summary.setText(f"{today():%Y.%m.%d}     ·     미완료 {len(active)}건     ·     확인할 항목 {review_count}건")
         if self.backup_failure:
@@ -376,6 +390,8 @@ class Workspace(QMainWindow):
             rows = QListWidget()
             rows.setObjectName("boardRows")
             rows.setWordWrap(True)
+            rows.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            rows.setTextElideMode(Qt.ElideRight)
             rows.setStyleSheet("QListWidget{border:0;padding:0;}")
             for t in group:
                 deadline = t["due"] or "기한 미정"

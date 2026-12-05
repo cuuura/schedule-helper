@@ -9,7 +9,7 @@ from PySide6.QtGui import QImage, QKeySequence, QShortcut, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
-    QScrollArea, QVBoxLayout, QWidget,
+    QScrollArea, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 
@@ -112,6 +112,10 @@ class QuickInput(QDialog):
             layout.addWidget(voice.controls(self.receive_voice, self.can_capture_voice, self))
         self.undo_button = button("방금 자동 등록 취소", self.undo_registration)
         layout.addWidget(self.undo_button)
+        self.original = QTextBrowser()
+        self.original.setAccessibleName("분석할 원문")
+        self.original.setOpenExternalLinks(False)
+        layout.addWidget(self.original,1)
         self.results = QListWidget()
         self.results.itemDoubleClicked.connect(self.edit_date)
         layout.addWidget(self.results, 1)
@@ -129,7 +133,7 @@ class QuickInput(QDialog):
         layout.addLayout(actions)
         self.confirmed = {}
         self.finished_analysis.connect(self.receive)
-        self.paste_key = QShortcut(QKeySequence.StandardKey.Paste, self)
+        self.paste_key = QShortcut(QKeySequence.StandardKey.Paste, content)
         self.paste_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.paste_key.activated.connect(self.paste)
         self.memo.editingFinished.connect(self.save_memo)
@@ -165,10 +169,16 @@ class QuickInput(QDialog):
                 self.preview.addWidget(thumb)
         self.inspect_button.setEnabled(bool(record))
         self.dismiss_button.setEnabled(bool(record) and record["state"] in ("pending","ready") and self.cancel is None)
+        self.original.setVisible(pending)
+        if pending:
+            contents = [record["input"], *(d["file_name"]+"\n"+(d["extracted_text"] or d["detail"]) for d in record["documents"])] if record else []
+            self.original.setPlainText("\n\n".join(value for value in contents if value))
+            self.original.setPlaceholderText("Win + Shift + S로 캡처한 뒤 Ctrl + V로 붙여넣거나 공문 파일을 추가하세요.")
+        self.results.setVisible(not pending)
         self.results.clear()
         self.memo.setText(record.get("memo", "") if record else "")
         self.memo.setReadOnly(ready)
-        self.sources.setText((record["input"][:500] or '첨부 자료') +
+        self.sources.setText((record["input"].splitlines()[0][:70] if record["input"] else '첨부 자료') +
                              f"   ·   캡처 {len(record['images'])}장   ·   문서 {len(record['documents'])}개" if record else
                              "공문 텍스트나 캡처를 붙여넣으세요. 원본은 이 PC에 먼저 저장됩니다.")
         for i, proposal in enumerate(record["proposals"] if record else []):

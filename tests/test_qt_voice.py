@@ -9,9 +9,10 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtWidgets import QApplication, QPushButton
-    from schedule_helper import qt_voice
 except ModuleNotFoundError:
     qt_voice = None
+else:
+    from schedule_helper import qt_voice
 
 
 @unittest.skipIf(qt_voice is None, "PySide6 is not installed")

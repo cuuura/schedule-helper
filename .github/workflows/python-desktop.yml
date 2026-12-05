@@ -24,6 +24,11 @@ jobs:
           python -m unittest discover -s tests -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m windows_python.smoke "$env:RUNNER_TEMP\schedule-test"
+      - name: Verify native Windows AppBar, click-through and foreground recovery
+        run: |
+          python -m windows_python.placement_smoke "$env:RUNNER_TEMP\schedule-placement"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Content "$env:RUNNER_TEMP\schedule-placement\placement-result.json"
       - name: Bundle the desktop executable with replaceable Qt libraries
         run: |
           python -m PyInstaller --noconfirm --clean --onedir --windowed --name ScheduleHelper --collect-data pypdf --copy-metadata PySide6-Essentials --copy-metadata shiboken6 schedule_helper_app.py

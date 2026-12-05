@@ -1,17 +1,28 @@
 # 선택형 한국어 음성 입력
 
-Windows 10 버전 2004 이후 또는 Windows 11 x64에서 설치된 MSIX를 통해 한국어 받아쓰기를 추가할 수 있습니다. 데스크톱 앱은 Python·PySide6로 실행됩니다. 별도 헬퍼는 .NET 8 WinRT 음성 API를 사용합니다. 데스크톱 앱은 해당 헬퍼의 실제 패키지 ID와 게시자 ID를 확인한 뒤 받아쓰기를 시작합니다.
+Windows 10 버전 2004 이후 또는 Windows 11 x64에서 설치형 업무 비서에 한국어 받아쓰기를 추가할 수 있습니다. 데스크톱 앱은 Python·PySide6로 실행됩니다. 별도 MSIX 헬퍼는 .NET 8 WinRT 음성 API를 사용합니다. 데스크톱 앱은 헬퍼의 실제 패키지 ID와 게시자 ID를 확인한 뒤 받아쓰기를 시작합니다. 포터블 앱에는 **음성 · 설치형 전용**이 표시됩니다.
 
 ## 빌드와 설치
 
-빌드에는 .NET 8 SDK와 Windows SDK의 `MakeAppx.exe`와 `SignTool.exe`가 필요합니다. 서명에는 매니페스트와 같은 게시자 이름 `CN=ScheduleHelper Local Voice`로 발급된 코드 서명 인증서가 필요합니다. 승인된 인증서 지문으로 다음 명령을 실행합니다.
+릴리스의 `ScheduleHelper-Voice-Signed.zip`을 풀면 서명된 MSIX, 공개 인증서 `ScheduleHelperVoice.cer`, `CERTIFICATE-SHA256.txt`, 설치 스크립트가 있습니다. 공개 인증서 파일의 SHA-256을 동봉된 값과 비교하고 신뢰한 릴리스에서 받은 파일인지 확인하세요.
+
+```powershell
+Get-FileHash .\ScheduleHelperVoice.cer -Algorithm SHA256
+Get-Content .\CERTIFICATE-SHA256.txt
+```
+
+릴리스 키트의 자체 서명 인증서는 빌드마다 달라질 수 있습니다. 기관 정책에서 허용한 경우 공개 인증서를 대상 PC의 신뢰할 수 있는 사용자(Trusted People) 저장소에 등록하고 설치하세요. 설치 스크립트는 유효한 서명과 게시자를 확인합니다. 설치하고 업무 비서를 다시 시작한 뒤, 필요하면 Windows 앱 실행 별칭 설정에서 `ScheduleHelperKoreanVoice.exe`를 켭니다. [MSIX 서명과 자체 서명 인증서](https://learn.microsoft.com/en-us/windows/msix/package/create-certificate-package-signing)
+
+```powershell
+.\Install-WindowsVoice.ps1 -PackagePath .\ScheduleHelperVoice.msix
+```
+
+기관 인증서로 별도 빌드하려면 .NET 8 SDK와 Windows SDK의 `MakeAppx.exe`와 `SignTool.exe`가 필요합니다. 매니페스트와 같은 게시자 이름 `CN=ScheduleHelper Local Voice`로 발급된 승인 코드 서명 인증서 지문을 사용합니다.
 
 ```powershell
 .\windows_voice\Build-WindowsVoice.ps1 -HelperOnly -OutputDirectory .\voice-release -SigningThumbprint <인증서지문>
 .\windows_voice\Install-WindowsVoice.ps1 -PackagePath .\voice-release\ScheduleHelperVoice.msix
 ```
-
-인증서 신뢰 등록과 MSIX 설치에 필요한 권한은 대상 PC의 기관 정책을 따릅니다. 설치 스크립트가 유효한 서명과 게시자를 확인합니다. 설치하고 실행 중인 업무 비서를 다시 시작한 다음, 필요하면 Windows 앱 실행 별칭 설정에서 `ScheduleHelperKoreanVoice.exe`를 켭니다. [MSIX 서명과 자체 서명 인증서](https://learn.microsoft.com/en-us/windows/msix/package/create-certificate-package-signing)
 
 ## 음성 입력
 

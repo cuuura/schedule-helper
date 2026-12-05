@@ -186,10 +186,11 @@ class _Session:
         self.stop_tick = 0
         self.worker: threading.Thread | None = None
 
-    def stop(self, kernel, *, discard=False):
+    def stop(self, kernel, *, discard=False, released=False):
         self.discard |= discard
         if not self.stopped.is_set():
-            self.stop_tick = _counter(kernel)
+            if released:
+                self.stop_tick = _counter(kernel)
             self.stopped.set()
 
 
@@ -312,7 +313,7 @@ class VoiceInputController(QObject):
 
     def _check_ptt(self) -> None:
         if self.session is not None and not self._ptt_down():
-            self.session.stop(self.kernel)
+            self.session.stop(self.kernel, released=True)
             self._ptt.stop()
 
     def trigger(self, mode: str) -> None:
@@ -398,6 +399,8 @@ class VoiceInputController(QObject):
                     freq = _counter(self.kernel, frequency=True)
                     if freq and idle_tick >= run.stop_tick > 0:
                         note += f" 키 해제 감지부터 인식기 종료 관측까지 {(idle_tick - run.stop_tick) * 1000 / freq:.0f}ms."
+                    else:
+                        note += " PTT 종료 지연을 측정하지 못했습니다."
                 return note, text
             raise TimeoutError
         finally:
