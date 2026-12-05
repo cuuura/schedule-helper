@@ -135,7 +135,7 @@ def apply_auto(store,source):
             "SELECT extracted_text FROM ai_registration_documents WHERE request_id=? AND status='extracted'",(source,)))
         added=0
         for p in store._proposals(db,source):
-            if p["approved"] or p.get("details_need_review") or p.get("due_time") or p.get("condition") or not grounded(text,p,row["mode"]): continue
+            if p["approved"] or p.get("details_need_review") or p.get("category") or not grounded(text,p,row["mode"]): continue
             task=store._insert_task(db,p["title"],p["due_date"])
             db.execute("INSERT INTO ai_task_sources(task_id,request_id) VALUES(?,?)",(task,source))
             db.execute("""INSERT INTO ai_registration_auto_tasks(request_id,position,task_id,created_utc)
@@ -166,11 +166,15 @@ def undo_auto(store, source):
               LEFT JOIN task_deadlines d ON d.task_id=t.id WHERE t.id=? AND t.title=i.title AND d.due_date IS i.due_date
               AND t.created_at=a.created_utc AND t.completed_at IS NULL AND t.reminder_at IS NULL AND t.scheduled_utc IS NULL
               AND (SELECT count(*) FROM ai_task_sources WHERE task_id=t.id)=1
-              AND (SELECT count(*) FROM task_history WHERE task_id=t.id AND at_utc>=t.created_at AND event<>'등록')=0
+              AND EXISTS(SELECT 1 FROM ai_task_sources s WHERE s.task_id=t.id AND s.request_id=a.request_id)
+              AND (SELECT MAX(h.id) FROM task_history h WHERE h.task_id=t.id)=
+                  (SELECT MAX(h.id) FROM task_history h WHERE h.task_id=t.id AND h.event='등록')
               AND NOT EXISTS(SELECT 1 FROM task_board WHERE task_id=t.id)
               AND NOT EXISTS(SELECT 1 FROM task_archive WHERE task_id=t.id)
               AND NOT EXISTS(SELECT 1 FROM task_plan WHERE task_id=t.id OR anchor_task=t.id)
-              AND NOT EXISTS(SELECT 1 FROM recurrence_occurrences WHERE task_id=t.id)""",(ident,)).fetchone()
+              AND NOT EXISTS(SELECT 1 FROM recurrence_occurrences WHERE task_id=t.id)
+              AND NOT EXISTS(SELECT 1 FROM notification_snoozes WHERE task_id=t.id)
+              AND NOT EXISTS(SELECT 1 FROM missed_reminders WHERE task_id=t.id)""",(ident,)).fetchone()
             if not valid: raise ValueError("등록 뒤 변경된 업무가 있어 일괄 취소할 수 없습니다.")
         for row in rows:
             ident=row[0]

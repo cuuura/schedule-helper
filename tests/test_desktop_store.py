@@ -104,6 +104,73 @@ class DesktopStoreTests(unittest.TestCase):
             self.assertIsNone(store.source(source)["no_action_required"])
             self.assertEqual(store.tasks(), [])
 
+    def test_stale_receipt_is_replaced_without_discarding_a_current_receipt(self):
+        raw = json.dumps({"tasks": [proposal("검토")]})
+        with DesktopStore(self.path) as store:
+            source = store.create_source("원본")
+            self.assertTrue(store.set_source_memo(source, "수정한 메모"))
+            store._connection.execute(
+                "INSERT INTO ai_registration_receipts VALUES (?,?,?,?)", (source, 0, 0, raw)
+            )
+        with DesktopStore(self.path) as store:
+            self.assertFalse(store.source(source)["has_receipt"])
+            self.assertFalse(store.sources()[0]["has_receipt"])
+            self.assertTrue(store.save_receipt(source, raw, 1))
+            self.assertFalse(store.save_receipt(source, raw, 0))
+            self.assertEqual(store.replay_receipt(source, 0), "missing")
+            self.assertTrue(store.source(source)["has_receipt"])
+            self.assertEqual(store.replay_receipt(source, 1), "applied")
+            self.assertEqual(store.approve(source, [0]), 1)
+
+    def test_malformed_receipt_encoding_can_be_retried(self):
+        with DesktopStore(self.path) as store:
+            source = store.create_source("원본")
+            store._connection.execute(
+                "INSERT INTO ai_registration_receipts VALUES (?,0,0,CAST(X'FF' AS TEXT))", (source,)
+            )
+        with DesktopStore(self.path) as store:
+            self.assertEqual(store.replay_receipt(source, 0), "rejected")
+            record = store.source(source)
+            self.assertEqual(record["input"], "원본")
+            self.assertTrue(record["failed"])
+            self.assertFalse(record["has_receipt"])
+            raw = json.dumps({"tasks": [proposal("재시도한 검토")]})
+            self.assertTrue(store.save_receipt(source, raw, 0))
+            self.assertEqual(store.replay_receipt(source, 0), "applied")
+
+    def test_approval_rejects_invalid_persisted_positions_and_dates(self):
+        cases = (
+            "UPDATE ai_registration_items SET position=position+1 WHERE request_id=? AND position=1",
+            "UPDATE ai_registration_items SET due_date='2028-02-30' WHERE request_id=? AND position=1",
+        )
+        with DesktopStore(self.path) as store:
+            for statement in cases:
+                with self.subTest(statement=statement):
+                    source = store.create_source("원본")
+                    items = [proposal("검토"), proposal("제출", "2028-02-29", "explicit", "원문 날짜")]
+                    self.assertTrue(store.save_proposals(source, items))
+                    with self.assertRaises(ValueError):
+                        store.approve(source, [0, False])
+                    store._connection.execute(statement, (source,))
+                    with self.assertRaises(ValueError):
+                        store.approve(source, [0, 1])
+                    self.assertFalse(store.tasks())
+                    self.assertEqual(store._connection.execute(
+                        "SELECT SUM(approved) FROM ai_registration_items WHERE request_id=?", (source,)
+                    ).fetchone()[0], 0)
+
+    def test_source_snapshot_joins_write_and_attachment_preserves_original_text(self):
+        with DesktopStore(self.path) as store:
+            source = store.create_source(" \n\t ", [("image/png", PNG)])
+            self.assertTrue(store.append_source(source, images=[("image/png", PNG)]))
+            with store._write() as connection:
+                connection.execute("UPDATE ai_registration_requests SET memo='수정' WHERE id=?", (source,))
+                record = store.source(source)
+                self.assertEqual(record["input"], " \n\t ")
+                self.assertEqual(record["memo"], "수정")
+                self.assertEqual(record["images"], [("image/png", PNG)] * 2)
+            self.assertEqual(store.source(source)["memo"], "수정")
+
     def test_manual_tasks_validate_dates_and_keep_completed_timestamp(self):
         with DesktopStore(self.path) as store:
             task = store.add_manual("시설 점검표", "2028-02-29")
