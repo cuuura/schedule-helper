@@ -20,6 +20,6 @@ python -m schedule_helper --db demo.sqlite3 list --all
 
 ## 착수 검증
 
-`python recovery_probe.py`로 합성 입력을 사용한 SQLite 트랜잭션 복구 실험을 별도로 실행할 수 있습니다.
+`python recovery_probe.py`로 합성 입력을 사용한 SQLite 트랜잭션 및 백업 복구 실험을 별도로 실행할 수 있습니다. 임시 데이터베이스에서 백업 도중의 쓰기, 손상된 복원 후보의 거부, 정상 백업에서의 복원을 확인합니다.
 
-대상 Windows PC 반입과 실행은 검증 대기 중입니다. 오버레이, 음성, 외부 AI 연결, OS 알림 및 백업 복구도 후속 검증 범위입니다. [착수 문서](ScheduleHelper_Kickoff.md)
+대상 Windows PC 반입과 실행은 검증 대기 중입니다. 오버레이, 음성, 외부 AI 연결, OS 알림도 후속 검증 범위입니다. [착수 문서](ScheduleHelper_Kickoff.md)
