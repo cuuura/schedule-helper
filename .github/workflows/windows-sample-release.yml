@@ -1,6 +1,7 @@
 name: Windows sample release
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - 'v*-sample'
@@ -21,6 +22,7 @@ jobs:
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $release = New-Item -ItemType Directory -Path release
           $version = $env:GITHUB_REF_NAME -replace '^v0\.(\d+)\.0-sample$', '$1'
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $version = '0' }
           if ($version -notmatch '^\d+$') { throw "Unsupported sample tag $env:GITHUB_REF_NAME" }
           $file = "ScheduleHelperSample-v$version.exe"
           $exe = Join-Path $release.FullName $file
@@ -28,14 +30,49 @@ jobs:
           & $compiler /nologo /warnaserror+ /optimize+ /target:winexe /platform:x64 /codepage:65001 `
             /win32manifest:windows_sample\ScheduleHelperSample.manifest "/out:$exe" `
             /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll `
-            /reference:System.Windows.Forms.dll $sources
+            /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll $sources
           if ($LASTEXITCODE -ne 0) { throw "Sample compilation failed: $LASTEXITCODE" }
           $probe = Start-Process $exe -ArgumentList '--self-test' -Wait -PassThru
           if ($probe.ExitCode -ne 0) { throw "Sample self-test failed: $($probe.ExitCode)" }
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
           Set-Content -Encoding Ascii (Join-Path $release.FullName "ScheduleHelperSample-v$version.sha256") "$hash  $file"
 
+      - name: Exercise the native quick input window
+        shell: powershell
+        timeout-minutes: 3
+        run: |
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $sources = @(Get-ChildItem .\windows_sample\*.cs | ForEach-Object FullName)
+          $probe = Join-Path $env:RUNNER_TEMP 'QuickInputSmoke.exe'
+          & $compiler /nologo /warnaserror+ /main:QuickInputSmoke /platform:x64 /codepage:65001 "/out:$probe" `
+            /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll `
+            /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll `
+            .github\scripts\QuickInputSmoke.cs $sources
+          if ($LASTEXITCODE -ne 0) { throw 'Quick input smoke compilation failed' }
+          & $probe $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Quick input smoke failed' }
+          foreach ($suite in @('AiContractSmoke', 'CliTransportSmoke')) {
+            $program = Join-Path $env:RUNNER_TEMP "$suite.exe"
+            & $compiler /nologo /warnaserror+ "/main:$suite" /platform:x64 /codepage:65001 "/out:$program" `
+              /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll `
+              /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll `
+              ".github\scripts\$suite.cs" $sources
+            if ($LASTEXITCODE -ne 0) { throw "$suite compilation failed" }
+            if ($suite -eq 'AiContractSmoke') { & $program $env:RUNNER_TEMP } else { & $program --run }
+            if ($LASTEXITCODE -ne 0) { throw "$suite failed" }
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-quick-input
+          path: ${{ runner.temp }}/quick-input.png
+
+      - name: Verify official CLI on an unsigned-in Windows host
+        shell: powershell
+        run: .\.github\scripts\check-windows-cli.ps1
+
       - name: Attach executable and checksum to the release
+        if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

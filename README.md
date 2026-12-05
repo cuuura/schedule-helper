@@ -4,6 +4,15 @@
 
 `ScheduleHelperSample.exe`를 더블클릭하면 항상 위에 표시되는 업무 패널이 열린다. 업무 제목을 입력하고 필요하면 알림 시각을 설정한다. 해당 시각에 도달한 미완료 업무는 패널에서 강조 표시되며, 업무를 선택해 `완료…`에서 확인하면 처리된다. 기본 SQLite 파일은 `%LOCALAPPDATA%\ScheduleHelperSample\tasks.sqlite3`에 있다.
 
+### 캡처로 업무 등록
+
+1. 업무 패널의 `빠른 입력…` 또는 `Ctrl+Space`로 빠른 입력을 연다. `Win+Shift+S`로 캡처한 뒤 `Ctrl+V`로 붙여넣는다. 텍스트도 붙여넣을 수 있다. PNG·JPEG 파일은 한 자료에 최대 4장, 각 5 MiB까지 추가할 수 있다.
+2. 원본은 붙여넣는 즉시 로컬 자료함에 저장된다. 메모를 추가하고 전송 대상을 확인한 뒤 `분석`을 누르면 앱이 개인 Windows PC에 설치된 공식 Claude Code CLI를 실행한다. 구독 인증은 공식 CLI에서 직접 진행한다. v6이 검증하는 설치본은 Claude Code 2.1.332의 Windows x64 네이티브 파일(`%USERPROFILE%\.local\bin\claude.exe`)이다. 다른 버전에서는 원본이 자료함에 남는다.
+3. 제안에서 업무명, 날짜 근거, 원문 명시·추정·판독 불가 표시를 확인한다. 추정되거나 판독할 수 없는 날짜는 직접 확인한 후 등록한다. 마감일을 비워 두는 것도 가능하다.
+4. 분석이 실패하면 같은 자료를 다시 열어 재시도하거나 직접 업무를 등록한다. 저장된 제안은 재시작 후에도 자료함에서 확인할 수 있다.
+
+### 업무 패널과 알림
+
 목록에서 `전체`, `미완료`, `알림 도달`, `완료`를 선택할 수 있다. 재시작하거나 절전에서 복귀하면 마지막 패널 확인 이후에 도달한 미완료 알림을 `복구 요약…`에서 확인할 수 있다. `목록 모두 확인`을 누를 때까지 보고가 저장된다. 표시되는 시간은 마지막 패널 확인 시각부터의 경과다.
 
 미완료 업무를 선택해 `편집…`에서 제목과 알림 시각을 변경하거나 `알림 사용`을 해제할 수 있다. `마감일…`은 업무의 날짜 마감을 알림 시각과 별도로 설정한다. `근무 종료…`에 시각을 설정하면 마감일의 해당 시각부터 마감 초과로 표시된다. 근무 종료가 17시보다 늦으면 17시부터 사전 경고를 표시한다.
@@ -14,7 +23,7 @@
 
 창을 직접 닫으면 앱이 꺼져 있는 동안 알림을 받을 수 없다는 확인 창이 나온다. Windows 로그인 시 자동으로 열려면 기본 데이터베이스로 실행한 뒤 `Windows 로그인 시 실행`을 선택한다. 해제하면 이 샘플의 현재 사용자 시작 등록이 제거된다.
 
-샘플에는 Windows 10 또는 11 x64와 .NET Framework 4.8 이상이 필요하다. 등록·패널 알림·완료의 수동 흐름을 제공한다. Q61 오버레이의 본문 투과와 포커스, 설치형 음성 헬퍼, AI 엔진, OS 알림은 각 PoC의 현장 검증 범위다. 샘플의 소스는 [windows_sample](windows_sample/)에 있다.
+샘플에는 Windows 10 또는 11 x64와 .NET Framework 4.8 이상이 필요하다. 수동·AI 업무 등록과 패널 알림을 제공한다. Q61 오버레이의 본문 투과와 포커스, 설치형 음성 헬퍼, 대상 PC 구독 인증과 OS 알림은 각 PoC의 현장 검증 범위다. 샘플의 소스는 [windows_sample](windows_sample/)에 있다.
 
 다시 빌드하려면 Windows PowerShell에서 저장소 루트로 이동해 다음 명령을 실행한다.
 
@@ -24,13 +33,23 @@ $sources = @(Get-ChildItem .\windows_sample\*.cs | ForEach-Object FullName)
 & "$framework\csc.exe" /nologo /warnaserror /target:winexe /platform:x64 /codepage:65001 `
     /win32manifest:windows_sample\ScheduleHelperSample.manifest /out:ScheduleHelperSample.exe `
     /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll `
-    /reference:System.Windows.Forms.dll $sources
+    /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll $sources
 ```
 
 Windows에서 임시 DB를 사용하는 저장·복원 자가검사는 아래 명령으로 실행한다. 종료 코드 0은 통과다.
 
 ```powershell
 $probe = Start-Process .\ScheduleHelperSample.exe -ArgumentList '--self-test' -Wait -PassThru
+$probe.ExitCode
+```
+
+### 구독 계정으로 실제 AI 등록 검증
+
+공식 CLI에 구독 로그인한 Windows PC에서 아래 명령을 실행하면 합성 공문 이미지 한 장과 짧은 추출 요청을 전송한다. 원문을 임시 DB에 저장한 뒤 CLI 결과의 업무명과 마감일을 검사하고, DB를 다시 열어 승인과 중복 방지를 확인한다. 종료 코드 0은 성공, 3은 구독 로그인 필요, 1은 그 밖의 검증 실패다. 실패한 단계는 표준 오류 파일에 기록된다. 실제 업무 DB는 이 검사에 사용하지 않는다.
+
+```powershell
+$probe = Start-Process .\ScheduleHelperSample-v6.exe -ArgumentList '--verify-ai-registration' `
+    -Wait -PassThru -RedirectStandardError .\schedule-helper-probe-error.txt
 $probe.ExitCode
 ```
 

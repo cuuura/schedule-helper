@@ -1,0 +1,74 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using ScheduleHelperSample;
+
+// The fixture is compiled only for Windows CI. The shipping app resolves its own official CLI.
+internal static class CliTransportSmoke
+{
+    private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+    private static readonly object[] Empty = new object[0];
+
+    private static void Send(object value)
+    {
+        Console.WriteLine(Json.Serialize(value));
+        Console.Out.Flush();
+    }
+
+    private static void Control(string command, object reply)
+    {
+        var packet = Json.Deserialize<Dictionary<string, object>>(Console.ReadLine());
+        if (!Equals(packet["request_id"], command)) throw new Exception("Unexpected control request");
+        Send(new { type = "control_response", response = new { subtype = "success", request_id = command,
+            pending_permission_requests = Empty, pending_user_dialog_requests = Empty, response = reply } });
+    }
+
+    private static void Result(object tasks)
+    {
+        string result = Json.Serialize(new { tasks = tasks });
+        Send(new { type = "result", subtype = "success", is_error = false, permission_denials = Empty, result = result });
+    }
+
+    private static int Main(string[] args)
+    {
+        Console.InputEncoding = new UTF8Encoding(false);
+        Console.OutputEncoding = new UTF8Encoding(false);
+        if (args.Length == 1 && args[0] == "--run")
+        {
+            string executable = typeof(CliTransportSmoke).Assembly.Location;
+            var image = new AiAnalysisImage("image/png", Convert.FromBase64String("iVBORw0KGgo="));
+            var items = AiTaskClient.AnalyzeWithExecutableAsync(executable, "합성 입력", new[] { image },
+                TimeSpan.FromSeconds(20), CancellationToken.None).GetAwaiter().GetResult();
+            if (items.Length != 1 || items[0].Title != "점검표 제출" || items[0].DueDate != new DateTime(2029, 3, 14))
+                throw new Exception("Unexpected child process response");
+            Console.WriteLine("PASS Windows child process protocol, Korean UTF-8, inline image and parsed response");
+            return 0;
+        }
+        if (args.Contains("auth"))
+        {
+            Send(new { loggedIn = true, authMethod = "claude.ai", apiProvider = "firstParty", subscriptionType = "pro", apiKeySource = "none" });
+            return 0;
+        }
+        if (Array.IndexOf(args, "--tools") < 0 || args[Array.IndexOf(args, "--tools") + 1] != "" || !args.Contains("--safe-mode"))
+            throw new Exception("Child isolation flags missing");
+        Control("initialize", new { commands = Empty, account = new { apiProvider = "firstParty" } });
+        Control("mcp_status", new { mcpServers = Empty });
+        Control("get_context_usage", new { memoryFiles = Empty, mcpTools = Empty });
+        var preflight = Console.ReadLine();
+        if (preflight == null || preflight.Contains("합성 입력") || preflight.Contains("image/png"))
+            throw new Exception("Source sent before isolation verification");
+        Send(new { type = "system", subtype = "init", tools = Empty, plugins = Empty, skills = Empty,
+            mcp_servers = Empty, apiKeySource = "none", permissionMode = "dontAsk", cwd = Environment.CurrentDirectory });
+        Result(Empty);
+        var actual = Console.ReadLine();
+        if (actual == null || !actual.Contains("합성 입력") || !actual.Contains("image/png") || !actual.Contains("iVBORw0KGgo="))
+            throw new Exception("Incorrect multimodal payload");
+        Result(new[] { new { title = "점검표 제출", due_date = "2029-03-14", date_status = "explicit", date_evidence = "2029년 3월 14일까지" } });
+        return 0;
+    }
+}

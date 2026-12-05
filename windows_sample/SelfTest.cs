@@ -155,6 +155,16 @@ namespace ScheduleHelperSample
                     !store.RegisterAiRequestManually(empty, "직접 등록한 업무", leapDay),
                     "manual registration after a saved analysis is atomic and idempotent");
 
+                long edited = store.CreateAiRequest("직접 제목과 날짜를 채울 제안");
+                Require(store.SaveAiResponse(edited, proposed) &&
+                    store.RegisterAiRequestManually(edited, "직접 입력한 원문 제목", null, 2) &&
+                    !store.RegisterAiRequestManually(edited, "직접 입력한 원문 제목", null, 2),
+                    "manual edits to a selected proposal register it only once");
+                var editedProposals = store.ListPendingAiRequests().Single(item => item.Id == edited).Proposals;
+                Require(!editedProposals[0].IsApproved && !editedProposals[1].IsApproved && editedProposals[2].IsApproved &&
+                    store.List().Count(task => task.Title == "직접 입력한 원문 제목") == 1,
+                    "manual registration leaves other proposals available");
+
                 long separatelyProposed = store.CreateAiRequest("같은 이름의 서로 다른 업무");
                 Require(store.SaveAiResponse(separatelyProposed, new[]
                 {

@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace ScheduleHelperSample
@@ -14,6 +15,8 @@ namespace ScheduleHelperSample
         [STAThread]
         private static int Main(string[] args)
         {
+            if (args.Length == 1 && args[0] == "--verify-ai-registration")
+                return SyntheticRegistrationCheck.Run();
             string databasePath = null;
             bool selfTest = false;
             try
@@ -124,6 +127,7 @@ namespace ScheduleHelperSample
         private readonly Button deadline = new Button { Text = "마감일…", AutoSize = true, Enabled = false, Anchor = AnchorStyles.Right };
         private readonly Button workEnd = new Button { Text = "근무 종료…", AutoSize = true, Anchor = AnchorStyles.Right };
         private readonly Button recurrences = new Button { Text = "반복 업무…", AutoSize = true, Anchor = AnchorStyles.Left };
+        private readonly Button aiRegistration = new Button { Text = "빠른 입력…", AutoSize = true, Anchor = AnchorStyles.Right };
         private readonly Button backup = new Button { Text = "백업 저장…", AutoSize = true, Anchor = AnchorStyles.Right };
         private readonly Button restore = new Button { Text = "복원…", AutoSize = true, Anchor = AnchorStyles.Right };
         private readonly CheckBox startup = new CheckBox { Text = "Windows 로그인 시 실행", AutoSize = true, Anchor = AnchorStyles.Right };
@@ -136,6 +140,15 @@ namespace ScheduleHelperSample
         private bool suspended;
         private TimeSpan? recoveryInterval;
         private DateTime? materializedDate;
+        private WindowsQuickInput aiWindow;
+        private const int QuickInputHotkey = 0x245;
+        private bool quickInputHotkeyRegistered;
+
+        [DllImport("user32.dll")]
+        private static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+
+        [DllImport("user32.dll")]
+        private static extern bool UnregisterHotKey(IntPtr window, int id);
         private IReadOnlyList<MissedReminder> missedReminders = Array.Empty<MissedReminder>();
 
         internal SampleWindow(TaskStore store, bool startupAvailable)
@@ -241,10 +254,11 @@ namespace ScheduleHelperSample
             footer.Controls.Add(restore, 2, 1);
             footer.Controls.Add(workEnd, 3, 1);
             footer.Controls.Add(recurrences, 0, 2);
+            footer.Controls.Add(aiRegistration, 1, 2);
             if (startupAvailable)
             {
-                footer.Controls.Add(startup, 1, 2);
-                footer.SetColumnSpan(startup, 3);
+                footer.Controls.Add(startup, 2, 2);
+                footer.SetColumnSpan(startup, 2);
             }
             root.Controls.Add(footer, 0, 4);
             Controls.Add(root);
@@ -255,6 +269,7 @@ namespace ScheduleHelperSample
             complete.Click += CompleteTask;
             workEnd.Click += EditWorkEnd;
             recurrences.Click += ManageRecurrences;
+            aiRegistration.Click += ShowAiRegistration;
             backup.Click += SaveBackup;
             restore.Click += RestoreBackup;
             recovery.Click += ShowMissedReminders;
@@ -473,6 +488,28 @@ namespace ScheduleHelperSample
             string destination = SelectNewDatabaseFile("SQLite 백업 저장", "ScheduleHelper-");
             if (destination != null)
                 SaveDatabaseFile("백업", destination, delegate { store.BackupTo(destination); });
+        }
+
+        private void ShowAiRegistration(object sender, EventArgs args)
+        {
+            if (aiWindow != null)
+            {
+                aiWindow.ActivateCapture();
+                return;
+            }
+            try
+            {
+                aiWindow = new WindowsQuickInput(store, panelFont, count => UpdateReminders(string.Format("업무 {0}건을 등록했습니다.", count)));
+                aiWindow.FormClosed += delegate { aiWindow = null; };
+                aiWindow.Show(this);
+            }
+            catch (Exception error)
+            {
+                if (aiWindow != null)
+                    aiWindow.Dispose();
+                aiWindow = null;
+                SetStatus("AI 등록 화면을 열지 못했습니다. " + error.Message, true);
+            }
         }
 
         private void ManageRecurrences(object sender, EventArgs args)
@@ -912,8 +949,11 @@ namespace ScheduleHelperSample
         protected override void WndProc(ref Message message)
         {
             const int powerBroadcast = 0x0218;
+            const int hotkeyMessage = 0x0312;
             const int powerSuspend = 0x0004;
             const int powerResumeAutomatic = 0x0012;
+            if (running && Enabled && message.Msg == hotkeyMessage && message.WParam.ToInt32() == QuickInputHotkey)
+                ShowAiRegistration(this, EventArgs.Empty);
             if (running && message.Msg == powerBroadcast)
             {
                 if (message.WParam.ToInt32() == powerSuspend && !suspended)
@@ -930,6 +970,22 @@ namespace ScheduleHelperSample
                 }
             }
             base.WndProc(ref message);
+        }
+
+        protected override void OnHandleCreated(EventArgs args)
+        {
+            base.OnHandleCreated(args);
+            quickInputHotkeyRegistered = RegisterHotKey(Handle, QuickInputHotkey, 0x4002, 0x20);
+            aiRegistration.AccessibleDescription = quickInputHotkeyRegistered
+                ? "Ctrl+Space로도 빠른 입력을 열 수 있습니다." : "버튼으로 빠른 입력을 엽니다.";
+        }
+
+        protected override void OnHandleDestroyed(EventArgs args)
+        {
+            if (quickInputHotkeyRegistered)
+                UnregisterHotKey(Handle, QuickInputHotkey);
+            quickInputHotkeyRegistered = false;
+            base.OnHandleDestroyed(args);
         }
 
         private void UpdateReminders(string message = null)

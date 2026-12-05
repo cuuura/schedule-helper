@@ -313,7 +313,7 @@ namespace ScheduleHelperSample
             return added;
         }
 
-        internal bool RegisterAiRequestManually(long id, string title, DateTime? dueDate)
+        internal bool RegisterAiRequestManually(long id, string title, DateTime? dueDate, int? proposalIndex = null)
         {
             string normalized = ValidateAiTitle(title);
             bool registered = false;
@@ -323,8 +323,26 @@ namespace ScheduleHelperSample
                 string state = ReadAiState(id, out revision);
                 if (state != "pending" && state != "ready")
                     return;
-                AddAiTask(normalized, dueDate);
-                SetAiState(id, "approved");
+                List<AiTaskProposal> proposals = state == "ready" ? ReadAiProposals(id) : new List<AiTaskProposal>();
+                if (proposalIndex.HasValue)
+                {
+                    int index = proposalIndex.Value;
+                    if (index < 0 || index >= proposals.Count)
+                        throw new ArgumentException("직접 등록할 AI 제안을 선택하세요.");
+                    if (proposals[index].IsApproved)
+                        return;
+                    AddAiTask(normalized, dueDate);
+                    MarkAiProposalApproved(id, index);
+                    if (proposals.Count(proposal => !proposal.IsApproved) == 1)
+                        SetAiState(id, "approved");
+                }
+                else
+                {
+                    if (proposals.Count != 0)
+                        throw new ArgumentException("직접 등록할 AI 제안을 선택하세요.");
+                    AddAiTask(normalized, dueDate);
+                    SetAiState(id, "approved");
+                }
                 registered = true;
             });
             return registered;
