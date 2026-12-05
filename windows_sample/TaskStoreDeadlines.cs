@@ -72,7 +72,7 @@ namespace ScheduleHelperSample
             WriteTransaction(delegate
             {
                 using (var task = Prepare("SELECT d.due_date FROM tasks t LEFT JOIN task_deadlines d ON t.id = d.task_id " +
-                    "WHERE t.id = ? AND t.completed_at IS NULL"))
+                    "WHERE t.id = ? AND t.completed_at IS NULL AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)"))
                 {
                     Check(Native.sqlite3_bind_int64(task.Handle, 1, taskId), Ok);
                     int result = Native.sqlite3_step(task.Handle);

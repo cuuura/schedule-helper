@@ -64,6 +64,8 @@ namespace ScheduleHelperSample
                     EnsureDeadlineSchema();
                     EnsureRecurrenceSchema();
                     EnsureAiRegistrationSchema();
+                    EnsureWorkspaceSchema();
+                    EnsureArchiveSchema();
                 });
             }
             catch
@@ -73,10 +75,11 @@ namespace ScheduleHelperSample
             }
         }
 
-        internal IReadOnlyList<SampleTask> List()
+        internal IReadOnlyList<SampleTask> List(bool includeArchived = false)
         {
             var tasks = new List<SampleTask>();
-            using (var statement = Prepare("SELECT id,title,reminder_at,completed_at FROM tasks ORDER BY id"))
+            using (var statement = Prepare("SELECT id,title,reminder_at,completed_at FROM tasks" +
+                (includeArchived ? "" : " WHERE " + ActiveTaskFilter) + " ORDER BY id"))
             {
                 int result;
                 while ((result = Native.sqlite3_step(statement.Handle)) == Row)
@@ -128,7 +131,7 @@ namespace ScheduleHelperSample
             {
                 string currentTitle, currentReminder, scheduledUtc;
                 using (var current = Prepare(
-                    "SELECT title, reminder_at, scheduled_utc FROM tasks WHERE id = ? AND completed_at IS NULL"))
+                    "SELECT title, reminder_at, scheduled_utc FROM tasks WHERE id = ? AND completed_at IS NULL AND " + ActiveTaskFilter))
                 {
                     Check(Native.sqlite3_bind_int64(current.Handle, 1, taskId), Ok);
                     int result = Native.sqlite3_step(current.Handle);
@@ -164,7 +167,7 @@ namespace ScheduleHelperSample
 
         internal bool Complete(long id)
         {
-            using (var statement = Prepare("UPDATE tasks SET completed_at = COALESCE(completed_at, ?) WHERE id = ?"))
+            using (var statement = Prepare("UPDATE tasks SET completed_at = COALESCE(completed_at, ?) WHERE id = ? AND " + ActiveTaskFilter))
             {
                 BindText(statement.Handle, 1, FormatDate(DateTime.UtcNow));
                 Check(Native.sqlite3_bind_int64(statement.Handle, 2, id), Ok);
@@ -240,7 +243,7 @@ namespace ScheduleHelperSample
         {
             using (var tasks = Prepare(
                 "SELECT id, title, COALESCE(scheduled_utc, created_at), reminder_at FROM tasks " +
-                "WHERE completed_at IS NULL AND reminder_at IS NOT NULL"))
+                "WHERE completed_at IS NULL AND reminder_at IS NOT NULL AND " + ActiveTaskFilter))
             {
                 int result;
                 while ((result = Native.sqlite3_step(tasks.Handle)) == Row)

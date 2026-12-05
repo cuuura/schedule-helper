@@ -52,6 +52,7 @@ namespace ScheduleHelperSample
             VerifyDeadlines(path);
             VerifyRecurrences(path);
             VerifyAiRegistration(path);
+            VerifyAiReviewPolicy(path);
             VerifyBackup(path);
             Require(WindowsStartup.BuildCommand(@"C:\Program Files\ScheduleHelper\ScheduleHelperSample.exe") ==
                 "\"C:\\Program Files\\ScheduleHelper\\ScheduleHelperSample.exe\"", "startup path must be quoted");
@@ -62,6 +63,82 @@ namespace ScheduleHelperSample
         private const string AiCaptureMemo = "마감 근거를 따로 확인";
         private const string AiCapturePng =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNusAAAAASUVORK5CYII=";
+
+        private static void VerifyAiReviewPolicy(string path)
+        {
+            DateTime due = new DateTime(2028, 2, 29);
+            var dated = new AiTaskProposal("자동 검증 제출", due, AiDateStatus.Explicit, "2028년 2월 29일까지");
+            var undated = new AiTaskProposal("자동 검증 안내", null, AiDateStatus.None, null);
+            var uncertain = new AiTaskProposal("자동 검증 추정", due, AiDateStatus.Inferred, "추정 일정");
+            var wrong = new AiTaskProposal("잘못된 마감 읽기", due.AddDays(1), AiDateStatus.Explicit, "2028년 2월 29일까지");
+            var issued = new AiTaskProposal("발행일 자료", due, AiDateStatus.Explicit, "2028년 2월 29일");
+            const string original = "자동 검증 제출 2028년 2월 29일까지\n자동 검증 안내\n자동 검증 추정" +
+                "\n잘못된 마감 읽기 2028년 2월 29일까지\n발행일 자료 시행 2028년 2월 29일";
+            const string boardSource = "진행 중 자동 업무, 마감: 2028-02-29";
+            long mixed;
+            long guarded;
+            int tasksBefore;
+            int confirmationsBefore;
+            using (var store = new TaskStore(path))
+            {
+                tasksBefore = store.List().Count;
+                confirmationsBefore = store.CountAiConfirmations();
+                Require(store.ReadAiReviewMode() == AiReviewMode.AlwaysReview, "existing users keep explicit approvals");
+                long preview = store.CreateAiRequest(original);
+                Require(store.SaveAiResponse(preview, new[] { dated }) && store.ApplyAiReviewPolicy(preview) == 0 &&
+                    store.List().Count == tasksBefore && store.DismissAiRequest(preview),
+                    "preview mode never applies even an explicit deadline");
+
+                store.SetAiReviewMode(AiReviewMode.ImportantOnly);
+                mixed = store.CreateAiRequest(original);
+                Require(store.SaveAiResponse(mixed, new[] { dated, undated, uncertain, wrong, issued },
+                    reviewMode: store.ReadAiReviewMode()) && store.List().Count == tasksBefore,
+                    "even an automatic intent is saved before being applied");
+                store.SetAiReviewMode(AiReviewMode.Automatic);
+                long capture = store.CreateAiRequest("", new[] { new AiAnalysisImage("image/png", Convert.FromBase64String(AiCapturePng)) },
+                    memo: original);
+                Require(store.SaveAiResponse(capture, new[] { dated }, reviewMode: store.ReadAiReviewMode()) &&
+                    store.ApplyAiReviewPolicy(capture) == 0 && store.DismissAiRequest(capture),
+                    "image-only claims and memo text do not corroborate explicit dates");
+            }
+
+            using (var store = new TaskStore(path))
+            {
+                Require(store.ReadAiReviewMode() == AiReviewMode.Automatic &&
+                    store.ApplyPendingAiReviewPolicies() == 1 && store.ApplyAiReviewPolicy(mixed) == 0,
+                    "a saved policy uses the original mode after restart and does not apply twice");
+                var automaticTask = store.List().Single(task => task.Title == dated.Title);
+                Require(store.ListDeadlineDates()[automaticTask.Id] == due &&
+                    store.CountAiConfirmations() == confirmationsBefore + 4,
+                    "only the independently confirmed date is applied and all other proposals await review");
+                Require(store.ListAiAutomaticRegistrations().Single().RequestId == mixed &&
+                    store.UndoAiAutomaticRegistration(mixed) == 1 && store.UndoAiAutomaticRegistration(mixed) == 0 &&
+                    !store.ListDeadlineDates().ContainsKey(automaticTask.Id),
+                    "undo survives reopen, removes only the auto task and deadline, and is idempotent");
+                Require(store.ApplyPendingAiReviewPolicies() == 0 && store.CountAiConfirmations() == confirmationsBefore + 5 &&
+                    store.RegisterAiRequestManually(mixed, "확인 후 정정한 업무", due.AddDays(1), 0),
+                    "undo routes the proposal to confirmation for explicit correction only");
+
+                guarded = store.CreateAiRequest(boardSource + "\n자동 검증 안내");
+                var protectedProposal = new AiTaskProposal("진행 중 자동 업무", due, AiDateStatus.Explicit, "2028-02-29");
+                Require(store.SaveAiResponse(guarded, new[] { protectedProposal, undated }, reviewMode: AiReviewMode.Automatic) &&
+                    store.ApplyAiReviewPolicy(guarded) == 2, "automatic mode also applies unambiguous undated work");
+                var changed = store.List().Single(task => task.Title == protectedProposal.Title);
+                store.SetBoardState(changed.Id, "하는 중");
+                try
+                {
+                    store.UndoAiAutomaticRegistration(guarded);
+                    throw new Exception("Undo must protect an automatically created task that was moved on the board");
+                }
+                catch (InvalidOperationException)
+                {
+                    Require(store.List().Any(task => task.Title == undated.Title) && store.ListBoardStates()[changed.Id] == "하는 중",
+                        "a failed batch undo must not remove any task");
+                }
+            }
+
+            Console.WriteLine("PASS AI review policy · default preview, grounded auto-registration, persisted undo and correction");
+        }
 
         private static void VerifyAiRegistration(string path)
         {
@@ -380,6 +457,10 @@ namespace ScheduleHelperSample
                         !partial.Proposals[2].IsApproved && restored.ApproveAiRequest(partial.Id, new[] { 0, 1 }) == 0 &&
                         restored.DismissAiRequest(partial.Id) && restored.List().Count == expectedCount,
                         "restore preserves per-item approval and safely dismisses remaining proposals");
+                    Require(restored.ListAiAutomaticRegistrations().Count == 2 &&
+                        restored.ListAiAutomaticRegistrations().Any(item => item.UndoneUtc.HasValue) &&
+                        restored.ReadAiReviewMode() == AiReviewMode.Automatic,
+                        "restore preserves automatic registration, undo history and the selected review mode");
                     Require(restored.MaterializeRecurrences(new DateTime(2029, 1, 3)) == 0 &&
                         restored.MaterializeRecurrences(new DateTime(2029, 1, 10)) == 2,
                         "restored rules must preserve identity and generate only new occurrences");

@@ -1,0 +1,233 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Windows.Forms;
+
+namespace ScheduleHelperSample
+{
+    internal sealed partial class WorkspaceDashboard : TabControl
+    {
+        private readonly TaskStore store;
+        private readonly Action<long> openInput;
+        
+        private readonly TabPage overview = new TabPage("통합 현황"), management=new TabPage("업무 관리"), dayPage=new TabPage("일자별 업무"),
+            briefPage=new TabPage("브리핑"), annualPage=new TabPage("연간 업무"), historyPage=new TabPage("업무 기록"), reviewPage=new TabPage("확인함"), settingsPage=new TabPage("설정");
+        private readonly TableLayoutPanel month = new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=7,RowCount=7 };
+        private readonly Label caption=new Label { AutoSize=true,Padding=new Padding(4,7,4,0) };
+        private readonly ListView[] lanes=new ListView[4];
+        private readonly ListView daily=List("일정", "날짜"), annual=List("예상 업무","구분","관측 근거","준비 시점","상태"),
+            history=List("시각","업무","기록"), review=List("종류","확인할 항목","날짜");
+        private readonly Label briefing=new Label { Dock=DockStyle.Fill,Padding=new Padding(20),AutoSize=false };
+        private readonly NumericUpDown year=new NumericUpDown {Minimum=1901,Maximum=9900,Width=82,Value=DateTime.Today.Year};
+        private readonly TextBox query=new TextBox{Width=160,AccessibleName="업무 검색"};
+        private readonly TextBox chat=new TextBox { Dock=DockStyle.Top,Multiline=true,Height=86,AccessibleName="AI에 보낼 업무 자료" };
+        private readonly TextBox conversation=new TextBox {Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical};
+        private readonly Panel sidebar=new Panel { Dock=DockStyle.Right, Width=245, Padding=new Padding(8)};
+        private DateTime viewing=DateTime.Today;
+        private readonly Panel settings=new Panel { Dock=DockStyle.Fill, AutoScroll=true,Padding=new Padding(15) };
+        private readonly FlowLayoutPanel settingsActions=Actions();
+        private readonly string[] states={"할 일","하는 중","기다리는 중","끝남"};
+        internal WorkspaceDashboard(TaskStore store,Control editor,Action quick,Action confirmations,Action inbox,Action<long> openInput)
+        {
+            this.store=store;this.openInput=openInput;
+            Dock=DockStyle.Fill;
+            TabPages.AddRange(new[]{overview,management,dayPage,briefPage,annualPage,historyPage,reviewPage,settingsPage});
+            management.Controls.Add(editor);
+            var top=Actions();
+            Button(top,"◀",delegate { MoveMonth(-1); });top.Controls.Add(caption);Button(top,"▶",delegate { MoveMonth(1); });
+            Button(top,"오늘",delegate { viewing=DateTime.Today;RefreshViews(); });
+            Button(top,"빠른 입력",quick);
+            Button(top,"AI 대화",delegate { sidebar.Visible=!sidebar.Visible; });
+            top.Controls.Add(new Label{Text="검색",AutoSize=true,Padding=new Padding(0,6,0,0)});top.Controls.Add(query);
+            query.TextChanged+=delegate { RefreshViews(); };
+            var body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2};
+            body.RowStyles.Add(new RowStyle(SizeType.Percent,55));body.RowStyles.Add(new RowStyle(SizeType.Percent,45));
+            for(int i=0;i<7;i++) month.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/7));
+            month.RowStyles.Add(new RowStyle(SizeType.Absolute,25));
+            for(int i=0;i<6;i++) month.RowStyles.Add(new RowStyle(SizeType.Percent,100f/6));
+            body.Controls.Add(month,0,0);
+            var board=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=4,RowCount=1};
+            for(int i=0;i<4;i++)
+            {
+                board.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,25));lanes[i]=List(states[i]);lanes[i].AccessibleName=states[i];
+                var lane=lanes[i];lane.SelectedIndexChanged+=delegate {
+                    if(lane.SelectedItems.Count==1){chatTask=(SampleTask)lane.SelectedItems[0].Tag;chatTarget.Text="선택 업무 · "+chatTask.Title;}
+                };lane.DoubleClick+=delegate { EditSelected(lane); };board.Controls.Add(lane,i,0);
+            }
+            body.Controls.Add(board,0,1);overview.Controls.Add(body);overview.Controls.Add(sidebar);overview.Controls.Add(top);
+            var chatActions=Actions();Button(chatActions,"분석 준비",delegate {
+                if(String.IsNullOrWhiteSpace(chat.Text)) return;
+                long id=store.CreateAiRequest(chat.Text);conversation.AppendText("나  "+chat.Text+Environment.NewLine+"자료함 #"+id+" · 분석 대기"+Environment.NewLine);
+                chat.Clear();openInput(id);
+            });Button(chatActions,"접기",delegate { sidebar.Visible=false; });
+            Button(chatActions,"선택 업무에 질문",delegate { BeginChat(null); });Button(chatActions,"변경 되돌리기",UndoLastChat);
+            sidebar.Controls.Add(conversation);sidebar.Controls.Add(chatActions);sidebar.Controls.Add(chat);sidebar.Controls.Add(chatTarget);
+            sidebar.Controls.Add(new Label {Text="AI 대화",Dock=DockStyle.Top,Height=26});sidebar.Visible=false;
+            dayPage.Controls.Add(daily);briefPage.Controls.Add(briefing); historyPage.Controls.Add(history);
+            var annualTools=Actions();annualTools.Controls.Add(year);
+            year.ValueChanged+=delegate { RefreshViews(); };
+            Button(annualTools,"업무일지 가져오기",delegate { Import(false); });Button(annualTools,"학사일정 가져오기",delegate { Import(true); });
+            foreach(string label in new[]{"올해도 진행","아직 모름","올해 해당 없음"}) { string choice=label;Button(annualTools,label,delegate { Decide(choice); }); }
+            Button(annualTools,"AI로 이관 초안",DraftImport);annualPage.Controls.Add(annual);annualPage.Controls.Add(annualTools);
+            var reviewTools=Actions();Button(reviewTools,"날짜·승인 확인",confirmations);Button(reviewTools,"미처리 자료함",inbox);
+            Button(reviewTools,"선택 열기",OpenReview);review.DoubleClick+=delegate { OpenReview(); };
+            reviewPage.Controls.Add(review);reviewPage.Controls.Add(reviewTools);
+            settings.Controls.Add(settingsActions);settingsPage.Controls.Add(settings);
+            Button(settingsActions,"업무·백업 관리",delegate { SelectedTab=management; });
+            Button(settingsActions,"AI 승인 설정",confirmations);
+            SelectedIndexChanged+=delegate { RefreshViews(); };
+        }
+
+        internal void AddSetting(string title,Action action) { Button(settingsActions,title,action); }
+        internal void AddChoice(string title, string[] choices, int index, Action<int> changed)
+        {
+            settingsActions.Controls.Add(new Label{Text=title,AutoSize=true,Padding=new Padding(4,6,0,0)});
+            var select=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName=title,Width=140};
+            select.Items.AddRange(choices);select.SelectedIndex=index;settingsActions.Controls.Add(select);
+            select.SelectedIndexChanged+=delegate { Run(delegate {changed(select.SelectedIndex);}); };
+        }
+        internal void ShowReviews() { SelectedTab=reviewPage;RefreshViews(); }
+        private static ListView List(params string[] titles)
+        {
+            var view=new ListView{Dock=DockStyle.Fill,View=View.Details,FullRowSelect=true,HideSelection=false,MultiSelect=false};
+            foreach(string t in titles)view.Columns.Add(t,titles.Length==1?260:180);return view;
+        }
+        private static FlowLayoutPanel Actions()
+        { return new FlowLayoutPanel {Dock=DockStyle.Top,AutoSize=true,WrapContents=true,Padding=new Padding(3)}; }
+        private void Button(Control host,string title,Action action)
+        {
+            var button=new Button{Text=title,AutoSize=true};button.Click+=delegate{ Run(action); };host.Controls.Add(button);
+        }
+        private void Run(Action action) { try { action(); } catch(Exception e){ MessageBox.Show(this,e.Message,"업무 비서",MessageBoxButtons.OK,MessageBoxIcon.Information); } }
+        private void MoveMonth(int months){viewing=viewing.AddMonths(months);RefreshViews();}
+        private static void Row(ListView view,object tag,params string[] cells)
+        { var item=new ListViewItem(cells);item.Tag=tag;view.Items.Add(item); }
+        internal void RefreshViews()
+        {
+            if(lanes[3]==null)return;
+            var tasks=store.List();var due=store.ListDeadlineDates();var progress=store.ListBoardStates();
+            string term=query.Text.Trim();var visible=tasks.Where(t=>t.Title.IndexOf(term,StringComparison.CurrentCultureIgnoreCase)>=0).ToList();
+            if(sidebar.Visible) RefreshChatHistory();
+            if(SelectedTab==overview)
+            {
+                foreach(var lane in lanes) lane.Items.Clear();
+                foreach(var task in visible)
+                {
+                    if(task.CompletedUtc.HasValue && task.CompletedUtc.Value.ToLocalTime().Date<DateTime.Today.AddDays(-6))continue;
+                    string state;progress.TryGetValue(task.Id,out state);
+                    int i=task.CompletedUtc.HasValue?3:Math.Max(0,Array.IndexOf(states,state));
+                    DateTime date;Row(lanes[i],task,task.Title+(due.TryGetValue(task.Id,out date)?" · "+date.ToString("M/d"):""));
+                }
+                BuildCalendar(visible,due);
+            }
+            if(SelectedTab==dayPage)
+            {
+                daily.Items.Clear();
+                foreach(var t in visible.Where(t=>due.ContainsKey(t.Id)).OrderBy(t=>due[t.Id])) Row(daily,t,t.Title,TaskStore.CalendarDate(due[t.Id]));
+                foreach(var e in store.AcademicEvents()) Row(daily,null,e[0],e[1]);
+            }
+            if(SelectedTab==briefPage)
+            {
+                var active=visible.Where(t=>!t.CompletedUtc.HasValue).ToList();
+                var late=active.Where(t=>due.ContainsKey(t.Id) && TaskStore.ClassifyDeadline(DateTime.Now,due[t.Id],store.ReadWorkEnd())==DeadlineStatus.Overdue).ToList();
+                var upcoming=active.Where(t=>due.ContainsKey(t.Id) && due[t.Id]>=DateTime.Today && due[t.Id]<DateTime.Today.AddDays(7));
+                briefing.Text=DateTime.Today.ToString("yyyy년 M월 d일")+" 업무 브리핑\n\n미완료 "+active.Count+"건 · 마감 초과 "+late.Count+"건\n"+
+                    String.Join("\n",late.Select(t=>"• "+t.Title))+"\n\n이번 주 마감\n"+String.Join("\n",upcoming.OrderBy(t=>due[t.Id]).Select(t=>due[t.Id].ToString("M/d")+"   "+t.Title));
+            }
+            if(SelectedTab==annualPage)
+            {
+                annual.Items.Clear();foreach(var c in store.AnnualCandidates((int)year.Value))Row(annual,c,c.Title,c.Category,
+                    c.ObservationYears+"년 관측 · "+c.Observed.ToString("yyyy/MM/dd")+" "+c.Anchor,TaskStore.CalendarDate(c.Preparation),c.State);
+            }
+            if(SelectedTab==historyPage)
+            {history.Items.Clear();foreach(var r in store.ListHistory()) Row(history,null,DateTime.Parse(r[0],null,DateTimeStyles.RoundtripKind).ToLocalTime().ToString("g"),r[1],r[2]);}
+            if(SelectedTab==reviewPage)
+            {
+                review.Items.Clear();
+                foreach(var c in store.ChatRows().Where(x=>x[8]=="review" || x[8]=="pending"))Row(review,new ChatRow(c),"AI 대화 · "+ChatState(c[8]),c[2]+" · "+c[4],c[7]??"");
+                foreach(var r in store.ListWaitingChecks(DateTime.Today))Row(review,Int64.Parse(r[0]),"대기 재확인",r[1],r[2]);
+                foreach(var c in store.AnnualCandidates(DateTime.Today.Year).Where(c=>!c.TaskId.HasValue && c.State!="올해 해당 없음"))Row(review,c,"예상 업무",c.Title,TaskStore.CalendarDate(c.Preparation));
+                foreach(var r in store.ListPendingAiRequests().Where(r=>r.IsReady))
+                    foreach(var proposal in r.Proposals.Where(p=>!p.IsApproved))Row(review,r,proposal.DateStatus==AiDateStatus.Inferred?"추정 날짜":"등록 확인",proposal.Title,proposal.DueDate.HasValue?TaskStore.CalendarDate(proposal.DueDate.Value):"");
+            }
+        }
+        private void BuildCalendar(List<SampleTask> tasks,IReadOnlyDictionary<long,DateTime> due)
+        {
+            month.SuspendLayout();
+            try
+            {
+                while(month.Controls.Count>0)month.Controls[0].Dispose();
+                caption.Text=viewing.ToString("yyyy년 M월");
+                var events=store.AcademicEvents().ToLookup(r=>r[1],r=>r[0]);
+                var titles=tasks.Where(t=>due.ContainsKey(t.Id)).ToLookup(t=>due[t.Id],t=>t.Title);
+                for(int day=0;day<7;day++)month.Controls.Add(new Label{Text=new[]{"월","화","수","목","금","토","일"}[day],Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter},day,0);
+                DateTime first=new DateTime(viewing.Year,viewing.Month,1);DateTime start=first.AddDays(-(((int)first.DayOfWeek+6)%7));
+                for(int i=0;i<42;i++)
+                {
+                    DateTime date=start.AddDays(i);var items=titles[date].Concat(events[TaskStore.CalendarDate(date)]).ToArray();
+                    var cell=new Button{Dock=DockStyle.Fill,FlatStyle=FlatStyle.Flat,TextAlign=ContentAlignment.TopLeft,AutoEllipsis=true,Margin=new Padding(1),
+                        BackColor=date==DateTime.Today?Color.LightCyan:Color.White,ForeColor=date.Month==viewing.Month?Color.Black:Color.Gray,
+                        Text=date.Day+(items.Length==0?"":"\n"+String.Join(" · ",items))};
+                    cell.FlatAppearance.BorderColor=Color.Gainsboro;
+                    cell.Click+=delegate { SelectedTab=dayPage;daily.Items.Clear();foreach(string title in items)Row(daily,null,title,TaskStore.CalendarDate(date)); };
+                    month.Controls.Add(cell,i%7,i/7+1);
+                }
+            }finally{month.ResumeLayout();}
+        }
+        private void EditSelected(ListView view)
+        { if(view.SelectedItems.Count==1) EditTask((SampleTask)view.SelectedItems[0].Tag); }
+        private void EditTask(SampleTask task)
+        {
+            if(task.CompletedUtc.HasValue)return;
+            using(var dialog=new Form{Text=task.Title,Width=440,Height=215,StartPosition=FormStartPosition.CenterParent})
+            {
+                var form=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,Padding=new Padding(8)};
+                var state=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=230};state.Items.AddRange(states);
+                string current;store.ListBoardStates().TryGetValue(task.Id,out current);state.SelectedItem=current??states[0];
+                var date=new DateTimePicker{ShowCheckBox=true,Checked=false,Format=DateTimePickerFormat.Short,AccessibleName="대기 재확인 날짜"};
+                var previous=store.WorkspaceRows("SELECT recheck_date FROM task_board WHERE task_id=?",1,task.Id.ToString()).FirstOrDefault();
+                if(previous!=null && previous[0]!=null){date.Value=TaskStore.ParseCalendar(previous[0]);date.Checked=true;}
+                form.Controls.Add(state);form.Controls.Add(new Label{Text="대기 재확인 날짜",AutoSize=true});form.Controls.Add(date);
+                var ok=new Button{Text="변경 확인",DialogResult=DialogResult.OK,AutoSize=true};form.Controls.Add(ok);dialog.Controls.Add(form);
+                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                if(state.SelectedIndex==3)store.Complete(task.Id);
+                else store.SetBoardDetails(task.Id,(string)state.SelectedItem,null,date.Checked?date.Value.Date:(DateTime?)null);
+            }
+            RefreshViews();
+        }
+        private void OpenReview()
+        {
+            if(review.SelectedItems.Count!=1)return;object tag=review.SelectedItems[0].Tag;
+            if(tag is ChatRow)OpenChatRow(((ChatRow)tag).Value);
+            else if(tag is long)EditTask(store.List().Single(t=>t.Id==(long)tag));
+            else if(tag is AnnualCandidate){year.Value=DateTime.Today.Year;SelectedTab=annualPage;
+                foreach(ListViewItem row in annual.Items)if(((AnnualCandidate)row.Tag).Title==((AnnualCandidate)tag).Title && ((AnnualCandidate)row.Tag).Category==((AnnualCandidate)tag).Category){row.Selected=true;row.EnsureVisible();break;}}
+            else if(tag is AiRegistrationRequest)openInput(((AiRegistrationRequest)tag).Id);
+        }
+        private void Decide(string choice)
+        {
+            if(annual.SelectedItems.Count!=1)return;
+            store.DecideAnnual((int)year.Value,(AnnualCandidate)annual.SelectedItems[0].Tag,choice);RefreshViews();
+        }
+        private void Import(bool academic,string draft=null)
+        {
+            using(var dialog=new Form{Text=academic?"학사일정 가져오기":"업무일지 가져오기",Width=720,Height=420,StartPosition=FormStartPosition.CenterParent})
+            {
+                var text=new TextBox{Dock=DockStyle.Fill,Multiline=true,AcceptsTab=true,ScrollBars=ScrollBars.Both,WordWrap=false};
+                text.Text=draft??"";
+                var label=new Label{Dock=DockStyle.Top,AutoSize=true,Text=academic?"일정명 · 날짜(yyyy-MM-dd)를 탭으로 구분하세요.":"업무명 · 관측일(yyyy-MM-dd) · 구분 · 기준 학사일정을 탭으로 구분하세요. 기준이 없으면 빈 칸으로 두세요."};
+                var actions=Actions();Button(actions,"TSV 파일 열기",delegate{using(var fd=new OpenFileDialog{Filter="표준 업무 양식|*.tsv;*.txt"})if(fd.ShowDialog(dialog)==DialogResult.OK)text.Text=File.ReadAllText(fd.FileName,Encoding.UTF8);});
+                var save=new Button{Text="검토한 행 가져오기",AutoSize=true,DialogResult=DialogResult.OK};actions.Controls.Add(save);
+                dialog.Controls.Add(text);dialog.Controls.Add(actions);dialog.Controls.Add(label);
+                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                var rows=text.Lines.Where(l=>!String.IsNullOrWhiteSpace(l)).Select(l=>l.Split('\t')).ToList();
+                if(rows.Count==0) return;
+                store.ImportCalendarRows(rows,academic);RefreshViews();
+            }
+        }
+    }
+}

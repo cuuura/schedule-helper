@@ -68,7 +68,7 @@ namespace ScheduleHelperSample
                 using (var launchLock = new FileStream(databasePath + ".lock", FileMode.OpenOrCreate,
                     FileAccess.ReadWrite, FileShare.None))
                 using (TaskStore store = new TaskStore(databasePath))
-                using (SampleWindow window = new SampleWindow(store, startupAvailable))
+                using (SampleWindow window = new SampleWindow(store, startupAvailable, databasePath))
                     Application.Run(window);
 
                 return 0;
@@ -83,7 +83,7 @@ namespace ScheduleHelperSample
         }
     }
 
-    internal sealed class SampleWindow : Form
+    internal sealed partial class SampleWindow : Form
     {
         private static readonly Color Ink = Color.FromArgb(31, 43, 60);
         private static readonly Color Muted = Color.FromArgb(72, 86, 105);
@@ -141,6 +141,7 @@ namespace ScheduleHelperSample
         private TimeSpan? recoveryInterval;
         private DateTime? materializedDate;
         private WindowsQuickInput aiWindow;
+        private VoiceInputController voiceInput;
         private const int QuickInputHotkey = 0x245;
         private bool quickInputHotkeyRegistered;
 
@@ -151,16 +152,16 @@ namespace ScheduleHelperSample
         private static extern bool UnregisterHotKey(IntPtr window, int id);
         private IReadOnlyList<MissedReminder> missedReminders = Array.Empty<MissedReminder>();
 
-        internal SampleWindow(TaskStore store, bool startupAvailable)
+        internal SampleWindow(TaskStore store, bool startupAvailable, string databasePath=null)
         {
             this.store = store;
             Text = "스케쥴 헬퍼 · Windows 샘플";
-            TopMost = true;
+            TopMost = false;
             AutoScaleMode = AutoScaleMode.Dpi;
             Font = panelFont;
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(530, 440);
-            ClientSize = new Size(600, 500);
+            ClientSize = new Size(1120, 760);
             ForeColor = Ink;
             BackColor = Color.FromArgb(245, 248, 252);
 
@@ -261,7 +262,7 @@ namespace ScheduleHelperSample
                 footer.SetColumnSpan(startup, 2);
             }
             root.Controls.Add(footer, 0, 4);
-            Controls.Add(root);
+            InitializeWorkspace(root, databasePath);
 
             filter.SelectedIndexChanged += delegate { UpdateReminders(); };
             edit.Click += EditTask;
@@ -277,11 +278,14 @@ namespace ScheduleHelperSample
             Shown += delegate
             {
                 running = true;
+                AttachVoiceInput();
+                store.ApplyPendingAiReviewPolicies();
+                overlay.Show();
                 UpdateReminders();
                 if (startupAvailable)
                     ReadStartupSetting();
                 refreshTimer.Start();
-                titleInput.Focus();
+                if (startupAvailable) Hide();
             };
         }
 
@@ -499,7 +503,8 @@ namespace ScheduleHelperSample
             }
             try
             {
-                aiWindow = new WindowsQuickInput(store, panelFont, count => UpdateReminders(string.Format("업무 {0}건을 등록했습니다.", count)));
+                aiWindow = new WindowsQuickInput(store, panelFont,
+                    count => UpdateReminders(count > 0 ? string.Format("업무 {0}건을 등록했습니다.", count) : null), voiceInput);
                 aiWindow.FormClosed += delegate { aiWindow = null; };
                 aiWindow.Show(this);
             }
@@ -510,6 +515,26 @@ namespace ScheduleHelperSample
                 aiWindow = null;
                 SetStatus("AI 등록 화면을 열지 못했습니다. " + error.Message, true);
             }
+        }
+
+        private void AttachVoiceInput()
+        {
+            try
+            {
+                voiceInput = new VoiceInputController(ReceiveVoiceText);
+                voiceInput.StateChanged += delegate { if (running) SetStatus(voiceInput.StatusText, false); };
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                SetStatus("음성 단축키를 준비하지 못했습니다. 텍스트로 입력할 수 있습니다.", true);
+            }
+        }
+
+        private void ReceiveVoiceText(string text)
+        {
+            if (!running || suspended) return;
+            ShowAiRegistration(this, EventArgs.Empty);
+            if (aiWindow != null) aiWindow.AppendVoiceText(text);
         }
 
         private void ManageRecurrences(object sender, EventArgs args)
@@ -936,13 +961,16 @@ namespace ScheduleHelperSample
 
             if (args.CloseReason == CloseReason.UserClosing)
             {
-                args.Cancel = MessageBox.Show(this, "스케쥴 헬퍼를 종료할까요?\n앱이 꺼진 동안에는 알림을 받을 수 없습니다.",
-                    "종료 확인", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes;
+                var choice=MessageBox.Show(this,"프로그램을 종료하면 알림이 중단됩니다.\n예 · 종료   아니요 · 트레이로 숨기기","종료 확인",
+                    MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                args.Cancel=choice!=DialogResult.Yes;
+                if(choice==DialogResult.No) Hide();
             }
             if (!args.Cancel && running)
             {
                 running = false;
                 refreshTimer.Stop();
+                if (voiceInput != null) voiceInput.Dispose();
             }
         }
 
@@ -958,6 +986,7 @@ namespace ScheduleHelperSample
             {
                 if (message.WParam.ToInt32() == powerSuspend && !suspended)
                 {
+                    if (voiceInput != null) voiceInput.Cancel();
                     suspended = true;
                     recoveryPending = true;
                 }
@@ -997,6 +1026,7 @@ namespace ScheduleHelperSample
             string recurrenceError = TryMaterializeRecurrences(now.ToLocalTime().Date);
             try
             {
+                RefreshWorkspace(now, recoveryPending);
                 if (recoveryPending)
                 {
                     DateTime? previous;
@@ -1284,7 +1314,10 @@ namespace ScheduleHelperSample
         protected override void Dispose(bool disposing)
         {
             if (disposing)
+            {
+                DisposeWorkspace();
                 refreshTimer.Dispose();
+            }
             base.Dispose(disposing);
             if (disposing)
             {

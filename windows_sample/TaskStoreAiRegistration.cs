@@ -109,6 +109,7 @@ namespace ScheduleHelperSample
                 "request_id INTEGER NOT NULL REFERENCES ai_registration_requests(id), " +
                 "position INTEGER NOT NULL, media_type TEXT NOT NULL, data BLOB NOT NULL, " +
                 "PRIMARY KEY(request_id, position))");
+            EnsureAiReviewSchema();
         }
 
         private void EnsureAiColumns(string table, string[] names, string[] definitions)
@@ -241,8 +242,11 @@ namespace ScheduleHelperSample
             }
         }
 
-        internal bool SaveAiResponse(long id, AiTaskProposal[] proposals, long? expectedRevision = null)
+        internal bool SaveAiResponse(long id, AiTaskProposal[] proposals, long? expectedRevision = null,
+            AiReviewMode reviewMode = AiReviewMode.AlwaysReview)
         {
+            if (!Enum.IsDefined(typeof(AiReviewMode), reviewMode))
+                throw new ArgumentException("AI 등록 확인 방식을 선택하세요.");
             List<AiTaskProposal> normalized = NormalizeAiProposals(proposals);
             bool saved = false;
             WriteTransaction(delegate
@@ -267,6 +271,7 @@ namespace ScheduleHelperSample
                     }
                 }
                 SetAiState(id, "ready");
+                SaveAiReviewPolicy(id, reviewMode);
                 saved = true;
             });
             return saved;
@@ -303,7 +308,7 @@ namespace ScheduleHelperSample
                             throw new ArgumentException("추정하거나 읽을 수 없는 날짜는 직접 확인하세요.");
                         dueDate = proposal.DueDate;
                     }
-                    AddAiTask(proposal.Title, dueDate);
+                    AddAiTask(id, proposal.Title, dueDate);
                     MarkAiProposalApproved(id, index);
                     added++;
                 }
@@ -331,7 +336,7 @@ namespace ScheduleHelperSample
                         throw new ArgumentException("직접 등록할 AI 제안을 선택하세요.");
                     if (proposals[index].IsApproved)
                         return;
-                    AddAiTask(normalized, dueDate);
+                    AddAiTask(id, normalized, dueDate);
                     MarkAiProposalApproved(id, index);
                     if (proposals.Count(proposal => !proposal.IsApproved) == 1)
                         SetAiState(id, "approved");
@@ -340,7 +345,7 @@ namespace ScheduleHelperSample
                 {
                     if (proposals.Count != 0)
                         throw new ArgumentException("직접 등록할 AI 제안을 선택하세요.");
-                    AddAiTask(normalized, dueDate);
+                    AddAiTask(id, normalized, dueDate);
                     SetAiState(id, "approved");
                 }
                 registered = true;
@@ -535,10 +540,16 @@ namespace ScheduleHelperSample
 
         private void MarkAiProposalApproved(long id, int position)
         {
-            using (var statement = Prepare("UPDATE ai_registration_items SET approved=1 WHERE request_id=? AND position=?"))
+            SetAiProposalApproval(id, position, true);
+        }
+
+        private void SetAiProposalApproval(long id, int position, bool approved)
+        {
+            using (var statement = Prepare("UPDATE ai_registration_items SET approved=? WHERE request_id=? AND position=?"))
             {
-                Check(Native.sqlite3_bind_int64(statement.Handle, 1, id), Ok);
-                Check(Native.sqlite3_bind_int64(statement.Handle, 2, position), Ok);
+                Check(Native.sqlite3_bind_int64(statement.Handle, 1, approved ? 1 : 0), Ok);
+                Check(Native.sqlite3_bind_int64(statement.Handle, 2, id), Ok);
+                Check(Native.sqlite3_bind_int64(statement.Handle, 3, position), Ok);
                 Check(Native.sqlite3_step(statement.Handle), Done);
             }
         }
@@ -568,18 +579,20 @@ namespace ScheduleHelperSample
             }
         }
 
-        private void AddAiTask(string title, DateTime? date)
+        private long AddAiTask(long requestId, string title, DateTime? date)
         {
             Add(title, null);
-            if (!date.HasValue)
-                return;
             long taskId = ReadLastInsertedRowId();
+            LinkAiTaskSource(taskId, requestId);
+            if (!date.HasValue)
+                return taskId;
             using (var statement = Prepare("INSERT INTO task_deadlines (task_id,due_date) VALUES (?,?)"))
             {
                 Check(Native.sqlite3_bind_int64(statement.Handle, 1, taskId), Ok);
                 BindText(statement.Handle, 2, FormatLocalDate(date));
                 Check(Native.sqlite3_step(statement.Handle), Done);
             }
+            return taskId;
         }
 
         private static class AiNative

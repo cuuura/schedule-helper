@@ -1,0 +1,410 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace ScheduleHelperSample
+{
+    internal enum NativeNotificationMode
+    {
+        Quiet,
+        Normal,
+        Aggressive,
+        Persistent
+    }
+
+    internal sealed class NativeTaskNotifications : IDisposable
+    {
+        private readonly TaskStore store;
+        private readonly Timer balloonExpiry = new Timer { Interval = 30000 };
+        private readonly Action openDashboard;
+        private readonly Action<SampleTask> requestComplete;
+        private readonly Action<bool> setOverlayEmphasis;
+        private readonly List<Signal> batch = new List<Signal>();
+        private readonly Queue<Signal> persistent = new Queue<Signal>();
+        private readonly Queue<Signal[]> balloons = new Queue<Signal[]>();
+        private readonly Dictionary<long, DateTime> snoozes = new Dictionary<long, DateTime>();
+        private Dictionary<long, SampleTask> openTasks = new Dictionary<long, SampleTask>();
+        private DateTime? observedThrough;
+        private DateTime? batchUntil;
+        private NotifyIcon balloonIcon;
+        private long[] balloonDispatches = new long[0];
+        private bool balloonDisplayed;
+        private NotificationCard card;
+        private NativeNotificationMode mode = NativeNotificationMode.Normal;
+        private bool disposed;
+
+        internal NativeTaskNotifications(TaskStore store, Action openDashboard, Action<SampleTask> requestComplete, Action<bool> setOverlayEmphasis)
+        {
+            this.store = store;
+            this.openDashboard = openDashboard;
+            this.requestComplete = requestComplete;
+            this.setOverlayEmphasis = setOverlayEmphasis;
+            store.RecoverPendingNotificationDispatches();
+            balloonExpiry.Tick += delegate
+            {
+                ReleaseBalloon();
+                ShowNextBalloon();
+            };
+        }
+
+        internal NativeNotificationMode Mode
+        {
+            get { return mode; }
+            set
+            {
+                if (mode == value)
+                    return;
+                mode = value;
+                ClearVisibleAlerts();
+                setOverlayEmphasis(false);
+            }
+        }
+
+        internal void Update(IReadOnlyList<SampleTask> tasks, IReadOnlyDictionary<long, DateTime> deadlines,
+            TimeSpan? workEnd, DateTime nowUtc, bool recovering)
+        {
+            openTasks = tasks.Where(task => !task.CompletedUtc.HasValue).ToDictionary(task => task.Id);
+            if (recovering || !observedThrough.HasValue)
+            {
+                if (!observedThrough.HasValue || nowUtc > observedThrough.Value)
+                    observedThrough = nowUtc;
+                ClearVisibleAlerts();
+                foreach (long id in snoozes.Where(item => item.Value <= nowUtc).Select(item => item.Key).ToArray())
+                    snoozes.Remove(id);
+                setOverlayEmphasis(false);
+                return;
+            }
+            if (nowUtc <= observedThrough.Value)
+                return;
+
+            DateTime previous = observedThrough.Value;
+            observedThrough = nowUtc;
+            if (mode == NativeNotificationMode.Quiet)
+                return;
+
+            var due = new List<Signal>();
+            bool emphasize = false;
+            foreach (SampleTask task in openTasks.Values)
+            {
+                DateTime snoozedUntil;
+                if (snoozes.TryGetValue(task.Id, out snoozedUntil))
+                {
+                    if (snoozedUntil > nowUtc)
+                        continue;
+                    snoozes.Remove(task.Id);
+                    if (snoozedUntil > previous)
+                        due.Add(new Signal(task.Id, snoozedUntil, "다시 확인할 업무", false));
+                    continue;
+                }
+                Collect(due, task.Id, task.ReminderUtc, previous, nowUtc, "알림 시각 도달", false);
+                DateTime date;
+                if (!workEnd.HasValue || !deadlines.TryGetValue(task.Id, out date))
+                    continue;
+
+                DateTime localDeadline = date.Date.Add(workEnd.Value);
+                DateTime? deadline = ToUtc(localDeadline);
+                if (!deadline.HasValue)
+                    continue;
+                if (mode == NativeNotificationMode.Normal)
+                {
+                    DateTime warning = date.Date.AddHours(17);
+                    DateTime? point = warning < localDeadline ? ToUtc(warning) : deadline;
+                    Collect(due, task.Id, point, previous, nowUtc, warning < localDeadline ? "오늘 마감 · 사전 경고" : "마감 시각 도달", warning >= localDeadline);
+                }
+                else
+                {
+                    if (mode == NativeNotificationMode.Aggressive)
+                    {
+                        Collect(due, task.Id, ShiftBack(deadline.Value, TimeSpan.FromHours(3)), previous, nowUtc, "마감 3시간 전", false);
+                        Collect(due, task.Id, ShiftBack(deadline.Value, TimeSpan.FromHours(1)), previous, nowUtc, "마감 1시간 전", false);
+                        emphasize |= deadline.Value >= nowUtc && deadline.Value - nowUtc <= TimeSpan.FromHours(1);
+                    }
+                    Collect(due, task.Id, ShiftBack(deadline.Value, TimeSpan.FromMinutes(10)), previous, nowUtc, "마감 10분 전", true);
+                }
+            }
+            setOverlayEmphasis(emphasize);
+
+            var latest = due.GroupBy(item => item.TaskId).Select(group => group.OrderByDescending(item => item.At)
+                .ThenByDescending(item => item.Urgent).First()).OrderByDescending(item => item.Urgent).ThenBy(item => item.At);
+            foreach (Signal item in latest)
+            {
+                if (mode == NativeNotificationMode.Persistent)
+                    persistent.Enqueue(item);
+                else if (item.Urgent)
+                    ShowBalloon(new[] { item });
+                else
+                {
+                    batchUntil = batchUntil ?? nowUtc.AddMinutes(5);
+                    batch.RemoveAll(queued => queued.TaskId == item.TaskId);
+                    batch.Add(item);
+                }
+            }
+            if (batchUntil.HasValue && batchUntil.Value <= nowUtc)
+            {
+                var deliver = batch.Where(item => openTasks.ContainsKey(item.TaskId)).ToArray();
+                batchUntil = null;
+                batch.Clear();
+                if (deliver.Length > 0)
+                    ShowBalloon(deliver);
+            }
+            ShowNextPersistent();
+        }
+
+        private static DateTime? ToUtc(DateTime local)
+        {
+            DateTime neutral = DateTime.SpecifyKind(local, DateTimeKind.Unspecified);
+            TimeZoneInfo zone = TimeZoneInfo.Local;
+            return zone.IsInvalidTime(neutral) ? (DateTime?)null : TimeZoneInfo.ConvertTimeToUtc(neutral, zone);
+        }
+
+        private static DateTime? ShiftBack(DateTime dateTime, TimeSpan offset)
+        {
+            return dateTime.Ticks < offset.Ticks ? (DateTime?)null : dateTime - offset;
+        }
+
+        private static void Collect(List<Signal> signals, long id, DateTime? at, DateTime previous, DateTime now, string label, bool urgent)
+        {
+            if (at.HasValue && at.Value > previous && at.Value <= now)
+                signals.Add(new Signal(id, at.Value, label, urgent));
+        }
+
+        private void ShowBalloon(Signal[] signals)
+        {
+            balloons.Enqueue(signals);
+            ShowNextBalloon();
+        }
+
+        private void ShowNextBalloon()
+        {
+            if (disposed || balloonIcon != null)
+                return;
+            while (balloons.Count > 0)
+            {
+                Signal[] queued = balloons.Dequeue();
+                var accepted = new List<Signal>();
+                var ids = new List<long>();
+                try
+                {
+                    foreach (Signal item in queued.Where(item => openTasks.ContainsKey(item.TaskId)))
+                    {
+                        long? dispatch = store.BeginNotificationDispatch(item.TaskId, item.At);
+                        if (dispatch.HasValue)
+                        {
+                            accepted.Add(item);
+                            ids.Add(dispatch.Value);
+                        }
+                    }
+                    if (accepted.Count == 0)
+                        continue;
+
+                    var icon = new NotifyIcon { Icon = SystemIcons.Information, Text = "스케쥴 헬퍼" };
+                    balloonIcon = icon;
+                    balloonDispatches = ids.ToArray();
+                    balloonDisplayed = false;
+                    icon.BalloonTipShown += delegate
+                    {
+                        if (balloonIcon != icon)
+                            return;
+                        balloonDisplayed = true;
+                        FinishDispatches(balloonDispatches, true);
+                    };
+                    icon.BalloonTipClosed += delegate
+                    {
+                        if (balloonIcon != icon)
+                            return;
+                        ReleaseBalloon();
+                        ShowNextBalloon();
+                    };
+                    icon.BalloonTipClicked += delegate
+                    {
+                        if (balloonIcon != icon)
+                            return;
+                        balloonDisplayed = true;
+                        FinishDispatches(balloonDispatches, true);
+                        ReleaseBalloon();
+                        if (accepted.Count == 1 && openTasks.ContainsKey(accepted[0].TaskId))
+                            ShowCard(accepted[0], false, null);
+                        else
+                            openDashboard();
+                        ShowNextBalloon();
+                    };
+                    icon.Visible = true;
+                    string title = accepted.Count == 1 ? accepted[0].Label : "챙길 업무 " + accepted.Count + "건";
+                    string body = string.Join("\n", accepted.Take(3).Select(item => openTasks[item.TaskId].Title));
+                    icon.ShowBalloonTip(5000, title, body, ToolTipIcon.Info);
+                    balloonExpiry.Start();
+                    return;
+                }
+                catch (Exception error)
+                {
+                    FinishDispatches(ids, false);
+                    ReleaseBalloon();
+                    System.Diagnostics.Trace.WriteLine("Cannot show Windows notification: " + error.Message);
+                }
+            }
+        }
+
+        private void ReleaseBalloon()
+        {
+            balloonExpiry.Stop();
+            NotifyIcon icon = balloonIcon;
+            balloonIcon = null;
+            if (icon == null)
+                return;
+            if (!balloonDisplayed)
+                FinishDispatches(balloonDispatches, false);
+            balloonDispatches = new long[0];
+            icon.Visible = false;
+            icon.Dispose();
+        }
+
+        private void FinishDispatches(IEnumerable<long> ids, bool displayed)
+        {
+            try { store.FinishNotificationDispatch(ids, displayed); }
+            catch (Exception error) { System.Diagnostics.Trace.WriteLine("Cannot record Windows notification: " + error.Message); }
+        }
+
+        private void ShowNextPersistent()
+        {
+            if (disposed || mode != NativeNotificationMode.Persistent || card != null)
+                return;
+            while (persistent.Count > 0)
+            {
+                Signal item = persistent.Dequeue();
+                if (openTasks.ContainsKey(item.TaskId))
+                {
+                    long? dispatch = store.BeginNotificationDispatch(item.TaskId, item.At);
+                    if (dispatch.HasValue)
+                    {
+                        ShowCard(item, true, dispatch);
+                        return;
+                    }
+                }
+            }
+        }
+
+        private void ShowCard(Signal item, bool keepOpen, long? dispatch)
+        {
+            SampleTask task;
+            if (card != null || !openTasks.TryGetValue(item.TaskId, out task))
+                return;
+            var next = new NotificationCard(item.Label, task.Title, keepOpen, mode == NativeNotificationMode.Normal ? 60 : 10);
+            card = next;
+            bool displayed = false;
+            next.Shown += delegate
+            {
+                displayed = true;
+                if (dispatch.HasValue)
+                    FinishDispatches(new[] { dispatch.Value }, true);
+            };
+            next.FormClosed += delegate
+            {
+                if (dispatch.HasValue && !displayed)
+                    FinishDispatches(new[] { dispatch.Value }, false);
+                card = null;
+                ShowNextPersistent();
+            };
+            next.OpenDashboard.Click += delegate { next.Close(); openDashboard(); };
+            next.Acknowledge.Click += delegate { next.Close(); };
+            next.Complete.Click += delegate { next.Close(); requestComplete(task); };
+            next.Snooze.Click += delegate
+            {
+                snoozes[item.TaskId] = DateTime.UtcNow.AddMinutes(next.SnoozeMinutes);
+                next.Close();
+            };
+            try { next.Show(); }
+            catch
+            {
+                if (dispatch.HasValue && !displayed)
+                    FinishDispatches(new[] { dispatch.Value }, false);
+                card = null;
+                next.Dispose();
+                throw;
+            }
+        }
+
+        private void ClearVisibleAlerts()
+        {
+            batch.Clear();
+            persistent.Clear();
+            balloons.Clear();
+            ReleaseBalloon();
+            batchUntil = null;
+            if (card != null)
+                card.Close();
+        }
+
+        public void Dispose()
+        {
+            disposed = true;
+            ClearVisibleAlerts();
+            balloonExpiry.Dispose();
+        }
+
+        private sealed class Signal
+        {
+            internal readonly long TaskId;
+            internal readonly DateTime At;
+            internal readonly string Label;
+            internal readonly bool Urgent;
+
+            internal Signal(long taskId, DateTime at, string label, bool urgent)
+            {
+                TaskId = taskId;
+                At = at;
+                Label = label;
+                Urgent = urgent;
+            }
+        }
+
+        private sealed class NotificationCard : Form
+        {
+            internal readonly Button OpenDashboard = new Button { AutoSize = true, Text = "상세" };
+            internal readonly Button Acknowledge = new Button { AutoSize = true, Text = "확인" };
+            internal readonly Button Complete = new Button { AutoSize = true, Text = "완료…" };
+            internal readonly Button Snooze = new Button { AutoSize = true };
+            internal readonly int SnoozeMinutes;
+
+            internal NotificationCard(string label, string title, bool persistent, int snoozeMinutes)
+            {
+                SnoozeMinutes = snoozeMinutes;
+                Snooze.Text = snoozeMinutes == 60 ? "1시간 뒤" : "10분 뒤";
+                Text = label;
+                FormBorderStyle = persistent ? FormBorderStyle.None : FormBorderStyle.FixedToolWindow;
+                TopMost = true;
+                StartPosition = FormStartPosition.Manual;
+                AutoScaleMode = AutoScaleMode.Dpi;
+                ClientSize = new Size(395, 155);
+                Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+                Location = new Point(Math.Max(area.Left, area.Right - Width - 14), Math.Max(area.Top, area.Bottom - Height - 14));
+                var layout = new TableLayoutPanel { ColumnCount = 1, RowCount = 3, Dock = DockStyle.Fill, Padding = new Padding(12) };
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                layout.Controls.Add(new Label { Text = label, ForeColor = Color.Maroon, AutoSize = true }, 0, 0);
+                layout.Controls.Add(new Label { Text = title, Dock = DockStyle.Fill, AutoEllipsis = true }, 0, 1);
+                var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+                buttons.Controls.Add(Complete);
+                buttons.Controls.Add(Snooze);
+                buttons.Controls.Add(OpenDashboard);
+                buttons.Controls.Add(Acknowledge);
+                layout.Controls.Add(buttons, 0, 2);
+                Controls.Add(layout);
+            }
+
+            protected override bool ShowWithoutActivation { get { return true; } }
+
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    CreateParams value = base.CreateParams;
+                    value.ExStyle = (value.ExStyle | 0x08000080) & ~0x40000;
+                    return value;
+                }
+            }
+        }
+    }
+}

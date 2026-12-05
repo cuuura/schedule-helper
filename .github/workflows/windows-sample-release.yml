@@ -51,16 +51,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Quick input smoke compilation failed' }
           & $probe $env:RUNNER_TEMP
           if ($LASTEXITCODE -ne 0) { throw 'Quick input smoke failed' }
-          foreach ($suite in @('AiContractSmoke', 'CliTransportSmoke')) {
+          foreach ($suite in @('AiContractSmoke', 'CliTransportSmoke', 'DashboardSmoke', 'OverlaySmoke')) {
             $program = Join-Path $env:RUNNER_TEMP "$suite.exe"
             & $compiler /nologo /warnaserror+ "/main:$suite" /platform:x64 /codepage:65001 "/out:$program" `
               /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll `
               /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll `
               ".github\scripts\$suite.cs" $sources
             if ($LASTEXITCODE -ne 0) { throw "$suite compilation failed" }
-            if ($suite -eq 'AiContractSmoke') { & $program $env:RUNNER_TEMP } else { & $program --run }
+            if ($suite -eq 'CliTransportSmoke') { & $program --run } else { & $program $env:RUNNER_TEMP }
             if ($LASTEXITCODE -ne 0) { throw "$suite failed" }
           }
+
+      - name: Build and sign the optional voice package
+        shell: powershell
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'voice-kit'
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=ScheduleHelper Local Voice' -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable
+          try {
+            .\windows_voice\Build-WindowsVoice.ps1 -OutputDirectory $out -SigningThumbprint $cert.Thumbprint
+            Export-Certificate -Cert $cert -FilePath (Join-Path $out 'ScheduleHelperVoice.cer') | Out-Null
+            Copy-Item windows_voice/Install-WindowsVoice.ps1 $out
+            Compress-Archive -Path "$out\*" -DestinationPath 'release/ScheduleHelper-voice-kit.zip'
+          } finally { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -77,6 +89,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'dashboard.png') release/ScheduleHelper-dashboard.png
           Copy-Item (Join-Path $env:RUNNER_TEMP 'quick-input.png') release/ScheduleHelper-quick-input.png
           $assets = @(Get-ChildItem -File release | ForEach-Object FullName)
           gh release upload $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY

@@ -15,9 +15,12 @@ namespace ScheduleHelperSample
     {
         private readonly TaskStore store;
         private readonly Action<int> onRegistered;
+        private readonly VoiceInputController voice;
         private readonly TabControl tabs = new TabControl { Dock = DockStyle.Fill };
         private readonly TabPage quick = new TabPage("빠른 입력");
         private readonly TabPage inbox = new TabPage("미처리 자료함");
+        private readonly TabPage confirmation = new TabPage("확인함");
+        private readonly TabPage automaticHistory = new TabPage("자동 등록 기록");
         private readonly FlowLayoutPanel sources = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, AccessibleName = "저장된 원본", AutoScroll = true, WrapContents = false, Padding = new Padding(5)
@@ -27,9 +30,13 @@ namespace ScheduleHelperSample
         private readonly TextBox memo = new TextBox { Dock = DockStyle.Fill, Multiline = true, ScrollBars = ScrollBars.Vertical, MaxLength = TaskStore.MaxAiMemoLength, AccessibleName = "추가 메모" };
         private readonly ListView proposals = new ListView { Dock = DockStyle.Fill, View = View.Details, CheckBoxes = true, FullRowSelect = true, MultiSelect = false, AccessibleName = "업무 제안" };
         private readonly ListView pending = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, AccessibleName = "미처리 자료 목록" };
+        private readonly ListView confirmations = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, AccessibleName = "확인 대기 목록" };
+        private readonly ListView registrations = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, AccessibleName = "자동 등록 기록" };
         private readonly Label notice = new Label { AutoSize = true, Dock = DockStyle.Fill };
         private readonly Label resultNotice = new Label { AutoSize = true, Dock = DockStyle.Fill };
         private readonly Label inboxNotice = new Label { AutoSize = true, Dock = DockStyle.Fill };
+        private readonly Label confirmationNotice = new Label { AutoSize = true, Dock = DockStyle.Fill };
+        private readonly Label historyNotice = new Label { AutoSize = true, Dock = DockStyle.Fill };
         private readonly Button paste = new Button { Text = "붙여넣기", AutoSize = true };
         private readonly Button files = new Button { Text = "+ 파일", AutoSize = true };
         private readonly Button fresh = new Button { Text = "새 자료", AutoSize = true };
@@ -46,6 +53,11 @@ namespace ScheduleHelperSample
         private readonly Button showResults = new Button { Text = "제안 보기", AutoSize = true };
         private readonly Button reopen = new Button { Text = "열기", AutoSize = true };
         private readonly Button dismiss = new Button { Text = "제외…", AutoSize = true };
+        private readonly Button openConfirmation = new Button { Text = "선택한 제안 확인", AutoSize = true };
+        private readonly Button showConfirmation = new Button { Text = "확인함", AutoSize = true };
+        private readonly Button undo = new Button { Text = "실행 취소…", AutoSize = true };
+        private readonly Button microphone = new Button { Text = "음성 입력", AutoSize = true, Visible = false };
+        private readonly Button reviewSettings = new Button { Text = "등록 확인 방식…", AutoSize = true };
         private readonly FormsTimer memoTimer = new FormsTimer { Interval = 500 };
         private readonly Dictionary<int, DateTime?> dateDecisions = new Dictionary<int, DateTime?>();
         private AiRegistrationRequest request;
@@ -55,10 +67,11 @@ namespace ScheduleHelperSample
         private bool closed;
         private bool showingOriginals;
 
-        internal WindowsQuickInput(TaskStore store, Font font, Action<int> onRegistered)
+        internal WindowsQuickInput(TaskStore store, Font font, Action<int> onRegistered, VoiceInputController voice = null)
         {
             this.store = store;
             this.onRegistered = onRegistered;
+            this.voice = voice;
             Text = "빠른 입력 · 스케쥴 헬퍼";
             Font = font;
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -68,9 +81,12 @@ namespace ScheduleHelperSample
             ShowInTaskbar = false;
             tabs.TabPages.Add(quick);
             tabs.TabPages.Add(inbox);
+            tabs.TabPages.Add(confirmation);
+            tabs.TabPages.Add(automaticHistory);
             Controls.Add(tabs);
             BuildQuickPage();
             BuildInbox();
+            BuildReviewPages();
 
             paste.Click += delegate { PasteSource(); };
             files.Click += AddFiles;
@@ -94,12 +110,22 @@ namespace ScheduleHelperSample
             reopen.Click += Reopen;
             pending.DoubleClick += Reopen;
             dismiss.Click += Dismiss;
+            openConfirmation.Click += OpenSelectedConfirmation;
+            confirmations.DoubleClick += OpenSelectedConfirmation;
+            showConfirmation.Click += delegate { ShowConfirmationInbox(); };
+            undo.Click += UndoAutomaticRegistration;
+            reviewSettings.Click += ChangeReviewMode;
+            microphone.Click += delegate { if (voice != null) voice.ToggleButton(); };
+            if (voice != null)
+                voice.StateChanged += VoiceStateChanged;
             proposals.SelectedIndexChanged += delegate { UpdateButtons(); };
             proposals.ItemChecked += delegate { UpdateButtons(); };
             pending.SelectedIndexChanged += delegate { UpdateButtons(); };
+            confirmations.SelectedIndexChanged += delegate { UpdateButtons(); };
+            registrations.SelectedIndexChanged += delegate { UpdateButtons(); };
             tabs.SelectedIndexChanged += delegate
             {
-                if (tabs.SelectedTab == inbox)
+                if (tabs.SelectedTab != quick)
                     RunUi(delegate { SaveMemo(); RefreshInbox(); });
             };
             memo.TextChanged += delegate
@@ -136,11 +162,11 @@ namespace ScheduleHelperSample
             compose.Controls.Add(sources, 0, 1);
             compose.Controls.Add(new Label { Text = "추가 메모 (선택)", AutoSize = true }, 0, 2);
             compose.Controls.Add(memo, 0, 3);
-            var transmission = Buttons(analyze, cancel);
+            var transmission = Buttons(microphone, analyze, cancel);
             transmission.Controls.Add(new Label { Text = "분석하면 로그인한 Claude Code를 통해 외부 서비스에 자료가 전송됩니다.", AutoSize = true, Margin = new Padding(8, 6, 3, 3) });
             compose.Controls.Add(transmission, 0, 4);
             compose.Controls.Add(notice, 0, 5);
-            compose.Controls.Add(Buttons(paste, fresh, defer, manual, showResults), 0, 6);
+            compose.Controls.Add(Buttons(paste, fresh, defer, manual, showResults, reviewSettings), 0, 6);
 
             results.ColumnCount = 1;
             results.RowCount = 4;
@@ -155,7 +181,7 @@ namespace ScheduleHelperSample
             proposals.Columns.Add("날짜", 120);
             proposals.Columns.Add("근거", 235);
             results.Controls.Add(proposals, 0, 2);
-            results.Controls.Add(Buttons(approve, dateReview, originals, resultManual, resultDefer, resultFresh), 0, 3);
+            results.Controls.Add(Buttons(approve, dateReview, originals, resultManual, resultDefer, resultFresh, showConfirmation), 0, 3);
             quick.Controls.Add(compose);
             quick.Controls.Add(results);
         }
@@ -177,6 +203,74 @@ namespace ScheduleHelperSample
             inbox.Controls.Add(layout);
         }
 
+        private void BuildReviewPages()
+        {
+            confirmations.Columns.Add("확인할 업무", 270);
+            confirmations.Columns.Add("날짜", 155);
+            confirmations.Columns.Add("근거", 240);
+            AddListPage(confirmation, confirmationNotice, confirmations, openConfirmation);
+            registrations.Columns.Add("자료", 135);
+            registrations.Columns.Add("등록 시각", 170);
+            registrations.Columns.Add("업무", 85);
+            registrations.Columns.Add("상태", 140);
+            AddListPage(automaticHistory, historyNotice, registrations, undo);
+        }
+
+        private static void AddListPage(TabPage page, Label message, ListView list, Button action)
+        {
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(10), ColumnCount = 1, RowCount = 3 };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.Controls.Add(message, 0, 0);
+            layout.Controls.Add(list, 0, 1);
+            layout.Controls.Add(Buttons(action), 0, 2);
+            page.Controls.Add(layout);
+        }
+
+        private void ChangeReviewMode(object sender, EventArgs args)
+        {
+            RunUi(delegate
+            {
+                using (var dialog = CreateDialog("AI 등록 확인 방식", 550, 195))
+                {
+                    var choices = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList,
+                        AccessibleName = "AI 등록 확인 방식" };
+                    choices.Items.AddRange(new object[] { "항상 확인", "중요한 것만 확인", "자동 처리" });
+                    choices.SelectedIndex = (int)store.ReadAiReviewMode();
+                    var details = new Label { Dock = DockStyle.Fill, AutoSize = false, Padding = new Padding(0, 8, 0, 0) };
+                    Action explain = delegate
+                    {
+                        if (choices.SelectedIndex == 0)
+                            details.Text = "모든 제안을 확인한 뒤 직접 등록합니다.";
+                        else if (choices.SelectedIndex == 1)
+                            details.Text = "저장된 원문에서 업무명과 같은 줄에 명시된 날짜를 확인한 경우 자동 등록합니다. 나머지 제안은 확인함에 남습니다.";
+                        else
+                            details.Text = "원문으로 업무명과 마감일을 확인할 수 있는 제안과, 명시된 날짜 없이 이름만 확인되는 제안을 자동 등록합니다. 추정하거나 읽기 어려운 기한과 이미지에서만 읽은 제안은 확인함에 남습니다.";
+                    };
+                    choices.SelectedIndexChanged += delegate { explain(); };
+                    explain();
+                    var save = new Button { Text = "저장", AutoSize = true, DialogResult = DialogResult.OK };
+                    var cancelChoice = new Button { Text = "취소", AutoSize = true, DialogResult = DialogResult.Cancel };
+                    var buttons = Buttons(save, cancelChoice);
+                    buttons.Dock = DockStyle.Bottom;
+                    var area = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12) };
+                    area.Controls.Add(details);
+                    area.Controls.Add(choices);
+                    area.Controls.Add(buttons);
+                    dialog.Controls.Add(area);
+                    dialog.AcceptButton = save;
+                    dialog.CancelButton = cancelChoice;
+                    if (dialog.ShowDialog(this) == DialogResult.OK)
+                    {
+                        store.SetAiReviewMode((AiReviewMode)choices.SelectedIndex);
+                        ShowNotice("다음 분석부터 " + choices.SelectedItem + " 방식이 적용됩니다.");
+                    }
+                }
+            });
+        }
+
         private static FlowLayoutPanel Buttons(params Control[] controls)
         {
             var panel = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
@@ -190,6 +284,77 @@ namespace ScheduleHelperSample
             Activate();
             if (paste.Enabled && compose.Visible)
                 paste.Focus();
+        }
+
+        internal void OpenSavedRequest(long id)
+        {
+            RunUi(delegate
+            {
+                if (analysis != null)
+                    throw new InvalidOperationException("진행 중인 분석이 끝난 뒤 다른 자료를 여세요.");
+                SaveMemo();
+                LoadRequest(id);
+                tabs.SelectedTab = quick;
+                Activate();
+            });
+        }
+
+        internal void ShowConfirmationInbox()
+        {
+            RunUi(delegate
+            {
+                SaveMemo();
+                RefreshInbox();
+                tabs.SelectedTab = confirmation;
+                Activate();
+            });
+        }
+
+        internal void ShowPendingInbox()
+        {
+            OpenInbox();
+            Activate();
+        }
+
+        internal void AppendVoiceText(string text)
+        {
+            if (String.IsNullOrWhiteSpace(text))
+                return;
+            RunUi(delegate
+            {
+                if (analysis != null)
+                    throw new InvalidOperationException("분석이 끝나면 음성 입력을 다시 시작하세요.");
+                if (request == null || request.IsReady)
+                {
+                    SaveMemo();
+                    LoadRequest(store.CreateAiRequest(text));
+                }
+                else
+                {
+                    string combined = memo.Text.Length == 0 ? text : memo.Text + Environment.NewLine + text;
+                    if (combined.Length > TaskStore.MaxAiMemoLength)
+                        throw new InvalidOperationException("메모가 2,000자를 넘습니다. 음성 내용을 나눠 입력하세요.");
+                    memo.Text = combined;
+                    SaveMemo();
+                }
+                tabs.SelectedTab = quick;
+                RefreshInbox();
+                ShowNotice("음성 내용을 저장했습니다.");
+            });
+        }
+
+        private void VoiceStateChanged()
+        {
+            if (IsDisposed || closed)
+                return;
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action(VoiceStateChanged));
+                return;
+            }
+            UpdateButtons();
+            if (voice != null && !String.IsNullOrWhiteSpace(voice.StatusText))
+                ShowNotice(voice.StatusText);
         }
 
         private void StartFresh()
@@ -458,11 +623,13 @@ namespace ScheduleHelperSample
             AiRegistrationRequest submitted;
             IReadOnlyList<AiAnalysisImage> submittedImages;
             string input;
+            AiReviewMode mode;
             try
             {
                 SaveMemo();
                 submitted = ReadRequest(request.Id);
                 submittedImages = store.ReadAiRequestImages(submitted.Id, submitted.Revision);
+                mode = store.ReadAiReviewMode();
                 input = submitted.Input;
                 if (input.Length == 0)
                     input = "첨부한 이미지에서 업무를 추출해 주세요.";
@@ -484,21 +651,29 @@ namespace ScheduleHelperSample
             ShowNotice("Claude Code 분석 중…");
             string errorText = null;
             bool markFailed = false;
+            int automaticallyRegistered = 0;
             try
             {
                 AiTaskProposal[] result = await AiTaskClient.AnalyzeAsync(input, submittedImages, attempt.Token);
                 attempt.Token.ThrowIfCancellationRequested();
                 if (!closed && !IsDisposed)
                 {
-                    try
-                    {
-                        if (!store.SaveAiResponse(submitted.Id, result, submitted.Revision))
-                            errorText = "자료가 바뀌어서 응답을 저장하지 못했습니다. 원본을 확인하세요.";
-                    }
+                    bool saved = false;
+                    try { saved = store.SaveAiResponse(submitted.Id, result, submitted.Revision, mode); }
                     catch (Exception error)
                     {
                         errorText = "분석 결과를 저장하지 못했습니다. " + error.Message;
                     }
+                    if (saved)
+                    {
+                        try { automaticallyRegistered = store.ApplyAiReviewPolicy(submitted.Id); }
+                        catch (Exception error)
+                        {
+                            errorText = "제안은 저장됐습니다. 자동 등록을 완료하지 못했습니다. " + error.Message;
+                        }
+                    }
+                    else if (errorText == null)
+                        errorText = "자료가 바뀌어서 응답을 저장하지 못했습니다. 원본을 확인하세요.";
                 }
             }
             catch (OperationCanceledException)
@@ -537,10 +712,20 @@ namespace ScheduleHelperSample
             {
                 if (markFailed)
                     store.MarkAiAnalysisFailed(submitted.Id, submitted.Revision);
-                LoadRequest(submitted.Id);
+                bool remains = store.ListPendingAiRequests().Any(item => item.Id == submitted.Id);
+                LoadRequest(remains ? submitted.Id : (long?)null);
                 RefreshInbox();
                 if (errorText != null)
                     ShowNotice(errorText, true);
+                else if (automaticallyRegistered > 0)
+                {
+                    onRegistered(automaticallyRegistered);
+                    ShowNotice("업무 " + automaticallyRegistered + "건을 자동 등록했습니다. " +
+                        (remains ? "남은 제안은 확인함에서 검토하세요. " : "") + "자동 등록 기록에서 실행 취소할 수 있습니다.");
+                    if (!remains)
+                        tabs.SelectedTab = automaticHistory;
+                    SelectAutomaticHistory(submitted.Id);
+                }
                 else
                     ShowNotice(proposals.Items.Count == 0 ? "읽어 낸 업무 제안이 없습니다." : "제안을 검토하고 등록할 업무를 선택하세요.");
             });
@@ -757,7 +942,107 @@ namespace ScheduleHelperSample
                 pending.EndUpdate();
             }
             inboxNotice.Text = records.Count == 0 ? "미처리 자료가 없습니다." : "미처리 자료 " + records.Count + "건";
+            RefreshConfirmations(records);
+            RefreshAutomaticHistory();
             UpdateButtons();
+        }
+
+        private void RefreshConfirmations(IEnumerable<AiRegistrationRequest> records)
+        {
+            var selected = confirmations.SelectedItems.Count == 1
+                ? (Tuple<long, int>)confirmations.SelectedItems[0].Tag : null;
+            confirmations.Items.Clear();
+            foreach (AiRegistrationRequest item in records.Where(item => item.IsReady))
+            {
+                for (int i = 0; i < item.Proposals.Count; i++)
+                {
+                    AiTaskProposal proposal = item.Proposals[i];
+                    if (proposal.IsApproved)
+                        continue;
+                    var target = Tuple.Create(item.Id, i);
+                    var row = new ListViewItem(proposal.Title) { Tag = target };
+                    row.SubItems.Add(DateText(proposal, -1));
+                    row.SubItems.Add(proposal.DateEvidence ?? "");
+                    confirmations.Items.Add(row);
+                    if (target.Equals(selected))
+                        row.Selected = true;
+                }
+            }
+            confirmationNotice.Text = confirmations.Items.Count == 0
+                ? "확인할 제안이 없습니다." : "확인할 제안 " + confirmations.Items.Count + "건";
+        }
+
+        private void OpenSelectedConfirmation(object sender, EventArgs args)
+        {
+            if (confirmations.SelectedItems.Count != 1 || analysis != null)
+                return;
+            var target = (Tuple<long, int>)confirmations.SelectedItems[0].Tag;
+            OpenSavedRequest(target.Item1);
+            if (request == null || request.Id != target.Item1)
+                return;
+            ListViewItem row = proposals.Items.Cast<ListViewItem>().FirstOrDefault(item => (int)item.Tag == target.Item2);
+            if (row != null)
+            {
+                row.Selected = true;
+                row.EnsureVisible();
+                proposals.Focus();
+            }
+        }
+
+        private void RefreshAutomaticHistory()
+        {
+            var selected = registrations.SelectedItems.Count == 1
+                ? (AiAutomaticRegistration)registrations.SelectedItems[0].Tag : null;
+            registrations.Items.Clear();
+            foreach (AiAutomaticRegistration item in store.ListAiAutomaticRegistrations())
+            {
+                var row = new ListViewItem("자료 #" + item.RequestId) { Tag = item };
+                row.SubItems.Add(item.AppliedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
+                row.SubItems.Add(item.Count + "건");
+                row.SubItems.Add(item.UndoneUtc.HasValue ? "실행 취소됨" : "등록됨");
+                registrations.Items.Add(row);
+                if (selected != null && selected.RequestId == item.RequestId)
+                    row.Selected = true;
+            }
+            historyNotice.Text = registrations.Items.Count == 0 ? "자동 등록 기록이 없습니다." : "자동 등록 기록";
+        }
+
+        private void SelectAutomaticHistory(long id)
+        {
+            ListViewItem row = registrations.Items.Cast<ListViewItem>()
+                .FirstOrDefault(item => ((AiAutomaticRegistration)item.Tag).RequestId == id);
+            if (row != null)
+            {
+                row.Selected = true;
+                row.EnsureVisible();
+            }
+        }
+
+        private void UndoAutomaticRegistration(object sender, EventArgs args)
+        {
+            if (analysis != null || registrations.SelectedItems.Count != 1)
+                return;
+            var item = (AiAutomaticRegistration)registrations.SelectedItems[0].Tag;
+            if (item.UndoneUtc.HasValue)
+                return;
+            if (MessageBox.Show(this, "자동 등록된 업무 " + item.Count + "건을 취소하고 제안을 확인함으로 돌릴까요?",
+                "자동 등록 실행 취소", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+            RunUi(delegate
+            {
+                int undone = store.UndoAiAutomaticRegistration(item.RequestId);
+                if (undone == 0)
+                {
+                    RefreshInbox();
+                    ShowNotice("이 자동 등록 기록은 이미 실행 취소되었습니다.");
+                    return;
+                }
+                onRegistered(0);
+                OpenSavedRequest(item.RequestId);
+                RefreshInbox();
+                ShowNotice("자동 등록을 취소했습니다. 제안의 제목과 날짜를 다시 확인할 수 있습니다.");
+            });
         }
 
         private void Reopen(object sender, EventArgs args)
@@ -818,6 +1103,14 @@ namespace ScheduleHelperSample
             dateReview.Enabled = !busy && ready && proposals.SelectedItems.Count == 1;
             approve.Enabled = !busy && ready && proposals.CheckedItems.Count > 0;
             reopen.Enabled = dismiss.Enabled = !busy && pending.SelectedItems.Count == 1;
+            openConfirmation.Enabled = !busy && confirmations.SelectedItems.Count == 1;
+            showConfirmation.Enabled = !busy;
+            undo.Enabled = !busy && registrations.SelectedItems.Count == 1 &&
+                !((AiAutomaticRegistration)registrations.SelectedItems[0].Tag).UndoneUtc.HasValue;
+            reviewSettings.Enabled = !busy;
+            microphone.Visible = voice != null && voice.IsAvailable;
+            microphone.Enabled = !busy && voice != null && (voice.IsRunning || CanEditSource());
+            microphone.Text = voice != null && voice.IsRunning ? "음성 종료" : "음성 입력";
             showResults.Visible = ready && showingOriginals;
             bool showResult = ready && !showingOriginals;
             results.Visible = showResult;
@@ -840,6 +1133,16 @@ namespace ScheduleHelperSample
             {
                 inboxNotice.Text = message;
                 inboxNotice.ForeColor = notice.ForeColor;
+            }
+            if (tabs.SelectedTab == confirmation)
+            {
+                confirmationNotice.Text = message;
+                confirmationNotice.ForeColor = notice.ForeColor;
+            }
+            if (tabs.SelectedTab == automaticHistory)
+            {
+                historyNotice.Text = message;
+                historyNotice.ForeColor = notice.ForeColor;
             }
         }
 
@@ -868,6 +1171,8 @@ namespace ScheduleHelperSample
         protected override void OnFormClosed(FormClosedEventArgs args)
         {
             closed = true;
+            if (voice != null)
+                voice.StateChanged -= VoiceStateChanged;
             memoTimer.Stop();
             if (analysis != null)
                 analysis.Cancel();
