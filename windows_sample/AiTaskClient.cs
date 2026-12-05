@@ -47,7 +47,9 @@ namespace ScheduleHelperSample
             "Optionally include a document object with exactly number, sender, issued and evidence. Use a string or null for " +
             "number and sender, YYYY-MM-DD or null for issued. Read only explicit document labels or clearly identifiable fields " +
             "in the supplied original, keep missing or unreadable fields null, and quote the matching text as evidence. " +
-            "Omit document when no field is legible. Do not add commentary or Markdown fences. " +
+            "Omit document when no field is legible. For an explicitly reference-only notice requiring no task, send " +
+            "an empty tasks array and no_action_required containing a short reason in the source language. " +
+            "Do not use no_action_required for unclear or unreadable source. Do not add commentary or Markdown fences. " +
             "For the isolation preflight, return exactly {\"tasks\":[]}.";
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
@@ -442,14 +444,22 @@ namespace ScheduleHelperSample
 
         internal static AiTaskProposal[] ParseReceipt(string response)
         {
-            AiDocumentSuggestion ignored;
-            return ParseReceipt(response, out ignored);
+            AiDocumentSuggestion ignoredDocument;
+            string ignoredReason;
+            return ParseReceipt(response, out ignoredDocument, out ignoredReason);
         }
 
-        internal static AiTaskProposal[] ParseReceipt(string response, out AiDocumentSuggestion document)
+        internal static AiTaskProposal[] ParseReceipt(string response, out AiDocumentSuggestion document, out string referenceReason)
         {
             var output = ReadObject(response);
             document = null;
+            referenceReason = null;
+            object reason;
+            if (output.TryGetValue("no_action_required", out reason))
+            {
+                referenceReason = BoundedText(reason, 300, false);
+                output.Remove("no_action_required");
+            }
             object suggestion;
             if (output.TryGetValue("document", out suggestion))
             {
@@ -474,7 +484,9 @@ namespace ScheduleHelperSample
                 document = new AiDocumentSuggestion(number, sender, issueDate, evidence);
                 output.Remove("document");
             }
-            return ParseProposals(output);
+            AiTaskProposal[] tasks = ParseProposals(output);
+            if (referenceReason != null && tasks.Length != 0) throw InvalidReply();
+            return tasks;
         }
 
         private static string ResultText(IDictionary<string, object> reply)

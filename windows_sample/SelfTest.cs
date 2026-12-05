@@ -48,6 +48,7 @@ namespace ScheduleHelperSample
 
             Console.WriteLine("PASS SQLite · Korean UTF-8, UTC reminders, completion, persistence");
             VerifyRecovery(path);
+            VerifySnoozes(path);
             VerifyEditing(path);
             VerifyDeadlines(path);
             VerifyRecurrences(path);
@@ -67,6 +68,58 @@ namespace ScheduleHelperSample
         private const string AiCaptureMemo = "마감 근거를 따로 확인";
         private const string AiCapturePng =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNusAAAAASUVORK5CYII=";
+
+        private static void VerifySnoozes(string path)
+        {
+            DateTime baseline = DateTime.UtcNow.Date.AddDays(2);
+            DateTime due = baseline.AddMinutes(15);
+            long online, offline, future;
+            using (var store = new TaskStore(path))
+            {
+                store.AdvanceReminderCheckpoint(baseline);
+                store.Add("평상시 연기", null);
+                store.Add("재시작할 때 연기", baseline.AddMinutes(5));
+                store.Add("아직 남은 연기", null);
+                online = store.List().Single(task => task.Title == "평상시 연기").Id;
+                offline = store.List().Single(task => task.Title == "재시작할 때 연기").Id;
+                future = store.List().Single(task => task.Title == "아직 남은 연기").Id;
+                Require(store.SnoozeNotification(online, due) && store.SnoozeNotification(offline, due) &&
+                    store.SnoozeNotification(future, due.AddDays(2)) && !store.SnoozeNotification(long.MaxValue, due),
+                    "eligible notifications can be durably postponed");
+            }
+            using (var store = new TaskStore(path))
+            {
+                Require(store.ListNotificationSnoozes().Count == 3 && store.ListNotificationSnoozes()[online] == due,
+                    "pending snoozes survive reopening at their exact UTC time");
+                Require(!store.BeginNotificationDispatch(online, due.AddMinutes(-1), snoozed: true).HasValue &&
+                    !store.BeginNotificationDispatch(online, due).HasValue,
+                    "an obsolete or ordinary signal cannot dispatch while a snooze is pending");
+                long? claimed = store.BeginNotificationDispatch(online, due, snoozed: true);
+                Require(claimed.HasValue && !store.BeginNotificationDispatch(online, due, snoozed: true).HasValue &&
+                    !store.ListNotificationSnoozes().ContainsKey(online), "repeated ticks can claim the snooze only once");
+            }
+            using (var store = new TaskStore(path))
+            {
+                store.RecoverPendingNotificationDispatches();
+                Require(store.ListUnknownNotificationDispatches().Count == 1,
+                    "a restart between a snooze claim and display leaves the visible outcome unknown");
+                store.AcknowledgeUnknownNotificationDispatches();
+                var summary = store.RecoverMissedReminders(due);
+                var entry = summary.Single(item => item.TaskId == offline);
+                Require(entry.ReminderUtc == due && !summary.Any(item => item.TaskId == online) &&
+                    store.ListNotificationSnoozes().Single().Key == future,
+                    "a due offline snooze appears in the summary once and supersedes the original schedule");
+                Require(store.RecoverMissedReminders(due.AddMinutes(1)).Single(item => item.TaskId == offline).Id == entry.Id,
+                    "the same unacknowledged summary entry persists on repeat recovery");
+                store.AcknowledgeMissedReminders(new[] { entry.Id });
+                Require(!store.RecoverMissedReminders(due.AddMinutes(2)).Any(item => item.TaskId == offline),
+                    "acknowledged snoozes are not recreated");
+                Require(store.SnoozeNotification(online, due.AddDays(1)) && store.ArchiveTask(online) &&
+                    !store.ListNotificationSnoozes().ContainsKey(online),
+                    "archiving a task clears its pending snooze");
+            }
+            Console.WriteLine("PASS durable snoozes · exactly-once dispatch, restart summary and acknowledgement");
+        }
 
         private static void VerifyWorkspaceDataFiles(string path)
         {
@@ -228,7 +281,7 @@ namespace ScheduleHelperSample
         private static void VerifyArchive(string path)
         {
             const string sourceMarker = "source-erase-fixture-93d7d77c";
-            DateTime now = DateTime.UtcNow.AddDays(1);
+            DateTime now = DateTime.UtcNow.AddDays(3);
             var sourceImage = new AiAnalysisImage("image/png", Convert.FromBase64String(AiCapturePng));
             long sourceId;
             long sharedTask;
@@ -714,6 +767,10 @@ namespace ScheduleHelperSample
                         restored.AnnualCandidates(2034).Single(item => item.Title == "취소할 연간 업무").State == "올해 해당 없음" &&
                         restored.WorkspaceRows("SELECT request_id FROM ai_deleted_sources", 1).Count == 1,
                         "restore preserves archive, permanent source deletion and annual cancellation decisions");
+                    var stillSnoozed = restored.List().Single(item => item.Title == "아직 남은 연기");
+                    Require(restored.ListNotificationSnoozes().ContainsKey(stillSnoozed.Id) &&
+                        restored.Complete(stillSnoozed.Id) && !restored.ListNotificationSnoozes().ContainsKey(stillSnoozed.Id),
+                        "restore preserves future snoozes and completion clears them");
                     Require(restored.ListHabitProposals().Single().State == "stopped" &&
                         restored.ListHabitProposals().Single().Evidence.Count == 3,
                         "restore preserves habit evidence and stopped preparation reminders");

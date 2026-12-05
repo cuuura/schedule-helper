@@ -34,6 +34,7 @@ namespace ScheduleHelperSample
         private readonly ListView registrations = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, AccessibleName = "자동 등록 기록" };
         private readonly Label notice = new Label { AutoSize = true, Dock = DockStyle.Fill };
         private readonly Label engineNotice = new Label { AutoSize = true, Margin = new Padding(8, 6, 3, 3) };
+        private readonly Label referenceNotice = new Label { AutoSize = true, Dock = DockStyle.Fill, UseMnemonic = false, Visible = false };
         private readonly Label resultNotice = new Label { AutoSize = true, Dock = DockStyle.Fill };
         private readonly Label inboxNotice = new Label { AutoSize = true, Dock = DockStyle.Fill };
         private readonly Label confirmationNotice = new Label { AutoSize = true, Dock = DockStyle.Fill };
@@ -53,6 +54,7 @@ namespace ScheduleHelperSample
         private readonly Button originals = new Button { Text = "원본 보기", AutoSize = true };
         private readonly Button showResults = new Button { Text = "제안 보기", AutoSize = true };
         private readonly Button reopen = new Button { Text = "열기", AutoSize = true };
+        private readonly Button dismissReference = new Button { Text = "확인 후 제외…", AutoSize = true, Visible = false };
         private readonly Button dismiss = new Button { Text = "제외…", AutoSize = true };
         private readonly Button openConfirmation = new Button { Text = "선택한 제안 확인", AutoSize = true };
         private readonly Button showConfirmation = new Button { Text = "확인함", AutoSize = true };
@@ -119,6 +121,7 @@ namespace ScheduleHelperSample
             reopen.Click += Reopen;
             pending.DoubleClick += Reopen;
             dismiss.Click += Dismiss;
+            dismissReference.Click += delegate { if (request != null) DismissSavedRequest(request.Id); };
             openConfirmation.Click += OpenSelectedConfirmation;
             confirmations.DoubleClick += OpenSelectedConfirmation;
             showConfirmation.Click += delegate { ShowConfirmationInbox(); };
@@ -179,19 +182,21 @@ namespace ScheduleHelperSample
             compose.Controls.Add(Buttons(paste, fresh, defer, manual, linkOriginal, showResults, reviewSettings), 0, 6);
 
             results.ColumnCount = 1;
-            results.RowCount = 4;
+            results.RowCount = 5;
             results.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            results.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             results.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             results.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             results.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             results.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             results.Controls.Add(new Label { Text = "분석 결과", AutoSize = true, Margin = new Padding(3, 6, 3, 7) }, 0, 0);
             results.Controls.Add(resultNotice, 0, 1);
+            results.Controls.Add(referenceNotice, 0, 2);
             proposals.Columns.Add("업무 제안", 310);
             proposals.Columns.Add("날짜", 120);
             proposals.Columns.Add("근거", 235);
-            results.Controls.Add(proposals, 0, 2);
-            results.Controls.Add(Buttons(approve, linkResult, dateReview, originals, resultManual, resultDefer, resultFresh, showConfirmation), 0, 3);
+            results.Controls.Add(proposals, 0, 3);
+            results.Controls.Add(Buttons(approve, linkResult, dateReview, originals, dismissReference, resultManual, resultDefer, resultFresh, showConfirmation), 0, 4);
             quick.Controls.Add(compose);
             quick.Controls.Add(results);
         }
@@ -204,7 +209,7 @@ namespace ScheduleHelperSample
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             pending.Columns.Add("자료", 300);
-            pending.Columns.Add("원본 이미지", 100);
+            pending.Columns.Add("첨부", 100);
             pending.Columns.Add("저장 시각", 150);
             pending.Columns.Add("상태", 100);
             layout.Controls.Add(inboxNotice, 0, 0);
@@ -532,6 +537,9 @@ namespace ScheduleHelperSample
             RefreshSourceCards();
             dateDecisions.Clear();
             proposals.Items.Clear();
+            string referenceReason = request != null && request.IsReady ? store.ReadAiReferenceReason(request.Id) : null;
+            referenceNotice.Text = referenceReason == null ? "" : "참고용 · 처리할 업무 없음 — " + referenceReason;
+            referenceNotice.Visible = dismissReference.Visible = referenceReason != null;
             if (request != null && request.IsReady)
             {
                 for (int index = 0; index < request.Proposals.Count; index++)
@@ -750,7 +758,8 @@ namespace ScheduleHelperSample
                     SelectAutomaticHistory(submitted.Id);
                 }
                 else
-                    ShowNotice(proposals.Items.Count == 0 ? "읽어 낸 업무 제안이 없습니다." : "제안을 검토하고 등록할 업무를 선택하세요.");
+                    ShowNotice(store.ReadAiReferenceReason(submitted.Id) != null ? "" : proposals.Items.Count == 0
+                        ? "읽어 낸 업무 제안이 없습니다." : "제안을 검토하고 등록할 업무를 선택하세요.");
             });
             UpdateButtons();
         }
@@ -955,7 +964,8 @@ namespace ScheduleHelperSample
                     row.SubItems.Add(item.ImageCount + "장" + (item.DocumentCount > 0 ? " · 문서 " + item.DocumentCount + "개" : ""));
                     row.SubItems.Add(item.CreatedUtc.HasValue ? item.CreatedUtc.Value.ToKoreanTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "—");
                     row.SubItems.Add(analysis != null && request != null && request.Id == item.Id ? "분석 중"
-                        : item.IsReady ? "검토 대기" : item.AnalysisFailed ? "재시도 대기" : "미분석");
+                        : item.IsReady ? (store.ReadAiReferenceReason(item.Id) != null ? "참고용" : "검토 대기")
+                        : item.AnalysisFailed ? "재시도 대기" : "미분석");
                     pending.Items.Add(row);
                     if (item.Id == selected)
                         row.Selected = true;
@@ -1087,7 +1097,11 @@ namespace ScheduleHelperSample
         {
             if (analysis != null || pending.SelectedItems.Count != 1)
                 return;
-            long id = (long)pending.SelectedItems[0].Tag;
+            DismissSavedRequest((long)pending.SelectedItems[0].Tag);
+        }
+
+        private void DismissSavedRequest(long id)
+        {
             if (MessageBox.Show(this, "자료 #" + id + "을 미처리 목록에서 제외할까요?", "자료 제외", MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
@@ -1097,7 +1111,9 @@ namespace ScheduleHelperSample
                 if (request != null && request.Id == id)
                     LoadRequest(null);
                 RefreshInbox();
-                inboxNotice.Text = changed ? "자료를 제외했습니다." : "이 자료는 이미 처리되었습니다.";
+                string message = changed ? "자료를 제외했습니다." : "이 자료는 이미 처리되었습니다.";
+                inboxNotice.Text = message;
+                ShowNotice(message);
             });
         }
 

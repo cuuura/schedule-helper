@@ -25,7 +25,6 @@ namespace ScheduleHelperSample
         private readonly List<Signal> batch = new List<Signal>();
         private readonly Queue<Signal> persistent = new Queue<Signal>();
         private readonly Queue<Signal[]> balloons = new Queue<Signal[]>();
-        private readonly Dictionary<long, DateTime> snoozes = new Dictionary<long, DateTime>();
         private Dictionary<long, SampleTask> openTasks = new Dictionary<long, SampleTask>();
         private IReadOnlyDictionary<long, TaskPlanDetail> taskPlans;
         private DateTime? observedThrough;
@@ -79,8 +78,6 @@ namespace ScheduleHelperSample
                 if (!observedThrough.HasValue || nowUtc > observedThrough.Value)
                     observedThrough = nowUtc;
                 ClearVisibleAlerts();
-                foreach (long id in snoozes.Where(item => item.Value <= nowUtc).Select(item => item.Key).ToArray())
-                    snoozes.Remove(id);
                 setOverlayEmphasis(false);
                 return;
             }
@@ -99,6 +96,7 @@ namespace ScheduleHelperSample
                 card.Close();
 
             var due = new List<Signal>();
+            IReadOnlyDictionary<long, DateTime> snoozes = store.ListNotificationSnoozes();
             bool emphasize = false;
             foreach (SampleTask task in openTasks.Values)
             {
@@ -108,11 +106,8 @@ namespace ScheduleHelperSample
                 DateTime snoozedUntil;
                 if (snoozes.TryGetValue(task.Id, out snoozedUntil))
                 {
-                    if (snoozedUntil > nowUtc)
-                        continue;
-                    snoozes.Remove(task.Id);
-                    if (snoozedUntil > previous)
-                        due.Add(new Signal(task.Id, snoozedUntil, "다시 확인할 업무", false, taskMode));
+                    if (snoozedUntil <= nowUtc && !HasQueuedSnooze(task.Id, snoozedUntil))
+                        due.Add(new Signal(task.Id, snoozedUntil, "다시 확인할 업무", false, taskMode, snoozed: true));
                     continue;
                 }
                 DateTime recheck;
@@ -155,7 +150,7 @@ namespace ScheduleHelperSample
             }
             setOverlayEmphasis(emphasize);
             if (preferences != null)
-                due.RemoveAll(item => preferences.IsQuiet(item.At.ToKoreanTime()));
+                due.RemoveAll(item => !item.Snoozed && preferences.IsQuiet(item.At.ToKoreanTime()));
 
             var latest = due.GroupBy(item => item.TaskId).Select(group => group.OrderByDescending(item => item.At)
                 .ThenByDescending(item => item.Urgent).First()).OrderByDescending(item => item.Urgent).ThenBy(item => item.At);
@@ -163,7 +158,7 @@ namespace ScheduleHelperSample
             {
                 if (item.Mode == NativeNotificationMode.Persistent)
                     persistent.Enqueue(item);
-                else if (item.Urgent)
+                else if (item.Urgent || item.Snoozed)
                     ShowBalloon(new[] { item });
                 else
                 {
@@ -187,6 +182,12 @@ namespace ScheduleHelperSample
         {
             TaskPlanDetail plan;
             return taskPlans != null && taskPlans.TryGetValue(taskId, out plan) ? plan : null;
+        }
+
+        private bool HasQueuedSnooze(long taskId, DateTime dueUtc)
+        {
+            return persistent.Concat(balloons.SelectMany(items => items))
+                .Any(item => item.Snoozed && item.TaskId == taskId && item.At == dueUtc);
         }
 
         private static DateTime? ToUtc(DateTime local)
@@ -227,7 +228,7 @@ namespace ScheduleHelperSample
                 {
                     foreach (Signal item in queued.Where(item => openTasks.ContainsKey(item.TaskId)))
                     {
-                        long? dispatch = store.BeginNotificationDispatch(item.TaskId, item.At);
+                        long? dispatch = store.BeginNotificationDispatch(item.TaskId, item.At, item.Snoozed);
                         if (dispatch.HasValue)
                         {
                             accepted.Add(item);
@@ -318,7 +319,7 @@ namespace ScheduleHelperSample
                 Signal item = persistent.Dequeue();
                 if (openTasks.ContainsKey(item.TaskId))
                 {
-                    long? dispatch = store.BeginNotificationDispatch(item.TaskId, item.At);
+                    long? dispatch = store.BeginNotificationDispatch(item.TaskId, item.At, item.Snoozed);
                     if (dispatch.HasValue)
                     {
                         ShowCard(item, true, dispatch);
@@ -358,8 +359,18 @@ namespace ScheduleHelperSample
             next.Complete.Click += delegate { next.Close(); requestComplete(task); };
             next.Snooze.Click += delegate
             {
-                snoozes[item.TaskId] = DateTime.UtcNow.AddMinutes(next.SnoozeMinutes);
-                next.Close();
+                try
+                {
+                    if (store.SnoozeNotification(item.TaskId, DateTime.UtcNow.AddMinutes(next.SnoozeMinutes)))
+                        next.Close();
+                    else
+                        MessageBox.Show(next, "이미 처리된 업무입니다.", "알림 연기", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                catch (Exception error)
+                {
+                    MessageBox.Show(next, "알림 연기를 저장하지 못했습니다. " + error.Message, "알림 연기",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
             };
             try { next.ShowPassive(); }
             catch
@@ -398,14 +409,16 @@ namespace ScheduleHelperSample
             internal readonly string Label;
             internal readonly bool Urgent;
             internal readonly NativeNotificationMode Mode;
+            internal readonly bool Snoozed;
 
-            internal Signal(long taskId, DateTime at, string label, bool urgent, NativeNotificationMode mode)
+            internal Signal(long taskId, DateTime at, string label, bool urgent, NativeNotificationMode mode, bool snoozed = false)
             {
                 TaskId = taskId;
                 At = at;
                 Label = label;
                 Urgent = urgent;
                 Mode = mode;
+                Snoozed = snoozed;
             }
         }
 

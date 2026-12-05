@@ -8,6 +8,8 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
+
 namespace ScheduleHelperSample
 {
     internal static class Program
@@ -516,8 +518,15 @@ namespace ScheduleHelperSample
         private void SaveBackup(object sender, EventArgs args)
         {
             string destination = SelectNewDatabaseFile("SQLite 백업 저장", "ScheduleHelper-");
-            if (destination != null)
-                SaveDatabaseFile("백업", destination, delegate { store.BackupTo(destination); });
+            if (destination == null) return;
+            var syncRoots = new[] { "OneDrive", "OneDriveCommercial", "OneDriveConsumer" }
+                .Select(Environment.GetEnvironmentVariable).Where(root => !String.IsNullOrWhiteSpace(root));
+            if (syncRoots.Any(root => destination.StartsWith(root.TrimEnd(Path.DirectorySeparatorChar) +
+                Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) &&
+                MessageBox.Show(this, "선택한 OneDrive 폴더는 업무와 원본이 담긴 백업을 동기화할 수 있습니다. 여기에 저장할까요?",
+                    "백업 위치 확인", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            SaveDatabaseFile("백업", destination, delegate { store.BackupTo(destination); });
         }
 
         private void ShowAiRegistration(object sender, EventArgs args)

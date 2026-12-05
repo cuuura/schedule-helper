@@ -199,6 +199,8 @@ namespace ScheduleHelperSample
                     if (hasAiRequests)
                         ValidateAiBackup(store, hasAiImages, hasSourceDeletes, hasAiDocuments);
                     ValidateAiReceiptBackup(store, hasAiImages);
+                    ValidateAiDocumentSuggestionBackup(store, hasAiRequests);
+                    ValidateAiReferenceNoticeBackup(store, hasAiRequests);
                     if (hasAiPolicy)
                         ValidateAiReviewBackup(store);
                     if (hasArchive)
@@ -208,7 +210,7 @@ namespace ScheduleHelperSample
                     ValidateChatBackup(store);
                     ValidateInsightsBackup(store);
                     ValidateTaskPlanBackup(store, hasArchive);
-                    ValidateNotificationBackup(store, hasSettings);
+                    ValidateNotificationBackup(store, hasSettings, hasArchive);
                 }
                 catch (Exception error)
                 {
@@ -255,6 +257,39 @@ namespace ScheduleHelperSample
             }
         }
 
+        private static void ValidateAiDocumentSuggestionBackup(TaskStore store, bool hasAiRequests)
+        {
+            if (!RequireSnapshotTable(store.database, "ai_document_suggestions", true,
+                "request_id", "number", "sender", "issued", "evidence"))
+                return;
+            if (!hasAiRequests)
+                throw new IOException("백업에 공문 식별 제안의 원본 자료가 없습니다.");
+            RejectBackupRows(store, "SELECT 1 FROM ai_document_suggestions d " +
+                "LEFT JOIN ai_registration_requests r ON r.id=d.request_id WHERE r.id IS NULL OR r.state IS NOT 'ready' " +
+                "OR (d.number IS NULL AND d.sender IS NULL AND d.issued IS NULL) " +
+                "OR (d.number IS NOT NULL AND (typeof(d.number)<>'text' OR trim(d.number)='' OR length(d.number)>160)) " +
+                "OR (d.sender IS NOT NULL AND (typeof(d.sender)<>'text' OR trim(d.sender)='' OR length(d.sender)>160)) " +
+                "OR typeof(d.evidence)<>'text' OR trim(d.evidence)='' OR length(d.evidence)>300 " +
+                "OR instr(d.evidence,char(0))>0 OR instr(d.number,char(0))>0 OR instr(d.sender,char(0))>0 " +
+                "UNION ALL SELECT 1 FROM ai_document_suggestions GROUP BY request_id HAVING COUNT(*)<>1 LIMIT 1",
+                "백업에 올바르지 않은 공문 식별 제안이 있습니다.");
+            ValidateCalendarDates(store, "SELECT issued FROM ai_document_suggestions WHERE issued IS NOT NULL");
+        }
+
+        private static void ValidateAiReferenceNoticeBackup(TaskStore store, bool hasAiRequests)
+        {
+            if (!RequireSnapshotTable(store.database, "ai_reference_notices", true, "request_id", "reason"))
+                return;
+            if (!hasAiRequests)
+                throw new IOException("백업에 참고 표시의 원본 자료가 없습니다.");
+            RejectBackupRows(store, "SELECT 1 FROM ai_reference_notices n " +
+                "LEFT JOIN ai_registration_requests r ON r.id=n.request_id WHERE r.id IS NULL OR r.state IS NOT 'ready' " +
+                "OR typeof(n.reason)<>'text' OR trim(n.reason)='' OR length(n.reason)>300 OR instr(n.reason,char(0))>0 " +
+                "OR EXISTS (SELECT 1 FROM ai_registration_items i WHERE i.request_id=n.request_id) " +
+                "UNION ALL SELECT 1 FROM ai_reference_notices GROUP BY request_id HAVING COUNT(*)<>1 LIMIT 1",
+                "백업에 올바르지 않은 참고 표시가 있습니다.");
+        }
+
         private static void ValidateTaskPlanBackup(TaskStore store, bool hasArchive)
         {
             IntPtr db = store.database;
@@ -282,10 +317,12 @@ namespace ScheduleHelperSample
             store.ReadTaskPlans();
         }
 
-        private static void ValidateNotificationBackup(TaskStore store, bool hasSettings)
+        private static void ValidateNotificationBackup(TaskStore store, bool hasSettings, bool hasArchive)
         {
             IntPtr db = store.database;
-            if (RequireSnapshotTable(db, "notification_dispatch", true, "id", "task_id", "intended_utc", "state", "acknowledged"))
+            bool hasDispatch = RequireSnapshotTable(db, "notification_dispatch", true,
+                "id", "task_id", "intended_utc", "state", "acknowledged");
+            if (hasDispatch)
             {
                 RejectBackupRows(store, "SELECT 1 FROM notification_dispatch WHERE task_id IS NULL OR task_id<1 " +
                     "OR state IS NULL OR state NOT IN ('attempting','delivered','unknown') " +
@@ -293,6 +330,16 @@ namespace ScheduleHelperSample
                     "UNION ALL SELECT 1 FROM notification_dispatch GROUP BY task_id,intended_utc HAVING COUNT(*)<>1 LIMIT 1",
                     "백업에 올바르지 않은 알림 발송 기록이 있습니다.");
                 ValidateTimestamps(db, "SELECT intended_utc FROM notification_dispatch");
+            }
+            if (RequireSnapshotTable(db, "notification_snoozes", true, "task_id", "due_utc"))
+            {
+                if (!hasDispatch || !hasArchive)
+                    throw new IOException("백업에 연기된 알림의 발송 또는 보관 정보가 없습니다.");
+                RejectBackupRows(store, "SELECT 1 FROM notification_snoozes s LEFT JOIN tasks t ON t.id=s.task_id " +
+                    "LEFT JOIN task_archive a ON a.task_id=s.task_id WHERE t.id IS NULL OR t.completed_at IS NOT NULL " +
+                    "OR a.task_id IS NOT NULL UNION ALL SELECT 1 FROM notification_snoozes " +
+                    "GROUP BY task_id HAVING COUNT(*)<>1 LIMIT 1", "백업에 올바르지 않은 알림 연기 기록이 있습니다.");
+                ValidateTimestamps(db, "SELECT due_utc FROM notification_snoozes");
             }
             if (!hasSettings)
                 return;
@@ -384,6 +431,7 @@ namespace ScheduleHelperSample
             ValidateTimestamps(backup, "SELECT at_utc FROM task_history");
             ValidateCalendarDates(store, "SELECT recheck_date FROM task_board WHERE recheck_date IS NOT NULL " +
                 "UNION ALL SELECT observed FROM annual_observations UNION ALL SELECT day FROM academic_events");
+            ValidateWaitingBackup(store);
         }
 
         private static void ValidateChatBackup(TaskStore store)

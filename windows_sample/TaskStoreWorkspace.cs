@@ -94,9 +94,7 @@ internal sealed partial class TaskStore
                     .Count == 0)
                 throw new InvalidOperationException("이미 완료되었거나 보관된 업무입니다.");
             WorkspaceChange("INSERT OR IGNORE INTO task_board(task_id,state) VALUES(?,'할 일')", key);
-            WorkspaceChange(
-                "UPDATE task_board SET state=?,category=COALESCE(?,category),recheck_date=? WHERE task_id=?", state,
-                category, state == WaitingState && recheck.HasValue ? CalendarDate(recheck.Value) : null, key);
+            UpdateWaitingAwareBoard(key, state, category, recheck);
             WorkspaceChange(
                 "INSERT INTO task_history(task_id,title,event,at_utc) SELECT id,title,?,? FROM tasks WHERE id=?",
                 state, FormatDate(DateTime.UtcNow), key);

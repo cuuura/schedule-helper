@@ -146,7 +146,12 @@ namespace ScheduleHelperSample
                     .Where(attachment => attachment.Status == "extracted"))
                     input += "\n" + document.ExtractedText;
 
-                if(SimilarDocumentTasks(id).Count>0){UpdateAiPolicyTimestamp(id,false);return;}
+                if (SimilarDocumentTasks(id).Count > 0 ||
+                    (SourceKey(id)[0].Length == 0 && ReadAiDocumentSuggestion(id) != null))
+                {
+                    UpdateAiPolicyTimestamp(id, false);
+                    return;
+                }
                 List<AiTaskProposal> proposals = ReadAiProposals(id);
                 int outstanding = 0;
                 for (int index = 0; index < proposals.Count; index++)

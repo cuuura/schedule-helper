@@ -476,8 +476,8 @@ internal sealed partial class WorkspaceDashboard : TabControl
                 Row(review, a, "전환 업무 취소", a.Title, a.Year.ToString());
             foreach (var c in store.ChatRows().Where(x => x[8] == "review" || x[8] == "pending"))
                 Row(review, new ChatRow(c), "AI 대화 · " + ChatState(c[8]), c[2] + " · " + c[4], c[7] ?? "");
-            foreach (var r in store.ListWaitingChecks(ScheduleClock.Today))
-                Row(review, Int64.Parse(r[0]), "대기 재확인", r[1], r[2]);
+            foreach (var waiting in store.ListWaitingReviews(ScheduleClock.Today))
+                Row(review, waiting, "대기 재확인", waiting.Title, TaskStore.CalendarDate(waiting.RecheckDate));
             foreach (var c in store.AnnualCandidates(ScheduleClock.Today.Year)
                          .Where(c => !c.TaskId.HasValue && c.State != "올해 해당 없음"))
                 Row(review, c, "예상 업무", c.Title, TaskStore.CalendarDate(c.Preparation));
@@ -685,8 +685,8 @@ internal sealed partial class WorkspaceDashboard : TabControl
         }
         else if (tag is ChatRow)
             OpenChatRow(((ChatRow)tag).Value);
-        else if (tag is long)
-            EditTask(store.List().Single(t => t.Id == (long)tag));
+        else if (tag is WaitingReviewItem)
+            ReviewWaitingTask((WaitingReviewItem)tag);
         else if (tag is AnnualCandidate)
         {
             year.Value = ScheduleClock.Today.Year;

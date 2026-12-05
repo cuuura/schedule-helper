@@ -71,6 +71,8 @@ namespace ScheduleHelperSample
                     EnsureAiRegistrationSchema();
                     EnsureWorkspaceSchema();
                     EnsureArchiveSchema();
+                    EnsureWaitingSchema();
+                    EnsureNotificationDispatchSchema();
                     EnsureDocumentKeys();
                     EnsureInsightsSchema();
                 });
@@ -199,6 +201,7 @@ namespace ScheduleHelperSample
                 previous = ReadReminderCheckpoint();
                 if (previous.HasValue && nowUtc > previous.Value)
                     RecordMissedReminders(previous.Value, nowUtc);
+                RecoverDueNotificationSnoozes(nowUtc);
                 AdvanceReminderCheckpoint(nowUtc);
                 pending = ReadPendingMissedReminders();
             });
@@ -250,7 +253,8 @@ namespace ScheduleHelperSample
         {
             using (var tasks = Prepare(
                 "SELECT id, title, COALESCE(scheduled_utc, created_at), reminder_at FROM tasks " +
-                "WHERE completed_at IS NULL AND reminder_at IS NOT NULL AND " + ActiveTaskFilter))
+                "WHERE completed_at IS NULL AND reminder_at IS NOT NULL AND " + ActiveTaskFilter +
+                " AND NOT EXISTS (SELECT 1 FROM notification_snoozes s WHERE s.task_id=tasks.id)"))
             {
                 int result;
                 while ((result = Native.sqlite3_step(tasks.Handle)) == Row)
