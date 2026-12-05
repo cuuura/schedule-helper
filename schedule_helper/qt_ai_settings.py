@@ -54,9 +54,7 @@ class AiSettings(QGroupBox):
         check = button("연결 확인", diagnose)
         form.addRow(check, status)
         def undo():
-            from threading import Thread
-from PySide6.QtCore import Signal, Qt
-from PySide6.QtWidgets import QLabel, QInputDialog
+            from PySide6.QtWidgets import QInputDialog
             rows = store._connection.execute("""SELECT a.request_id,group_concat(t.title, ' · ') FROM ai_registration_auto_tasks a
                 JOIN tasks t ON t.id=a.task_id JOIN ai_registration_policy p ON p.request_id=a.request_id
                 WHERE p.undone_utc IS NULL GROUP BY a.request_id ORDER BY a.request_id DESC""").fetchall()

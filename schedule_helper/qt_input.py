@@ -68,7 +68,7 @@ class QuickInput(QDialog):
     finished_analysis = Signal(object, object)
     updated = Signal()
 
-    def __init__(self, store, parent=None, source_id=None, analyze=None, voice=None):
+    def __init__(self, store, parent=None, source_id=None, analyze=None, voice=None, open_chat=None):
         super().__init__(parent)
         self.store = store
         self.source_id = source_id
@@ -78,7 +78,11 @@ class QuickInput(QDialog):
         self.attempt = None
         self.setWindowTitle("빠른 입력 · 업무 비서")
         self.resize(760, 565)
-        layout = QVBoxLayout(self)
+        self.workspace = QHBoxLayout(self)
+        self.workspace.setContentsMargins(0, 0, 0, 0)
+        content = QWidget()
+        self.workspace.addWidget(content, 1)
+        layout = QVBoxLayout(content)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(12)
         layout.addWidget(heading("빠른 입력"))
@@ -90,6 +94,8 @@ class QuickInput(QDialog):
         self.dismiss_button = button("처리 제외", self.dismiss)
         row.addWidget(self.dismiss_button)
         row.addStretch()
+        if open_chat is not None:
+            row.addWidget(button("업무 대화", open_chat))
         layout.addLayout(row)
         self.sources = QLabel()
         self.sources.setTextFormat(Qt.PlainText)
@@ -128,6 +134,15 @@ class QuickInput(QDialog):
         self.paste_key.activated.connect(self.paste)
         self.memo.editingFinished.connect(self.save_memo)
         self.reload()
+
+    def dock_chat(self, view):
+        if self.workspace.indexOf(view) == -1:
+            self.workspace.addWidget(view)
+            screen = self.screen()
+            available = screen.availableGeometry().width() if screen is not None else 1100
+            self.resize(min(1100, available), self.height())
+        view.show()
+        view.question.setFocus()
 
     def reload(self):
         record = self.store.source(self.source_id) if self.source_id else None

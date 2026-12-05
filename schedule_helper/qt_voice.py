@@ -20,6 +20,8 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMessageBox, QP
 
 _PACKAGE_PREFIX = "ScheduleHelper.VoiceHelper_"
 _PUBLISHER_SUFFIX = "_7d1tg3d4szqnw"
+_INSTALL_KEY = r"Software\ScheduleHelper"
+_INSTALL_VALUE = "InstalledExecutable"
 _NOTICE = "한국어 받아쓰기는 Windows 온라인 음성 인식을 사용하며 Microsoft에 음성을 전송합니다."
 _F9, _F10 = 0x78, 0x79
 _TOGGLE, _PTT = 0x4B0, 0x4B1
@@ -33,6 +35,29 @@ _ERRORS = {
     "start_interrupted": "음성 인식 준비 중에 종료했습니다.",
     "cancelled": "음성 입력을 취소했습니다.",
 }
+
+
+def _registered_executable() -> str | None:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _INSTALL_KEY) as key:
+            value, kind = winreg.QueryValueEx(key, _INSTALL_VALUE)
+            return value if kind == winreg.REG_SZ and isinstance(value, str) else None
+    except OSError:
+        return None
+
+
+def _installed() -> bool:
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return False
+    registered = _registered_executable()
+    if not registered:
+        return False
+    try:
+        return Path(sys.executable).resolve(strict=True) == Path(registered).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 class _SecurityAttributes(ctypes.Structure):
@@ -188,7 +213,8 @@ class _Hotkeys(QAbstractNativeEventFilter):
         if bytes(event_type).startswith(b"windows_"):
             event = wt.MSG.from_address(int(message))
             if event.message == 0x0312 and event.wParam in self.controller.hotkeys:
-                self.controller.trigger("B" if event.wParam == _TOGGLE else "C")
+                mode = "B" if event.wParam == _TOGGLE else "C"
+                QTimer.singleShot(0, lambda: self.controller.trigger(mode))
                 return True, 0
         return False, 0
 
@@ -208,6 +234,7 @@ class VoiceInputController(QObject):
         self.alias: Path | None = None
         self.opted_in = False
         self.status = ""
+        self.installed = _installed()
         self.hotkeys: set[int] = set()
         self._filter = None
         self._closed = False
@@ -217,7 +244,7 @@ class VoiceInputController(QObject):
         self._completed.connect(self._finish, Qt.ConnectionType.QueuedConnection)
         self._reported.connect(self._status, Qt.ConnectionType.QueuedConnection)
         appdata = os.environ.get("LOCALAPPDATA")
-        if sys.platform == "win32" and appdata:
+        if self.installed and appdata:
             alias = Path(appdata) / "Microsoft" / "WindowsApps" / "ScheduleHelperKoreanVoice.exe"
             if alias.is_file():
                 self.alias = alias
@@ -227,14 +254,15 @@ class VoiceInputController(QObject):
         widget = QWidget(parent)
         layout = QHBoxLayout(widget)
         layout.setContentsMargins(0, 0, 0, 0)
-        action = QPushButton("음성 입력…")
+        unavailable = "음성 · 헬퍼 설치 필요" if self.installed else "음성 · 설치형 전용"
+        action = QPushButton("음성 입력…" if self.alias is not None else unavailable)
         action.clicked.connect(lambda: self._button(widget))
         status = QLabel()
         status.setWordWrap(True)
         layout.addWidget(action)
         layout.addWidget(status, 1)
-        widget.setVisible(self.alias is not None)
         if self.alias is None:
+            action.setEnabled(False)
             return widget
         self.target = (widget, receive_text, can_capture)
 

@@ -90,6 +90,15 @@ class OverlayPlacementTests(unittest.TestCase):
         self.assertEqual([entry[0] for entry in os_api.shell_messages], [0, 2, 3, 1])
         self.assertFalse(bar.registered)
 
+    def test_appbar_recreates_registration_after_explorer_restart(self):
+        os_api = FakeWindows()
+        with patch.object(ctypes, "WinDLL", return_value=os_api, create=True):
+            bar = WindowsAppBar(os_api)
+        self.assertIsNotNone(bar.reserve(100, "left", 400))
+        bar.forget()
+        self.assertIsNotNone(bar.reserve(100, "left", 400))
+        self.assertEqual([message[0] for message in os_api.shell_messages], [0, 2, 3, 0, 2, 3])
+
 
 if __name__ == "__main__":
     unittest.main()

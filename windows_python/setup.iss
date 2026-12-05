@@ -14,6 +14,8 @@ SolidCompression=yes
 WizardStyle=modern
 [Files]
 Source: "..\dist\ScheduleHelper\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+[Registry]
+Root: HKCU; Subkey: "Software\ScheduleHelper"; ValueType: string; ValueName: "InstalledExecutable"; ValueData: "{app}\ScheduleHelper.exe"; Flags: uninsdeletevalue
 [Icons]
 Name: "{group}\업무 비서"; Filename: "{app}\ScheduleHelper.exe"
 [Run]

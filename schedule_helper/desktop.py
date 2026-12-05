@@ -83,6 +83,7 @@ class Workspace(QMainWindow):
         from .planning import PlanningStore
         self.planning = PlanningStore(store)
         self.runtime = self.chat = None
+        self.habit_signature = None
         self.backup_day = None
         self.backup_failure = ""
         self.task_selection = None
@@ -189,17 +190,32 @@ class Workspace(QMainWindow):
         if self.chat:
             self.chat.set_task(ident)
 
-    def toggle_chat(self):
+    def _ensure_chat(self):
         if self.chat is None:
             from .qt_chat import TaskChat
             self.chat = TaskChat(self.store, self)
             self.chat.setFixedWidth(315)
             self.chat.updated.connect(self.refresh)
-            self.chat_layout.addWidget(self.chat)
             self.chat.set_task(self.task_selection)
+            self.chat.hide()
+        return self.chat
+
+    def toggle_chat(self):
+        self._ensure_chat()
+        if self.chat_layout.indexOf(self.chat) < 0:
+            self.chat_layout.addWidget(self.chat)
             self.chat.show()
         else:
             self.chat.setVisible(not self.chat.isVisible())
+
+    def _chat_in_quick_input(self):
+        if self.dialog and self.dialog.isVisible():
+            self.dialog.dock_chat(self._ensure_chat())
+
+    def _restore_chat_from_input(self, owner):
+        if self.chat and owner.workspace.indexOf(self.chat) >= 0:
+            self.chat_layout.addWidget(self.chat)
+            self.chat.show()
 
     def navigate(self, section):
         self.section = section
@@ -218,6 +234,10 @@ class Workspace(QMainWindow):
     def refresh(self, *_):
         occurrences = self.planning.refresh_today() if self.runtime else (0, 0)
         tasks = self.store.tasks()
+        signature = tuple((t["id"],t["completed_utc"],t["title"],t["category"]) for t in tasks if t["completed_utc"])
+        if self.runtime and signature != self.habit_signature:
+            self.planning.refresh_habits()
+            self.habit_signature = signature
         if self.runtime and self.backup_day != today():
             try:
                 self.planning.daily_backup()
@@ -242,10 +262,20 @@ class Workspace(QMainWindow):
                    (not self.category.currentData() or t["category"] == self.category.currentData())]
         from .operations import calendar_entries
         self.dates = calendar_entries(self.store,self.planning,self.view_month.year,visible,today())
+        review_groups = (
+            ("대기 재확인", 1, self.planning.waiting_reviews()),
+            ("연간 업무", 0, [r for r in self.planning.annual_candidates(today().year) if r["state"]=="확인 대기"]),
+            ("연간 취소", 0, self.planning.annual_cancellations()),
+            ("학습 제안", 2, [r for r in self.planning.list_habits() if r["state"]=="pending"]))
+        chat_reviews = self.store._connection.execute("SELECT id,title,task_id FROM workspace_chat WHERE state='review' ORDER BY id").fetchall()
+        review_count = sum(len(items) for _,_,items in review_groups) + len(chat_reviews) + sum(r["state"]=="ready" for r in sources)
+        pending_count = sum(r["state"]=="pending" for r in sources)
+        self.links["확인함"].setText(f"확인함   {review_count}")
+        self.links["미처리 자료함"].setText(f"미처리 자료함   {pending_count}")
         for key, link in self.links.items():
             link.setChecked(key == self.section)
         self.title.setText(self.section)
-        self.summary.setText(f"{today():%Y.%m.%d}     ·     미완료 {len(active)}건     ·     확인할 자료 {sum(r['state']=='ready' for r in sources)}건")
+        self.summary.setText(f"{today():%Y.%m.%d}     ·     미완료 {len(active)}건     ·     확인할 항목 {review_count}건")
         if self.backup_failure:
             self.summary.setText(self.summary.text()+"    ·    "+self.backup_failure)
         self.month_title.setText(f"{self.view_month.year}년 {self.view_month.month}월")
@@ -285,19 +315,20 @@ class Workspace(QMainWindow):
                         self.add_row(self.entries,(task["due"] or "기한 미정")+"    "+task["title"]+"    "+task["status"],task["id"])
             else:
                 if self.section == "확인함":
-                    for caption, idx, items in (
-                            ("대기 재확인",1,self.planning.waiting_reviews()),
-                            ("연간 업무",0,[r for r in self.planning.annual_candidates(today().year) if r["state"]=="확인 대기"]),
-                            ("연간 취소",0,self.planning.annual_cancellations()),
-                            ("학습 제안",2,[r for r in self.planning.list_habits() if r["state"] in ("pending","제안")])):
+                    for caption, idx, items in review_groups:
                         if items:
                             self.add_row(self.entries, f"{caption}    {len(items)}건", f"tab/{idx}")
-                    for row in self.store.task_chat_rows():
-                        if row["state"] == "review":
-                            self.add_row(self.entries,"대화 변경 승인 · "+row["title"],f"chat/{row['task_id']}")
+                    for row in chat_reviews:
+                        self.add_row(self.entries,"대화 변경 승인 · "+row["title"],f"chat/{row['task_id']}")
                 for r in sources:
                     if r["state"] == ("ready" if self.section == "확인함" else "pending"):
-                        self.add_row(self.entries, r["input"][:120] or f"캡처 자료 #{r['id']}", r["id"])
+                        caption = r["input"].splitlines()[0][:100] if r["input"] else f"첨부 자료 #{r['id']}"
+                        detail = f"캡처 {r['image_count']}장 · 문서 {r['document_count']}개"
+                        if r["failed"]:
+                            detail += " · 재시도 대기"
+                        elif r["proposal_count"]:
+                            detail += f" · 제안 {r['proposal_count']}건"
+                        self.add_row(self.entries, caption+"\n"+detail, r["id"])
         if self.overlay:
             self.overlay.update(self.runtime.refresh(tasks, new_occurrences=sum(occurrences)) if self.runtime else tasks)
 
@@ -396,7 +427,9 @@ class Workspace(QMainWindow):
             self.dialog.raise_()
             self.dialog.activateWindow()
             return
-        self.dialog = QuickInput(self.store,self,ident,voice=getattr(self,"voice",None))
+        self.dialog = QuickInput(self.store,self,ident,voice=getattr(self,"voice",None),open_chat=self._chat_in_quick_input)
+        owner = self.dialog
+        owner.finished.connect(lambda _: self._restore_chat_from_input(owner))
         self.dialog.updated.connect(self.refresh)
         self.dialog.show()
         self.dialog.activateWindow()
@@ -438,9 +471,8 @@ def main(argv=None):
             if record["state"] == "ready":
                 apply_auto(store, record["id"])
         window = Workspace(store)
-        if not args.snapshot:
-            from .qt_voice import VoiceInputController
-            window.voice = VoiceInputController(window.open_input,window)
+        from .qt_voice import VoiceInputController
+        window.voice = VoiceInputController(window.open_input,window)
         window.overlay = OverlayController(window.open_dashboard,window.open_input,window.complete, settings=store)
         from .desktop_timing import ReminderRuntime
         window.runtime = ReminderRuntime(store,window.overlay)

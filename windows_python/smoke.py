@@ -54,7 +54,8 @@ def main(folder):
         store.save_receipt(source,json.dumps({"tasks":[{"title":"교재 개발 결과보고서 제출","due_date":"2027-03-15",
             "date_status":"explicit","date_evidence":"제출 기한  2027-03-15"}]},ensure_ascii=False))
         assert store.replay_receipt(source)=="applied"
-        store.create_source("학과 운영비 집행 계획 제출 안내\n담당자에게 제출 일정을 확인해 주세요.")
+        store.create_source("학과 운영비 집행 계획 제출 안내\n담당자에게 제출 일정을 확인해 주세요.",
+            images=[("image/png", (Path(__file__).resolve().parents[1]/"poc2_fixtures"/"table.png").read_bytes())])
     print("PASS Qt paste, local receipt, selected approval, durable linked task after restart")
 if __name__=="__main__":
     main(Path(sys.argv[1]))
