@@ -25,9 +25,16 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $release = New-Item -ItemType Directory -Path release
-          $version = $env:GITHUB_REF_NAME -replace '^v0\.(\d+)\.0-sample$', '$1'
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $version = '0' }
-          if ($version -notmatch '^\d+$') { throw "Unsupported sample tag $env:GITHUB_REF_NAME" }
+          $productVersion = '0.7.1'
+          $version = '0'
+          if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
+            if ($env:GITHUB_REF_NAME -notmatch '^v0\.(\d+)\.(\d+)-sample$') { throw "Unsupported sample tag $env:GITHUB_REF_NAME" }
+            $minor = $Matches[1]
+            $patch = $Matches[2]
+            $productVersion = "0.$minor.$patch"
+            $version = if ($patch -eq '0') { $minor } else { "$minor.$patch" }
+          }
+          "PRODUCT_VERSION=$productVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $file = "ScheduleHelperSample-v$version.exe"
           $exe = Join-Path $release.FullName $file
           $sources = @(Get-ChildItem .\windows_sample\*.cs | ForEach-Object FullName)
@@ -85,14 +92,13 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'voice-kit'
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=ScheduleHelper Local Voice' -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable
           try {
-            $number = if ($env:GITHUB_REF_NAME -match '^v0\.(\d+)\.0-sample$') { $Matches[1] } else { '7' }
             $pdfReader = Join-Path $env:RUNNER_TEMP 'schedule-pdf-reader\ScheduleHelperPdfReader.exe'
-            .\windows_voice\Build-WindowsVoice.ps1 -OutputDirectory $out -PackageVersion "0.$number.0.0" `
+            .\windows_voice\Build-WindowsVoice.ps1 -OutputDirectory $out -PackageVersion "$env:PRODUCT_VERSION.0" `
               -SigningThumbprint $cert.Thumbprint -PdfReaderExecutable $pdfReader
             Export-Certificate -Cert $cert -FilePath (Join-Path $out 'ScheduleHelperVoice.cer') | Out-Null
             Copy-Item windows_voice/Install-WindowsVoice.ps1 $out
             Copy-Item windows_voice/README.md $out
-            .\windows_installer\build.ps1 -CompanionPath (Join-Path $out 'ScheduleHelperInstalled.exe') -ReleaseFolder (Resolve-Path release).Path -Version "0.$number.0"
+            .\windows_installer\build.ps1 -CompanionPath (Join-Path $out 'ScheduleHelperInstalled.exe') -ReleaseFolder (Resolve-Path release).Path -Version $env:PRODUCT_VERSION
             Compress-Archive -Path "$out\*" -DestinationPath 'release/ScheduleHelper-voice-kit.zip'
           } finally { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" }
 

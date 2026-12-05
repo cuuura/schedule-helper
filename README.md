@@ -1,13 +1,13 @@
 # 스케쥴 헬퍼
 
-## Windows 샘플 v7
+## Windows 샘플 v7.1
 
-Windows 10 버전 2004 이상 또는 Windows 11 x64와 .NET Framework 4.8이 필요합니다. [v7 릴리스와 다운로드](https://github.com/cuuura/schedule-helper/releases/tag/v0.7.0-sample)
+Windows 10 버전 2004 이상 또는 Windows 11 x64와 .NET Framework 4.8이 필요합니다. [v7.1 릴리스와 다운로드](https://github.com/cuuura/schedule-helper/releases/tag/v0.7.1-sample)
 
 | 파일 | 용도 |
 | --- | --- |
-| `ScheduleHelperSample-v7.exe` | 설치 없이 실행하는 업무 비서 |
-| `ScheduleHelperSample-v7.sha256` | 포터블 실행 파일의 SHA-256 확인값 |
+| `ScheduleHelperSample-v7.1.exe` | 설치 없이 실행하는 업무 비서 |
+| `ScheduleHelperSample-v7.1.sha256` | 포터블 실행 파일의 SHA-256 확인값 |
 | `ScheduleHelperSetup.exe` | 현재 사용자용 설치 프로그램. 기존 업무 DB가 있으면 업데이트 전에 백업합니다. |
 | `ScheduleHelper-voice-kit.zip` | 설치형 앱과 별도 음성 MSIX, 공개 인증서, 설치 스크립트 |
 
@@ -46,8 +46,8 @@ Windows 10 버전 2004 이상 또는 Windows 11 x64와 .NET Framework 4.8이 필
 Windows 자가검사는 임시 DB를 사용합니다. 구독 계정으로 실제 AI 등록을 검증하려면 대상 Windows PC에서 공식 Claude Code CLI에 로그인한 뒤 두 번째 명령을 실행합니다. 합성 공문 이미지 한 장을 전송하고, 결과를 다시 열어 승인과 중복 방지를 확인합니다. 이 검사의 종료 코드 0은 성공, 3은 구독 로그인 필요, 1은 그 밖의 실패입니다.
 
 ```powershell
-(Start-Process .\ScheduleHelperSample-v7.exe -ArgumentList '--self-test' -Wait -PassThru).ExitCode
-$probe = Start-Process .\ScheduleHelperSample-v7.exe -ArgumentList '--verify-ai-registration' -Wait -PassThru -RedirectStandardError .\schedule-helper-probe-error.txt
+(Start-Process .\ScheduleHelperSample-v7.1.exe -ArgumentList '--self-test' -Wait -PassThru).ExitCode
+$probe = Start-Process .\ScheduleHelperSample-v7.1.exe -ArgumentList '--verify-ai-registration' -Wait -PassThru -RedirectStandardError .\schedule-helper-probe-error.txt
 $probe.ExitCode
 ```
 

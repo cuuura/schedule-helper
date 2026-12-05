@@ -88,6 +88,12 @@ internal class DashboardSmoke
                 }
                 dashboard.SelectedIndex = 0;
                 dashboard.RefreshViews();
+                Require(dashboard.TabPages.Cast<TabPage>().Any(tab => tab.Text == "검색·습관·보고"), "missing insights tab");
+                var toolbar = dashboard.SelectedTab.Controls.Find("workspaceToolbar", true).Single();
+                var layout = (TableLayoutPanel)toolbar.Parent;
+                Require(toolbar.Visible && toolbar.Height >= 24 &&
+                        toolbar.Bottom <= layout.GetControlFromPosition(0, 1).Top,
+                        "month and search toolbar covered by content after navigation");
                 using (var bitmap = new Bitmap(form.Width, form.Height))
                 {
                     form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));

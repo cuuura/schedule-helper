@@ -2,9 +2,9 @@
 
 기준 문서는 `ScheduleHelper_Design_Review_v2.0.md`와 `ScheduleHelper_Mockup.pdf`다. Q47~Q65에 따라 본인 사용부터 시작하며, 기본 오버레이·선택 시작프로그램·설치형 음성 헬퍼를 적용한다. 최신 사용자 결정에 따라 분석은 구독 로그인 CLI를 사용한다. 엔진은 사용자가 직접 선택하며, 호출에 실패하면 저장된 원본으로 다시 시도하거나 수동으로 등록할 수 있다. [Windows 샘플 사용법](README.md)
 
-## v7 샘플과 릴리스 검증
+## v7.1 샘플과 릴리스 검증
 
-v7 배포 대상은 포터블 Windows x64 EXE와 SHA-256, 현재 사용자용 설치 프로그램, 자체 서명 음성 MSIX 키트다. Windows 워크플로는 EXE 자가검사, 빠른 입력·대시보드·오버레이·문서 가져오기 시험, CLI 계약·전송 검사, 음성 패키지와 설치 프로그램 빌드를 실행한다. 결과 파일과 화면 캡처는 릴리스에서 확인한다. [v7 릴리스](https://github.com/cuuura/schedule-helper/releases/tag/v0.7.0-sample) · [Windows 워크플로](.github/workflows/windows-sample-release.yml)
+v7.1 배포 대상은 포터블 Windows x64 EXE와 SHA-256, 현재 사용자용 설치 프로그램, 자체 서명 음성 MSIX 키트다. Windows 워크플로는 EXE 자가검사, 빠른 입력·대시보드·오버레이·문서 가져오기 시험, CLI 계약·전송 검사, 음성 패키지와 설치 프로그램 빌드를 실행한다. 결과 파일과 화면 캡처는 릴리스에서 확인한다. [v7.1 릴리스](https://github.com/cuuura/schedule-helper/releases/tag/v0.7.1-sample) · [Windows 워크플로](.github/workflows/windows-sample-release.yml)
 
 - 빠른 입력은 붙여넣은 캡처·텍스트·첨부를 로컬에 먼저 저장한다. HWPX·DOCX·XLSX와 텍스트 PDF의 본문은 로컬에서 추출하고, 이미지 PDF·구형 HWP·누락 영역은 원본을 보관해 캡처 또는 수동 입력을 이어갈 수 있다. 분석 결과는 원문 명시·추정·판독 불가를 구분한다.
 - 대시보드, 기본 상시 오버레이, 가장자리 접힘과 AppBar를 제공한다. 앞선 Windows 러너에서 오버레이 표시 전후의 포커스, 본문 통과 클릭, 헤더 조작·복원, 지속 알림의 포커스 유지를 확인했다. [Windows 러너 기록](https://github.com/cuuura/schedule-helper/actions/runs/47511847142)

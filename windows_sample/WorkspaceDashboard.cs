@@ -55,14 +55,17 @@ internal sealed partial class WorkspaceDashboard : TabControl
         this.store = store;
         this.openInput = openInput;
         Dock = DockStyle.Fill;
-        TabPages.AddRange(new[] { overview, calendarPage, boardPage, management, dayPage, briefPage, annualPage,
-                                  historyPage, reviewPage, inboxPage, settingsPage });
         var insightsPage = new TabPage("검색·습관·보고");
+        TabPages.AddRange(new[] { overview, calendarPage, boardPage, management, dayPage, briefPage, annualPage,
+                                  historyPage, reviewPage, inboxPage, insightsPage, settingsPage });
         var insights = new WorkspaceInsights(store, Font, RefreshViews);
         insightsPage.Controls.Add(insights);
-        TabPages.Insert(TabPages.IndexOf(settingsPage), insightsPage);
         management.Controls.Add(editor);
+        var overviewLayout = CreateNavigationLayout(overview);
+        var calendarLayout = CreateNavigationLayout(calendarPage);
+        var boardLayout = CreateNavigationLayout(boardPage);
         var top = Actions();
+        top.Name = "workspaceToolbar";
         Multiline = true;
         Button(top, "◀", delegate { MoveMonth(-1); });
         top.Controls.Add(caption);
@@ -119,9 +122,11 @@ internal sealed partial class WorkspaceDashboard : TabControl
             board.Controls.Add(lane, i, 0);
         }
         body.Controls.Add(board, 0, 1);
-        overview.Controls.Add(body);
-        overview.Controls.Add(sidebar);
-        overview.Controls.Add(top);
+        var overviewContent = new Panel { Dock = DockStyle.Fill };
+        overviewContent.Controls.Add(body);
+        overviewContent.Controls.Add(sidebar);
+        overviewLayout.Controls.Add(top, 0, 0);
+        overviewLayout.Controls.Add(overviewContent, 0, 1);
         var chatActions = Actions();
         Button(chatActions, "분석 준비", delegate {
             if (String.IsNullOrWhiteSpace(chat.Text))
@@ -219,25 +224,32 @@ internal sealed partial class WorkspaceDashboard : TabControl
         {
             if (SelectedTab == overview)
             {
-                overview.Controls.Add(top);
-                top.BringToFront();
+                overviewLayout.Controls.Add(top, 0, 0);
                 body.Controls.Add(month, 0, 0);
                 body.Controls.Add(board, 0, 1);
             }
             else if (SelectedTab == calendarPage)
             {
-                calendarPage.Controls.Add(month);
-                calendarPage.Controls.Add(top);
-                top.BringToFront();
+                calendarLayout.Controls.Add(month, 0, 1);
+                calendarLayout.Controls.Add(top, 0, 0);
             }
             else if (SelectedTab == boardPage)
             {
-                boardPage.Controls.Add(board);
-                boardPage.Controls.Add(top);
-                top.BringToFront();
+                boardLayout.Controls.Add(board, 0, 1);
+                boardLayout.Controls.Add(top, 0, 0);
             }
             RefreshViews();
         };
+    }
+
+    private static TableLayoutPanel CreateNavigationLayout(TabPage page)
+    {
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1 };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        page.Controls.Add(layout);
+        return layout;
     }
 
     internal void AddSetting(string title, Action action)
