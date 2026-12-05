@@ -276,6 +276,7 @@ class PlanningTests(unittest.TestCase):
     def test_additional_backup_failure_keeps_local_and_previous_extra_snapshot(self):
         root = self.path.parent / "removable"
         root.mkdir()
+        root = root.resolve()
         self.planner.set_additional_backup(root)
         first_date = date(2026, 10, 1)
         today = date(2026, 12, 5)

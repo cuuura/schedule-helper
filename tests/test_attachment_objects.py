@@ -25,6 +25,7 @@ class AttachmentObjectTests(TestCase):
                 self.assertEqual(store._connection.execute("SELECT COUNT(*) FROM attachment_objects").fetchone()[0], 1)
                 self.assertEqual(store._connection.execute(
                     "SELECT SUM(length(data)) FROM ai_registration_images").fetchone()[0], 0)
+                self.assertNotIn(CAPTURE, path.read_bytes())
                 backup = PlanningStore(store).backup(root / "backup.sqlite3")
             restored = root / "new" / "restored.db"
             restored.parent.mkdir()
@@ -98,3 +99,39 @@ class AttachmentObjectTests(TestCase):
                     PlanningStore.copy_database(backup, output)
                 self.assertFalse(output.exists())
                 self.assertEqual(store.source(source)["images"], [("image/png", CAPTURE)])
+
+    def test_work_log_joins_shared_objects_and_survives_independent_restore(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = b"reference document bytes"
+            document = {"file_name": "일지.txt", "data": data, "status": "extracted",
+                        "extracted_text": "이전 업무일지", "detail": "본문을 읽었습니다"}
+            with DesktopStore(root / "schedule.db", product_profile=True) as store:
+                request = store.create_source(documents=[document])
+                planner = PlanningStore(store)
+                draft = planner.start_history_draft(document["extracted_text"], document=document)
+                self.assertEqual(planner.history_draft_file(draft), data)
+                self.assertEqual(store._connection.execute("SELECT COUNT(*) FROM attachment_objects").fetchone()[0], 1)
+                self.assertEqual(store._connection.execute(
+                    "SELECT COUNT(*) FROM history_attachment_files").fetchone()[0], 1)
+                self.assertNotIn(data, store.path.read_bytes())
+                backup = planner.backup(root / "backup.sqlite3")
+            restored = root / "separate" / "restored.db"
+            restored.parent.mkdir()
+            PlanningStore.copy_database(backup, restored)
+            with DesktopStore(restored, product_profile=True) as store:
+                self.assertEqual(PlanningStore(store).history_draft_file(draft), data)
+                self.assertEqual(store.source(request)["documents"][0]["data"], data)
+
+    def test_legacy_work_log_blob_migrates_without_losing_pending_draft(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "schedule.db"
+            document = {"file_name": "작년.txt", "data": b"original bytes", "status": "partial",
+                        "extracted_text": "이전 업무일지", "detail": "일부만 읽었습니다"}
+            with DesktopStore(path) as previous:
+                draft = PlanningStore(previous).start_history_draft(document["extracted_text"], document=document)
+            with DesktopStore(path, product_profile=True) as store:
+                planner = PlanningStore(store)
+                self.assertEqual(planner.history_draft_file(draft), document["data"])
+                self.assertEqual(planner.history_drafts()[0]["extraction_detail"], document["detail"])
+                self.assertEqual(store._connection.execute("SELECT COUNT(*) FROM history_import_files").fetchone()[0], 0)

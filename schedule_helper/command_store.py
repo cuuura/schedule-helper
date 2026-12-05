@@ -8,21 +8,26 @@ import json
 import re
 from uuid import uuid4
 
+from . import recurrence_commands as repetition
 from .command_contract import READ_ACTIONS, TIMELINE_STATUS, parse_operations
 from .command_intent import explicit_user_text, explicitly_completed
 from .task_chat import requested_deadlines
+from .task_semantics import save_deadline
 from .waiting import recheck_moment, set_recheck_clock
+from .workspace_settings import settings_table
 
 KST = timezone(timedelta(hours=9))
 MODES = ("confirm", "auto", "risk")
 _QUERY = re.compile(r"조회|검색|보여|브리핑|목록|뭐가\s*있")
-_CHANGE = re.compile(r"완료|취소|연기|변경|수정|바꿔|대기|알림\s*설정|재개|분류\s*변경|습관.*(?:중단|해제)")
-_NEGATION = re.compile(r"하지\s*(?:마|않)|하지는\s*마|말고|아니|않았|하지\s*못|완료\s*조건|했는[지가]|했다고\s*가정")
-_REVIEWED = {"RESCHEDULE_TASK", "DELETE_TASK", "RESET_WORKSPACE", "DISABLE_HABIT"}
+_CHANGE = re.compile(r"완료|취소|연기|변경|수정|바꿔|대기|알림\s*(?:설정|꺼|끄|켜)|재개|습관.*(?:중단|해제)|(?:구분|분류|카테고리).*(?:추가|만들|지정)")
+_NEW_TASK = re.compile(r"(?:새\s*업무|업무명|업무\s*제목).*(?:추가|만들|등록)")
+_NON_TASK = {"CREATE_CATEGORY": "category", "RENAME_CATEGORY": "category", "DISABLE_HABIT": "habit"}
+_REVIEWED = {"RESCHEDULE_TASK", "DELETE_TASK", "RESET_WORKSPACE", "DISABLE_HABIT"} | repetition.MUTATIONS
 _REJECTED = {"DELETE_TASK", "RESET_WORKSPACE"}
 _TASK_TABLES = {"tasks": "id", "task_board": "task_id", "task_deadlines": "task_id", "task_plan": "task_id",
                 "task_archive": "task_id", "workspace_cancelled": "task_id", "waiting_recheck_times": "task_id",
-                "annual_cancellation_checks": "task_id"}
+                "annual_cancellation_checks": "task_id", "task_deadline_data": "task_id", "task_importance": "task_id"}
+_OPTIONAL_TASK_TABLES = {"waiting_recheck_times", "task_deadline_data", "task_importance"}
 _TRACKED = {**_TASK_TABLES, "ai_task_sources": "task_id", "recurrence_occurrences": "task_id"}
 _ACTION_NAMES = {
     "CREATE_TASK": "업무 등록", "UPDATE_TASK": "업무명 변경", "RESCHEDULE_TASK": "실제 마감 변경",
@@ -60,10 +65,45 @@ _SCHEMA = (
         PRIMARY KEY(transaction_id,ordinal)
     )""",
 )
+_ENTITY_VERSION_SCHEMA = """CREATE TABLE IF NOT EXISTS command_entity_versions(
+    entity_kind TEXT NOT NULL, entity_id INTEGER NOT NULL, version INTEGER NOT NULL CHECK(version>0),
+    PRIMARY KEY(entity_kind,entity_id))"""
+
+
+class CommandReceiptError(ValueError):
+    """The provider response violates the explicit command contract."""
 
 
 def command_requested(text):
-    return bool(_QUERY.search(text) or _CHANGE.search(text)) and not bool(re.search(r"새\s*업무|업무로\s*등록|일정에\s*등록", text))
+    return bool(repetition.is_question(text) or _NEW_TASK.search(text) or ((_QUERY.search(text) or _CHANGE.search(text)) and not
+                re.search(r"업무로\s*등록|일정에\s*등록", text)))
+
+
+def can_begin_without_task(text):
+    return bool(repetition.is_question(text) or _NEW_TASK.search(text) or re.search(r"구분|분류|카테고리|습관", text))
+
+
+def review_mode(store):
+    configured = store.get_setting("command_review_mode", "risk")
+    return configured if configured in MODES else "risk"
+
+
+def registration_review_mode(store):
+    legacy = store.get_setting("ai_review_mode")
+    return int(legacy) if legacy in ("0", "1", "2") else {"confirm": 0, "risk": 1, "auto": 2}[review_mode(store)]
+
+
+def set_review_mode(store, mode):
+    if mode not in MODES:
+        raise ValueError("AI 처리 방식을 확인하세요.")
+    with store._write():
+        store.set_setting("command_review_mode", mode)
+        store.set_setting("command_review_revision", uuid4().hex)
+        store.set_setting("ai_review_mode", None)
+
+
+def _policy(store):
+    return [review_mode(store), store.get_setting("command_review_revision")]
 
 
 def _stamp():
@@ -82,8 +122,16 @@ def _ensure(db):
     if not _exists(db, "command_batches"):
         for statement in _SCHEMA:
             db.execute(statement)
+    if _exists(db, "work_categories"):
+        db.execute(_ENTITY_VERSION_SCHEMA)
+        for event, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS command_version_category_{event.lower()}
+                AFTER {event} ON work_categories BEGIN
+                    INSERT INTO command_entity_versions VALUES ('category',{row}.id,1)
+                    ON CONFLICT(entity_kind,entity_id) DO UPDATE SET version=version+1;
+                END""")
     for table, key in _TRACKED.items():
-        if table == "waiting_recheck_times" and not _exists(db, table):
+        if table in _OPTIONAL_TASK_TABLES and not _exists(db, table):
             continue
         for event, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
             db.execute(f"""CREATE TRIGGER IF NOT EXISTS command_version_{table}_{event.lower()}
@@ -100,10 +148,11 @@ def _snapshot(db, task_id):
     version = db.execute("SELECT version FROM task_change_versions WHERE task_id=?", (task_id,)).fetchone()
     state = {}
     for table, field in _TASK_TABLES.items():
-        record = None if table == "waiting_recheck_times" and not _exists(db, table) else db.execute(
+        record = None if table in _OPTIONAL_TASK_TABLES and not _exists(db, table) else db.execute(
             f"SELECT * FROM {table} WHERE {field}=?", (task_id,),
         ).fetchone()
-        state[table] = dict(record) if record is not None else None
+        if table not in {"task_deadline_data", "task_importance"} or record is not None:
+            state[table] = dict(record) if record is not None else None
     return dict(instance=row[0], version=version[0] if version else 0, state=state)
 
 
@@ -133,12 +182,43 @@ def _plain(value):
     return "".join(re.findall(r"[\w]+", value.casefold()))
 
 
+def _entity_snapshot(db, kind, identifier):
+    if kind == "task":
+        return _snapshot(db, identifier)
+    if kind == "category":
+        row = db.execute("SELECT * FROM work_categories WHERE id=?", (identifier,)).fetchone()
+        if row is None:
+            return None
+        version = db.execute("SELECT version FROM command_entity_versions WHERE entity_kind='category' AND entity_id=?",
+                             (identifier,)).fetchone()
+        tables = {"task_board": "task_id", "annual_observations": "json_array(title,observed)",
+                  "annual_decisions": "json_array(title,year)",
+                  "habit_proposals": "id", "ai_registration_categories": "request_id || ':' || position"}
+        references = {table: [r[0] for r in db.execute(
+            f"SELECT {key} FROM {table} WHERE category=? ORDER BY 1", (row["name"],))]
+            for table, key in tables.items() if _exists(db, table)}
+        references["work_habits"] = [r[0] for r in db.execute(
+            "SELECT id FROM work_habits WHERE category_id=? ORDER BY id", (identifier,))]
+        notification = db.execute(f"SELECT value FROM {settings_table(db)} WHERE key=?",
+                                  ("notification_category:" + row["name"],)).fetchone()
+        return dict(values=dict(row), version=version[0] if version else 0, references=references,
+                    notification=notification[0] if notification else None)
+    if kind == "habit":
+        row = db.execute("SELECT * FROM work_habits WHERE id=?", (identifier,)).fetchone()
+        return dict(row) if row else None
+    if kind == "repeat":
+        return repetition.snapshot(db, identifier)
+    raise ValueError("업무 변경 기록의 종류를 확인하세요.")
+
+
 def _matches_query(row, query):
     return not query or _plain(query) in _plain(row["title"] + (row.get("category") or ""))
 
 
 def _read_result(store, action, payload):
     query = payload.get("query", "")
+    if action == repetition.READ_ACTION:
+        return repetition.local_read(store, action, payload)
     if action == "QUERY_HISTORY":
         from .planning import PlanningStore
         return "\n".join(f"{row['title']} · {row['event']}" for row in PlanningStore(store).history(query)[:10]) or "찾은 기록이 없습니다."
@@ -149,7 +229,7 @@ def _read_result(store, action, payload):
     return "\n".join(f"{row['title']} · {row['status']} · {row['due'] or '기한 없음'}" for row in rows[:10]) or "찾은 업무가 없습니다."
 
 
-def _explicit(question, item, target):
+def _explicit(question, item, target, options):
     action, data = item["action"], item["payload"]
     if action in READ_ACTIONS:
         return True
@@ -176,18 +256,29 @@ def _explicit(question, item, target):
         return (bool(re.search(intent, question)) and _plain(data["title"]) in _plain(question)
                 and (not data.get("date") or data["date"] in requested_deadlines(question, None))
                 and (not data.get("time") or data["time"] in question))
-    if action in ("CREATE_CATEGORY", "RENAME_CATEGORY"):
-        return bool(re.search(r"분류|구분|카테고리", question)) and _plain(data["name"]) in _plain(question)
-    if action == "SET_CATEGORY":
-        return bool(re.search(r"분류|구분|카테고리", question))
+    if action == "CREATE_CATEGORY":
+        return bool(re.search(r"(?:분류|구분|카테고리).*(?:추가|만들|등록)", question)) and _plain(data["name"]) in _plain(question)
+    if action in ("SET_CATEGORY", "RENAME_CATEGORY"):
+        category = options.get(f"category:{data['category_id']}")
+        intent = r"(?:분류|구분|카테고리).*(?:변경|옮|지정|배정|바꿔)"
+        return (category is not None and bool(re.search(intent, question))
+                and (action != "RENAME_CATEGORY" or _plain(data["name"]) in _plain(question)))
     if action == "DISABLE_HABIT":
-        return bool(re.search(r"습관.*(?:중단|해제|꺼)", question))
+        return f"habit:{data['habit_id']}" in options and bool(re.search(r"습관.*(?:중단|해제|꺼)", question))
     return False
 
 
-def _summary(item, before):
+def _summary(item, before, options):
     action, data = item["action"], item["payload"]
+    if action in repetition.MUTATIONS:
+        return repetition.summary(item, before)
     name = _ACTION_NAMES.get(action, action)
+    if action == "RENAME_CATEGORY":
+        old = options["category:" + str(data["category_id"])]["values"]["name"]
+        return f"{name} · {old} → {data['name']}"
+    if action == "DISABLE_HABIT":
+        habit = options["habit:" + str(data["habit_id"])]["match_text"]
+        return f"{name} · {habit} · 사용 → 중단"
     if not before:
         return f"{name} · {data.get('title') or data.get('name') or ''}".strip(" ·")
     title = _title(before)
@@ -198,6 +289,10 @@ def _summary(item, before):
         return f"{title} · {_status(before)} → {TIMELINE_STATUS[data['status']]}"
     if action == "UPDATE_TASK":
         return f"{name} · {title} → {data['title']}"
+    if action == "SET_CATEGORY":
+        old = (before["state"]["task_board"] or {}).get("category") or "미분류"
+        new = options[f"category:{data['category_id']}"]["values"]["name"]
+        return f"{title} · {name}\n{old} → {new}"
     if action in ("SET_WAITING", "SET_REMINDER"):
         previous = (before["state"]["task_board"] or {}).get("recheck_date") if action == "SET_WAITING" else before["state"]["tasks"]["reminder_at"]
         return f"{title} · {name}\n{previous or '없음'} → {_caption(data['date'], data.get('time'))}"
@@ -215,6 +310,9 @@ class CommandService:
     def local_read(self, question):
         if not _QUERY.search(question) or _CHANGE.search(question):
             return None
+        if repetition.is_question(question):
+            matches = repetition.candidates(self.store, question)
+            return repetition.local_read(self.store, repetition.READ_ACTION, {"query": matches[0]["title"]} if len(matches) == 1 else {})
         action = "GET_BRIEFING" if "브리핑" in question else "QUERY_HISTORY" if "기록" in question else "QUERY_TASKS"
         matches = self.candidates(question)
         if matches and action == "QUERY_TASKS":
@@ -222,13 +320,19 @@ class CommandService:
         query = re.sub(r"(?:업무|일정|기록|브리핑|조회|검색|목록|보여\s*(?:줘|주세요)?|알려\s*(?:줘|주세요)?)[을를은는]?", " ", question).strip(" ?.!")
         return _read_result(self.store, action, {"query": query})
 
-    def begin(self, question, task_ids=()):
+    def begin(self, question, task_ids=(), *, repeat_ids=()):
         if not isinstance(question, str) or not question.strip() or len(question) > 4000 or "\0" in question:
             raise ValueError("대화 요청을 4,000자 이내로 입력하세요.")
         task_ids = tuple(dict.fromkeys(task_ids))
-        if len(task_ids) > 20 or any(type(task_id) is not int for task_id in task_ids):
+        repeat_ids = tuple(dict.fromkeys(repeat_ids))
+        if len(task_ids) + len(repeat_ids) > 20 or any(type(key) is not int for key in (*task_ids, *repeat_ids)):
             raise ValueError("명령 대상을 확인하세요.")
         with self.store._write() as db:
+            category_command = bool(re.search(r"구분|분류|카테고리", question))
+            habit_command = "습관" in question
+            if category_command or habit_command:
+                from .workspace_metadata import ensure_workspace_metadata
+                ensure_workspace_metadata(db)
             _ensure(db)
             targets = {}
             payload = []
@@ -240,11 +344,34 @@ class CommandService:
                 targets[token] = dict(task_id=task_id, snapshot=state)
                 due, clock = _deadline(state)
                 payload.append(dict(ref=token, title=_title(state), status=_status(state), due_date=due, due_time=clock))
-            mode = self.store.get_setting("command_review_mode", "risk")
+            for index, repeat_id in enumerate(repeat_ids, 1):
+                state = repetition.snapshot(db, repeat_id)
+                if state is None or not state["rule"]["is_active"]:
+                    raise ValueError("사용 중인 반복 규칙을 다시 선택하세요.")
+                token = f"r{index}"
+                targets[token] = dict(repeat_id=repeat_id, snapshot=state)
+                payload.append(repetition.public_target(self.store, state["rule"], token))
+            options, categories, habits = {}, [], []
+            phrase = _plain(question)
+            if category_command:
+                for candidate in db.execute("SELECT id,name FROM work_categories WHERE archived=0 ORDER BY sort_order,id"):
+                    if _plain(candidate["name"]) in phrase and len(categories) < 20:
+                        categories.append(dict(candidate))
+                        options[f"category:{candidate['id']}"] = _entity_snapshot(db, "category", candidate["id"])
+            if habit_command:
+                for candidate in db.execute("SELECT id,kind,match_text,revision FROM work_habits WHERE enabled=1 ORDER BY id"):
+                    if _plain(candidate["match_text"]) and _plain(candidate["match_text"]) in phrase and len(habits) < 20:
+                        habits.append(dict(candidate))
+                        options[f"habit:{candidate['id']}"] = _entity_snapshot(db, "habit", candidate["id"])
+            if options:
+                targets["_options"] = options
+            mode, revision = _policy(self.store)
+            targets["_policy"] = [mode, revision]
             request_key = uuid4().hex
             cursor = db.execute("INSERT INTO command_batches(request_key,question,targets,mode,state,created_utc) "
                                 "VALUES (?,?,?,?,'pending',?)", (request_key, question, _json(targets), mode if mode in MODES else "risk", _stamp()))
-            return dict(id=cursor.lastrowid, request_key=request_key, question=question, targets=payload)
+            return dict(id=cursor.lastrowid, request_key=request_key, question=question, targets=payload,
+                        categories=categories, habits=habits)
 
     def _batch(self, db, identifier):
         return db.execute("SELECT * FROM command_batches WHERE id=?", (identifier,)).fetchone()
@@ -288,13 +415,19 @@ class CommandService:
             receipt = db.execute("SELECT response FROM command_receipts WHERE batch_id=?", (identifier,)).fetchone()
             if batch is None or batch["state"] != "pending" or receipt is None:
                 return dict(applied=0, pending=0, summary="이미 처리한 대화입니다.")
-            parsed = parse_operations(receipt["response"], request_key=batch["request_key"])
+            try:
+                parsed = parse_operations(receipt["response"], request_key=batch["request_key"])
+            except (ValueError, TypeError, RecursionError) as error:
+                raise CommandReceiptError("업무 명령 응답의 형식 또는 요청 번호를 확인할 수 없습니다.") from error
             operations = parsed["operations"]
             targets = json.loads(batch["targets"])
-            if any(item["target"] is not None and item["target"] not in targets for item in operations):
-                raise ValueError("응답의 대상이 선택한 업무와 일치하지 않습니다.")
+            options = targets.get("_options", {})
+            if any(item["target"] is not None and (
+                item["target"] not in targets or ("repeat_id" if item["action"] in repetition.MUTATIONS else "task_id")
+                not in targets[item["target"]]) for item in operations):
+                raise CommandReceiptError("응답의 대상이 선택한 업무와 일치하지 않습니다.")
             auto, held, blocked, summaries, reads = [], [], set(), [], []
-            mode = batch["mode"] if batch["mode"] == self.store.get_setting("command_review_mode", "risk") else "confirm"
+            mode = batch["mode"] if targets.get("_policy", [batch["mode"], None]) == _policy(self.store) else "confirm"
             by_target = {item["target"] for item in operations if item["target"]}
             guarded = {item["target"] for item in operations if item["target"] and (
                 item["action"] in _REVIEWED or item["payload"].get("status") == "CANCELLED"
@@ -302,7 +435,9 @@ class CommandService:
             for ordinal, item in enumerate(operations):
                 action, token = item["action"], item["target"]
                 snapshot = targets[token]["snapshot"] if token else None
-                if (action in _REJECTED or not _explicit(batch["question"], item, snapshot)
+                explicit = repetition.intent(batch["question"], item, snapshot) if action in repetition.MUTATIONS else _explicit(
+                    batch["question"], item, snapshot, options)
+                if (action in _REJECTED or not explicit
                         or blocked.intersection(item["depends_on"])):
                     state = "blocked"
                     blocked.add(item["id"])
@@ -318,7 +453,7 @@ class CommandService:
                                       and len(by_target) <= 1 and action not in _REVIEWED
                                       and token not in guarded and not item["depends_on"] and not held)
                     (auto if candidate_auto else held).append(item)
-                    summaries.append(_summary(item, snapshot))
+                    summaries.append(_summary(item, snapshot, options))
                 db.execute("INSERT INTO command_items VALUES (?,?,?,?,?)",
                            (identifier, item["id"], ordinal, _json(item), state))
             details = [*reads, *summaries, *parsed["clarifications"]]
@@ -326,12 +461,11 @@ class CommandService:
                 details.append(f"확인할 수 없는 명령 {len(blocked)}건을 보류했습니다.")
             summary = "\n\n".join(details) or "변경할 내용을 확인해 주세요."
             fingerprint = sha256(_json(dict(request=batch["request_key"], targets=targets, commands=operations)).encode()).hexdigest()
+            if held and auto:
+                held_ids = {item["id"] for item in (*auto, *held)}
+                held = [item for item in operations if item["id"] in held_ids]
+                auto = []
             applied = self._run(db, identifier, targets, auto, "auto") if auto else 0
-            if auto and held:
-                # Keep the same approved representation for independent held items; do not reuse stale shared snapshots.
-                for token in {item["target"] for item in auto if item["target"]}:
-                    if any(item["target"] == token for item in held):
-                        raise ValueError("같은 업무의 여러 변경은 함께 확인하세요.")
             state = "review" if held else "applied" if not blocked or applied else "review"
             db.execute("UPDATE command_batches SET state=?,fingerprint=?,summary=?,clarifications=? WHERE id=?",
                        (state, fingerprint, summary, _json(parsed["clarifications"]), identifier))
@@ -369,49 +503,80 @@ class CommandService:
                 return 0
             if not fingerprint or fingerprint != row["fingerprint"]:
                 raise ValueError("미리보기에서 확인한 명령 내용이 바뀌었습니다.")
+            targets = json.loads(row["targets"])
+            if targets.get("_policy", [row["mode"], None]) != _policy(self.store):
+                raise ValueError("AI 처리 방식이 변경되었습니다. 새 요청으로 다시 확인하세요.")
             commands = self._items(db, identifier)
             if not commands:
                 raise ValueError("확인할 수 있는 변경 항목이 없습니다.")
-            result = self._run(db, identifier, json.loads(row["targets"]), commands, "approved")
+            result = self._run(db, identifier, targets, commands, "approved")
             db.execute("UPDATE command_batches SET state='applied' WHERE id=?", (identifier,))
             return result
 
     def _run(self, db, identifier, targets, commands, actor):
         _ensure(db)
         before = {}
+        options = targets.get("_options", {})
         tokens = {item["target"] for item in commands if item["target"]}
         for token in tokens:
             selected = targets[token]
-            actual = _snapshot(db, selected["task_id"])
+            kind = "repeat" if "repeat_id" in selected else "task"
+            key = selected[f"{kind}_id"]
+            actual = _entity_snapshot(db, kind, key)
             if actual != selected["snapshot"]:
                 raise ValueError("대상 업무가 변경되었습니다. 새 요청으로 다시 확인하세요.")
-            before[selected["task_id"]] = actual
+            before[(kind, key)] = actual
+        for item in commands:
+            action, data = item["action"], item["payload"]
+            if action in ("SET_CATEGORY", "RENAME_CATEGORY", "DISABLE_HABIT"):
+                kind = "habit" if action == "DISABLE_HABIT" else "category"
+                key = data[f"{kind}_id"]
+                expected = options.get(f"{kind}:{key}")
+                if expected is None or _entity_snapshot(db, kind, key) != expected:
+                    raise ValueError("업무 규칙이 변경되었습니다. 새 요청으로 다시 확인하세요.")
+                if action != "SET_CATEGORY":
+                    before[(kind, key)] = expected
         applied = {item["id"] for item in self._items(db, identifier, "applied")}
         for item in commands:
             if not set(item["depends_on"]) <= applied:
                 raise ValueError("확인되지 않은 선행 명령이 있습니다.")
             token = item["target"]
-            task_id = targets[token]["task_id"] if token else None
-            created = self._mutate(db, task_id, item)
-            if created is not None:
-                before[created] = None
+            if item["action"] in repetition.MUTATIONS:
+                key = repetition.mutate(self.store, db, targets[token]["repeat_id"] if token else None, item)
+                before.setdefault(("repeat", key), None)
+            else:
+                task_id = targets[token]["task_id"] if token else None
+                created = self._mutate(db, task_id, item, options)
+                if created is not None:
+                    before[(_NON_TASK.get(item["action"], "task"), created)] = None
             db.execute("UPDATE command_items SET state='applied' WHERE batch_id=? AND operation_id=?",
                        (identifier, item["id"]))
             applied.add(item["id"])
         transaction = db.execute("INSERT INTO change_transactions(batch_id,actor,occurred_utc) VALUES (?,?,?)",
                                  (identifier, actor, _stamp())).lastrowid
-        for ordinal, (task_id, snapshot) in enumerate(before.items()):
-            after = _snapshot(db, task_id)
+        for ordinal, ((kind, key), snapshot) in enumerate(before.items()):
+            after = _entity_snapshot(db, kind, key)
             db.execute("INSERT INTO change_log VALUES (?,?,?,?,?,?,?,1)",
-                       (transaction, ordinal, "task", task_id, after["instance"], _json(snapshot), _json(after)))
+                       (transaction, ordinal, kind, key, after.get("instance"), _json(snapshot), _json(after)))
         return len(commands)
 
-    def _mutate(self, db, task_id, item):
+    def _mutate(self, db, task_id, item, options):
         action, data = item["action"], item["payload"]
+        if action in ("CREATE_CATEGORY", "RENAME_CATEGORY"):
+            from .workspace_metadata import save_category_in_transaction
+
+            key = save_category_in_transaction(db, data["name"], category_id=data.get("category_id"))
+            return key if action == "CREATE_CATEGORY" else None
+        if action == "DISABLE_HABIT":
+            from .workspace_metadata import disable_habit_in_transaction
+
+            key = data["habit_id"]
+            disable_habit_in_transaction(db, key, options[f"habit:{key}"]["revision"])
+            return None
         if action == "CREATE_TASK":
             ident = self.store._insert_task(db, data["title"], data.get("date"))
-            if data.get("time"):
-                _set_deadline(db, ident, data["date"], data["time"])
+            if data.get("date"):
+                _set_deadline(db, ident, data["date"], data.get("time"))
             return ident
         if action == "UPDATE_TASK":
             db.execute("UPDATE tasks SET title=? WHERE id=?", (data["title"], task_id))
@@ -431,6 +596,10 @@ class CommandService:
         elif action == "SET_REMINDER":
             value = recheck_moment(data["date"], data["time"], KST).astimezone(timezone.utc).isoformat()
             db.execute("UPDATE tasks SET reminder_at=?,scheduled_utc=NULL WHERE id=?", (value, task_id))
+        elif action == "SET_CATEGORY":
+            from .workspace_metadata import set_task_category
+
+            set_task_category(db, task_id, data["category_id"])
         else:
             raise ValueError("아직 이 명령은 해당 화면에서 직접 처리해야 합니다.")
         db.execute("INSERT INTO task_history(task_id,title,event,at_utc) SELECT id,title,?,? FROM tasks WHERE id=?",
@@ -444,25 +613,49 @@ class CommandService:
                 return 0
             rows = list(db.execute("""SELECT l.*,t.id AS txn FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id
                 WHERE t.batch_id=? AND t.undo_of IS NULL ORDER BY t.id DESC,l.ordinal DESC""", (identifier,)))
-            if not rows or any(_snapshot(db, row["entity_id"]) != json.loads(row["after_json"]) for row in rows):
+            if not rows or any(_entity_snapshot(db, row["entity_kind"], row["entity_id"]) != json.loads(row["after_json"])
+                               for row in rows):
                 raise ValueError("이후 변경이 있거나 되돌릴 수 있는 기록이 없습니다.")
             for row in rows:
-                task_id = row["entity_id"]
+                kind, key = row["entity_kind"], row["entity_id"]
                 before = json.loads(row["before_json"])
-                if before is None:
-                    db.execute("DELETE FROM task_deadlines WHERE task_id=?", (task_id,))
-                    db.execute("DELETE FROM tasks WHERE id=?", (task_id,))
-                else:
-                    _restore(db, task_id, before["state"])
+                _restore_entity(db, kind, key, before, json.loads(row["after_json"]))
             for transaction in {row["txn"] for row in rows}:
                 reversal = db.execute("INSERT INTO change_transactions(batch_id,actor,occurred_utc,undo_of) VALUES (?,'undo',?,?)",
                                      (identifier, _stamp(), transaction)).lastrowid
                 for row in rows:
                     if row["txn"] == transaction:
-                        db.execute("INSERT INTO change_log VALUES (?,?,?,?,?,?,?,1)", (reversal, row["ordinal"], "task",
-                                   row["entity_id"], row["instance"], row["after_json"], _json(_snapshot(db, row["entity_id"]))))
+                        kind, key = row["entity_kind"], row["entity_id"]
+                        db.execute("INSERT INTO change_log VALUES (?,?,?,?,?,?,?,1)", (reversal, row["ordinal"], kind,
+                                   key, row["instance"], row["after_json"], _json(_entity_snapshot(db, kind, key))))
             db.execute("UPDATE command_batches SET state='undone' WHERE id=?", (identifier,))
             return len(self._items(db, identifier, "applied"))
+
+
+def _restore_entity(db, kind, key, before, after):
+    if kind == "task":
+        if before is None:
+            db.execute("DELETE FROM task_deadlines WHERE task_id=?", (key,))
+            db.execute("DELETE FROM tasks WHERE id=?", (key,))
+        else:
+            _restore(db, key, before["state"])
+    elif kind == "category":
+        if before is None:
+            if any(after["references"].values()) or after["notification"] is not None:
+                raise ValueError("현재 업무가 사용하는 구분을 되돌릴 수 없습니다.")
+            db.execute("DELETE FROM work_categories WHERE id=?", (key,))
+        else:
+            from .workspace_metadata import save_category_in_transaction
+
+            save_category_in_transaction(db, before["values"]["name"], category_id=key)
+    elif kind == "habit":
+        revision = after["revision"] + 1
+        db.execute("UPDATE work_habits SET enabled=?,revision=? WHERE id=?", (before["enabled"], revision, key))
+        db.execute("INSERT INTO work_habit_history VALUES (?,?,?,?,?,?,?,?)", (
+            key, revision, before["kind"], before["match_text"], before["effect"], before["priority"], before["enabled"], _stamp(),
+        ))
+    elif kind == "repeat":
+        repetition.restore(db, key, before, after)
 
 
 def _set_deadline(db, task_id, day, clock):
@@ -472,6 +665,7 @@ def _set_deadline(db, task_id, day, clock):
     else:
         db.execute("DELETE FROM task_deadlines WHERE task_id=?", (task_id,))
     db.execute("UPDATE task_plan SET due_time=? WHERE task_id=?", (clock, task_id))
+    save_deadline(db, task_id, "user" if day else None, retain_estimate=True)
 
 
 def _set_status(db, task_id, status):
@@ -496,13 +690,15 @@ def _restore(db, task_id, state):
     if state["annual_cancellation_checks"] is None:
         db.execute("DELETE FROM annual_cancellation_checks WHERE task_id=?", (task_id,))
     for table in ("task_archive", "workspace_cancelled", "task_board", "task_deadlines", "task_plan",
-                  "annual_cancellation_checks"):
-        record = state[table]
+                  "annual_cancellation_checks", "task_deadline_data", "task_importance"):
+        if table in _OPTIONAL_TASK_TABLES and not _exists(db, table):
+            continue
+        record = state.get(table)
         if not record:
             db.execute(f"DELETE FROM {table} WHERE task_id=?", (task_id,))
             continue
         columns = {entry[1] for entry in db.execute(f"PRAGMA table_info({table})")}
-        if set(record) != columns or record["task_id"] != task_id:
+        if set(record) != columns or record["task_id"] != task_id or any(not re.fullmatch(r"[a-z_][a-z0-9_]*", col) for col in columns):
             raise ValueError("현재 저장 형식과 호환되지 않는 변경 기록입니다.")
         fields = tuple(record)
         names = ",".join(fields)

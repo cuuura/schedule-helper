@@ -12,7 +12,7 @@ import tempfile
 import unicodedata
 import zipfile
 from collections import Counter, defaultdict
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -111,7 +111,7 @@ class PlanningStore:
                 db.execute("INSERT OR IGNORE INTO academic_event_ids(name,day) SELECT name,day FROM academic_events")
         return len(rows)
 
-    def start_history_draft(self, original: str, *, document=None) -> int:
+    def start_history_draft(self, original: str, *, document=None, origin_path=None) -> int:
         if not original.strip() or "\0" in original or len(original.encode("utf-16-le")) // 2 > 8_000:
             raise ValueError("읽을 수 있는 업무일지 본문을 8,000자 이내로 선택하세요.")
         if document is not None:
@@ -123,12 +123,23 @@ class PlanningStore:
                 "INSERT INTO history_import_drafts(original,state) VALUES (?,'pending')", (original,)
             ).lastrowid
             if document is not None:
-                db.execute(HISTORY_IMPORT_FILES_SCHEMA)
-                db.execute("INSERT INTO history_import_files(draft_id,file_name,data,detail) VALUES (?,?,?,?)",
-                           (ident, document["file_name"], document["data"], document["detail"]))
+                if attachments.history_enabled(db):
+                    locator = origin_path if self.store.get_setting("source_retention") == "path" else None
+                    attachments.add_history(db, self.store.path, ident, document["file_name"], document["detail"],
+                                            document["data"], locator)
+                else:
+                    db.execute(HISTORY_IMPORT_FILES_SCHEMA)
+                    db.execute("INSERT INTO history_import_files(draft_id,file_name,data,detail) VALUES (?,?,?,?)",
+                               (ident, document["file_name"], document["data"], document["detail"]))
             return ident
 
     def history_drafts(self) -> list[dict]:
+        if attachments.history_enabled(self.store._connection):
+            return self.rows("""
+                SELECT d.*,f.file_name,f.detail AS extraction_detail,f.external_locator IS NOT NULL AS linked_original
+                FROM history_import_drafts d LEFT JOIN history_attachment_files f ON d.id=f.draft_id
+                WHERE d.state<>'done' ORDER BY d.id DESC
+            """)
         if not _has_history_import_files(self.store._connection):
             return self.rows("""
                 SELECT *,NULL AS file_name,NULL AS extraction_detail
@@ -141,12 +152,11 @@ class PlanningStore:
         """)
 
     def history_draft_file(self, draft_id: int) -> bytes | None:
-        if not _has_history_import_files(self.store._connection):
-            return None
-        row = self.store._connection.execute(
-            "SELECT data FROM history_import_files WHERE draft_id=?", (draft_id,)
-        ).fetchone()
-        return row["data"] if row else None
+        return attachments.history_data(self.store._connection, self.store.path, draft_id)
+
+    def relink_history_file(self, draft_id, path):
+        with self.store._write() as db:
+            return attachments.relink_history(db, draft_id, path)
 
     def save_history_draft(self, draft_id: int, text: str) -> bool:
         if "\0" in text or len(text.encode("utf-8")) > 4 * 1024 * 1024:
@@ -170,6 +180,9 @@ class PlanningStore:
             db.execute("UPDATE history_import_drafts SET state='done' WHERE id=?", (draft_id,))
             if _has_history_import_files(db):
                 db.execute("DELETE FROM history_import_files WHERE draft_id=?", (draft_id,))
+            if attachments.history_enabled(db):
+                db.execute("DELETE FROM history_attachment_files WHERE draft_id=?", (draft_id,))
+        self.store.collect_attachment_objects()
         return len(records)
 
     def annual_candidates(self, year: int) -> list[dict]:
@@ -364,7 +377,7 @@ class PlanningStore:
                 db.execute("DELETE FROM ai_task_sources WHERE task_id=?", (task_id,))
                 _event(db, task_id, "원본 삭제 또는 연결 해제")
         if counts[0]:
-            attachments.collect(self.store)
+            self.store.collect_attachment_objects()
         return counts
 
     def annual_cancellations(self) -> list[dict]:
@@ -500,9 +513,10 @@ class PlanningStore:
                 )
                 """, (scheduled.isoformat(), expected.isoformat(), event_id)).rowcount == 1
 
-    def add_repeat(self, title: str, rule: repeats.RecurrenceRule, *, through: date | None = None) -> int:
+    def add_repeat(self, title: str, rule: repeats.RecurrenceRule, *, through: date | None = None,
+                   transaction=None) -> int:
         title = _title(title)
-        with self.store._write() as db:
+        with (self.store._write() if transaction is None else nullcontext(transaction)) as db:
             self._prepare_repeat_schema(db)
             rule_id = db.execute(
                 "INSERT INTO recurrence_rules(title,first_date,interval_days) VALUES (?,?,?)",
@@ -513,11 +527,11 @@ class PlanningStore:
             return rule_id
 
     def update_repeat(self, rule_id: int, revision: int, title: str, rule: repeats.RecurrenceRule, *,
-                      through: date | None = None, scope: str = "future") -> bool:
+                      through: date | None = None, scope: str = "future", transaction=None) -> bool:
         effective = through or today()
         if scope not in {"future", "whole"}:
             raise ValueError("반복 규칙의 적용 범위를 확인하세요.")
-        with self.store._write() as db:
+        with (self.store._write() if transaction is None else nullcontext(transaction)) as db:
             self._prepare_repeat_schema(db)
             current = db.execute("""
                 SELECT COALESCE(s.revision,0),r.title,r.first_date,r.interval_days,s.schedule,s.effective_date
@@ -528,11 +542,13 @@ class PlanningStore:
                 return False
             self._materialize_recurrences(db, effective, rule_id)
             previous = current[4] or repeats.RecurrenceRule(_day(current[2]), "daily" if current[3] == 1 else "weekly").encode()
-            db.execute("INSERT INTO recurrence_schedule_history VALUES(?,?,?,?,?)",
+            db.execute("""INSERT INTO recurrence_schedule_history(rule_id,revision,title,schedule,effective_date)
+                          VALUES(?,?,?,?,?)""",
                        (rule_id, revision, current[1], previous, current[5]))
             db.execute("UPDATE recurrence_rules SET title=?,first_date=? WHERE id=?",
                        (_title(title), rule.first.isoformat(), rule_id))
-            boundary = max(rule.first, effective + timedelta(days=1)) if effective < date.max else date.max
+            boundary = (max(rule.first, effective + timedelta(days=1)) if effective < date.max else date.max
+                        ) if scope == "future" else rule.first
             db.execute("""
                 INSERT INTO recurrence_schedules(rule_id,schedule,effective_date,revision) VALUES (?,?,?,?)
                 ON CONFLICT(rule_id) DO UPDATE SET schedule=excluded.schedule,effective_date=excluded.effective_date,
@@ -545,15 +561,15 @@ class PlanningStore:
             raise ValueError("반복 미리보기는 한 번에 1년 범위까지 볼 수 있습니다.")
         return repeats.preview(self.store._connection, read_workday_calendar(self.store), start, end)
 
-    def skip_repeat_occurrence(self, occurrence: repeats.Occurrence) -> bool:
-        return self._change_repeat_occurrence(occurrence)
+    def skip_repeat_occurrence(self, occurrence: repeats.Occurrence, *, transaction=None) -> bool:
+        return self._change_repeat_occurrence(occurrence, transaction=transaction)
 
     def update_repeat_occurrence(self, occurrence: repeats.Occurrence, title: str, due: date) -> bool:
         return self._change_repeat_occurrence(occurrence, title=_title(title), due=due)
 
     def _change_repeat_occurrence(self, occurrence: repeats.Occurrence, *,
-                                  title: str | None = None, due: date | None = None) -> bool:
-        with self.store._write() as db:
+                                  title: str | None = None, due: date | None = None, transaction=None) -> bool:
+        with (self.store._write() if transaction is None else nullcontext(transaction)) as db:
             self._prepare_repeat_schema(db)
             if occurrence not in self.preview_recurrences(occurrence.due, occurrence.due):
                 return False
@@ -613,8 +629,8 @@ class PlanningStore:
         return added + (repeats.materialize(db, self.store._insert_task, through, read_workday_calendar(self.store), only_rule)
                         if advanced else 0)
 
-    def stop_recurrence(self, rule_id: int, through: date | None = None) -> bool:
-        with self.store._write() as db:
+    def stop_recurrence(self, rule_id: int, through: date | None = None, *, transaction=None) -> bool:
+        with (self.store._write() if transaction is None else nullcontext(transaction)) as db:
             self._materialize_recurrences(db, through or today(), rule_id)
             return db.execute("UPDATE recurrence_rules SET is_active=0 WHERE id=? AND is_active=1", (rule_id,)).rowcount == 1
 

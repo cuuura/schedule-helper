@@ -28,8 +28,8 @@ _SCHEMA = (
         nominal_date TEXT NOT NULL, preparation_date TEXT, task_id INTEGER UNIQUE REFERENCES tasks(id),
         PRIMARY KEY(rule_id,slot))""",
     """CREATE TABLE IF NOT EXISTS recurrence_schedule_history(
-        rule_id INTEGER NOT NULL REFERENCES recurrence_rules(id), revision INTEGER NOT NULL, title TEXT NOT NULL,
-        schedule TEXT NOT NULL, effective_date TEXT, PRIMARY KEY(rule_id,revision))""",
+        id INTEGER PRIMARY KEY, rule_id INTEGER NOT NULL REFERENCES recurrence_rules(id), revision INTEGER NOT NULL,
+        title TEXT NOT NULL, schedule TEXT NOT NULL, effective_date TEXT)""",
     """CREATE TABLE IF NOT EXISTS recurrence_overrides(
         rule_id INTEGER NOT NULL REFERENCES recurrence_rules(id), slot TEXT NOT NULL,
         nominal_date TEXT NOT NULL, due_date TEXT NOT NULL, title TEXT NOT NULL, PRIMARY KEY(rule_id,slot))""",

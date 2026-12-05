@@ -114,6 +114,7 @@ COLUMNS = {
     'source_attachment_files': ('request_id', 'kind', 'position', 'mode', 'original_name', 'object_sha256',
                                 'external_locator', 'expected_sha256', 'discard_after_review'),
     'source_retention_choices': ('request_id', 'discard_text'),
+    'history_attachment_files': ('draft_id', 'file_name', 'detail', 'object_sha256', 'external_locator', 'expected_sha256'),
     'recurrence_rules': ('id', 'title', 'first_date', 'interval_days', 'is_active'),
     'recurrence_occurrences': ('rule_id', 'occurrence_date', 'task_id'),
     'ai_registration_requests': ('id', 'input', 'state', 'memo', 'created_utc', 'revision', 'failed'),

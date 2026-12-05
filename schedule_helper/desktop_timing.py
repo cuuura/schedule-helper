@@ -229,24 +229,30 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
     exact = _time(task.get("due_time"))
     cutoff = calendar.cutoff(day, exact)
     advance = datetime.combine(day, date_only_alert, KST)
-    if exact is None and day > date.min:
+    date_only = exact is None and reminder is None
+    if date_only and day > date.min:
         previous_day = datetime.combine(day - timedelta(days=1), date_only_alert, KST)
         yield from signal(previous_day, "내일 마감 · 내부 알림 기준", task.get("priority") == 2, date_only=day)
     if cutoff is None:
-        yield from signal(advance, "오늘 마감 · 내부 알림 기준", task.get("priority") == 2, date_only=day)
+        if date_only:
+            yield from signal(advance, "오늘 마감 · 내부 알림 기준", task.get("priority") == 2, date_only=day)
         return
+    primary = None
+    if date_only or mode == "normal":
+        warning = date_only and advance < cutoff and (created is None or created <= advance)
+        primary = advance if warning else cutoff
+        yield from signal(primary, "오늘 마감 · 사전 경고" if warning else "마감 시각 도달",
+                          not warning or task.get("priority") == 2, date_only=day if date_only else None)
     if mode == "normal":
-        warning = exact is None and advance < cutoff and (created is None or created <= advance)
-        yield from signal(advance if warning else cutoff, "오늘 마감 · 사전 경고" if warning else "마감 시각 도달",
-                          not warning or task.get("priority") == 2, date_only=day if exact is None else None)
-    else:
-        stages = aggressive_minutes if mode == "aggressive" else (10,)
-        for minutes in stages:
-            lead = f"{minutes // 60}시간" if minutes % 60 == 0 else f"{minutes}분"
-            try:
-                at = cutoff - timedelta(minutes=minutes)
-            except OverflowError:
-                continue
+        return
+    stages = aggressive_minutes if mode == "aggressive" else (10,)
+    for minutes in stages:
+        lead = f"{minutes // 60}시간" if minutes % 60 == 0 else f"{minutes}분"
+        try:
+            at = cutoff - timedelta(minutes=minutes)
+        except OverflowError:
+            continue
+        if at != primary:
             yield from signal(at, f"마감 {lead} 전", minutes == stages[-1])
 
 
@@ -559,7 +565,8 @@ class ReminderRuntime:
                 self._offer_recovery()
 
             offered = self.overlay.show_reminder(title, detail, mode=first.mode,
-                task_id=first.task_id if len(batch) == 1 else None, snooze=snooze, delivered=finish, undelivered=undelivered)
+                task_id=first.task_id if len(batch) == 1 else None, snooze=snooze, delivered=finish, undelivered=undelivered,
+                related=tuple((signal.task_id, signal.title) for signal, _ in batch) if len(batch) > 1 else ())
             if not offered:
                 undelivered()
 

@@ -155,3 +155,32 @@ class CommandOperationTests(TestCase):
         with DesktopStore(self.path) as restored:
             row = restored.tasks()[0]
             self.assertEqual((row["id"], row["importance"], row["due"]), (task, 3, "2028-04-07"))
+
+    def test_chat_deadline_change_and_undo_update_document_provenance(self):
+        source = self.store.create_source("성적표 제출 기한은 2028-03-01입니다.")
+        self.store.save_proposals(source, [dict(title="성적표 제출", due_date="2028-03-01",
+                                  date_status="explicit", date_evidence="2028-03-01")])
+        self.store.approve(source, [0])
+        task = self.store.tasks()[0]
+        self.assertEqual(task["deadline_source"], "document")
+        request = self.commands.begin("성적표 제출 마감을 2028-03-17로 변경해 줘", [task["id"]])
+        self.commands.save(request["id"], response(request,
+            dict(id="date", action="RESCHEDULE_TASK", target="t1", payload={"date": "2028-03-17"})))
+        self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"])
+        row = self.store.tasks()[0]
+        self.assertEqual((row["due"], row["deadline_source"], row["deadline_raw"]), ("2028-03-17", "user", None))
+        self.commands.undo(request["id"])
+        row = self.store.tasks()[0]
+        self.assertEqual((row["due"], row["deadline_source"], row["deadline_raw"]), ("2028-03-01", "document", "2028-03-01"))
+
+    def test_default_policy_holds_same_task_sequence_together(self):
+        self.store.set_setting("command_review_mode", None)
+        task = self.store.add_manual("성적표 제출")
+        request = self.commands.begin("성적표 제출 이름을 성적표 정리로 변경 후 완료", [task])
+        result = self.commands.save(request["id"], response(request,
+            dict(id="title", action="UPDATE_TASK", target="t1", payload={"title": "성적표 정리"}),
+            dict(id="finish", action="SET_STATUS", target="t1", payload={"status": "DONE"}, depends_on=["title"])))
+        self.assertEqual((result["applied"], result["pending"]), (0, 2))
+        self.assertEqual(self.store.tasks()[0]["title"], "성적표 제출")
+        self.assertEqual(self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"]), 2)
+        self.assertEqual((self.store.tasks()[0]["title"], self.store.tasks()[0]["status"]), ("성적표 정리", "끝남"))

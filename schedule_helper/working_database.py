@@ -77,6 +77,8 @@ def _validate_schedule_settings(database: sqlite3.Connection) -> None:
 
 
 def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = False) -> None:
+    from .workspace_metadata import validate_workspace_metadata
+
     from .recurrence_schedule import validate_schema as validate_recurrences
     pragma = "PRAGMA integrity_check" if full else "PRAGMA quick_check"
     if database.execute(pragma).fetchall() != [("ok",)]:
@@ -88,6 +90,7 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
         raise ValueError("스케쥴 헬퍼 업무 데이터베이스를 선택하세요.")
     try:
         attachments.validate(database)
+        validate_workspace_metadata(database)
         validate_recurrences(database, objects)
         if "sample_settings" in objects or "workspace_settings" in objects:
             _validate_schedule_settings(database)
@@ -178,6 +181,8 @@ def _migrate_legacy_profile(legacy: Path, target: Path) -> None:
         pointer = legacy.parent / _PROFILE_FILE
         source = _selected_path(legacy, pointer)
         if not source.exists():
+            if (target.parent / _MIGRATION_FILE).exists():
+                raise OSError("이전 중이던 업무 DB를 찾을 수 없습니다.")
             return
         if source == target:
             return
@@ -220,6 +225,8 @@ def _finish_interrupted_migration(target: Path) -> None:
     if not journal.exists():
         return
     state = json.loads(journal.read_text(encoding="utf-8"))
+    if not isinstance(state, dict) or state.get("version") != 1:
+        raise ValueError("업무 DB 이전 기록 형식을 확인할 수 없습니다.")
     if state.get("state") == "published":
         return
     if state.get("state") != "verified":
@@ -254,6 +261,8 @@ def working_database(default: Path, explicit: Path | None = None, *, legacy: Pat
             legacy = legacy.expanduser().resolve()
             if legacy.parent != default.parent and legacy.parent.is_dir():
                 _migrate_legacy_profile(legacy, default)
+            elif (default.parent / _MIGRATION_FILE).exists():
+                raise OSError("이전 중이던 업무 DB의 폴더를 찾을 수 없습니다.")
         if legacy is not None and not pointer.exists() and default.exists():
             _finish_interrupted_migration(default)
         path = _selected_path(default, pointer)

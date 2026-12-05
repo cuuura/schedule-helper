@@ -77,13 +77,16 @@ def _save_source_file(parent, store, source_id, item, name):
     if not filename:
         return
     try:
-        if Path(filename).resolve() == store.path:
+        destination = Path(filename).resolve()
+        if destination == store.path or destination.is_relative_to(store.path.parent / "attachments" / store.path.name):
             raise ValueError("업무 DB와 다른 위치에 사본을 저장하세요.")
         known = store.source(source_id)
         current = next((file for file in (known or {}).get("attachment_files", ())
                         if (file["kind"], file["position"]) == (item["kind"], item["position"])), None)
         if not current or current["state"] != "available":
             raise ValueError("원본을 다시 확인한 뒤 사본을 저장하세요.")
+        if current["locator"] and destination == Path(current["locator"]).resolve():
+            raise ValueError("연결한 원본과 다른 위치에 사본을 저장하세요.")
         output = QSaveFile(filename)
         if not output.open(QIODevice.OpenModeFlag.WriteOnly):
             raise OSError(output.errorString())

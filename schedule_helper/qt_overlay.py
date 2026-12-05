@@ -246,7 +246,7 @@ class OverlayController(QObject):
         self._hovered = False
         self._showing_from = 0
         self._previous = (0, None)
-        self._snapshot: tuple[tuple[Any, str, str, str, int, str, str], ...] = ()
+        self._snapshot: tuple[tuple[Any, str, str, str, int, str, str, str], ...] = ()
         self._urgent_count = 0
         self._complete_buttons: list[QPushButton] = []
         self._alert: QWidget | None = None
@@ -664,8 +664,9 @@ class OverlayController(QObject):
                     self._heading.setAccessibleDescription(str(error))
         active = [task for task in tasks if task.get("status") not in {"완료", "끝남", "취소", "보관"}]
         snapshot = tuple((task["id"], str(task["title"]), str(task.get("due") or ""), str(task.get("status") or ""),
-                          int(task.get("priority") or 0), str(task.get("recommended_start") or ""),
-                          recheck_text(task.get("recheck_date"), task.get("recheck_time"))) for task in active)
+                          -1 if task.get("importance") == 3 else int(task.get("importance", task.get("priority")) or 0),
+                          str(task.get("recommended_start") or ""),
+                          recheck_text(task.get("recheck_date"), task.get("recheck_time")), str(task.get("estimated_due") or "")) for task in active)
         urgent = sum(bool(task.get("urgent_alert")) for task in active)
         if urgent != self._urgent_count:
             self._urgent_count = urgent
@@ -699,7 +700,7 @@ class OverlayController(QObject):
                 item.widget().hide()
                 item.widget().deleteLater()
         shown = select_tasks(self._snapshot, self._preferences.content, self._group, self._preferences.preparation_limit)
-        groups: list[list[tuple[Any, str, str, str, int, str, str]]] = [[] for _ in _GROUPS]
+        groups: list[list[tuple[Any, str, str, str, int, str, str, str]]] = [[] for _ in _GROUPS]
         for task in shown:
             groups[self._group(task[2], task[3], task[5])].append(task)
         self._waiting.setText(f"대기 {sum('대기' in task[3] or '기다리는' in task[3] for task in self._snapshot)}")
@@ -719,9 +720,9 @@ class OverlayController(QObject):
             heading.addWidget(_text(str(len(items)), "groupCount"))
             heading.addStretch()
             self._card_layout.addWidget(heading_row)
-            for identifier, title, due, status, priority, recommended_start, recheck in items:
+            for identifier, title, due, status, priority, recommended_start, recheck, estimate in items:
                 self._card_layout.addWidget(self._task_card(identifier, title, due, status, tone, priority,
-                                                            recommended_start, recheck))
+                                                            recommended_start, recheck, estimate))
         self._card_layout.addStretch()
         self._card_layout.activate()
         if selected is not None:
@@ -731,7 +732,7 @@ class OverlayController(QObject):
                     break
 
     def _task_card(self, identifier: Any, title: str, due: str, status: str, tone: str, priority: int,
-                   recommended_start: str, recheck: str) -> QFrame:
+                   recommended_start: str, recheck: str, estimate: str) -> QFrame:
         card = QFrame()
         card.setObjectName("taskCard")
         card.setProperty("tone", tone)
@@ -743,8 +744,8 @@ class OverlayController(QObject):
         headline = QHBoxLayout()
         headline.setSpacing(5)
         headline.addWidget(_text(title, "taskTitle", wrap=True), 1)
-        if priority > 0:
-            marker = _text("긴급" if priority > 1 else "중요", "priorityMark")
+        if priority:
+            marker = _text({-1: "낮음", 1: "중요", 2: "매우 중요"}.get(priority, "일반"), "priorityMark")
             marker.setProperty("tone", "late" if priority > 1 else "normal")
             headline.addWidget(marker, alignment=Qt.AlignmentFlag.AlignTop)
         labels.addLayout(headline)
@@ -768,6 +769,8 @@ class OverlayController(QObject):
         if meta_row.count():
             meta_row.addStretch()
             labels.addLayout(meta_row)
+        if estimate:
+            labels.addWidget(_text(f"추정 기한 · {estimate}", "estimatedDeadline", wrap=True))
         if recommended_start:
             labels.addWidget(_text(f"권장 착수 · {recommended_start}", "recommendedStart", wrap=True))
         if recheck:
@@ -871,7 +874,7 @@ class OverlayController(QObject):
 
     def show_reminder(self, title: str, detail: str = "", *, mode: str = "normal", task_id: Any = None,
                       snooze: Callable[[], Any] | None = None, delivered: Callable[[], Any] | None = None,
-                      undelivered: Callable[[], Any] | None = None) -> bool:
+                      undelivered: Callable[[], Any] | None = None, related=()) -> bool:
         """Offer an alert; a tray display is confirmed only when the user opens it."""
         if not self.can_show_reminder(mode):
             return False
@@ -888,7 +891,10 @@ class OverlayController(QObject):
                     self._release_tray()
                     if delivered is not None:
                         delivered()
-                    self._open_tray_message(title, detail, task_id, snooze)
+                    if related:
+                        self._open_related(related)
+                    else:
+                        self._open_tray_message(title, detail, task_id, snooze)
 
             def expired() -> None:
                 if self._tray is tray:
@@ -899,7 +905,7 @@ class OverlayController(QObject):
             tray.showMessage(title, detail or "알림 시각에 도달했습니다.", QSystemTrayIcon.MessageIcon.Information)
             QTimer.singleShot(30000, tray, expired)
             return True
-        return self._show_reminder_card(title, detail, mode, task_id, snooze, delivered)
+        return self._show_reminder_card(title, detail, mode, task_id, snooze, delivered, related)
 
     def _release_tray(self, *, unconfirmed: bool = False) -> None:
         tray, self._tray = self._tray, None
@@ -910,7 +916,7 @@ class OverlayController(QObject):
         if unconfirmed and callback is not None:
             callback()
 
-    def _show_reminder_card(self, title, detail, mode, task_id, snooze, delivered=None) -> bool:
+    def _show_reminder_card(self, title, detail, mode, task_id, snooze, delivered=None, related=()) -> bool:
         self._close_reminder_card()
         alert = self._alert = self._window("업무 알림", "overlayAlert")
         self._alert_subject = (task_id, mode) if task_id is not None else None
@@ -945,6 +951,16 @@ class OverlayController(QObject):
                     alert.hide()
                     self._open_task(task_id)
                 actions.addWidget(_button("상세", "footerAction", inspect_task))
+            if self._settings_store:
+                def mute():
+                    self._settings_store.set_setting(f"notification_task:{task_id}", "0")
+                    alert.hide()
+                actions.addWidget(_button("팝업 끄기", "footerAction", mute))
+        if related:
+            def related_list():
+                alert.hide()
+                self._open_related(related)
+            actions.addWidget(_button("관련 업무", "footerAction", related_list))
         if snooze is not None:
             def defer() -> None:
                 snooze()
@@ -975,6 +991,21 @@ class OverlayController(QObject):
             QTimer.singleShot(8000, alert, alert.hide)
         return True
 
+    def _open_related(self, related):
+        from PySide6.QtWidgets import QDialog, QListWidget, QListWidgetItem
+        dialog = QDialog()
+        dialog.setWindowTitle(f"관련 업무 {len(related)}건")
+        layout = QVBoxLayout(dialog)
+        rows = QListWidget()
+        for ident, title in related:
+            item = QListWidgetItem(title, rows)
+            item.setData(Qt.ItemDataRole.UserRole, ident)
+        rows.itemActivated.connect(lambda _: dialog.accept())
+        layout.addWidget(rows)
+        dialog.resize(440, 360)
+        if dialog.exec() and rows.currentItem() and self._open_task:
+            self._open_task(rows.currentItem().data(Qt.ItemDataRole.UserRole))
+
     def _open_tray_message(self, title, detail, task_id, snooze) -> None:
         box = QMessageBox()
         box.setWindowTitle("업무 알림")
@@ -986,6 +1017,7 @@ class OverlayController(QObject):
         dashboard = box.addButton("상세" if detail_available else "목록 보기", QMessageBox.ButtonRole.ActionRole)
         delay = box.addButton("알림 연기", QMessageBox.ButtonRole.ActionRole) if snooze else None
         complete = box.addButton("완료…", QMessageBox.ButtonRole.ActionRole) if task_id is not None else None
+        mute = box.addButton("팝업 끄기", QMessageBox.ButtonRole.ActionRole) if self._settings_store and task_id is not None else None
         close = box.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(close)
         box.exec()
@@ -997,6 +1029,8 @@ class OverlayController(QObject):
                 self._visit_dashboard()
         elif delay is not None and chosen is delay:
             snooze()
+        elif mute is not None and chosen is mute:
+            self._settings_store.set_setting(f"notification_task:{task_id}", "0")
         elif complete is not None and chosen is complete:
             self._complete_task(task_id)
 

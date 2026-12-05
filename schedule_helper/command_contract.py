@@ -4,12 +4,15 @@ from datetime import date
 import re
 
 from .waiting import recheck_clock
+from .recurrence_commands import READ_ACTION as READ_REPEATS, applies_recurrence, validate_fields as validate_repeat_fields
+from .workspace_habit_commands import HABIT_COMMANDS, validate_habit_payload
 
 IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
 TIMELINE_STATUS = {"TODO": "할 일", "IN_PROGRESS": "하는 중", "DONE": "끝남", "CANCELLED": "취소"}
-READ_ACTIONS = {"QUERY_TASKS", "QUERY_HISTORY", "GET_BRIEFING"}
+READ_ACTIONS = {"QUERY_TASKS", "QUERY_HISTORY", "GET_BRIEFING", READ_REPEATS}
 SOURCE_ACTIONS = {"CREATE_TASK"}
-_NO_TARGET = READ_ACTIONS | {"CREATE_TASK", "CREATE_CATEGORY", "RENAME_CATEGORY", "DISABLE_HABIT", "RESET_WORKSPACE"}
+_NO_TARGET = READ_ACTIONS | HABIT_COMMANDS | {"CREATE_TASK", "CREATE_CATEGORY", "RENAME_CATEGORY", "RESET_WORKSPACE",
+                             "CREATE_REPEAT"}
 _FIELDS = {
     "CREATE_TASK": ({"title"}, {"date", "time"}),
     "UPDATE_TASK": ({"title"}, set()),
@@ -21,11 +24,19 @@ _FIELDS = {
     "CREATE_CATEGORY": ({"name"}, set()),
     "RENAME_CATEGORY": ({"category_id", "name"}, set()),
     "DISABLE_HABIT": ({"habit_id"}, set()),
+    "CREATE_HABIT": ({"kind", "match_text", "effect"}, set()),
+    "EDIT_HABIT": ({"habit_id", "kind", "match_text", "effect"}, set()),
+    "DELETE_HABIT": ({"habit_id"}, set()),
     "DELETE_TASK": (set(), set()),
     "RESET_WORKSPACE": (set(), set()),
     "QUERY_TASKS": (set(), {"query", "status"}),
     "QUERY_HISTORY": (set(), {"query"}),
     "GET_BRIEFING": (set(), set()),
+    READ_REPEATS: (set(), {"query"}),
+    "CREATE_REPEAT": ({"title", "rule"}, set()),
+    "UPDATE_REPEAT": ({"rule"}, {"title", "scope"}),
+    "STOP_REPEAT": (set(), set()),
+    "SKIP_REPEAT": ({"date"}, {"nominal_date"}),
 }
 
 
@@ -54,7 +65,7 @@ def _payload(action, data):
         elif key == "time":
             if value is not None and not recheck_clock(value):
                 raise ValueError("업무 명령의 시각을 확인하세요.")
-        elif key == "date" and value is not None:
+        elif key in ("date", "nominal_date") and value is not None:
             if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
                 raise ValueError("업무 명령의 날짜를 확인하세요.")
     if data.get("time") is not None and data.get("date") is None:
@@ -63,6 +74,9 @@ def _payload(action, data):
         raise ValueError("예약할 날짜를 지정하세요.")
     if action == "SET_REMINDER" and data.get("time") is None:
         raise ValueError("예약할 시각을 지정하세요.")
+    if applies_recurrence(action):
+        validate_repeat_fields(action, data)
+    validate_habit_payload(action, data)
     return dict(data)
 
 
@@ -97,6 +111,8 @@ def parse_operations(raw, *, request_key: str, zone: str = "explicit_user_comman
             raise ValueError("업무 명령의 대상을 확인하세요.")
         if target is not None:
             _identifier(target)
+            if applies_recurrence(action) and not target.startswith("r"):
+                raise ValueError("이 요청의 반복 규칙을 확인하세요.")
         dependencies = item.get("depends_on", [])
         if (not isinstance(dependencies, list) or len(dependencies) > 19
                 or len({_identifier(value) for value in dependencies}) != len(dependencies)):

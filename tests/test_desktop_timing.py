@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from schedule_helper.desktop_store import DesktopStore
-from schedule_helper.desktop_timing import KST, ReminderRuntime, _stamp, read_workday_calendar
+from schedule_helper.desktop_timing import KST, ReminderRuntime, _signals, _stamp, read_workday_calendar
 from schedule_helper.planning import PlanningStore
 
 
@@ -181,6 +181,18 @@ class DesktopTimingTests(TestCase):
             self.tick(1)
         self.assertEqual(len(self.presenter.cards), 1)
         self.assertEqual(self.presenter.counts[0], 0)
+
+    def test_approved_habit_lead_uses_previous_workday_and_defers_to_personal_reminder(self):
+        candidate = {"id": 1, "title": "사업 서류 취합", "due": "2026-06-15", "status": "할 일",
+                     "habit_start_days": 2, "habit_clock": "14:30"}
+        work = read_workday_calendar(self.store)
+        preparation = datetime(2026, 6, 12, 14, 30, tzinfo=KST)
+        signals = list(_signals(candidate, "normal", work))
+        self.assertEqual([signal.at for signal in signals if signal.detail == "업무 습관 · 권장 착수"], [preparation])
+        self.assertEqual(candidate["due"], "2026-06-15")
+        self.assertEqual(list(_signals(candidate, "quiet", work)), [])
+        candidate["reminder_utc"] = _stamp(preparation + timedelta(hours=1))
+        self.assertEqual([signal.detail for signal in _signals(candidate, "normal", work)], ["알림 시각 도달"])
 
     def test_at21_preparation_cues_the_previous_workday_without_moving_actual_deadline(self):
         self.now = datetime(2027, 4, 2, 8, 59, tzinfo=KST)

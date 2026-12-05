@@ -168,7 +168,9 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
 
             rename_settings = product_profile and "workspace_settings" not in existing
             metadata_upgrade = (product_profile or not existing) and not has_workspace_metadata(connection)
-            migrate_files = file_attachments and (not attachments.enabled(connection) or attachments.has_embedded(connection))
+            migrate_files = file_attachments and (not attachments.enabled(connection)
+                                                  or not attachments.history_enabled(connection)
+                                                  or attachments.has_embedded(connection))
             extend_recurrences = product_profile and not has_repeat_schema(connection)
             if not (alterations or new_schema or rename_settings or metadata_upgrade or migrate_files or extend_recurrences):
                 return
@@ -837,7 +839,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 (due_time, condition or "", task_id),
             )
         if due is not None:
-            store_habit_defaults(connection, task_id, source_id)
+            store_habit_defaults(connection, task_id, source_id, position)
         return task_id
 
     def approve(self, source_id: int, indices: Iterable[int],
@@ -897,7 +899,9 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 approved += 1
             if approved:
                 self._finish_source(connection, source_id)
-            return approved
+        if approved:
+            self.collect_attachment_objects()
+        return approved
 
     def register_source_manually(self, source_id: int, title: str, due: str | None = None,
                                  position: int | None = None) -> bool:
@@ -924,13 +928,26 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             if position is not None:
                 self._mark_approved(connection, source_id, position)
             self._finish_source(connection, source_id)
-            return True
+        self.collect_attachment_objects()
+        return True
 
     def dismiss_source(self, source_id: int) -> bool:
-        return self._connection.execute(
+        changed = self._connection.execute(
             "UPDATE ai_registration_requests SET state='dismissed',failed=0 "
             "WHERE id=? AND state IN ('pending','ready')", (source_id,)
         ).rowcount == 1
+        if changed:
+            self.collect_attachment_objects()
+        return changed
+
+    def collect_attachment_objects(self, *, sweep=False) -> bool:
+        try:
+            attachments.collect(self, sweep=sweep)
+        except (OSError, sqlite3.Error, ValueError, RuntimeError):
+            # Deletion is already committed. A concurrent backup or a later
+            # successful run can finish the unreferenced file cleanup.
+            return False
+        return True
 
 
 def _normalize_proposals(proposals: Iterable[Mapping]) -> list[

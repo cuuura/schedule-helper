@@ -2,7 +2,7 @@
 
 ## Windows 실행
 
-Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc5/ScheduleHelper-Python-Setup.exe) · [후보 무설치판과 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc5) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
+Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc6/ScheduleHelper-Python-Setup.exe) · [후보 무설치판과 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc6) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
 
 첫 실행 마법사에서 평소 근무 종료 시각을 직접 입력합니다. 음성 확인과 기존 자료 가져오기는 건너뛸 수 있습니다. 업무 기록은 상단 **업무 기록** 탭에서 열고, 달력은 월간과 주간 보기를 전환할 수 있습니다.
 
@@ -22,7 +22,13 @@ Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `Schedul
 
 업무를 추출하지 못한 자료는 **미처리 자료함 → 재시도 대기**에 남습니다. 참고용으로 판정한 자료는 사유를 확인함에 표시합니다.
 
+**설정 → AI 연결·등록 → AI 전송 정책**에서 감지된 텍스트 가림, 전송 전 확인, 두 정책의 조합 또는 외부 전송 금지를 선택할 수 있습니다. 가림을 켜면 원본 캡처가 포함된 분석은 중단됩니다. 확인 창에는 전송 대상과 내용을 표시합니다. 감지되지 않는 민감정보도 있으므로 기관의 반출 기준을 적용하세요.
+
 여러 파일을 추가하면 저장한 파일 수를 표시합니다. 한도나 읽기 오류가 발생한 파일 뒤의 선택 항목은 추가를 멈추고, 그 전에 저장한 파일은 미처리 자료함에 남깁니다.
+
+CSV·Markdown은 로컬에서 읽습니다. 구형 XLS, DOC의 Word 97 이후 본문, HWP v5의 지원 본문은 별도 로컬 작업자에서 일부 추출합니다. 암호 파일이나 읽을 수 없는 본문은 원본을 보관하고 다시 입력할 수 있게 표시합니다.
+
+**업무 기록 → 검색·기록·보고**에서 키워드와 구분·기간·상태·중요도로 오프라인 검색합니다. **AI 자연어 검색…**은 질문과 일부 구분 이름으로 검색 조건을 제안하고, 실제 업무와 원본 조회는 PC에서 실행합니다.
 
 분류 제안에는 원본 근거가 표시됩니다. 등록할 때 분류 사용을 선택하면 해당 업무의 분류와 알림 설정에 반영됩니다.
 

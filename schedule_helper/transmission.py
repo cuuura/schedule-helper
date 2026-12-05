@@ -5,6 +5,8 @@ import json
 import re
 import sqlite3
 
+from .workspace_settings import settings_table
+
 POLICIES = (
     ("그대로 전송 (기본)", "plain"),
     ("감지한 민감정보 가림", "mask"),
@@ -77,7 +79,6 @@ def set_policy(store, mode):
         if mode == store.get_setting("transmission_policy", "plain"):
             return
         store.set_setting("transmission_policy", mode)
-        from .workspace_settings import settings_table
         db.execute(f"""INSERT INTO {settings_table(db)}(key,value) VALUES ('transmission_policy_revision','1')
                    ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1""")
 
@@ -87,6 +88,10 @@ def authorize(store, parent, payload, images=(), *, confirm_plain=False, scope="
     """Confirm on the GUI thread and return the payload the worker may use."""
     snapshot = _policy_snapshot(store)
     mode, revision, engine = snapshot
+    if engine.lower() == "codex":
+        from .codex import ISOLATION_MESSAGE
+
+        raise TransmissionError(ISOLATION_MESSAGE)
     images = tuple(images)
 
     def confirm(count, image_count):
@@ -151,7 +156,7 @@ def authorize(store, parent, payload, images=(), *, confirm_plain=False, scope="
         try:
             with closing(sqlite3.connect(database, uri=True, timeout=2)) as db:
                 db.execute("BEGIN")
-                rows = dict(db.execute("SELECT key,value FROM sample_settings WHERE key IN "
+                rows = dict(db.execute(f"SELECT key,value FROM {settings_table(db)} WHERE key IN "
                                        "('transmission_policy','transmission_policy_revision','ai_engine')"))
                 fresh = (rows.get("transmission_policy", "plain"), rows.get("transmission_policy_revision", "0"),
                          rows.get("ai_engine", "claude-code"))

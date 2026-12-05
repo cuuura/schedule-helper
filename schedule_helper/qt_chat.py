@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (
 )
 
 from .claude import ClaudeError, disable_ai_for_session, propose_task_commands, session_block_reason
-from .command_store import CommandService, command_requested
+from .command_store import CommandReceiptError, CommandService, can_begin_without_task, command_requested
+from . import recurrence_commands
 
 
 class ChatInput(QPlainTextEdit):
@@ -297,22 +298,36 @@ class TaskChat(QWidget):
         if self.store.get_setting("ai_engine", "claude-code").lower() == "codex":
             self.notice.setText("업무 대화에는 Claude Code 연결이 필요합니다. 직접 수정도 가능합니다.")
             return
-        target = self._target()
-        targets = [target] if target else self.commands.candidates(question)
-        if not targets:
+        selected = self._target()
+        repeat = recurrence_commands.is_question(question)
+        task_matches = self.commands.candidates(question) if not repeat else []
+        if selected and not repeat:
+            task_matches = [selected, *(row for row in task_matches if row["title"] != selected["title"])]
+        repeat_matches = recurrence_commands.candidates(self.store, question) if repeat else []
+        if not (task_matches or repeat_matches or can_begin_without_task(question)):
             self.notice.setText("대상을 확인할 수 없습니다. 업무를 선택하거나 정확한 업무명을 입력하세요.")
             return
-        if len(targets) > 1:
-            labels = [f"{row['title']} · {row['due'] or '기한 없음'} · {row['status']} · #{row['id']}" for row in targets]
-            chosen, ok = QInputDialog.getItem(self, "대상 업무 확인", "어느 업무에 요청을 적용할까요?", labels, 0, False)
+        identifiers = []
+        groups = {}
+        for row in repeat_matches if repeat else task_matches:
+            groups.setdefault(row["title"], []).append(row)
+        for title, rows in groups.items():
+            if len(rows) == 1:
+                identifiers.append(rows[0]["id"])
+                continue
+            labels = ([f"{title} · {row['first_date']} · #{row['id']}" for row in rows] if repeat else
+                      [f"{title} · {row['due'] or '기한 없음'} · {row['category'] or '미분류'} · {row['status']} · #{row['id']}" for row in rows])
+            chosen, ok = QInputDialog.getItem(self, "대상 업무 확인", "어느 항목에 요청을 적용할까요?", labels, 0, False)
             if not ok:
                 return
-            targets = [targets[labels.index(chosen)]]
+            identifiers.append(rows[labels.index(chosen)]["id"])
         request = None
+        selection = self.task_id
         try:
-            request = self.commands.begin(question, [target["id"] for target in targets])
+            request = self.commands.begin(question, identifiers if not repeat else (), repeat_ids=identifiers if repeat else ())
             safe, _, guard = authorize(self.store, self, {key: value for key, value in request.items() if key != "id"},
-                                       scope=f"업무 명령 요청 #{request['id']}의 질문·선택 업무·업무 규칙", include_guard=True)
+                                       scope=f"업무 명령 요청 #{request['id']}의 질문·선택 업무·업무 규칙",
+                                       still_current=lambda: self.task_id == selection, include_guard=True)
         except (ValueError, OSError, sqlite3.Error) as error:
             if request:
                 self.commands.dismiss(request["id"], failed=True)
@@ -330,7 +345,7 @@ class TaskChat(QWidget):
                 error = None
             except (ClaudeError, TransmissionError) as failure:
                 proposal, error = None, str(failure)
-            except (ValueError, OSError):
+            except Exception:
                 proposal, error = None, "업무 명령 응답을 읽지 못했습니다."
             try:
                 self.finished.emit(request["id"], proposal, error)
@@ -356,7 +371,7 @@ class TaskChat(QWidget):
             error = "대화를 취소했습니다."
         self.job = None
         if command:
-            self._receive_operations(request_id, proposal, error)
+            self._receive_operations(request_id, proposal, error or (None if same_target else "대화 대상이 변경되었습니다."))
             return
         message = ""
         try:
@@ -386,6 +401,10 @@ class TaskChat(QWidget):
                 self.command_review_id = request_id if self.commands.review(request_id) else None
                 self.notice.setText(f"{result['applied']}건 적용 · {result['pending']}건 확인 대기"
                                     if result["applied"] else result["summary"])
+        except CommandReceiptError:
+            self.commands.dismiss(request_id, failed=True)
+            disable_ai_for_session("invalid_response")
+            self.notice.setText(session_block_reason())
         except (ValueError, OSError, sqlite3.Error) as problem:
             self.commands.dismiss(request_id, failed=True)
             self.notice.setText(str(problem))

@@ -160,6 +160,7 @@ class WorkspaceMetadataPanel(QWidget):
         self.notice = _label()
         categories, self.category_rows = self._group(layout, "업무 구분")
         self.category_rows.setAccessibleName("등록된 업무 구분")
+        self.category_rows.setMinimumHeight(125)
         _actions(categories, _button("구분 추가…", lambda: self._category()),
                  _button("선택 구분 편집…", lambda: self._edit_selected(self.category_rows, self._category)),
                  _button("소속 업무 이동…", self._move_category),
@@ -219,13 +220,16 @@ class WorkspaceMetadataPanel(QWidget):
         for row in self.store.work_habits():
             value = row["effect"]
             if row["kind"] == "category":
-                value = names.get(value, "보관한 구분")
+                description = f"‘{names.get(value, '보관한 구분')}’ 구분을 제안합니다."
             elif row["kind"] == "reminder_start":
-                value += "일 전"
+                description = f"마감 {value}일 전부터 알립니다."
             elif row["kind"] == "split":
-                value = "한 업무로 묶기" if value == "combine" else "독립 결과물 분리"
+                description = ("기한과 목적이 같은 항목을 한 업무로 묶습니다." if value == "combine"
+                               else "독립 결과물마다 업무를 나눕니다.")
+            else:
+                description = f"기본 알림 시각을 {value}으로 사용합니다."
             state = " · 중지" if not row["enabled"] else ""
-            self._row(self.habit_rows, f"‘{row['match_text']}’ 자료는 {HABIT_LABELS[row['kind']]} {value}{state}", row)
+            self._row(self.habit_rows, f"‘{row['match_text']}’ 자료에서 {description}{state}", row)
         if self.store.get_setting("rule_auto_learning", "0") == "1" or self.suggestion_rows.isVisible():
             self._load_suggestions()
 

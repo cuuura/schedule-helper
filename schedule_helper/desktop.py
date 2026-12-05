@@ -4,8 +4,10 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from sqlite3 import DatabaseError
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap
@@ -756,7 +758,6 @@ class Workspace(QMainWindow):
             self.backup_plan = plan
         if self.backup_day == now.date() or (self.backup_retry_at is not None and now < self.backup_retry_at):
             return
-        from .attachments import collect
         from .qt_backups import BackupJob
 
         job = self.backup_job = BackupJob(self)
@@ -773,11 +774,8 @@ class Workspace(QMainWindow):
             else:
                 self.backup_failure = ""
                 self.backup_day = local_day
-            try:
-                collect(self.store)
-            except (OSError, ValueError, RuntimeError) as failure:
-                if not self.backup_failure:
-                    self.backup_failure = "원본 저장소 확인 필요 · " + str(failure)
+            if not self.store.collect_attachment_objects(sweep=True) and not self.backup_failure:
+                self.backup_failure = "원본 저장소 확인 필요 · 정리하지 못한 파일을 다시 확인합니다."
             self.refresh()
 
         job.completed.connect(finished, Qt.QueuedConnection)
@@ -829,6 +827,24 @@ def legacy_default_path():
     return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ScheduleHelperSample" / "tasks.sqlite3"
 
 
+@contextmanager
+def _open_workspace_database(explicit, snapshot):
+    with ExitStack() as opened:
+        try:
+            selected = opened.enter_context(working_database(default_path(), explicit, legacy=legacy_default_path()))
+            store = opened.enter_context(DesktopStore(selected.path, product_profile=not snapshot))
+        except (OSError, ValueError, RuntimeError, DatabaseError) as error:
+            if snapshot:
+                raise
+            notice = QMessageBox(QMessageBox.Warning, "업무 저장소 열기 실패",
+                                 f"업무 저장소를 열지 못했습니다.\n{error}")
+            notice.setTextFormat(Qt.PlainText)
+            notice.exec()
+            yield None
+            return
+        yield selected, store
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path)
@@ -847,8 +863,10 @@ def main(argv=None):
         seed_dark_host(app)
     apply_theme(app)
     from .qt_overlay import OverlayController
-    with working_database(default_path(), args.db, legacy=legacy_default_path()) as selected, \
-            DesktopStore(selected.path, product_profile=not args.snapshot) as store:
+    with _open_workspace_database(args.db, args.snapshot) as opened:
+        if opened is None:
+            return 2
+        selected, store = opened
         from .operations import resume_analyses
         resume_analyses(store)
         window = Workspace(store, adopt_restored=selected.adopt)

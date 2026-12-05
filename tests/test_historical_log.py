@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from time import monotonic
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -50,6 +51,7 @@ class HistoricalLogTests(unittest.TestCase):
 
     @unittest.skipIf(QApplication is None, "Qt requires PySide6")
     def test_document_import_can_export_exact_original_after_restart_until_apply(self):
+        from PySide6.QtTest import QTest
         from schedule_helper.planning_ui import PlanningPanel
         from schedule_helper.qt_log_import import HistoricalDraftDialog
 
@@ -66,6 +68,10 @@ class HistoricalLogTests(unittest.TestCase):
                 with patch("schedule_helper.planning_ui.QFileDialog.getOpenFileName", return_value=(str(source), "")), \
                         patch.object(panel, "_edit_history_draft") as edit:
                     panel._import_mixed()
+                    finish = monotonic() + 5
+                    while not edit.called and getattr(panel, "_history_read_job", None) is not None and monotonic() < finish:
+                        QTest.qWait(10)
+                    self.assertTrue(edit.called, panel.feedback.text())
                     draft = edit.call_args.args[0]
                     self.assertEqual(draft["file_name"], source.name)
                     self.assertEqual(draft["state"], "pending")

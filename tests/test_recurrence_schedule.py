@@ -1,5 +1,7 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
@@ -116,6 +118,40 @@ class RecurrenceScheduleTests(TestCase):
             self.assertEqual(previous._connection.execute(
                 "SELECT interval_days FROM recurrence_rules WHERE id=?", (rule,),
             ).fetchone()[0], 7)
+
+    def test_extended_recurrence_process_interruption_keeps_backup_and_retry_whole(self):
+        first = date(2032, 1, 2)
+        final = first + timedelta(days=499)
+        self.planning.add_repeat("정기 점검", RecurrenceRule(first, "daily", end=final), through=date(2032, 1, 1))
+        child = """
+from datetime import datetime
+import os, sys
+from schedule_helper.desktop_store import DesktopStore
+from schedule_helper.planning import PlanningStore
+with DesktopStore(sys.argv[1]) as store:
+    insert = store._insert_task
+    count = 0
+    def interrupted(db, title, due):
+        global count
+        result = insert(db, title, due)
+        count += 1
+        if count == 251:
+            os._exit(86)
+        return result
+    store._insert_task = interrupted
+    PlanningStore(store).refresh_today(datetime.fromisoformat(sys.argv[2]))
+"""
+        interrupted = subprocess.run([sys.executable, "-c", child, str(self.store.path), final.isoformat()],
+                                     check=False, timeout=20)
+        self.assertEqual(interrupted.returncode, 86)
+        self.assertEqual(self.store.tasks(), [])
+        self.assertEqual(self.planning.refresh_today(datetime.combine(final, datetime.min.time()))[0], 500)
+        self.assertEqual(self.planning.refresh_today(datetime.combine(final, datetime.min.time()))[0], 0)
+        saved = self.store.path.with_name("recovered.sqlite3")
+        self.planning.copy_database(self.store.path, saved)
+        with DesktopStore(saved) as reopened:
+            self.assertEqual(len(reopened.tasks()), 500)
+            self.assertEqual([item["id"] for item in reopened.tasks()], [item["id"] for item in self.store.tasks()])
 
     def test_native_repeat_edit_dialog_preserves_unmaterialized_selection(self):
         try:

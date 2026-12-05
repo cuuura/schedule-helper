@@ -265,6 +265,7 @@ def grounded(text,p,mode):
 
 
 def apply_auto(store,source):
+    from .command_store import registration_review_mode
     from .task_semantics import proposal_deadline
 
     with store._write() as db:
@@ -272,6 +273,8 @@ def apply_auto(store,source):
             ON r.id=p.request_id WHERE r.id=? AND r.state='ready' AND p.applied_utc IS NULL""",(source,)).fetchone()
         if not row: return 0
         db.execute("UPDATE ai_registration_policy SET applied_utc=? WHERE request_id=?",(_utc_now(),source))
+        if registration_review_mode(store) == 0:
+            return 0
         if db.execute("SELECT 1 FROM ai_document_suggestions WHERE request_id=?",(source,)).fetchone() or matches(store,source):
             return 0
         text=row["input"]+"\n"+"\n".join(r[0] for r in db.execute(
@@ -289,7 +292,9 @@ def apply_auto(store,source):
             store._mark_approved(db,source,p["position"])
             added+=1
         if added: store._finish_source(db,source)
-        return added
+    if added:
+        store.collect_attachment_objects()
+    return added
 
 
 def resume_analyses(store):

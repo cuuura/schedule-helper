@@ -43,6 +43,27 @@ class OverlayNotificationTests(unittest.TestCase):
         self.assertEqual(dashboard.accessibleName(), "대시보드 열기")
         self.assertTrue(overlay.header.rect().contains(dashboard.geometry()))
 
+    def test_alert_can_mute_only_its_task_without_completing_it(self):
+        with TemporaryDirectory() as folder, DesktopStore(Path(folder)/"mute.db") as store:
+            ident = store.add_manual("회신 확인")
+            overlay = OverlayController(lambda: None, lambda: None, lambda _: self.fail("unexpected completion"), settings=store)
+            try:
+                overlay.show_reminder("회신 확인", mode="persistent", task_id=ident)
+                next(b for b in overlay._alert.findChildren(QPushButton) if b.text() == "팝업 끄기").click()
+                self.assertEqual(store.get_setting(f"notification_task:{ident}"), "0")
+                self.assertEqual(store.tasks()[0]["status"], "할 일")
+            finally:
+                overlay.close()
+
+    def test_estimate_and_low_importance_are_visible_without_an_actual_deadline(self):
+        overlay = OverlayController(lambda: None, lambda: None, lambda _: None)
+        self.addCleanup(overlay.close)
+        overlay.update([dict(id=7,title="회신 자료",estimated_due="2030-04-03",importance=3,status="할 일")])
+        labels = [label.text() for label in overlay.body.findChildren(QLabel)]
+        self.assertIn("추정 기한 · 2030-04-03", labels)
+        self.assertIn("낮음", labels)
+        self.assertNotIn("마감 2030-04-03", labels)
+
     def test_hover_transparency_updates_live_and_survives_restart(self):
         from PySide6.QtWidgets import QSpinBox
         from schedule_helper.overlay_placement import OverlaySettings

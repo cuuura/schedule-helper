@@ -22,7 +22,7 @@ _SCHEMA = (
         task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
         category_id INTEGER NOT NULL REFERENCES work_categories(id))""",
     """CREATE TABLE work_groups(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)""",
-    """CREATE TABLE work_group_sources(request_id INTEGER NOT NULL REFERENCES ai_registration_requests(id),
+    """CREATE TABLE work_group_sources(request_id INTEGER NOT NULL REFERENCES ai_registration_requests(id) ON DELETE CASCADE,
         scope TEXT NOT NULL, group_id INTEGER NOT NULL REFERENCES work_groups(id) ON DELETE CASCADE,
         PRIMARY KEY(request_id,scope))""",
     """CREATE TABLE task_work_groups(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
@@ -46,8 +46,9 @@ _SCHEMA = (
         PRIMARY KEY(habit_id,revision))""",
     """CREATE TABLE work_habit_task_defaults(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
         start_days INTEGER CHECK(start_days BETWEEN 0 AND 366), clock TEXT)""",
-    """CREATE TABLE work_habit_source_defaults(request_id INTEGER PRIMARY KEY REFERENCES ai_registration_requests(id),
-        revision INTEGER NOT NULL, start_days INTEGER CHECK(start_days BETWEEN 0 AND 366), clock TEXT)""",
+    """CREATE TABLE work_habit_source_defaults(request_id INTEGER PRIMARY KEY REFERENCES ai_registration_requests(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL, start_days INTEGER CHECK(start_days BETWEEN 0 AND 366), clock TEXT,
+        start_pattern TEXT, clock_pattern TEXT)""",
     """CREATE TRIGGER discard_work_habit_source_defaults
         AFTER UPDATE OF revision,state ON ai_registration_requests WHEN OLD.revision<>NEW.revision
         OR NEW.state='dismissed' BEGIN DELETE FROM work_habit_source_defaults WHERE request_id=NEW.id; END""",
@@ -66,10 +67,50 @@ _CATEGORY_SYNC = """
     DELETE FROM work_category_tasks WHERE task_id=NEW.task_id;
     INSERT INTO work_category_tasks(task_id,category_id) SELECT NEW.task_id,id FROM work_categories WHERE name=NEW.category;
 """
+_TABLE_FIELDS = {
+    "work_categories": "id name color sort_order show_calendar show_board archived",
+    "work_category_tasks": "task_id category_id",
+    "work_groups": "id title",
+    "work_group_sources": "request_id scope group_id",
+    "task_work_groups": "task_id group_id",
+    "work_group_proposals": "request_id position scope label evidence",
+    "work_habits": "id kind match_text effect priority enabled revision category_id",
+    "work_habit_history": "habit_id revision kind match_text effect priority enabled changed_utc",
+    "work_habit_task_defaults": "task_id start_days clock",
+    "work_habit_source_defaults": "request_id revision start_days clock start_pattern clock_pattern",
+    "work_habit_edits": "task_id category_id title",
+    "work_habit_suggestion_decisions": "title category_id",
+}
 
 
 def has_workspace_metadata(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_categories'").fetchone() is not None
+
+
+def validate_workspace_metadata(db):
+    """Validate optional product metadata without writing to a restore source."""
+    objects = dict(db.execute("SELECT name,type FROM sqlite_master"))
+    if not _TABLE_FIELDS.keys() & objects.keys():
+        return
+    for table, fields in _TABLE_FIELDS.items():
+        if objects.get(table) != "table" or not set(fields.split()) <= {
+            row[1] for row in db.execute(f'PRAGMA table_info("{table}")')
+        }:
+            raise ValueError("업무 구분·묶음·습관의 저장 구조를 확인할 수 없습니다.")
+    for trigger in ("sync_workspace_category_insert", "sync_workspace_category_update", "sync_workspace_category_setting",
+                    "redact_extracted_group_title", "clear_work_group_source", "discard_work_habit_source_defaults"):
+        if objects.get(trigger) != "trigger":
+            raise ValueError("업무 구분·묶음·습관의 연결 정책을 확인할 수 없습니다.")
+    if db.execute("""SELECT 1 FROM work_habits WHERE kind NOT IN ('category','reminder_start','split','default_clock')
+        OR enabled NOT IN (0,1) OR priority NOT BETWEEN 0 AND 100 OR revision<1
+        OR (kind='category')<>(category_id IS NOT NULL)
+        OR (kind='category' AND effect<>CAST(category_id AS TEXT)) LIMIT 1""").fetchone():
+        raise ValueError("저장한 업무 습관을 읽을 수 없습니다.")
+    if db.execute("""SELECT 1 FROM work_category_tasks l JOIN work_categories c ON c.id=l.category_id
+        LEFT JOIN task_board b ON b.task_id=l.task_id WHERE b.category IS NOT c.name
+        UNION ALL SELECT 1 FROM task_board b WHERE b.category<>'' AND NOT EXISTS (
+            SELECT 1 FROM work_category_tasks l WHERE l.task_id=b.task_id) LIMIT 1""").fetchone():
+        raise ValueError("업무와 업무 구분의 연결이 일치하지 않습니다.")
 
 
 def ensure_workspace_metadata(db):
@@ -204,20 +245,17 @@ def _fold(value):
 
 
 def _name(value):
-    if (not isinstance(value, str) or not value.strip() or len(value) > 100
-            or any(unicodedata.category(char) in {"Cc", "Cf", "Cs"} for char in value)):
+    if (not isinstance(value, str) or not value.strip()
+            or any(unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for char in value)
+            or len(value.encode("utf-16-le")) // 2 > 100):
         raise ValueError("업무 구분 이름을 확인하세요.")
     return value.strip()
 
 
-def _registered_names(db):
-    return {row[0] for row in db.execute("SELECT name FROM work_categories")}
-
-
 def _habits(db, material):
-    effects, conflicts = {}, []
+    effects, patterns, conflicts = {}, {}, []
     if not has_workspace_metadata(db) or not material:
-        return {"effects": effects, "conflicts": (), "rules": []}
+        return {"effects": effects, "patterns": patterns, "conflicts": (), "rules": []}
     selected = {}
     text = _fold(material)
     for row in db.execute("""SELECT h.*,c.name AS category_name FROM work_habits h
@@ -236,14 +274,28 @@ def _habits(db, material):
             continue
         row = matched[0]
         effects[kind] = row["effect"]
+        patterns[kind] = row["match_text"]
         rules.append({"kind": kind, "effect": row["category_name"] if kind == "category" else row["effect"]})
-    return {"effects": effects, "conflicts": tuple(sorted(conflicts)), "rules": rules}
+    return {"effects": effects, "patterns": patterns, "conflicts": tuple(sorted(conflicts)), "rules": rules}
 
 
-def store_habit_defaults(db, task_id, source_id):
-    db.execute("""INSERT INTO work_habit_task_defaults
-        SELECT ?,h.start_days,h.clock FROM work_habit_source_defaults h JOIN ai_registration_requests r ON r.id=h.request_id
-        WHERE r.id=? AND h.revision=r.revision AND r.state='ready'""", (task_id, source_id))
+def store_habit_defaults(db, task_id, source_id, position):
+    row = db.execute("""SELECT h.* FROM work_habit_source_defaults h JOIN ai_registration_requests r ON r.id=h.request_id
+        WHERE r.id=? AND h.revision=r.revision AND r.state='ready'""", (source_id,)).fetchone()
+    if row is None:
+        return
+    days, clock = row["start_days"], row["clock"]
+    if db.execute("SELECT COUNT(*) FROM ai_registration_items WHERE request_id=?", (source_id,)).fetchone()[0] > 1:
+        title = db.execute("SELECT title FROM tasks WHERE id=?", (task_id,)).fetchone()[0]
+        group = db.execute("SELECT label FROM work_group_proposals WHERE request_id=? AND position=?",
+                           (source_id, position)).fetchone()
+        scope = [_fold(title), _fold(group[0]) if group else ""]
+        if not row["start_pattern"] or not any(_fold(row["start_pattern"]) in part for part in scope):
+            days = None
+        if not row["clock_pattern"] or not any(_fold(row["clock_pattern"]) in part for part in scope):
+            clock = None
+    if days is not None or clock is not None:
+        db.execute("INSERT INTO work_habit_task_defaults VALUES (?,?,?)", (task_id, days, clock))
 
 
 def save_habit_request(db, source_id, defaults):
@@ -253,13 +305,18 @@ def save_habit_request(db, source_id, defaults):
     db.execute("DELETE FROM work_habit_source_defaults WHERE request_id=?", (source_id,))
     if not defaults:
         return
-    days, clock = defaults
+    if not isinstance(defaults, (tuple, list)) or len(defaults) not in (2, 4):
+        raise ValueError("AI 요청의 습관 알림 설정을 확인하세요.")
+    days, clock, start_pattern, clock_pattern = defaults if len(defaults) == 4 else (*defaults, None, None)
     if (days is not None and (type(days) is not int or not 0 <= days <= 366)
             or clock is not None and (not isinstance(clock, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock))):
         raise ValueError("AI 요청의 습관 알림 설정을 확인하세요.")
     if days is not None or clock is not None:
         db.execute("""INSERT INTO work_habit_source_defaults
-            SELECT request_id,revision,?,? FROM ai_registration_receipts WHERE request_id=?""", (days, clock, source_id))
+            SELECT request_id,revision,?,?,?,? FROM ai_registration_receipts WHERE request_id=?""", (
+                days, clock, _name(start_pattern) if start_pattern is not None else None,
+                _name(clock_pattern) if clock_pattern is not None else None, source_id,
+            ))
 
 
 def observe_category_edit(db, task_id, title, previous, current):
@@ -325,11 +382,69 @@ def disable_habit_in_transaction(db, habit_id, expected_revision):
     return revision
 
 
+def save_habit_in_transaction(db, kind, match_text, effect, *, priority=None, habit_id=None,
+                              expected_revision=None, enabled=None):
+    match_text = _name(match_text)
+    if (kind not in HABIT_LABELS or not isinstance(effect, str)
+            or priority is not None and (type(priority) is not int or not 0 <= priority <= 100)):
+        raise ValueError("습관의 동작과 우선순위를 확인하세요.")
+    ensure_workspace_metadata(db)
+    category_id = None
+    if kind in {"category", "reminder_start"}:
+        if not re.fullmatch(r"[0-9]{1,12}", effect):
+            raise ValueError("업무 구분 또는 시작일을 확인하세요.")
+        number = int(effect)
+        if kind == "category":
+            category_id = _category(db, number)["id"]
+        elif number > 366:
+            raise ValueError("알림 시작일은 0–366일 사이로 입력하세요.")
+        effect = str(number)
+    elif kind == "split" and effect not in {"combine", "separate"}:
+        raise ValueError("업무 분리 방법을 선택하세요.")
+    elif kind == "default_clock":
+        try:
+            if time.fromisoformat(effect).isoformat(timespec="minutes") != effect:
+                raise ValueError
+        except ValueError:
+            raise ValueError("기본 시각을 HH:MM으로 입력하세요.") from None
+    revision = 1
+    if habit_id is None:
+        priority = 0 if priority is None else priority
+        enabled = enabled is None or enabled
+        habit_id = db.execute("""INSERT INTO work_habits(kind,match_text,effect,priority,enabled,revision,category_id)
+            VALUES (?,?,?,?,?,?,?)""", (kind, match_text, effect, priority, int(bool(enabled)), revision, category_id)).lastrowid
+    else:
+        row = db.execute("SELECT revision,priority,enabled FROM work_habits WHERE id=?", (habit_id,)).fetchone()
+        if not row or row["revision"] != expected_revision:
+            raise ValueError("습관이 변경되었습니다. 다시 선택하세요.")
+        revision = row["revision"] + 1
+        priority = row["priority"] if priority is None else priority
+        enabled = row["enabled"] if enabled is None else enabled
+        db.execute("""UPDATE work_habits SET kind=?,match_text=?,effect=?,priority=?,enabled=?,revision=?,category_id=?
+            WHERE id=?""", (kind, match_text, effect, priority, int(bool(enabled)), revision, category_id, habit_id))
+    db.execute("INSERT INTO work_habit_history VALUES (?,?,?,?,?,?,?,?)", (
+        habit_id, revision, kind, match_text, effect, priority, int(bool(enabled)), datetime.now(timezone.utc).isoformat(),
+    ))
+    return habit_id
+
+
+
+def restore_habit_in_transaction(db, habit_id, snapshot, expected_revision):
+    if snapshot is None:
+        return disable_habit_in_transaction(db, habit_id, expected_revision)
+    return save_habit_in_transaction(db, snapshot["kind"], snapshot["match_text"], snapshot["effect"],
+                                    priority=snapshot["priority"], enabled=bool(snapshot["enabled"]),
+                                    habit_id=habit_id, expected_revision=expected_revision)
+
+
 class WorkspaceMetadata:
     def initialize_metadata(self):
         if not has_workspace_metadata(self._connection):
-            with self._write() as db:
-                ensure_workspace_metadata(db)
+            if self._connection.in_transaction:
+                ensure_workspace_metadata(self._connection)
+            else:
+                with self._write() as db:
+                    ensure_workspace_metadata(db)
 
     def categories(self, *, include_archived=False):
         self.initialize_metadata()
@@ -441,49 +556,9 @@ class WorkspaceMetadata:
         return _habits(self._connection, material)
 
     def save_habit(self, kind, match_text, effect, *, priority=None, habit_id=None, expected_revision=None, enabled=None):
-        match_text = _name(match_text)
-        if (kind not in HABIT_LABELS or not isinstance(effect, str)
-                or priority is not None and (type(priority) is not int or not 0 <= priority <= 100)):
-            raise ValueError("습관의 동작과 우선순위를 확인하세요.")
         with self._write() as db:
-            ensure_workspace_metadata(db)
-            category_id = None
-            if kind in {"category", "reminder_start"}:
-                if not re.fullmatch(r"[0-9]{1,12}", effect):
-                    raise ValueError("업무 구분 또는 시작일을 확인하세요.")
-                number = int(effect)
-                if kind == "category":
-                    category_id = _category(db, number)["id"]
-                elif number > 366:
-                    raise ValueError("알림 시작일은 0–366일 사이로 입력하세요.")
-                effect = str(number)
-            elif kind == "split" and effect not in {"combine", "separate"}:
-                raise ValueError("업무 분리 방법을 선택하세요.")
-            elif kind == "default_clock":
-                try:
-                    if time.fromisoformat(effect).isoformat(timespec="minutes") != effect:
-                        raise ValueError
-                except ValueError:
-                    raise ValueError("기본 시각을 HH:MM으로 입력하세요.") from None
-            revision = 1
-            if habit_id is None:
-                priority = 0 if priority is None else priority
-                enabled = enabled is None or enabled
-                habit_id = db.execute("""INSERT INTO work_habits(kind,match_text,effect,priority,enabled,revision,category_id)
-                    VALUES (?,?,?,?,?,?,?)""", (kind, match_text, effect, priority, int(bool(enabled)), revision, category_id)).lastrowid
-            else:
-                row = db.execute("SELECT revision,priority,enabled FROM work_habits WHERE id=?", (habit_id,)).fetchone()
-                if not row or row["revision"] != expected_revision:
-                    raise ValueError("습관이 변경되었습니다. 다시 선택하세요.")
-                revision = row["revision"] + 1
-                priority = row["priority"] if priority is None else priority
-                enabled = row["enabled"] if enabled is None else enabled
-                db.execute("""UPDATE work_habits SET kind=?,match_text=?,effect=?,priority=?,enabled=?,revision=?,category_id=?
-                    WHERE id=?""", (kind, match_text, effect, priority, int(bool(enabled)), revision, category_id, habit_id))
-            db.execute("INSERT INTO work_habit_history VALUES (?,?,?,?,?,?,?,?)", (
-                habit_id, revision, kind, match_text, effect, priority, int(bool(enabled)), datetime.now(timezone.utc).isoformat(),
-            ))
-            return habit_id
+            return save_habit_in_transaction(db, kind, match_text, effect, priority=priority, habit_id=habit_id,
+                                             expected_revision=expected_revision, enabled=enabled)
 
     def undo_habit(self, habit_id, expected_revision):
         row = self._connection.execute("SELECT * FROM work_habit_history WHERE habit_id=? AND revision=?",

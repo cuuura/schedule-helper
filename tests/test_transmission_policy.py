@@ -1,9 +1,15 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipIf
 
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.transmission import TransmissionError, authorize, prepare, set_policy
+
+try:
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit
+except ImportError:
+    QApplication = None
 
 
 class TransmissionTests(TestCase):
@@ -53,3 +59,26 @@ class TransmissionTests(TestCase):
             set_policy(store, "plain")
             with self.assertRaises(TransmissionError):
                 guard()
+
+    @skipIf(QApplication is None, "Qt requires PySide6")
+    def test_combined_mode_previews_masked_payload_and_rejects_edited_source(self):
+        app = QApplication.instance() or QApplication(["transmission-test", "-platform", "offscreen"])
+        observed = {}
+        with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "workspace.sqlite3") as store:
+            ident = store.create_source("원문")
+            set_policy(store, "mask_confirm")
+            def inspect_and_edit():
+                dialog = app.activeModalWidget()
+                observed["preview"] = dialog.findChild(QPlainTextEdit).toPlainText()
+                observed["labels"] = " ".join(label.text() for label in dialog.findChildren(QLabel))
+                store.set_source_memo(ident, "새 메모")
+                dialog.accept()
+
+            QTimer.singleShot(0, inspect_and_edit)
+            with self.assertRaises(TransmissionError):
+                authorize(store, None, "연락처 010-1234-5678", scope="합성 자료", source_id=ident, source_revision=0,
+                          still_current=lambda: store.source(ident)["revision"] == 0, include_guard=True)
+            self.assertIn("가림", observed["preview"])
+            self.assertNotIn("010-1234-5678", observed["preview"])
+            self.assertIn("Claude Code · 합성 자료", observed["labels"])
+            self.assertIn("원본 버전 0", observed["labels"])

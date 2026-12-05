@@ -1,3 +1,4 @@
+import gzip
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -38,6 +39,21 @@ class WorkspaceMetadataTests(unittest.TestCase):
         with DesktopStore(self.path) as reopened:
             category = next(row for row in reopened.categories() if row["name"] == "옛 구분")
             self.assertEqual(reopened.tasks()[0]["category_id"], category["id"])
+
+    def test_product_profile_upgrades_actual_legacy_fixture_and_keeps_a_backup(self):
+        fixture = Path(__file__).with_name("fixtures") / "csharp-v071.sqlite3.gz"
+        legacy = self.path.with_name("legacy.sqlite")
+        legacy.write_bytes(gzip.decompress(fixture.read_bytes()))
+        with DesktopStore(legacy, read_only=True) as previous:
+            old = [(task["id"], task["title"], task["category"]) for task in previous.tasks()]
+        with DesktopStore(legacy, product_profile=True) as upgraded:
+            self.assertTrue(upgraded.migration_backup.is_file())
+            self.assertEqual([(task["id"], task["title"], task["category"]) for task in upgraded.tasks()], old)
+            names = {row["name"] for row in upgraded.categories()}
+            self.assertTrue({category for _, _, category in old if category} <= names)
+            self.assertTrue({"학사/학생/교무", "사업/예산", "시설/서무"} <= names)
+        with DesktopStore(legacy, product_profile=True) as reopened:
+            self.assertIsNone(reopened.migration_backup)
 
     def test_group_progress_separates_done_open_and_cancelled_and_reuses_source(self):
         source = self.store.create_source("교재 개발 사업 지시")
@@ -107,3 +123,16 @@ class WorkspaceMetadataTests(unittest.TestCase):
             task = reopened.tasks()[0]
             self.assertEqual((task["due"], task["due_time"], task["habit_start_days"], task["habit_clock"]),
                              ("2030-12-31", None, 2, "09:30"))
+
+    def test_mixed_source_habit_cannot_change_unrelated_siblings(self):
+        import json
+
+        titles = ("교재 보고서 제출", "시설 점검표 제출")
+        source = self.store.create_source("\n".join(title + " 마감 2030-12-31" for title in titles))
+        response = json.dumps({"tasks": [dict(title=title, due_date="2030-12-31", date_status="explicit",
+                                               date_evidence="마감 2030-12-31") for title in titles]})
+        self.assertTrue(self.store.save_receipt(source, response, habit_defaults=(2, "09:30", "교재", "교재")))
+        self.assertEqual(self.store.replay_receipt(source), "applied")
+        self.assertEqual(self.store.approve(source, [0, 1]), 2)
+        self.assertEqual([(task["habit_start_days"], task["habit_clock"]) for task in self.store.tasks()],
+                         [(2, "09:30"), (None, None)])

@@ -54,6 +54,9 @@ class HistoricalDraftDialog(QDialog):
             self.save_original_button = self._button("원본 사본 저장…", self.save_original)
             self.save_original_button.setToolTip("가져오기를 마치기 전 원본 파일 사본을 저장합니다.")
             source_column.addWidget(self.save_original_button, 0, Qt.AlignmentFlag.AlignLeft)
+            if item.get("linked_original"):
+                source_column.addWidget(self._button("원본 다시 연결…", self.relink_original), 0,
+                                        Qt.AlignmentFlag.AlignLeft)
         columns.addLayout(source_column)
         template_column = QVBoxLayout()
         template_column.addWidget(QLabel("표준 양식 · 날짜는 YYYY-MM-DD"))
@@ -199,6 +202,19 @@ class HistoricalDraftDialog(QDialog):
             self.notice.setText(str(problem))
             return
         self.notice.setText("선택한 위치에 업무일지 원본 사본을 저장했습니다.")
+
+    @Slot()
+    def relink_original(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "같은 업무일지 원본 다시 연결")
+        if not filename:
+            return
+        try:
+            if not self.planning.relink_history_file(self.item["id"], filename):
+                raise ValueError("다시 연결할 업무일지 원본을 찾을 수 없습니다.")
+        except (ValueError, OSError, DatabaseError) as problem:
+            self.notice.setText(str(problem))
+            return
+        self.notice.setText("같은 업무일지 원본을 다시 연결했습니다.")
 
     @Slot()
     def apply_draft(self):

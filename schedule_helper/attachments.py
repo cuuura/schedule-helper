@@ -7,6 +7,7 @@ import stat
 from datetime import datetime, timezone
 from tempfile import NamedTemporaryFile
 
+from ._desktop_schema import HISTORY_IMPORT_FILES_SCHEMA
 from .desktop_lock import database_lock
 
 _LIMIT = 20 * 1024 * 1024
@@ -36,6 +37,14 @@ _SCHEMA = (
         request_id INTEGER PRIMARY KEY REFERENCES ai_registration_requests(id) ON DELETE CASCADE,
         discard_text INTEGER NOT NULL CHECK(discard_text IN (0,1))
     )""",
+    """CREATE TABLE IF NOT EXISTS history_attachment_files (
+        draft_id INTEGER PRIMARY KEY REFERENCES history_import_drafts(id) ON DELETE CASCADE,
+        file_name TEXT NOT NULL, detail TEXT NOT NULL,
+        object_sha256 TEXT REFERENCES attachment_objects(sha256), external_locator TEXT, expected_sha256 TEXT,
+        CHECK((object_sha256 IS NOT NULL AND external_locator IS NULL AND expected_sha256 IS NULL)
+            OR (object_sha256 IS NULL AND external_locator IS NOT NULL
+                AND length(expected_sha256)=64 AND expected_sha256 NOT GLOB '*[^0-9a-f]*'))
+    )""",
     """CREATE INDEX IF NOT EXISTS attachment_files_by_object ON source_attachment_files(object_sha256)""",
 )
 
@@ -47,8 +56,21 @@ def enabled(connection):
 
 
 def has_embedded(connection):
-    return any(connection.execute(f"SELECT 1 FROM {table} WHERE length(data)>0 LIMIT 1").fetchone()
-               for table in _MAINTAINED.values())
+    return (any(connection.execute(f"SELECT 1 FROM {table} WHERE length(data)>0 LIMIT 1").fetchone()
+                for table in _MAINTAINED.values())
+            or (_history_embedded(connection) and connection.execute("SELECT 1 FROM history_import_files LIMIT 1").fetchone()))
+
+
+def _history_embedded(connection):
+    return connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_import_files'"
+    ).fetchone() is not None
+
+
+def history_enabled(connection):
+    return connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_attachment_files'"
+    ).fetchone() is not None
 
 
 def _relative_to_root(db, digest):
@@ -146,6 +168,61 @@ def _object_rows(connection, table, kind):
     """, (kind,))
 
 
+def add_history(connection, db, ident, name, detail, data, external=None):
+    digest = _digest(data)
+    if external is None:
+        _publish(db, data, digest)
+        connection.execute("INSERT OR IGNORE INTO attachment_objects(sha256,size_bytes) VALUES (?,?)",
+                           (digest, len(data)))
+        object_id, locator, expected = digest, None, None
+    else:
+        locator = Path(external).expanduser().absolute()
+        _verified(_read(locator), digest, len(data))
+        object_id, expected = None, digest
+    connection.execute("""
+        INSERT INTO history_attachment_files(draft_id,file_name,detail,object_sha256,external_locator,expected_sha256)
+        VALUES (?,?,?,?,?,?)
+    """, (ident, name, detail, object_id, str(locator) if locator else None, expected))
+
+
+def _history_rows(connection, ident=None):
+    if not history_enabled(connection):
+        return []
+    return connection.execute("""
+        SELECT f.draft_id,f.file_name,f.detail,f.object_sha256,f.external_locator,f.expected_sha256,o.size_bytes
+        FROM history_attachment_files f LEFT JOIN attachment_objects o ON o.sha256=f.object_sha256
+        WHERE ? IS NULL OR f.draft_id=?
+    """, (ident, ident)).fetchall()
+
+
+def _history_blob(connection, ident):
+    if _history_embedded(connection):
+        saved = connection.execute("SELECT data FROM history_import_files WHERE draft_id=?", (ident,)).fetchone()
+        if saved:
+            return saved[0]
+    return None
+
+
+def history_data(connection, db, ident):
+    known = _history_rows(connection, ident)
+    if not known:
+        return _history_blob(connection, ident)
+    _, _, _, digest, locator, expected, size = known[0]
+    if locator is not None:
+        return _verified(_read(Path(locator)), expected)
+    return _verified(_history_blob(connection, ident) or _read(_relative_to_root(db, digest)), digest, size)
+
+
+def relink_history(connection, ident, external):
+    known = _history_rows(connection, ident)
+    if not known or known[0][4] is None:
+        return False
+    locator = Path(external).expanduser().absolute()
+    _verified(_read(locator), known[0][5])
+    connection.execute("UPDATE history_attachment_files SET external_locator=? WHERE draft_id=?", (str(locator), ident))
+    return True
+
+
 def install(connection, db):
     for statement in _SCHEMA:
         connection.execute(statement)
@@ -171,6 +248,19 @@ def install(connection, db):
                 raise ValueError("저장한 원본의 파일 모드를 확인할 수 없습니다.")
             connection.execute(f"UPDATE {table} SET data=X'' WHERE request_id=? AND position=?",
                                (source_id, position))
+    if _history_embedded(connection):
+        for ident, name, detail in connection.execute(
+                "SELECT draft_id,file_name,detail FROM history_import_files ORDER BY draft_id").fetchall():
+            data = _history_blob(connection, ident)
+            known = _history_rows(connection, ident)
+            if known:
+                _, _, _, digest, locator, _, size = known[0]
+                if locator is not None:
+                    raise ValueError("연결한 업무일지 원본은 백업에 복사하지 않습니다.")
+                _publish(db, _verified(data, digest, size), digest)
+            else:
+                add_history(connection, db, ident, name, detail, data)
+            connection.execute("DELETE FROM history_import_files WHERE draft_id=?", (ident,))
     connection.execute("UPDATE attachment_storage_format SET embedded_utc=NULL WHERE id=1")
 
 
@@ -206,7 +296,7 @@ def load(connection, db, source_id, images, documents):
         item["attachment_state"] = state
         item["attachment_mode"] = mode
         files.append({"kind": kind, "position": position, "state": state, "mode": mode,
-                      "name": row["original_name"], "data": data})
+                      "name": row["original_name"], "data": data, "locator": row["external_locator"]})
     return files
 
 
@@ -262,6 +352,12 @@ def snapshot_bytes(connection, db):
             if not connection.execute(f"UPDATE {table} SET data=? WHERE request_id=? AND position=?",
                                       (checked, source, position)).rowcount:
                 raise ValueError("백업과 연결된 원본 항목이 없습니다.")
+    for ident, name, detail, digest, locator, _, size in _history_rows(connection):
+        if locator is None:
+            data = _verified(_history_blob(connection, ident) or _read(_relative_to_root(db, digest)), digest, size)
+            connection.execute(HISTORY_IMPORT_FILES_SCHEMA)
+            connection.execute("INSERT OR REPLACE INTO history_import_files(draft_id,file_name,data,detail) VALUES (?,?,?,?)",
+                               (ident, name, data, detail))
     connection.execute("UPDATE attachment_storage_format SET embedded_utc=? WHERE id=1",
                        (datetime.now(timezone.utc).isoformat(timespec="seconds"),))
     connection.commit()
@@ -274,7 +370,30 @@ def validate(connection):
     if info is None or info[0] != 1:
         raise ValueError("원본 저장소 형식을 확인할 수 없습니다.")
     snapshot = info[1] is not None
+    if snapshot and history_enabled(connection) and _history_embedded(connection) and connection.execute("""
+        SELECT 1 FROM history_import_files a
+        WHERE NOT EXISTS (SELECT 1 FROM history_attachment_files f WHERE f.draft_id=a.draft_id) LIMIT 1
+    """).fetchone() is not None:
+        raise ValueError("백업의 업무일지 원본 참조 목록이 일부 누락되었습니다.")
+    for ident, _, _, digest, locator, expected, size in _history_rows(connection):
+        data = _history_blob(connection, ident)
+        if locator is None:
+            if not isinstance(digest, str) or not _SHA.fullmatch(digest) or not isinstance(size, int) or not 0 < size <= _LIMIT:
+                raise ValueError("업무일지 원본의 해시 또는 크기가 올바르지 않습니다.")
+            if data is not None:
+                _verified(data, digest, size)
+            elif snapshot:
+                raise ValueError("백업에 업무일지 원본 사본이 없습니다.")
+        elif data is not None or not Path(locator).is_absolute() or not _SHA.fullmatch(expected or ""):
+            raise ValueError("연결한 업무일지 원본의 보관 방식을 확인할 수 없습니다.")
     for kind, table in _MAINTAINED.items():
+        if connection.execute(f"""
+            SELECT 1 FROM {table} a
+            WHERE NOT EXISTS (SELECT 1 FROM source_attachment_files f
+                WHERE f.request_id=a.request_id AND f.position=a.position AND f.kind=?)
+            LIMIT 1
+        """, (kind,)).fetchone() is not None:
+            raise ValueError("백업의 원본 참조 목록이 일부 누락되었습니다.")
         references = connection.execute(f"""
             SELECT f.mode,f.object_sha256,f.external_locator,f.expected_sha256,o.size_bytes,length(a.data),
                 f.request_id,f.position
@@ -305,7 +424,7 @@ def storage_lock(path):
     return database_lock(path.with_name(path.name + ".objects"))
 
 
-def collect(store):
+def collect(store, *, sweep=False):
     """Collect unreferenced objects independently from the committed logical deletion."""
     if not enabled(store._connection):
         return
@@ -314,7 +433,9 @@ def collect(store):
             SELECT sha256 FROM attachment_objects o WHERE NOT EXISTS
                 (SELECT 1 FROM source_attachment_files f WHERE f.object_sha256=o.sha256)
     """
-    if store._connection.execute(candidates + " LIMIT 1").fetchone() is None:
+    if history_enabled(store._connection):
+        candidates += " AND NOT EXISTS (SELECT 1 FROM history_attachment_files h WHERE h.object_sha256=o.sha256)"
+    if not sweep and store._connection.execute(candidates + " LIMIT 1").fetchone() is None:
         return
     with storage_lock(db), store._write() as connection:
         rows = connection.execute(candidates).fetchall()
@@ -324,3 +445,18 @@ def collect(store):
                 raise OSError("원본 저장소 폴더가 변경되었습니다.")
             path.unlink(missing_ok=True)
             connection.execute("DELETE FROM attachment_objects WHERE sha256=?", (digest,))
+        if sweep:
+            root = db.parent / "attachments" / db.name
+            if not root.exists():
+                return
+            if root.resolve() != root or _reparse(root):
+                raise OSError("원본 저장소 폴더가 변경되었습니다.")
+            tracked = {row[0] for row in connection.execute("SELECT sha256 FROM attachment_objects")}
+            for prefix in root.iterdir():
+                if not re.fullmatch(r"[0-9a-f]{2}", prefix.name) or _reparse(prefix) or not prefix.is_dir():
+                    continue
+                for path in prefix.iterdir():
+                    digest = path.name
+                    if (digest.startswith(prefix.name) and _SHA.fullmatch(digest) and digest not in tracked
+                            and not _reparse(path) and path.is_file() and _digest(_read(path)) == digest):
+                        path.unlink()

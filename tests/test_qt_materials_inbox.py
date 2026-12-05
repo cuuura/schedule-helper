@@ -58,6 +58,7 @@ class MaterialsInboxTests(TestCase):
         with mock.patch("schedule_helper.qt_input.QFileDialog.getOpenFileNames",
                         return_value=([str(path) for path in [*captures, skipped]], "")):
             dialog.attach()
+            self.wait_for_analysis(lambda: dialog.attachment_job is None)
         source_id = dialog.source_id
         self.assertIn("파일 4개 저장 · 2개 미저장", dialog.message.text())
         self.assertIn("한도 초과.txt", dialog.message.text())

@@ -9,7 +9,7 @@ from pathlib import Path
 from sqlite3 import DatabaseError
 
 from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut, QPixmap, QTextDocument, QTextOption
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut, QPixmap, QTextDocument, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
     QFrame, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
@@ -192,7 +192,7 @@ class _AnalysisAttempt:
     revision: int
     review_mode: int
     cancel: threading.Event
-    habit_defaults: tuple[int | None, str | None] | None = None
+    habit_defaults: tuple[int | None, str | None, str | None, str | None] | None = None
 
 
 class QuickInput(QDialog):
@@ -208,6 +208,7 @@ class QuickInput(QDialog):
         self.source_id = source_id
         self.engine = analyze
         self.cancel = None
+        self.attachment_job = None
         self.last_preview = None
         self.attempt = None
         self.setWindowTitle("빠른 입력 · 업무 비서")
@@ -665,48 +666,45 @@ class QuickInput(QDialog):
             self.add(text=mime.text())
 
     def attach(self):
-        from .documents import read_document
-        from .desktop_store import MAX_IMAGE_BYTES
-
         from .documents import DOCUMENT_SUFFIXES
+        from .qt_attachment_loader import AttachmentIntake
 
+        if self.cancel or self.attachment_job is not None:
+            return
         patterns = " ".join(f"*{suffix}" for suffix in sorted(DOCUMENT_SUFFIXES | {".png", ".jpg", ".jpeg"}))
         paths, _ = QFileDialog.getOpenFileNames(self, "원본 선택", "", f"공문과 캡처 ({patterns})")
         if not paths:
             return
-        saved = 0
-        notices = []
-        for path in map(Path, paths):
-            try:
-                if path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
-                    document = read_document(path)
-                    added = self.add(documents=[document], attachment_paths={("document", 0): path})
-                    if added and document["status"] != "extracted":
-                        notices.append(f"{path.name} · {document['detail']}")
-                else:
-                    if not path.is_file():
-                        raise ValueError("이미지는 일반 파일을 선택하세요.")
-                    with path.open("rb") as stream:
-                        data = stream.read(MAX_IMAGE_BYTES + 1)
-                    if len(data) > MAX_IMAGE_BYTES:
-                        raise ValueError("파일당 5 MiB까지 추가할 수 있습니다.")
-                    if QImage.fromData(data).isNull():
-                        raise ValueError("이미지를 읽을 수 없습니다.")
-                    media = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
-                    added = self.add(images=[(media, data)], attachment_paths={("image", 0): path})
-            except (ValueError, OSError) as exc:
-                added = False
-                error = str(exc)
+        job = self.attachment_job = AttachmentIntake(self, tuple(map(Path, paths)))
+        job.loaded.connect(lambda path, kind, payload, failure: self._attachment_loaded(job, path, kind, payload, failure),
+                           Qt.QueuedConnection)
+        self.attach_button.setEnabled(False)
+        self.message.setText("선택한 파일을 읽고 있습니다.")
+        job.read_next()
+
+    def _attachment_loaded(self, job, path, kind, payload, error):
+        if job is not self.attachment_job or self.store.closed:
+            return
+        if not error:
+            arguments = {"images": [payload]} if kind == "image" else {"documents": [payload]}
+            if self.add(**arguments, attachment_paths={(kind, 0): path}):
+                job.saved += 1
+                if kind == "document" and payload["status"] != "extracted":
+                    job.notices.append(f"{path.name} · {payload['detail']}")
             else:
-                error = self.message.text() if not added else ""
-            if not added:
-                notices.insert(0, f"{path.name} · {error}")
-                break
-            saved += 1
-        summary = f"파일 {saved}개 저장"
-        if saved < len(paths):
-            summary += f" · {len(paths) - saved}개 미저장"
-        self.message.setText("\n".join([summary, *notices]))
+                error = self.message.text()
+        if not error and job.saved < len(job.paths):
+            job.read_next()
+            return
+        if error:
+            job.notices.insert(0, f"{path.name} · {error}")
+        summary = f"파일 {job.saved}개 저장"
+        if job.saved < len(job.paths):
+            summary += f" · {len(job.paths) - job.saved}개 미저장"
+        self.attachment_job = None
+        self.attach_button.setEnabled(True)
+        self.message.setText("\n".join([summary, *job.notices]))
+        job.deleteLater()
 
     def undo_registration(self):
         from .operations import undo_auto
@@ -719,7 +717,8 @@ class QuickInput(QDialog):
                 self.message.setText(str(exc))
 
     def dismiss(self):
-        if self.source_id and not self.cancel and QMessageBox.question(self, "처리 제외", "이 자료를 처리 대기열에서 제외할까요?") == QMessageBox.Yes:
+        if (self.source_id and not self.cancel and self.attachment_job is None
+                and QMessageBox.question(self, "처리 제외", "이 자료를 처리 대기열에서 제외할까요?") == QMessageBox.Yes):
             self.store.dismiss_source(self.source_id)
             self.updated.emit()
             self.accept()
@@ -805,7 +804,7 @@ class QuickInput(QDialog):
         dialog.exec()
 
     def start(self):
-        if self.cancel or not self.commit_typed() or not self.source_id:
+        if self.cancel or self.attachment_job is not None or not self.commit_typed() or not self.source_id:
             return
         self.save_memo()
         record = self.store.source(self.source_id)
@@ -868,10 +867,13 @@ class QuickInput(QDialog):
         approved_rules = {row["kind"]: row["effect"] for row in safe_payload.get("application_habits", [])
                           if row in habits["rules"]} if isinstance(safe_payload, dict) else {}
         days, clock = approved_rules.get("reminder_start"), approved_rules.get("default_clock")
-        defaults = (int(days) if days is not None else None, clock) if not record["memo"].strip() else None
+        defaults = (int(days) if days is not None else None, clock, habits["patterns"].get("reminder_start"),
+                    habits["patterns"].get("default_clock")) if (days is not None or clock is not None) and not record["memo"].strip() else None
         self.cancel = threading.Event()
+        from .command_store import registration_review_mode
+
         attempt = self.attempt = _AnalysisAttempt(self.source_id, record["revision"],
-                                                  int(self.store.get_setting("ai_review_mode", "0")), self.cancel, defaults)
+                                                  registration_review_mode(self.store), self.cancel, defaults)
         self.analyze_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.cancel_button.show()
@@ -925,7 +927,10 @@ class QuickInput(QDialog):
                 self.connection_button.setVisible(self.parentWidget() is not None)
                 return
             source = attempt.source_id
-            review_mode = attempt.review_mode if session_block_reason() is None else 0
+            from .command_store import registration_review_mode
+
+            review_mode = attempt.review_mode if (session_block_reason() is None and
+                                                  attempt.review_mode == registration_review_mode(self.store)) else 0
             if not self.store.save_receipt(source, raw, expected_revision=attempt.revision, review_mode=review_mode,
                                            habit_defaults=attempt.habit_defaults):
                 raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
@@ -1144,7 +1149,7 @@ class QuickInput(QDialog):
         return None
 
     def manual_task(self):
-        if self.cancel or not self.commit_typed():
+        if self.cancel or self.attachment_job is not None or not self.commit_typed():
             return
         item = self.results.currentItem()
         pos = item.data(Qt.ItemDataRole.UserRole)[0] if item else None
@@ -1174,6 +1179,10 @@ class QuickInput(QDialog):
             self.accept()
 
     def reject(self):
+        if self.attachment_job is not None:
+            self.attachment_job.deleteLater()
+            self.attachment_job = None
+            self.attach_button.setEnabled(True)
         if self.cancel:
             self.cancel_analysis()
             return

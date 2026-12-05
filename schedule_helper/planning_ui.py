@@ -11,7 +11,7 @@ from PySide6.QtCore import QDate, QDateTime, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
-    QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
+    QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .planning import PlanningStore, parse_annual_tsv, today
@@ -402,19 +402,33 @@ class PlanningPanel(QWidget):
             self._run(write, "양식을 저장했습니다.")
 
     def _import_mixed(self):
-        from .documents import read_document
-
         from .documents import DOCUMENT_SUFFIXES
+        from .qt_attachment_loader import AttachmentIntake
 
+        if getattr(self, "_history_read_job", None) is not None:
+            self.feedback.setText("읽고 있는 업무일지가 있습니다.")
+            return
         patterns = " ".join(f"*{suffix}" for suffix in sorted(DOCUMENT_SUFFIXES))
         filename, _ = QFileDialog.getOpenFileName(self, "참고할 업무일지 열기", "", f"업무일지 ({patterns})")
         if not filename:
             return
+        self.feedback.setText("선택한 업무일지를 읽고 있습니다.")
+        job = self._history_read_job = AttachmentIntake(self, (Path(filename),))
+        job.loaded.connect(self._history_loaded, Qt.QueuedConnection)
+        job.read_next()
+
+    def _history_loaded(self, filename, kind, material, error):
+        job = self._history_read_job
+        self._history_read_job = None
+        job.deleteLater()
+        if self.store.closed:
+            return
         try:
-            material = read_document(filename)
+            if error or kind != "document":
+                raise ValueError(error or "읽을 수 있는 업무일지 문서를 선택하세요.")
             if not material["extracted_text"].strip():
                 raise ValueError(material["detail"])
-            draft_id = self.planning.start_history_draft(material["extracted_text"], document=material)
+            draft_id = self.planning.start_history_draft(material["extracted_text"], document=material, origin_path=filename)
             self._edit_history_draft(next(item for item in self.planning.history_drafts() if item["id"] == draft_id))
         except (ValueError, OSError, DatabaseError) as exc:
             self.feedback.setText(str(exc))

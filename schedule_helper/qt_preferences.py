@@ -27,7 +27,6 @@ from .overlay_placement import DEFAULT_HOTKEY, FILTERS, PLACEMENTS, OverlaySetti
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _RUN_NAME = "ScheduleHelper"
 _LEGACY_RUN_NAME = "ScheduleHelperSample"
-_REVIEW_MODE_LABELS = ("모두 확인 후 등록", "원문에 명시된 마감만 자동", "기한 없는 명시 업무도 자동")
 
 
 def _launch_command() -> str:
@@ -173,7 +172,7 @@ class PreferencesPanel(QWidget):
             if value.startswith("short:"):
                 special_end.setTime(QTime.fromString(value[6:], "HH:mm"))
             special_end.setEnabled(kind.currentIndex() == 3)
-            holiday_label.setText(KOREAN_HOLIDAYS.get(resolve_day(), "토·일과 2025–2030년 한국 공휴일이 기본 휴무일입니다."))
+            holiday_label.setText(KOREAN_HOLIDAYS.get(resolve_day(), "토·일과 1948–2100년 한국 공휴일이 기본 휴무일입니다."))
 
         def save_day() -> None:
             value = (None, "holiday", "workday", "short:" + special_end.time().toString("HH:mm"))[kind.currentIndex()]
@@ -291,15 +290,22 @@ class PreferencesPanel(QWidget):
         option("패널에 표시할 업무", FILTERS,
                lambda: OverlaySettings.read(self.store).content,
                lambda index: self._save_panel(overlay, content=index))
-        option("AI 등록 검토 방식", _REVIEW_MODE_LABELS,
-               lambda: saved_index("ai_review_mode", len(_REVIEW_MODE_LABELS), 0),
-               lambda index: self._save("ai_review_mode", str(index)))
-        from .command_store import MODES
+        from .command_store import MODES, review_mode, set_review_mode
 
-        option("AI 대화 처리 방식", ("확인 우선", "자동 처리 우선", "위험도 기반"),
-               lambda: MODES.index(self.store.get_setting("command_review_mode", "risk"))
-               if self.store.get_setting("command_review_mode", "risk") in MODES else MODES.index("risk"),
-               lambda index: self._save("command_review_mode", MODES[index]))
+        def save_review(index):
+            try:
+                set_review_mode(self.store, MODES[index])
+            except (OSError, ValueError, DatabaseError) as error:
+                self._notice.setText(str(error))
+                return False
+            self._notice.setText("설정을 저장했습니다.")
+            self.changed()
+            return True
+
+        option("AI 등록·대화 처리 방식", ("확인 우선", "자동 처리 우선", "위험도 기반"),
+               lambda: MODES.index(review_mode(self.store)), save_review)
+        if self.store.get_setting("ai_review_mode") in ("0", "1", "2"):
+            form.addRow(QLabel("이전에 선택한 AI 등록 방식은 이 공통 설정을 적용할 때까지 유지됩니다."))
         layout.addWidget(group)
 
     def _panel_settings(self, overlay: Callable[[], Any] | None) -> QGroupBox:

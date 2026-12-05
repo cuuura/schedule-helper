@@ -78,12 +78,12 @@ class ClaudeTransportTests(unittest.TestCase):
 
         def guard():
             checks.append(None)
-            if len(checks) == 2:
+            if len(checks) == 3:
                 raise TransmissionError("fixture policy revision changed")
 
         with self.assertRaises(TransmissionError):
             self.call("ok", transmission_guard=guard)
-        self.assertEqual(len(checks), 2)
+        self.assertEqual(len(checks), 3)
         self.assertFalse(self.marker.exists())
 
     def test_active_schema_failure_blocks_later_workflow(self):
