@@ -34,10 +34,52 @@ internal static class CliTransportSmoke
         Send(new { type = "result", subtype = "success", is_error = false, permission_denials = Empty, result = result });
     }
 
+    private static void VerifyCancellation(string executable)
+    {
+        string testFolder = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(testFolder);
+        string childPath = Path.Combine(testFolder, "CancelSmoke.exe");
+        string pidPath = childPath + ".pid";
+        File.Copy(executable, childPath);
+        try
+        {
+            using (var token = new CancellationTokenSource())
+            {
+                var run = AiTaskClient.AnalyzeWithExecutableAsync(childPath, "취소 검증", null, TimeSpan.FromSeconds(20), token.Token);
+                if (!SpinWait.SpinUntil(() => File.Exists(pidPath) && new FileInfo(pidPath).Length > 0, 8000))
+                    throw new Exception("Fixture did not launch its child");
+                using (var child = Process.GetProcessById(Int32.Parse(File.ReadAllText(pidPath))))
+                {
+                    token.Cancel();
+                    try
+                    {
+                        run.GetAwaiter().GetResult();
+                        throw new Exception("Cancellation did not interrupt the operation");
+                    }
+                    catch (OperationCanceledException) { }
+                    if (!child.WaitForExit(4000))
+                    {
+                        child.Kill();
+                        throw new Exception("Child process survived cancellation");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(testFolder, true);
+        }
+    }
+
     private static int Main(string[] args)
     {
         Console.InputEncoding = new UTF8Encoding(false);
         Console.OutputEncoding = new UTF8Encoding(false);
+        if (args.Length == 1 && args[0] == "--idle")
+        {
+            Thread.Sleep(TimeSpan.FromMinutes(2));
+            return 1;
+        }
         if (args.Length == 1 && args[0] == "--run")
         {
             string executable = typeof(CliTransportSmoke).Assembly.Location;
@@ -46,8 +88,19 @@ internal static class CliTransportSmoke
                 TimeSpan.FromSeconds(20), CancellationToken.None).GetAwaiter().GetResult();
             if (items.Length != 1 || items[0].Title != "점검표 제출" || items[0].DueDate != new DateTime(2029, 3, 14))
                 throw new Exception("Unexpected child process response");
+            VerifyCancellation(executable);
             Console.WriteLine("PASS Windows child process protocol, Korean UTF-8, inline image and parsed response");
             return 0;
+        }
+        bool stall = Path.GetFileNameWithoutExtension(typeof(CliTransportSmoke).Assembly.Location) == "CancelSmoke";
+        if (args.Contains("auth") && stall)
+        {
+            using (var child = Process.Start(new ProcessStartInfo(typeof(CliTransportSmoke).Assembly.Location, "--idle") { UseShellExecute = false }))
+            {
+                File.WriteAllText(typeof(CliTransportSmoke).Assembly.Location + ".pid", child.Id.ToString());
+                child.WaitForExit();
+                return 1;
+            }
         }
         if (args.Contains("auth"))
         {

@@ -77,6 +77,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'quick-input.png') release/ScheduleHelper-quick-input.png
           $assets = @(Get-ChildItem -File release | ForEach-Object FullName)
           gh release upload $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw "Release upload failed: $LASTEXITCODE" }
