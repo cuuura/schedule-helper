@@ -93,7 +93,7 @@ class HistoricalDraftDialog(QDialog):
             self._update_controls()
             return
         if self.planning.store.get_setting("ai_engine", "claude-code").lower() == "codex":
-            self.notice.setText("Codex 도구 차단 검증이 필요합니다. 초안을 직접 편집하거나 설정에서 Claude를 선택하세요.")
+            self.notice.setText("Codex 자료 분석은 보류 중입니다. 초안을 직접 편집하거나 설정의 AI 연결·등록에서 Claude Code로 전환하세요.")
             return
         button = QMessageBox.question(
             self, "업무일지 원문 전송",

@@ -180,7 +180,7 @@ class TaskChat(QWidget):
             return
         try:
             if self.store.get_setting("ai_engine", "claude-code").lower() == "codex":
-                self.notice.setText("Codex 도구 차단 검증이 필요합니다. 업무를 직접 수정하거나 설정에서 Claude를 선택하세요.")
+                self.notice.setText("Codex 자료 분석은 보류 중입니다. 업무를 직접 수정하거나 설정의 AI 연결·등록에서 Claude Code로 전환하세요.")
                 return
             request = self.store.start_task_chat(self.task_id, question)
         except (ValueError, OSError, sqlite3.Error) as error:

@@ -14,11 +14,11 @@ from typing import Any
 from PySide6.QtCore import QDate, QTime, Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout, QKeySequenceEdit, QLabel, QPushButton,
+    QCheckBox, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QPushButton,
     QTimeEdit, QVBoxLayout, QWidget,
 )
 
-from .desktop_timing import KST, MODE_LABELS
+from .desktop_timing import KST, MODE_LABELS, NotificationPreferences, reminder_stages
 from .korean_holidays import KOREAN_HOLIDAYS
 from .overlay_placement import DEFAULT_HOTKEY, FILTERS, PLACEMENTS, OverlaySettings, hotkey_text, parse_hotkey
 
@@ -162,6 +162,18 @@ class PreferencesPanel(QWidget):
 
         alerts = QGroupBox("알림")
         alert_form = QFormLayout(alerts)
+        stages = QLineEdit(", ".join(map(str, NotificationPreferences(store).aggressive_minutes)))
+        stages.setAccessibleName("적극적 알림 마감 전 분")
+        stages.setToolTip("마감 전에 알릴 시간을 분으로 입력하세요. 쉼표로 나눈 각 값마다 한 번 알립니다.")
+        def save_stages():
+            try:
+                minutes = reminder_stages(stages.text())
+            except ValueError as error:
+                self._notice.setText(str(error))
+                return
+            if self._save("notification_aggressive_minutes", ",".join(map(str, minutes))):
+                stages.setText(", ".join(map(str, minutes)))
+        alert_form.addRow("적극적 알림 · 마감 전(분)", _line(stages, _button("저장", save_stages)))
         quiet = (store.get_setting("notification_quiet_hours") or "").split("/")
         quiet_enabled = QCheckBox("사용")
         quiet_enabled.setChecked(len(quiet) == 2)

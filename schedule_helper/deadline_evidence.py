@@ -1,5 +1,6 @@
-"""Validate optional deadline facts before exposing them as reviewed proposals."""
+"""Bind proposed deadlines to the date and context in retained source text."""
 
+from datetime import date
 import re
 import unicodedata
 
@@ -15,7 +16,111 @@ _ZONE = re.compile(
     r"(?<![\w-])[+-][0-9]{2}:?[0-9]{2}|(?<=[0-9]:[0-9]{2})[+-][0-9]{2}:?[0-9]{2}|"
     r"\b(?:PST|PDT|EST|EDT|CET|CEST|JST|CST)\b", re.I,
 )
-_DEADLINE = re.compile(r"제출|기한|마감|까지|접수|회신|도착|소인|deadline|\bdue\b|\bsubmit|\breceiv|\bby\b", re.I)
+_DATE = re.compile(r"(?<!\d)([0-9]{4})\s*[-./년]\s*([0-9]{1,2})\s*[-./월]\s*([0-9]{1,2})\s*일?(?!\d)")
+_DUE_LABEL = (
+    r"(?:(?:제출|접수|회신|신청|납부|등록)\s*)?(?:마감(?:\s*(?:일시|일자|일|기한))?|기한)"
+    r"|(?:제출|접수|회신|신청|납부|등록)\s*(?:일시|일자|일)|deadline|\bdue(?:\s+(?:date|by))?|\bby"
+)
+_DUE_PREFIX = re.compile(r"(?:" + _DUE_LABEL + r")\s*(?:은|는|인)?\s*[:=]?\s*$", re.I)
+_NON_DUE_PREFIX = re.compile(
+    r"(?:시행|발행|작성|공고|시작|교육|행사|회의|기준)\s*일(?:자|시)?\s*(?:은|는|인)?\s*[:=]?\s*$"
+)
+_DUE_SUFFIX = re.compile(
+    r"^\s*\.?\s*(?:\([월화수목금토일](?:요일)?\)\s*)?"
+    r"(?:(?:오전|오후)\s*)?(?:[0-9]{1,2}(?::[0-9]{2}(?::[0-9]{2})?|시(?:\s*[0-9]{1,2}분)?)\s*)?"
+    r"(?:도착분\s*)?(?:까지|마감)"
+)
+_REVOKED = re.compile(
+    r"취소|철회|폐기(?:된|합니다|하였|함|해|할)|미적용|(?:기존|당초)\s*(?:기한|마감)|"
+    r"\b(?:cancelled|canceled|revoked)\b", re.I,
+)
+_CLAUSE = re.compile(r"[;；]|(?<=[가-힣A-Za-z])[.!?]\s+")
+_UNSPECIFIED = re.compile(r"추후|별도\s*안내|미정|아직|tentative|to be announced", re.I)
+_ITEM_LABEL = re.compile(r"^(?:제출|신청|접수|회신)\s*(?:항목|자료|서류|대상)")
+_ACTIONS = {"제출", "접수", "신청", "회신", "확인", "등록", "납부", "마감", "도착", "업무", "submit", "submission"}
+_TABLE_FORM_TERMS = {"신청서"}
+_AFTER_DATE = re.compile(r"^\s*\.?\s*(?:\([월화수목금토일](?:요일)?\)\s*)?")
+
+
+def _flat(text):
+    return " ".join(unicodedata.normalize("NFKC", text).split())
+
+
+def date_grounded(due, evidence, originals, *, title=None):
+    """Require a literal date quote in a deadline field belonging to the proposal."""
+    quote = _flat(evidence or "")
+    matches = list(_DATE.finditer(quote))
+    if len(matches) != 1:
+        return False
+    token = matches[0]
+    try:
+        if date(*map(int, token.groups())).isoformat() != due:
+            return False
+    except ValueError:
+        return False
+    phrase = re.compile(re.escape(quote))
+    title_terms = set(re.findall(r"[^\W_]+", _flat(title).casefold())) - _ACTIONS if title else set()
+    if title is not None and not title_terms:
+        return False
+    for original in originals:
+        lines = original.splitlines()
+        for index, raw in enumerate(lines):
+            row = _flat(raw)
+            previous = _flat(lines[index - 1]) if index else ""
+            for context in (row, previous + " " + row) if _DUE_PREFIX.fullmatch(previous) else (row,):
+                for exact in phrase.finditer(context):
+                    before = context[:exact.start() + token.start()]
+                    after = context[exact.start() + token.end():]
+                    if (before and before[-1].isdigit()) or (after and after[0].isdigit()):
+                        continue
+                    before = _CLAUSE.split(before)[-1]
+                    after = _CLAUSE.split(after)[0]
+                    owner = before + " " + after
+                    if _REVOKED.search(owner) or _UNSPECIFIED.search(owner) or _NON_DUE_PREFIX.search(before):
+                        continue
+                    deadline_label = _DUE_PREFIX.search(before)
+                    in_table = _table_deadline(lines, index, due)
+                    if in_table is False or (in_table is None and set(_mentioned_dates(owner)) - {due}):
+                        continue
+                    if not (deadline_label or _DUE_SUFFIX.match(after) or in_table):
+                        continue
+                    # Only a bare deadline field may belong to a preceding paragraph or heading.
+                    if not in_table and (not before.strip() or _DUE_PREFIX.fullmatch(before)) and index:
+                        previous_rows = [_flat(line) for line in lines[max(0, index - 2):index]]
+                        if not _ITEM_LABEL.search(previous_rows[-1]):
+                            previous_rows = previous_rows[-1:]
+                        if all(line and not _UNSPECIFIED.search(line) and not _DATE.search(line) for line in previous_rows):
+                            owner = " ".join([*previous_rows, owner])
+                    owner = "".join(owner.casefold().split())
+                    terms = title_terms - _TABLE_FORM_TERMS if in_table else title_terms
+                    if (title is None or terms) and all(term in owner for term in terms):
+                        return True
+    return False
+
+
+def _table_deadline(lines, index, due):
+    raw = lines[index]
+    delimiter = "\t" if "\t" in raw else "|"
+    cells = raw.split(delimiter)
+    due_columns = [col for col, value in enumerate(cells) if due in _mentioned_dates(_flat(value))]
+    if len(cells) < 2:
+        return None
+    if len(due_columns) != 1:
+        return False
+    column = due_columns[0]
+    for previous in reversed(lines[max(0, index - 10):index]):
+        headings = previous.split(delimiter)
+        if len(headings) != len(cells):
+            break
+        heading = _flat(headings[column])
+        if heading and not _DATE.search(heading):
+            return _DUE_PREFIX.fullmatch(heading) is not None
+    return None
+
+
+def requires_date_confirmation(proposal):
+    status = proposal["date_status"]
+    return status in ("inferred", "unreadable") or (status == "explicit" and not proposal.get("date_grounded"))
 
 
 def normalize_details(proposal):
@@ -46,7 +151,13 @@ def _quote(value):
 
 
 def _time_supported(due, due_time, evidence):
-    if not evidence or set(_mentioned_dates(evidence)) != {due} or not (_DEADLINE.search(evidence) or "|" in evidence):
+    evidence = _flat(evidence or "")
+    date_tokens = list(_DATE.finditer(evidence))
+    if len(date_tokens) != 1 or set(_mentioned_dates(evidence)) != {due}:
+        return False
+    following = evidence[date_tokens[0].end():]
+    start = _AFTER_DATE.match(following).end()
+    if not _CLOCK_QUOTE.match(following, start):
         return False
     for zone in _ZONE.finditer(evidence):
         label = re.sub(r"\s+", "", zone[0].upper())
@@ -67,35 +178,14 @@ def _time_supported(due, due_time, evidence):
     return times == {due_time}
 
 
-def _table_time_grounded(source, due, evidence):
-    lines = source.splitlines()
-    for index, line in enumerate(lines):
-        if evidence not in " ".join(line.split()):
-            continue
-        cells = line.split("|")
-        due_columns = [column for column, cell in enumerate(cells) if due in _mentioned_dates(cell)]
-        if len(cells) < 2 or len(due_columns) != 1:
-            continue
-        for previous in reversed(lines[max(0, index - 10):index]):
-            headings = previous.split("|")
-            if len(headings) != len(cells):
-                break
-            if _DEADLINE.search(headings[due_columns[0]]) and not list(_mentioned_dates(headings[due_columns[0]])):
-                return True
-    return False
-
-
-def ground_details(details, due, originals, has_images):
+def ground_details(details, due, originals, has_images, *, title=None):
     """Retain supported facts, or explicitly unverified image quotes for review."""
     due_time = details["due_time"]
     evidence = details["due_time_evidence"]
     condition = details["condition"]
     normalized_sources = [" ".join(text.split()) for text in originals if text]
     time_plausible = due_time is not None and _time_supported(due, due_time, evidence)
-    time_grounded = time_plausible and (
-        any(evidence in source for source in normalized_sources) if _DEADLINE.search(evidence)
-        else any(_table_time_grounded(source, due, evidence) for source in originals)
-    )
+    time_grounded = time_plausible and date_grounded(due, evidence, originals, title=title)
     condition_grounded = condition is not None and any(condition in source for source in normalized_sources)
     if not (time_grounded or (has_images and time_plausible)):
         due_time = evidence = None

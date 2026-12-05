@@ -1,16 +1,20 @@
 """Per-user subscription, approval and source-retention controls."""
+from sqlite3 import DatabaseError
 from threading import Thread
 from PySide6.QtCore import Signal, Qt
-from PySide6.QtWidgets import QLabel, QComboBox, QFormLayout, QGroupBox, QMessageBox
+from PySide6.QtWidgets import QLabel, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QMessageBox
+from .codex import ISOLATION_MESSAGE
 from .operations import undo_auto
 from .qt_input import button
 
 
 class AiSettings(QGroupBox):
     connection_checked = Signal(str)
+    engine_changed = Signal()
 
     def __init__(self, store, changed):
         super().__init__("AI 등록과 원본 보관")
+        self.store = store
         form = QFormLayout(self)
         def option(label, key, values):
             field = QComboBox()
@@ -20,23 +24,29 @@ class AiSettings(QGroupBox):
             field.currentIndexChanged.connect(lambda _: store.set_setting(key, field.currentData()))
             form.addRow(label, field)
             return field
-        engine = option("구독 엔진", "ai_engine", [("Claude Code","claude-code"),("Codex · 분석 검증 대기","codex")])
+        self.analysis_engine = QLabel()
+        self.analysis_engine.setWordWrap(True)
+        self.use_claude_button = button("Claude Code로 전환", self.use_claude)
+        analysis = QHBoxLayout()
+        analysis.addWidget(self.analysis_engine, 1)
+        analysis.addWidget(self.use_claude_button)
+        form.addRow("자료 분석", analysis)
+        self.refresh_engine()
         option("처리 후 원본", "source_retention", [("원본 보관","all"),("추출한 내용만 보관","extracted")])
-        status = QLabel("연결 확인 전")
+        status = QLabel("Codex는 설치와 ChatGPT 로그인 상태를 확인할 수 있습니다.")
         status.setWordWrap(True)
         status.setTextFormat(Qt.PlainText)
-        engine.currentIndexChanged.connect(lambda _: status.setText("연결 확인 전"))
-        def diagnose():
-            choice = engine.currentData()
-            check.setEnabled(False)
-            engine.setEnabled(False)
-            status.setText("공식 CLI 설치와 구독 로그인 상태를 확인하고 있습니다.")
+        def diagnose(provider):
+            claude_check.setEnabled(False)
+            codex_check.setEnabled(False)
+            status.setText(f"공식 {provider} CLI 설치와 구독 로그인 상태를 확인하고 있습니다.")
             def run():
                 try:
-                    if choice == "codex":
+                    if provider == "Codex":
                         from .codex import check_subscription
                         report = check_subscription()
-                        message = f"{report.message} {report.version or ''}"
+                        version = f"Codex {report.version} · " if report.version else ""
+                        message = version + report.message
                     else:
                         from .claude import check_subscription
                         check_subscription()
@@ -48,11 +58,17 @@ class AiSettings(QGroupBox):
         def display(message):
             from datetime import datetime
             status.setText(datetime.now().strftime("%H:%M")+" · "+message)
-            engine.setEnabled(True)
-            check.setEnabled(True)
+            claude_check.setEnabled(True)
+            codex_check.setEnabled(True)
         self.connection_checked.connect(display)
-        check = button("연결 확인", diagnose)
-        form.addRow(check, status)
+        claude_check = button("Claude 연결 확인", lambda: diagnose("Claude Code"))
+        codex_check = button("Codex 연결 확인", lambda: diagnose("Codex"))
+        connection = QHBoxLayout()
+        connection.addWidget(claude_check)
+        connection.addWidget(codex_check)
+        connection.addStretch()
+        form.addRow("구독 진단", connection)
+        form.addRow(status)
         form.addRow(button("Claude 구독 검증…", self.open_subscription_probe))
         def undo():
             from PySide6.QtWidgets import QInputDialog
@@ -71,6 +87,20 @@ class AiSettings(QGroupBox):
                 except ValueError as error:
                     QMessageBox.information(self,"자동 등록 취소",str(error))
         form.addRow(button("자동 등록 취소", undo))
+
+    def refresh_engine(self):
+        codex = self.store.get_setting("ai_engine", "claude-code").lower() == "codex"
+        self.analysis_engine.setText(ISOLATION_MESSAGE if codex else "Claude Code 구독")
+        self.use_claude_button.setVisible(codex)
+
+    def use_claude(self):
+        try:
+            self.store.set_setting("ai_engine", "claude-code")
+        except DatabaseError:
+            self.analysis_engine.setText("AI 분석 설정을 저장하지 못했습니다. 다시 전환해 주세요.")
+            return
+        self.refresh_engine()
+        self.engine_changed.emit()
 
     def open_subscription_probe(self):
         from .qt_subscription_probe import SubscriptionProbeDialog

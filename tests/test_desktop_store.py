@@ -88,7 +88,9 @@ class DesktopStoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.approve(source, [0, 1])
             self.assertEqual(store.tasks(), [])
-            self.assertEqual(store.approve(source, [0, 0]), 1)
+            with self.assertRaises(ValueError):
+                store.approve(source, [0, 0])
+            self.assertEqual(store.approve(source, [0, 0], {0: "2028-02-29"}), 1)
             self.assertEqual(store.source(source)["state"], "ready")
             self.assertEqual(store.approve(source, [0]), 0)
             self.assertEqual(store.approve(source, [1], {1: None}), 1)

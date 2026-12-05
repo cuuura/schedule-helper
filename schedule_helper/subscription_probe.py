@@ -211,7 +211,7 @@ def _deadline_detail_score(all_cases, successful):
             details = normalize_details(item)
             if not details:
                 continue
-            validated = ground_details(details, item["due_date"], [case["document"]], False)
+            validated = ground_details(details, item["due_date"], [case["document"]], False, title=item["title"])
             if validated["time_grounded"]:
                 times.add((item["due_date"], validated["due_time"]))
             elif details["due_time"]:

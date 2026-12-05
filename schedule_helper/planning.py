@@ -13,11 +13,12 @@ import unicodedata
 import zipfile
 from collections import Counter, defaultdict
 from contextlib import closing
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from .desktop_store import DesktopStore, _date, _title, _utc_now
+from .waiting import recheck_clock, recheck_moment, recheck_text, set_recheck_clock, waiting_join
 from .working_database import validate_workspace_snapshot
 
 KST = timezone(timedelta(hours=9))
@@ -32,6 +33,18 @@ def today() -> date:
 
 def _day(value: str) -> date:
     return date.fromisoformat(_date(value))
+
+
+def _anniversary(day: date, year: int) -> date:
+    return date(year, day.month, min(day.day, calendar.monthrange(year, day.month)[1]))
+
+
+def _review_time(as_of: date | datetime | None) -> datetime:
+    if isinstance(as_of, datetime):
+        return as_of.astimezone(KST) if as_of.utcoffset() is not None else as_of.replace(tzinfo=KST)
+    if as_of is not None:
+        return datetime.combine(as_of, time.max, KST)
+    return datetime.now(KST)
 
 
 def _event(connection, task_id: int, event: str) -> None:
@@ -119,10 +132,10 @@ class PlanningStore:
         if not 1 <= year <= 9999:
             raise ValueError("계획 연도를 확인하세요.")
         events = defaultdict(list)
-        for row in self.rows("SELECT name,day FROM academic_events"):
+        for row in self.rows("SELECT name,day FROM academic_events ORDER BY day"):
             events[row["name"]].append(_day(row["day"]))
-        decisions = {(r["title"], r["category"]): r for r in self.rows(
-            "SELECT * FROM annual_decisions WHERE year=?", (year,)
+        decisions = {(r["title"], r["category"], r["year"]): r for r in self.rows(
+            "SELECT * FROM annual_decisions WHERE year IN (?,?)", (year - 1, year)
         )}
         grouped = defaultdict(list)
         for row in self.rows(
@@ -133,20 +146,30 @@ class PlanningStore:
         for key, observations in grouped.items():
             latest = observations[0]
             observed = _day(latest["observed"])
-            preparation = date(year, observed.month, min(observed.day, calendar.monthrange(year, observed.month)[1]))
+            preparation = _anniversary(observed, year)
             previous = [item for item in events[latest["anchor"]] if item.year == observed.year]
             next_events = [item for item in events[latest["anchor"]] if item.year == year]
-            used_anchor = bool(previous and next_events)
-            if used_anchor:
+            anchor = ""
+            observed_anchor = target_anchor = anchor_offset = None
+            if previous and next_events:
                 old_event = min(previous, key=lambda item: abs(item - observed))
-                target = min(next_events, key=lambda item: abs(item - preparation))
+                anchor_anniversary = _anniversary(old_event, year)
+                target = min(next_events, key=lambda item: abs(item - anchor_anniversary))
+                offset = observed - old_event
                 try:
-                    preparation = target + (observed - old_event)
+                    preparation = target + offset
                 except OverflowError:
-                    used_anchor = False
-            decision = decisions.get(key, {})
+                    pass
+                else:
+                    anchor = latest["anchor"]
+                    observed_anchor, target_anchor, anchor_offset = old_event.isoformat(), target.isoformat(), offset.days
+            decision = decisions.get((*key, year), {})
+            prior_state = decisions.get((*key, year - 1), {}).get("state")
+            prior_evidence = prior_state if prior_state in ("올해 해당 없음", "다시 올 수 있음") else None
             result.append({"title": key[0], "category": key[1], "year": year, "observed": observed.isoformat(),
-                           "anchor": latest["anchor"] if used_anchor else "", "preparation": preparation.isoformat(),
+                           "anchor": anchor, "observed_anchor": observed_anchor, "target_anchor": target_anchor,
+                           "anchor_offset": anchor_offset, "preparation": preparation.isoformat(),
+                           "prior_decision": prior_evidence,
                            "evidence_years": len({_day(item["observed"]).year for item in observations}),
                            "state": decision.get("state", "확인 대기"), "task_id": decision.get("task_id")})
         return sorted(result, key=lambda item: (item["preparation"], item["title"]))
@@ -173,6 +196,14 @@ class PlanningStore:
         start = self.annual_start_month(basis)
         return date(year, start, 1), date(year + 1, start, 1)
 
+    def current_annual_selection(self, on: date | None = None) -> tuple[int, str]:
+        current = on or today()
+        basis = self.store.get_setting("annual_year_basis")
+        if basis not in _YEAR_MONTH_KEYS:
+            basis = "calendar"
+        year = current.year - (current.month < self.annual_start_month(basis))
+        return year, basis
+
     def annual_period_candidates(self, year: int, basis: str) -> list[dict]:
         start, end = self.annual_period(year, basis)
         results = self.annual_candidates(year)
@@ -195,8 +226,9 @@ class PlanningStore:
                 raise ValueError("이미 업무로 전환했습니다.")
             actual = next((item for item in self.annual_candidates(key[2])
                            if (item["title"], item["category"]) == key[:2]), None)
-            if actual is None or any(actual[field] != candidate[field]
-                                     for field in ("observed", "preparation", "state", "task_id")):
+            evidence_keys = ("observed", "evidence_years", "anchor", "observed_anchor", "target_anchor", "anchor_offset",
+                             "prior_decision", "preparation", "state", "task_id")
+            if actual is None or any(actual[field] != candidate.get(field) for field in evidence_keys):
                 raise ValueError("연간 업무 상태가 변경되었습니다.")
             task_id = None
             if choice == "올해도 진행":
@@ -297,7 +329,10 @@ class PlanningStore:
             _event(db, task_id, outcome)
             return True
 
-    def set_waiting(self, task_id: int, recheck: date) -> bool:
+    def set_waiting(self, task_id: int, recheck: date, *, recheck_time: str | None = None) -> bool:
+        if type(recheck) is not date:
+            raise ValueError("재확인 날짜를 선택하세요.")
+        day, clock = recheck.isoformat(), recheck_clock(recheck_time)
         with self.store._write() as db:
             row = db.execute(
                 "SELECT b.state,b.waiting_prior_state FROM tasks t LEFT JOIN task_board b ON b.task_id=t.id "
@@ -312,40 +347,50 @@ class PlanningStore:
                 VALUES (?,'기다리는 중',?,?,hex(randomblob(16)))
                 ON CONFLICT(task_id) DO UPDATE SET state=excluded.state,recheck_date=excluded.recheck_date,
                     waiting_prior_state=excluded.waiting_prior_state,waiting_revision=excluded.waiting_revision
-                """, (task_id, recheck.isoformat(), prior or "할 일")
+                """, (task_id, day, prior or "할 일")
             )
-            _event(db, task_id, "대기 재확인 설정 · " + recheck.isoformat())
+            set_recheck_clock(db, task_id, clock)
+            _event(db, task_id, "대기 재확인 설정 · " + recheck_text(day, clock))
             return True
 
-    def waiting_reviews(self, as_of: date | None = None) -> list[dict]:
+    def waiting_reviews(self, as_of: date | datetime | None = None) -> list[dict]:
+        clock, extra_join = waiting_join(self.store._connection)
+        instant = _review_time(as_of)
+        through = f"{instant.date().isoformat()} {instant:%H:%M}"
         return self.rows(
-            "SELECT t.id,t.title,b.recheck_date,b.waiting_prior_state,b.waiting_revision,i.instance "
+            f"SELECT t.id,t.title,b.recheck_date,{clock} AS recheck_time,b.waiting_prior_state,b.waiting_revision,i.instance "
             "FROM tasks t JOIN task_board b ON b.task_id=t.id JOIN task_instances i ON i.task_id=t.id "
-            "WHERE t.completed_at IS NULL AND b.state='기다리는 중' AND b.recheck_date<=? AND "
-            + _ACTIVE + " ORDER BY b.recheck_date,t.id", ((as_of or today()).isoformat(),)
+            f"{extra_join} WHERE t.completed_at IS NULL AND b.state='기다리는 중' "
+            f"AND b.recheck_date || ' ' || COALESCE({clock},'00:00')<=? AND "
+            + _ACTIVE + " ORDER BY b.recheck_date,recheck_time,t.id", (through,)
         )
 
     def resolve_waiting(self, expected: dict, action: str, next_day: date | None = None,
-                        as_of: date | None = None) -> bool:
-        as_of = as_of or today()
+                        as_of: date | datetime | None = None, *, recheck_time: str | None = None) -> bool:
+        instant = _review_time(as_of)
+        clock = recheck_clock(recheck_time) if action == "계속 대기" else None
         if action not in ("계속 대기", "이전 상태 복귀", "완료"):
             raise ValueError("대기 업무의 처리 방식을 확인하세요.")
-        if action == "계속 대기" and (next_day is None or next_day <= as_of):
-            raise ValueError("다음 재확인 날짜는 오늘 이후여야 합니다.")
+        if action == "계속 대기" and (
+            type(next_day) is not date or recheck_moment(next_day.isoformat(), clock, KST) <= instant
+        ):
+            raise ValueError("다음 재확인 날짜와 시각을 현재보다 뒤로 선택하세요.")
         with self.store._write() as db:
-            if expected not in self.waiting_reviews(as_of):
+            if expected not in self.waiting_reviews(instant):
                 return False
             task_id = expected["id"]
             if action == "계속 대기":
                 db.execute("UPDATE task_board SET recheck_date=?,waiting_revision=hex(randomblob(16)) WHERE task_id=?",
                            (next_day.isoformat(), task_id))
+                set_recheck_clock(db, task_id, clock)
             else:
                 db.execute("UPDATE task_board SET state=?,recheck_date=NULL,waiting_prior_state=NULL,"
                            "waiting_revision=NULL WHERE task_id=?", (expected["waiting_prior_state"], task_id))
                 if action == "완료":
                     db.execute("UPDATE tasks SET completed_at=? WHERE id=?", (_utc_now(), task_id))
             if action != "완료":
-                _event(db, task_id, "대기 재확인 연기 · " + next_day.isoformat() if next_day else "대기에서 복귀")
+                _event(db, task_id, "대기 재확인 연기 · " + recheck_text(next_day.isoformat(), clock)
+                       if next_day else "대기에서 복귀")
             return True
 
     def recurrences(self) -> list[dict]:

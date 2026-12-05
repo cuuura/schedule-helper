@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QPoint, QRect, QTimer, Qt
+from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QPoint, QRect, QTimer, Qt, Signal
 from PySide6.QtGui import QCursor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -208,6 +208,8 @@ class _WindowsEvents(QAbstractNativeEventFilter):
 class OverlayController(QObject):
     """Own two top-level windows. complete_task receives the original task ID."""
 
+    recovery_available_changed = Signal(bool)
+
     def __init__(self, open_dashboard: Callable[[], Any], open_quick: Callable[[], Any],
                  complete_task: Callable[[Any], Any], *, settings: Any = None,
                  open_review: Callable[[], Any] | None = None, open_pending: Callable[[], Any] | None = None,
@@ -252,6 +254,7 @@ class OverlayController(QObject):
         self._after_resume: Callable[[], Any] | None = None
         self._screen = None
         self._recovery: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._recovery_overdue = 0
         self._inactive_interval: tuple[datetime, datetime] | None = None
         self._acknowledge: Callable[[], Any] | None = None
 
@@ -778,17 +781,28 @@ class OverlayController(QObject):
 
     def show_recovery(self, missed: int = 0, unknown: int = 0, rechecks: int = 0, occurrences: int = 0,
                       *, acknowledge: Callable[[], Any] | None = None,
-                      inactive_interval: tuple[datetime, datetime] | None = None) -> None:
+                      inactive_interval: tuple[datetime, datetime] | None = None, newly_overdue: int = 0) -> None:
         """Offer the recovery summary without opening an activating dialog automatically."""
+        available_before = self.recovery_available
         self._recovery = missed, unknown, rechecks, occurrences
+        self._recovery_overdue = newly_overdue
         self._acknowledge = acknowledge
         self._inactive_interval = inactive_interval
-        self._recovery_button.setVisible(any(self._recovery))
+        self._recovery_button.setVisible(self.recovery_available)
+        if available_before != self.recovery_available:
+            self.recovery_available_changed.emit(self.recovery_available)
 
-    def open_recovery(self) -> None:
+    @property
+    def recovery_available(self) -> bool:
+        return any(self._recovery) or self._recovery_overdue > 0 or self._inactive_interval is not None
+
+    def open_recovery(self, *, parent: QWidget | None = None) -> None:
+        if not self.recovery_available:
+            return
         missed, unknown, rechecks, occurrences = self._recovery
         acknowledge = self._acknowledge
         summary = (f"놓친 알림 {missed}건 · 표시 여부 미상 {unknown}건\n"
+                   f"새로 마감 초과 {self._recovery_overdue}건\n"
                    f"대기 재확인 {rechecks}건 · 새 반복 회차 {occurrences}건")
         title = "알림 복구 요약"
         if self._inactive_interval is not None:
@@ -801,7 +815,7 @@ class OverlayController(QObject):
             elapsed = " ".join(f"{value}{unit}" for value, unit in ((days, "일"), (hours, "시간"), (remaining, "분")) if value) or "1분 미만"
             title += f" · {elapsed} 중단"
             summary = f"최근 중단 구간 {before.astimezone(KST):%Y-%m-%d %H:%M} ~ {after.astimezone(KST):%Y-%m-%d %H:%M}\n\n" + summary
-        box = QMessageBox(self.body if self._editing else None)
+        box = QMessageBox(parent if parent is not None else self.body if self._editing else None)
         box.setWindowTitle(title)
         box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText(summary)

@@ -23,7 +23,7 @@ class QuickInputDesignTests(unittest.TestCase):
         from schedule_helper.qt_input import QuickInput
 
         image = (Path(__file__).resolve().parents[1] / "poc2_fixtures" / "table.png").read_bytes()
-        evidence = "교무처가 안내한 변경 사유를 확인한 뒤 2027-03-15까지 제출하세요."
+        evidence = "교무처 결과보고서를 작성한 뒤 2027-03-15까지 제출하세요."
         proposals = [
             {"title": "교무처 결과보고서 제출", "due_date": "2027-03-15",
              "date_status": "explicit", "date_evidence": evidence},

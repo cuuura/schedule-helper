@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
 
-from PySide6.QtCore import QDate, QDateTime, Qt
+from PySide6.QtCore import QDate, QDateTime, QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
@@ -108,16 +108,17 @@ class PlanningPanel(QWidget):
 
     def _annual_page(self):
         layout = self._page("연간 업무")
+        period_year, basis = self.planning.current_annual_selection()
         self.year = QSpinBox()
         self.year.setRange(1900, 9998)
-        self.year.setValue(today().year)
+        self.year.setValue(period_year)
         self.year.setAccessibleName("계획 연도")
         self.year.valueChanged.connect(self.refresh)
         self.year_basis = QComboBox()
         self.year_basis.setAccessibleName("연도 기준")
         for label, basis in (("달력 연도", "calendar"), ("학사 연도", "academic"), ("회계 연도", "fiscal")):
             self.year_basis.addItem(label, basis)
-        self.year_basis.setCurrentIndex(max(0, self.year_basis.findData(self.store.get_setting("annual_year_basis"))))
+        self.year_basis.setCurrentIndex(self.year_basis.findData(basis))
         self.year_start = QSpinBox()
         self.year_start.setRange(1, 12)
         self.year_start.setSuffix("월")
@@ -135,7 +136,17 @@ class PlanningPanel(QWidget):
                               _button("문서에서 일지 검토…", self._import_mixed),
                               _button("저장한 초안…", self._open_drafts)))
         self.annual = _table(["예상 업무", "분류", "관측 근거", "착수 후보", "상태"], "연간 업무 후보")
+        self.annual.setColumnWidth(2, 150)
+        self.annual.setColumnWidth(3, 152)
         layout.addWidget(self.annual, 3)
+        self.annual_evidence = QLabel()
+        self.annual_evidence.setObjectName("muted")
+        self.annual_evidence.setAccessibleName("선택한 연간 업무의 예측 근거")
+        self.annual_evidence.setTextFormat(Qt.TextFormat.PlainText)
+        self.annual_evidence.setWordWrap(True)
+        self.annual_evidence.hide()
+        self.annual.itemSelectionChanged.connect(self._show_annual_evidence)
+        layout.addWidget(self.annual_evidence)
         layout.addLayout(_row(*(_button(choice, lambda _, action=choice: self._annual_decision(action))
                                for choice in ("올해도 진행", "아직 모름", "올해 해당 없음")),
                               _button("전환한 업무 취소…", self._cancel_annual)))
@@ -221,12 +232,15 @@ class PlanningPanel(QWidget):
         try:
             mode = self.tabs.currentIndex()
             if mode == 0:
+                selected = _selected(self.annual)
                 basis = self.year_basis.currentData()
                 start, end = self.planning.annual_period(self.year.value(), basis)
                 self.year_period.setText(f"{start:%Y-%m-%d} – {end - timedelta(days=1):%Y-%m-%d}")
                 annual = self.planning.annual_period_candidates(self.year.value(), basis)
                 _fill(self.annual, annual, ("title", "category", lambda r: f"{r['observed']} · {r['evidence_years']}년",
-                                           "preparation", "state"))
+                                           self._projected_date, "state"))
+                if selected:
+                    self._select_annual(selected)
                 _fill(self.cancellations, self.planning.annual_cancellations(), ("title", "year", "requested_utc"))
             elif mode == 1:
                 _fill(self.waiting, self.planning.waiting_reviews(), ("title", "recheck_date", "waiting_prior_state"))
@@ -346,6 +360,49 @@ class PlanningPanel(QWidget):
                 self.refresh()
                 self.changed()
 
+    @staticmethod
+    def _projected_date(item):
+        offset = item["anchor_offset"]
+        day = item["preparation"]
+        return day if offset is None else f"{day} · D{offset:+d}"
+
+    def _show_annual_evidence(self):
+        item = _selected(self.annual)
+        self.annual_evidence.setVisible(bool(item))
+        if not item:
+            self.annual_evidence.clear()
+            return
+        details = [f"최근 관측 {item['observed']} · {item['evidence_years']}개 연도",
+                   f"예상 착수 {self._projected_date(item)}"]
+        if item["anchor"]:
+            details.append(f"기준 일정 {item['anchor']} · 관측 기준일 {item['observed_anchor']} · 계획 기준일 {item['target_anchor']}")
+        if item["prior_decision"]:
+            details.append(f"직전 연도({item['year'] - 1}) 확인 · {item['prior_decision']}")
+        self.annual_evidence.setText("\n".join(details))
+
+    def _select_annual(self, candidate):
+        identity = candidate["title"], candidate["category"], candidate["year"]
+        for index in range(self.annual.rowCount()):
+            row = self.annual.item(index, 0).data(Qt.ItemDataRole.UserRole)
+            if (row["title"], row["category"], row["year"]) == identity:
+                self.annual.selectRow(index)
+                self.annual.scrollToItem(self.annual.item(index, 0))
+                return True
+        return False
+
+    def select_annual_review(self, review):
+        with QSignalBlocker(self.year_basis), QSignalBlocker(self.year):
+            self.year_basis.setCurrentIndex(self.year_basis.findData(review["basis"]))
+            self.year.setValue(review["period_year"])
+        self._load_year_start()
+        if self.tabs.currentIndex() != 0:
+            self.tabs.setCurrentIndex(0)
+        else:
+            self.refresh()
+        if not self._select_annual(review):
+            self.annual.setCurrentItem(None)
+            self.annual.clearSelection()
+
     def _annual_decision(self, action):
         item = _selected(self.annual)
         if item:
@@ -354,8 +411,6 @@ class PlanningPanel(QWidget):
             self._run(lambda: self.planning.decide_annual(item, action))
 
     def _load_year_start(self):
-        from PySide6.QtCore import QSignalBlocker
-
         basis = self.year_basis.currentData()
         with QSignalBlocker(self.year_start):
             self.year_start.setEnabled(basis != "calendar")

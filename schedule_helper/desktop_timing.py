@@ -18,7 +18,9 @@ MODE_LABELS = ("조용하게", "일반적으로", "적극적으로", "확실하�
 _CLOSED = {"완료", "끝남", "취소", "보관"}
 _QUEUE_KEY = "queued_notifications_v1"
 _RECOVERY_KEY = "reminder_recovery_counts_v1"
+_OVERDUE_KEY = "reminder_recovery_overdue_v1"
 _INACTIVE_KEY = "reminder_inactive_interval_v1"
+_INACTIVE_GAP = timedelta(minutes=2)
 
 
 def _time(value: str | None) -> time | None:
@@ -73,10 +75,28 @@ def read_workday_calendar(store: Any) -> WorkdayCalendar:
     return WorkdayCalendar(_time(store.get_setting("work_end")), {key.split(":", 1)[1]: value for key, value in rows})
 
 
+DEFAULT_AGGRESSIVE_MINUTES = (180, 60, 10)
+
+
+def reminder_stages(value: str) -> tuple[int, ...]:
+    """Parse distinct lead times, ordered from earliest to latest notification."""
+    parts = [part.strip() for part in value.split(",")]
+    if not all(part.isascii() and part.isdecimal() and len(part) <= 5 for part in parts):
+        raise ValueError("마감 몇 분 전에 알릴지 쉼표로 구분해 입력하세요.")
+    minutes = {int(part) for part in parts}
+    if len(minutes) != len(parts) or min(minutes) < 1 or max(minutes) > 10080:
+        raise ValueError("1~10080분 사이의 서로 다른 값을 입력하세요.")
+    return tuple(sorted(minutes, reverse=True))
+
+
 class NotificationPreferences:
     def __init__(self, store: Any):
         rows = store._connection.execute("SELECT key,value FROM sample_settings WHERE key GLOB 'notification_*'")
         self.values = dict(rows)
+        try:
+            self.aggressive_minutes = reminder_stages(self.values["notification_aggressive_minutes"])
+        except (KeyError, ValueError):
+            self.aggressive_minutes = DEFAULT_AGGRESSIVE_MINUTES
 
     def mode(self, task: Mapping[str, Any]) -> str:
         for key in (f"notification_task:{task['id']}", f"notification_category:{task.get('category') or ''}", "notification_mode"):
@@ -122,7 +142,8 @@ def _deadline_label(task: Mapping[str, Any], calendar: WorkdayCalendar) -> str:
     return f"기한 {day:%Y-%m-%d}"
 
 
-def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar) -> Iterable[_Signal]:
+def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
+             aggressive_minutes=DEFAULT_AGGRESSIVE_MINUTES) -> Iterable[_Signal]:
     if task.get("status") in _CLOSED or mode == "quiet":
         return
 
@@ -151,31 +172,49 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar) -> I
         yield signal(advance if warning else cutoff, "오늘 마감 · 사전 경고" if warning else "마감 시각 도달",
                      not warning or task.get("priority") == 2)
     else:
-        if mode == "aggressive":
-            yield signal(cutoff - timedelta(hours=3), "마감 3시간 전")
-            yield signal(cutoff - timedelta(hours=1), "마감 1시간 전")
-        yield signal(cutoff - timedelta(minutes=10), "마감 10분 전", True)
+        stages = aggressive_minutes if mode == "aggressive" else (10,)
+        for minutes in stages:
+            lead = f"{minutes // 60}시간" if minutes % 60 == 0 else f"{minutes}분"
+            try:
+                at = cutoff - timedelta(minutes=minutes)
+            except OverflowError:
+                continue
+            yield signal(at, f"마감 {lead} 전", minutes == stages[-1])
+
+
+def _deadline_parts(task: Mapping[str, Any], calendar: WorkdayCalendar) -> tuple[date | None, time | None, datetime | None]:
+    day = date.fromisoformat(task["due"]) if task.get("due") else None
+    exact = _time(task.get("due_time"))
+    return day, exact, calendar.cutoff(day, exact) if day else None
+
+
+def _overdue(day: date | None, cutoff: datetime | None, moment: datetime) -> bool:
+    if cutoff is not None:
+        return moment >= cutoff
+    # A date without a known end becomes late only after its calendar day.
+    return day is not None and day < moment.astimezone(KST).date()
 
 
 def decorate_tasks(tasks: Iterable[Mapping[str, Any]], calendar: WorkdayCalendar, moment: datetime,
                    options: NotificationPreferences | None = None) -> list[dict]:
-    """Derive overlay status without mutating the editable workflow status."""
+    """Derive the shared deadline marker and the panel's display status."""
     result = []
     for original in tasks:
         task = dict(original)
         result.append(task)
+        task["deadline_overdue"] = False
         if task.get("status") in _CLOSED:
             continue
         status = task.get("status") or ""
-        exact = _time(task.get("due_time"))
-        day = date.fromisoformat(task["due"]) if task.get("due") else None
-        cutoff = calendar.cutoff(day, exact) if day else None
+        day, exact, cutoff = _deadline_parts(task, calendar)
+        overdue = _overdue(day, cutoff, moment)
+        task["deadline_overdue"] = overdue
         reminder = _utc(task.get("reminder_utc"))
         highlight = bool(cutoff and timedelta(0) < cutoff - moment <= timedelta(hours=1) and options
                          and options.mode(task) == "aggressive" and not options.quiet_at(moment))
         task["urgent_alert"] = highlight
         label = None
-        if cutoff and moment >= cutoff:
+        if overdue:
             label = "마감 초과"
         elif reminder and moment >= reminder:
             label = "알림 도달"
@@ -229,7 +268,7 @@ class ReminderRuntime:
                 if task is None or options.mode(task) == "quiet":
                     continue
                 moment, mode = _utc(at), options.mode(task)
-                if not snoozed and not any(item.at == moment and item.detail == detail for item in _signals(task, mode, calendar)):
+                if not snoozed and not any(item.at == moment and item.detail == detail for item in _signals(task, mode, calendar, options.aggressive_minutes)):
                     continue
                 signal = _Signal(task_id, moment, task["title"], detail, mode, urgent, snoozed,
                                  task.get("completion_check") or "", _deadline_label(task, calendar))
@@ -258,6 +297,15 @@ class ReminderRuntime:
                    (_RECOVERY_KEY, value))
 
     @staticmethod
+    def _overdue_counts(db) -> tuple[int, int]:
+        saved = db.execute("SELECT value FROM sample_settings WHERE key=?", (_OVERDUE_KEY,)).fetchone()
+        return tuple(json.loads(saved[0])) if saved is not None else (0, 0)
+
+    @staticmethod
+    def _save_overdue_counts(db, total: int, seen: int) -> None:
+        db.execute("INSERT OR REPLACE INTO sample_settings(key,value) VALUES (?,?)", (_OVERDUE_KEY, json.dumps((total, seen))))
+
+    @staticmethod
     def _missed(db, signal: _Signal) -> int:
         if signal.detail == "대기 재확인":
             return 1
@@ -270,9 +318,10 @@ class ReminderRuntime:
         tasks = list(tasks)
         calendar = read_workday_calendar(self.store)
         options = NotificationPreferences(self.store)
-        recovery = recovering or self._recovering or (self._previous is not None and now - self._previous > timedelta(minutes=2))
+        recovery = recovering or self._recovering or (self._previous is not None and now - self._previous > _INACTIVE_GAP)
         deliveries: list[tuple[_Signal, int]] = []
         recovered_rechecks = 0
+        recovered_overdue = 0
         recovered_alerts = False
         open_tasks = {task["id"]: task for task in tasks if task.get("status") not in _CLOSED}
         quiet_now = options.quiet_at(now)
@@ -294,11 +343,14 @@ class ReminderRuntime:
                 for task_id, task in open_tasks.items():
                     mode = options.mode(task)
                     created = _utc(task.get("created_utc"))
+                    if recovery and task.get("due") and (created is None or created <= previous):
+                        day, _, cutoff = _deadline_parts(task, calendar)
+                        recovered_overdue += int(_overdue(day, cutoff, now) and not _overdue(day, cutoff, previous))
                     recheck = task.get("recheck_date")
                     if recovery and recheck:
                         at = datetime.combine(date.fromisoformat(recheck), time.min, KST)
                         recovered_rechecks += int(previous < at <= now and (created is None or created <= at))
-                    signals = list(_signals(task, mode, calendar))
+                    signals = list(_signals(task, mode, calendar, options.aggressive_minutes))
                     if task_id in snoozes:
                         snoozed, encoded = snoozes[task_id]
                         if snoozed and snoozed <= now:
@@ -331,7 +383,12 @@ class ReminderRuntime:
                 rechecks, occurrences, seen_rechecks, seen_occurrences = self._recovery_counts(db)
                 self._save_recovery_counts(db, rechecks + recovered_rechecks, occurrences + new_occurrences,
                                            seen_rechecks, seen_occurrences)
-            if recovery and previous is not None and now > previous and (recovered_alerts or recovered_rechecks or new_occurrences):
+            if recovered_overdue:
+                overdue, seen_overdue = self._overdue_counts(db)
+                self._save_overdue_counts(db, overdue + recovered_overdue, seen_overdue)
+            if recovery and previous is not None and now > previous and (
+                now - previous > _INACTIVE_GAP or recovered_alerts or recovered_rechecks or new_occurrences or recovered_overdue
+            ):
                 interval = json.dumps((_stamp(previous), _stamp(now)))
                 db.execute("INSERT OR REPLACE INTO sample_settings(key,value) VALUES (?,?)", (_INACTIVE_KEY, interval))
             if previous is None or now > previous:
@@ -406,6 +463,7 @@ class ReminderRuntime:
         missed = tuple(row[0] for row in db.execute("SELECT id FROM missed_reminders WHERE acknowledged=0 ORDER BY id"))
         unknown = tuple(row[0] for row in db.execute("SELECT id FROM notification_dispatch WHERE state='unknown' AND acknowledged=0 ORDER BY id"))
         rechecks, occurrences, seen_rechecks, seen_occurrences = self._recovery_counts(db)
+        overdue, seen_overdue = self._overdue_counts(db)
         stored_interval = self.store.get_setting(_INACTIVE_KEY)
         interval = tuple(_utc(bound) for bound in json.loads(stored_interval)) if stored_interval else None
 
@@ -417,9 +475,12 @@ class ReminderRuntime:
                 if rechecks > previous_rechecks or occurrences > previous_occurrences:
                     self._save_recovery_counts(transaction, total_rechecks, total_occurrences,
                                                max(previous_rechecks, rechecks), max(previous_occurrences, occurrences))
+                total_overdue, previous_overdue = self._overdue_counts(transaction)
+                if overdue > previous_overdue:
+                    self._save_overdue_counts(transaction, total_overdue, overdue)
                 if stored_interval is not None:
                     transaction.execute("DELETE FROM sample_settings WHERE key=? AND value=?", (_INACTIVE_KEY, stored_interval))
             self._offer_recovery()
 
         self.overlay.show_recovery(len(missed), len(unknown), rechecks - seen_rechecks, occurrences - seen_occurrences,
-                                   acknowledge=acknowledge, inactive_interval=interval)
+                                   acknowledge=acknowledge, inactive_interval=interval, newly_overdue=overdue - seen_overdue)

@@ -55,6 +55,43 @@ class PlanningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.planner.set_annual_start_month("calendar", 3)
 
+    def test_cancel_answers_are_retained_as_next_year_evidence_without_suppressing_forecast(self):
+        self.planner.import_annual("장학 안내\t2025-03-04\t학사\t개강\n"
+                                   "교재 신청\t2025-03-05\t교무\t개강\n")
+        self.planner.import_annual("개강\t2025-03-07\n개강\t2026-03-13\n개강\t2027-03-10\n개강\t2027-03-02\n", True)
+        answers = {"장학 안내": "올해 해당 없음", "교재 신청": "다시 올 수 있음"}
+        unanswered = self.planner.annual_candidates(2027)[0]
+        for candidate in self.planner.annual_candidates(2026):
+            task = self.planner.decide_annual(candidate, "올해도 진행")
+            self.assertTrue(self.planner.archive_task(task, cancel=True))
+            self.assertTrue(self.planner.resolve_annual_cancellation(task, candidate["title"] == "교재 신청"))
+        next_items = {item["title"]: item for item in self.planner.annual_candidates(2027)}
+        self.assertEqual({item["title"]: item["state"] for item in self.planner.annual_candidates(2026)}, answers)
+        self.assertEqual({title: item["prior_decision"] for title, item in next_items.items()}, answers)
+        self.assertEqual({item["state"] for item in next_items.values()}, {"확인 대기"})
+        self.assertEqual({item["evidence_years"] for item in next_items.values()}, {1})
+        anchor = next_items["장학 안내"]
+        self.assertEqual((anchor["observed_anchor"], anchor["target_anchor"], anchor["anchor_offset"], anchor["preparation"]),
+                         ("2025-03-07", "2027-03-10", -3, "2027-03-07"))
+        with self.assertRaisesRegex(ValueError, "연간 업무 상태가 변경"):
+            self.planner.decide_annual(unanswered, "올해도 진행")
+
+    def test_annual_inbox_matches_the_current_academic_period_and_candidate_year(self):
+        from schedule_helper.confirmations import entries, install
+
+        self.store.set_setting("annual_year_basis", "academic")
+        self.planner.import_annual("겨울 업무\t2024-01-10\t시설\t\n봄 업무\t2024-04-15\t시설\t\n")
+        install(self.store)
+        row = next(item for item in self.planner.annual_candidates(2026) if item["title"] == "봄 업무")
+        self.planner.decide_annual(row, "올해 해당 없음")
+        annual = [item for item in entries(self.store, current=date(2026, 1, 5)) if item["kind"] == "annual"]
+        self.assertEqual([(item["title"], item["year"], item["period_year"], item["basis"]) for item in annual],
+                         [("겨울 업무", 2026, 2025, "academic"), ("봄 업무", 2025, 2025, "academic")])
+        pending = next(item for item in self.planner.annual_candidates(2026) if item["title"] == "겨울 업무")
+        self.planner.decide_annual(pending, "아직 모름")
+        annual = [item for item in entries(self.store, current=date(2026, 1, 5)) if item["kind"] == "annual"]
+        self.assertEqual([item["title"] for item in annual], ["봄 업무"])
+
     def test_waiting_recheck_rejects_stale_and_restores_previous_state(self):
         task = self.store.add_manual("결재 대기")
         self.store.set_status(task, "하는 중")
@@ -166,15 +203,16 @@ class PlanningTests(unittest.TestCase):
     def test_extraction_only_preserves_evidence_and_unprocessed_drafts_keep_original(self):
         self.store.set_setting("source_retention", "extracted")
         marker = "처리 후 지울 원문"
-        source = self.store.create_source(marker)
+        evidence = "안내 자료 제출 마감 2030-03-01"
+        source = self.store.create_source(marker + "\n" + evidence)
         draft = self.store.create_source("아직 처리하지 않은 원문")
         self.assertTrue(self.store.save_proposals(source, [
-            {"title": "안내 업무", "due_date": "2030-03-01", "date_status": "explicit", "date_evidence": "제출 안내"}
+            {"title": "안내 자료 제출", "due_date": "2030-03-01", "date_status": "explicit", "date_evidence": evidence}
         ]))
         self.assertEqual(self.store.approve(source, [0]), 1)
         saved = self.store.source(source)
         self.assertIn("추출 결과만", saved["input"])
-        self.assertEqual(saved["proposals"][0]["date_evidence"], "제출 안내")
+        self.assertEqual(saved["proposals"][0]["date_evidence"], evidence)
         self.assertEqual(self.store.source(draft)["input"], "아직 처리하지 않은 원문")
         self.assertNotIn(marker.encode(), self.path.read_bytes())
 

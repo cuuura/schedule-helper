@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from .desktop_store import _utc_now
+from .deadline_evidence import requires_date_confirmation
 
 DATE_TOKEN = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?(?!\d)")
 _DOCUMENT_HEADER_LENGTH = 2048
@@ -25,17 +26,27 @@ def iso_day(value):
     return date.fromisoformat(value).isoformat() if value else None
 
 
+def deadline_change(original, due, cutoff):
+    """Compare the effective day and clock used by the detail view and history."""
+    due = iso_day(due)
+    cutoff = time.fromisoformat(cutoff).strftime("%H:%M") if cutoff else None
+    if cutoff and not due:
+        raise ValueError("마감 시각과 함께 마감 날짜를 지정하세요.")
+    before = (original["due"], original.get("due_time") or None)
+    after = (due, cutoff)
+    def caption(value):
+        day, clock = value
+        return f"{day} {clock or '(시각 미지정)'}" if day else "없음"
+    change = f"{caption(before)} → {caption(after)}" if before != after else None
+    return due, cutoff, change
+
+
 def save_details(store,original,title,due,details,category,recheck=None,reminder=None,status=None):
     title=title.strip()
     if not title or len(title)>200 or len(category)>100 or any(ord(c)<32 for c in title):
         raise ValueError("업무명과 분류 길이를 확인하세요.")
-    due=iso_day(due)
+    due, cutoff, change = deadline_change(original, due, details.get("due_time"))
     internal=iso_day(details.get("internal_due"))
-    cutoff=details.get("due_time")
-    if cutoff:
-        cutoff=time.fromisoformat(cutoff).strftime("%H:%M")
-        if not due:
-            raise ValueError("마감 시각과 함께 마감 날짜를 지정하세요.")
     task_id=original["id"]
     with store._write() as db:
         actual=next((t for t in store.tasks() if t["id"]==task_id),None)
@@ -68,8 +79,7 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
                     lead_days,anchor_task,anchor_event) VALUES(?,?,?,?,?,?,?,?,?)""",
                    (task_id,internal,cutoff,details["condition"][:500],details["completion_check"][:500],
                     details["priority"],details["lead_days"],details.get("anchor_task"),details.get("anchor_event")))
-        event = (f"마감 {original['due'] or '없음'} → {due or '없음'} · 사용자 지정"
-                 if original["due"] != due else "업무 상세 변경")
+        event = f"마감 {change} · 사용자 지정" if change else "업무 상세 변경"
         db.execute("INSERT INTO task_history(task_id,title,event,at_utc) VALUES(?,?,?,?)",
                    (task_id,title,event,_utc_now()))
 
@@ -228,8 +238,9 @@ def apply_auto(store,source):
             "SELECT extracted_text FROM ai_registration_documents WHERE request_id=? AND status='extracted'",(source,)))
         added=0
         for p in store._proposals(db,source):
-            if (p["approved"] or p.get("details_need_review") or p.get("due_time") or p.get("condition")
-                    or p.get("category") or not grounded(text,p,row["mode"])):
+            if (p["approved"] or requires_date_confirmation(p) or p.get("details_need_review")
+                    or p.get("due_time") or p.get("condition") or p.get("category") or p.get("category_needs_review")
+                    or not grounded(text,p,row["mode"])):
                 continue
             task=store._insert_task(db,p["title"],p["due_date"])
             db.execute("INSERT INTO ai_task_sources(task_id,request_id) VALUES(?,?)",(task,source))

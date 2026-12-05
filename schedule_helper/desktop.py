@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from .working_database import working_database
 from .desktop_store import DesktopStore
+from .desktop_timing import decorate_tasks, read_workday_calendar
 from .qt_input import QuickInput, button, heading
 
 KST = timezone(timedelta(hours=9))
@@ -78,8 +79,9 @@ def label(text, name):
 def reset(layout):
     while layout.count():
         item = layout.takeAt(0)
-        if item.widget():
-            item.widget().deleteLater()
+        if widget := item.widget():
+            widget.hide()
+            widget.deleteLater()
 
 
 class Workspace(QMainWindow):
@@ -155,6 +157,9 @@ class Workspace(QMainWindow):
         self.summary.setSizePolicy(summary_size)
         bar.addSpacing(6)
         bar.addWidget(self.summary, 1)
+        self.recovery_button = button("복구 요약…", self.open_reminder_recovery)
+        self.recovery_button.hide()
+        bar.addWidget(self.recovery_button)
         masthead.addSpacing(12)
         masthead.addWidget(button("AI 대화", self.toggle_chat))
         masthead.addWidget(button("직접 등록", self.manual))
@@ -205,6 +210,9 @@ class Workspace(QMainWindow):
         self.entries.setUniformItemSizes(True)
         self.entries.itemActivated.connect(self.open_row)
         layout.addWidget(self.entries,1)
+        from .qt_inbox import MaterialsInbox
+        self.inbox = MaterialsInbox(store, self.process_inbox_source)
+        layout.addWidget(self.inbox, 1)
         from .planning_ui import PlanningPanel
         from .qt_ai_settings import AiSettings
         from .qt_preferences import PreferencesPanel
@@ -221,7 +229,9 @@ class Workspace(QMainWindow):
         self.settings_page.addTab(general,"일반")
         ai = QWidget()
         ai_layout = QVBoxLayout(ai)
-        ai_layout.addWidget(AiSettings(store, self.refresh))
+        self.ai_settings = AiSettings(store, self.refresh)
+        self.ai_settings.engine_changed.connect(self.refresh_input_engine)
+        ai_layout.addWidget(self.ai_settings)
         ai_layout.addStretch()
         self.settings_page.addTab(ai,"AI 연결·등록")
         layout.addWidget(self.settings_page, 1)
@@ -297,6 +307,7 @@ class Workspace(QMainWindow):
         self.refresh()
 
     def refresh(self, *_):
+        now = datetime.now(KST)
         occurrences = self.planning.refresh_today() if self.runtime else (0, 0)
         tasks = self.store.tasks()
         signature = tuple((t["id"],t["completed_utc"],t["title"],t["category"]) for t in tasks if t["completed_utc"])
@@ -310,7 +321,8 @@ class Workspace(QMainWindow):
                 self.backup_day = today()
             except (OSError, ValueError, RuntimeError) as error:
                 self.backup_failure = "자동 백업 확인 필요 · " + str(error)
-        sources = self.store.sources()
+        show_inbox = self.section == "미처리 자료함"
+        sources = self.store.sources(include_dismissed=show_inbox)
         active = [t for t in tasks if t["status"] not in ("완료","끝남")]
         term = self.search.text().strip().casefold()
         categories = sorted({t["category"] for t in tasks if t["category"]})
@@ -325,6 +337,9 @@ class Workspace(QMainWindow):
             self.category.blockSignals(False)
         visible = [t for t in tasks if term in t["title"].casefold() and
                    (not self.category.currentData() or t["category"] == self.category.currentData())]
+        panel_tasks = (self.runtime.refresh(tasks, new_occurrences=sum(occurrences)) if self.runtime else
+                       decorate_tasks(tasks, read_workday_calendar(self.store), now))
+        overdue = {task["id"] for task in panel_tasks if task["deadline_overdue"]}
         from .operations import calendar_entries
         dates = calendar_entries(self.store, self.planning, self.view_month.year, tasks, today())
         visible_ids = {task["id"] for task in visible}
@@ -340,12 +355,12 @@ class Workspace(QMainWindow):
         self.links["미처리 자료함"].setText(f"미처리 자료함   {pending_count}")
         for key, link in self.links.items():
             link.setChecked(key == self.section)
-        now = datetime.now(KST)
         self.stamp.setText(f"{now.year}년 {now.month}월 {now.day}일  {'월화수목금토일'[now.weekday()]}요일    {now:%H:%M}")
         self.title.setText(self.section)
-        self.summary.setText(f"미완료 {len(active)}건  ·  확인할 항목 {review_count}건")
+        summary = "" if show_inbox else f"미완료 {len(active)}건  ·  확인할 항목 {review_count}건"
         if self.backup_failure:
-            self.summary.setText(self.summary.text()+"    ·    "+self.backup_failure)
+            summary = "    ·    ".join(filter(None, (summary, self.backup_failure)))
+        self.summary.setText(summary)
         self.month_title.setText(f"{self.view_month.year}년 {self.view_month.month}월")
         show_cal = self.section in ("달력","통합 현황")
         show_board = self.section in ("업무 진행판","통합 현황")
@@ -359,13 +374,16 @@ class Workspace(QMainWindow):
         self.search.setVisible(self.section in ("일자별 업무","업무 진행판","통합 현황","달력","브리핑"))
         if show_plan:
             self.plan_panel.refresh()
-        self.entries.setVisible(self.section in ("일자별 업무","브리핑","확인함","미처리 자료함"))
+        self.entries.setVisible(self.section in ("일자별 업무","브리핑","확인함"))
+        self.inbox.setVisible(show_inbox)
+        if show_inbox:
+            self.refresh_inbox(sources)
         for w in (self.prev,self.month_title,self.nxt,self.current):
             w.setVisible(show_cal)
         if show_cal:
-            self.draw_calendar(visible)
+            self.draw_calendar(overdue)
         if show_board:
-            self.draw_board(visible)
+            self.draw_board(visible, overdue)
         if self.entries.isVisible() or not (show_cal or show_board):
             self.entries.clear()
             if self.section == "일자별 업무":
@@ -387,18 +405,8 @@ class Workspace(QMainWindow):
                         caption = "  ·  ".join(filter(None, (row["caption"], row["category"])))
                         title = (row["title"] or row["caption"]).splitlines()[0]
                         self.add_row(self.entries, title + "\n" + caption, f"review/{idx}")
-                for r in sources:
-                    if self.section == "미처리 자료함" and r["state"] == "pending":
-                        caption = r["input"].splitlines()[0][:100] if r["input"] else f"첨부 자료 #{r['id']}"
-                        detail = f"캡처 {r['image_count']}장 · 문서 {r['document_count']}개"
-                        if r["failed"]:
-                            detail += " · 재시도 대기"
-                        elif r["proposal_count"]:
-                            detail += f" · 제안 {r['proposal_count']}건"
-                        self.add_row(self.entries, caption+"\n"+detail, r["id"])
         if self.overlay:
             self.overlay.set_queue_counts(review_count, pending_count)
-            panel_tasks = self.runtime.refresh(tasks, new_occurrences=sum(occurrences)) if self.runtime else tasks
             self.overlay.update([dict(task, recommended_start=starts.get(task["id"])) for task in panel_tasks])
 
     @staticmethod
@@ -408,21 +416,23 @@ class Workspace(QMainWindow):
         item.setData(Qt.ItemDataRole.UserRole,identifier)
         widget.addItem(item)
 
-    def draw_calendar(self,tasks):
+    def draw_calendar(self, overdue):
         from .qt_board import CalendarDay, fill_calendar
 
         focused = QApplication.focusWidget()
         focused_day = focused.day if isinstance(focused, CalendarDay) and focused.parent() is self.cal else None
         reset(self.grid)
-        cells = fill_calendar(self.grid, self.view_month, today(), self.selected_day, self.dates, tasks, self.day)
+        cells = fill_calendar(self.grid, self.view_month, today(), self.selected_day, self.dates, overdue, self.day)
         if focused_day in cells:
-            cells[focused_day].setFocus()
+            cell = cells[focused_day]
+            cell.show()
+            cell.setFocus()
 
     def day(self,day):
         self.selected_day = day
         self.navigate("일자별 업무")
 
-    def draw_board(self,tasks):
+    def draw_board(self, tasks, overdue):
         from .qt_board import make_lane
 
         current = today()
@@ -436,7 +446,7 @@ class Workspace(QMainWindow):
             if state == "끝남":
                 group = [task for task in group if task["completed_utc"] and
                          datetime.fromisoformat(task["completed_utc"]).astimezone(KST).date() >= earliest]
-            pane, rows = make_lane(state, group, current, KST, self.task_selection, self.select_task, self.detail)
+            pane, rows = make_lane(state, group, current, KST, self.task_selection, self.select_task, self.detail, overdue=overdue)
             self._dashboard_board_rows[state] = rows
             self.board_grid.addWidget(pane, 1)
         self.board_grid.activate()
@@ -464,15 +474,17 @@ class Workspace(QMainWindow):
                 self.select_task(review["target"])
                 if not self.chat or not self.chat.isVisible():
                     self.toggle_chat()
+            elif kind == "annual":
+                self.navigate("연간 업무·기록")
+                self.plan_panel.select_annual_review(review)
             else:
-                tab, table = {"annual":(0,self.plan_panel.annual),"annual_cancel":(0,self.plan_panel.cancellations),
+                tab, table = {"annual_cancel":(0,self.plan_panel.cancellations),
                               "waiting":(1,self.plan_panel.waiting),"habit":(2,self.plan_panel.habits)}[kind]
                 self.navigate("연간 업무·기록")
                 self.plan_panel.tabs.setCurrentIndex(tab)
                 for idx in range(table.rowCount()):
                     row = table.item(idx,0).data(Qt.UserRole)
-                    if ((kind=="annual" and row["title"]==review["title"] and row["category"]==review["category"])
-                            or (kind!="annual" and row["id"]==review["target"])):
+                    if row["id"]==review["target"]:
                         table.selectRow(idx)
                         break
         elif isinstance(ident,str) and ident.startswith("tab/"):
@@ -502,6 +514,10 @@ class Workspace(QMainWindow):
         if show_task(self,self.store,task):
             self.refresh()
 
+    def refresh_input_engine(self):
+        if self.dialog and self.dialog.isVisible():
+            self.dialog.refresh_analysis_engine()
+
     def open_input(self, ident=None):
         if self.dialog and self.dialog.isVisible():
             self.dialog.raise_()
@@ -510,9 +526,33 @@ class Workspace(QMainWindow):
         self.dialog = QuickInput(self.store,self,ident,voice=getattr(self,"voice",None),open_chat=self._chat_in_quick_input)
         owner = self.dialog
         owner.finished.connect(lambda _: self._restore_chat_from_input(owner))
+        owner.finished.connect(lambda _: self.refresh_inbox())
         self.dialog.updated.connect(self.refresh)
+        self.dialog.engine_changed.connect(self.ai_settings.refresh_engine)
+        self.dialog.analysis_changed.connect(self.refresh_inbox)
         self.dialog.show()
         self.dialog.activateWindow()
+
+    def refresh_inbox(self, records=None):
+        if self.section != "미처리 자료함":
+            return
+        if records is None:
+            records = self.store.sources(include_dismissed=True)
+        attempt = self.dialog.attempt if self.dialog is not None else None
+        self.inbox.refresh(records, attempt.source_id if attempt else None)
+
+    def process_inbox_source(self, ident):
+        record = self.store.source(ident)
+        if not record or record["state"] != "pending":
+            self.refresh()
+            return
+        if self.dialog and self.dialog.isVisible() and self.dialog.source_id != ident:
+            if self.dialog.attempt is not None:
+                return
+            self.dialog.reject()
+            if self.dialog.isVisible():
+                return
+        self.open_input(ident)
 
     def wait_task(self, ident):
         from PySide6.QtWidgets import QInputDialog
@@ -541,6 +581,15 @@ class Workspace(QMainWindow):
         self.navigate(section)
         self.open_dashboard()
 
+    def attach_overlay(self, overlay):
+        self.overlay = overlay
+        overlay.recovery_available_changed.connect(self.recovery_button.setVisible)
+        self.recovery_button.setVisible(overlay.recovery_available)
+
+    def open_reminder_recovery(self):
+        if self.overlay:
+            self.overlay.open_recovery(parent=self if self.isVisible() else None)
+
 
 def default_path():
     return Path(os.environ.get("LOCALAPPDATA",Path.home()))/"ScheduleHelperSample"/"tasks.sqlite3"
@@ -550,7 +599,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path)
     parser.add_argument("--dashboard",action="store_true")
-    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","planning","chat","inbox","reminder","connection","subscription","duplicate"))
+    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","planning","chat","inbox","reminder","connection","subscription","duplicate","materials","unverified"))
     parser.add_argument("--output",type=Path)
     args = parser.parse_args(argv)
     if args.snapshot and (not args.output or args.db is None or args.db.resolve() == default_path().resolve()):
@@ -567,9 +616,9 @@ def main(argv=None):
         window = Workspace(store, adopt_restored=selected.adopt)
         from .qt_voice import VoiceInputController
         window.voice = VoiceInputController(window.open_input,window)
-        window.overlay = OverlayController(window.open_dashboard, window.open_input, window.complete, settings=store,
+        window.attach_overlay(OverlayController(window.open_dashboard, window.open_input, window.complete, settings=store,
             open_review=lambda: window.open_queue("확인함"), open_pending=lambda: window.open_queue("미처리 자료함"),
-            open_task=window.detail, wait_task=window.wait_task)
+            open_task=window.detail, wait_task=window.wait_task))
         from .desktop_timing import ReminderRuntime
         window.runtime = ReminderRuntime(store,window.overlay)
         window.overlay.set_resume_callback(window.runtime.resume)
@@ -580,6 +629,9 @@ def main(argv=None):
         menu.addAction("대시보드",window.open_dashboard)
         menu.addAction("빠른 입력",window.open_input)
         menu.addAction("상시 패널 표시 / 숨김",window.overlay._toggle_visible)
+        recovery_action = menu.addAction("복구 요약…", window.open_reminder_recovery)
+        recovery_action.setVisible(window.overlay.recovery_available)
+        window.overlay.recovery_available_changed.connect(recovery_action.setVisible)
         def quit_app():
             if QMessageBox.question(window,"업무 비서 종료","종료하면 업무 알림이 멈춥니다. 종료할까요?")==QMessageBox.Yes:
                 app.quit()
@@ -593,9 +645,15 @@ def main(argv=None):
         if args.snapshot:
             window.show()
             target = window
-            if args.snapshot in ("review","capture","duplicate"):
-                state = "pending" if args.snapshot == "capture" else "ready"
-                source = next(s for s in store.sources() if s["state"] == state)
+            if args.snapshot in ("review", "capture", "duplicate", "unverified"):
+                sources = store.sources()
+                if args.snapshot == "capture":
+                    source = next(s for s in sources if s["state"] == "pending" and s["image_count"])
+                else:
+                    want_unverified = args.snapshot == "unverified"
+                    source = next(s for s in sources if s["state"] == "ready" and
+                                  any(p.get("date_grounded") is False for p in store.source(s["id"])["proposals"])
+                                  == want_unverified)
                 window.open_input(source["id"])
                 target = window.dialog
             elif args.snapshot in ("settings", "planning"):
@@ -606,8 +664,8 @@ def main(argv=None):
                 if args.snapshot == "subscription":
                     from .qt_ai_settings import AiSettings
                     target = window.settings_page.findChild(AiSettings).open_subscription_probe()
-            elif args.snapshot == "inbox":
-                window.navigate("확인함")
+            elif args.snapshot in ("inbox", "materials"):
+                window.navigate("확인함" if args.snapshot == "inbox" else "미처리 자료함")
             elif args.snapshot == "reminder":
                 task = next(t for t in store.tasks() if t["status"] == "하는 중")
                 window.overlay.show_reminder(task["title"], "마감 10분 전 · 확인서를 모두 취합했나요?",

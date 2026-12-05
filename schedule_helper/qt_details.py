@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QScrollArea, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
-from .operations import save_details, task_plan
+from .operations import deadline_change, save_details, task_plan
 from .qt_input import button, heading
 
 
@@ -94,15 +94,17 @@ def show_task(parent,store,task):
             rtc=datetime.strptime(now,"%Y-%m-%d %H:%M").replace(tzinfo=kst).astimezone(timezone.utc) if now else None
             instant=rtc.strftime("%Y-%m-%dT%H:%M:%S.%f")+"0Z" if rtc else None
             anchor_value=anchor.currentData()
-            updated={"internal_due":internal.text(),"due_time":cutoff.text(),"condition":condition.text(),
+            updated={"internal_due":internal.text(),"due_time":cutoff.text().strip(),"condition":condition.text(),
                      "completion_check":completion.text(),"priority":priority.currentIndex(),"lead_days":days.value(),
                      "anchor_task":anchor_value if isinstance(anchor_value,int) else None,
                      "anchor_event":anchor_value if isinstance(anchor_value,str) else None}
             if status.currentText()=="끝남" and task["status"]!="끝남" and QMessageBox.question(
                     dialog,"업무 완료",completion.text() or "선택한 업무를 완료할까요?")!=QMessageBox.Yes:
                 return
-            if (due.text().strip() or None) != task["due"] and QMessageBox.question(
-                    dialog,"마감일 변경",f"{task['due'] or '없음'} → {due.text().strip() or '없음'}\n실제 마감일을 변경할까요?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            _, _, change = deadline_change(task, due.text().strip(), cutoff.text().strip())
+            if change and QMessageBox.question(
+                    dialog, "실제 마감 변경", f"{change}\n실제 마감을 변경할까요?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
             save_details(store,task,name.text(),due.text(),updated,category.text(),recheck.text(),instant,
                          status=status.currentText())

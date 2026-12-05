@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
 )
 
 from .claude import ClaudeError, build_source_prompt, disable_ai_for_session, session_block_reason
+from .deadline_evidence import requires_date_confirmation
+from .codex import ISOLATION_MESSAGE
 
 
 def button(label, action, primary=False):
@@ -70,6 +72,7 @@ def heading(text):
 
 
 _REVIEW_ROLE = Qt.ItemDataRole.UserRole + 1
+_DATE_CONFIRM_ROLE = Qt.ItemDataRole.UserRole + 2
 _QUICK_INPUT_STYLE = """
 QDialog#quickInput {background:#f4f7fb;color:#172b43;}
 QFrame#quickSource {background:white;border:1px solid #d6e0eb;border-radius:12px;}
@@ -164,6 +167,8 @@ class _AnalysisAttempt:
 class QuickInput(QDialog):
     finished_analysis = Signal(object, object, object)
     updated = Signal()
+    analysis_changed = Signal()
+    engine_changed = Signal()
 
     def __init__(self, store, parent=None, source_id=None, analyze=None, voice=None, open_chat=None):
         super().__init__(parent)
@@ -295,12 +300,13 @@ class QuickInput(QDialog):
         self.manual = button("직접 등록", self.manual_task)
         self.check_date = button("날짜 확인", self.edit_date)
         self.analyze_button = button("Claude로 분석", self.start, True)
+        self.use_claude_button = button("Claude Code로 전환", self.use_claude)
         self.cancel_button = button("분석 취소", self.cancel_analysis)
         self.cancel_button.setAccessibleName("진행 중인 분석 취소")
         self.approve_button = button("선택 업무 등록", self.approve, True)
         actions.addWidget(self.manual)
         actions.addStretch()
-        for control in (self.cancel_button, self.check_date, self.analyze_button, self.approve_button):
+        for control in (self.cancel_button, self.check_date, self.use_claude_button, self.analyze_button, self.approve_button):
             actions.addWidget(control)
         layout.addLayout(actions)
         self.confirmed = {}
@@ -322,7 +328,32 @@ class QuickInput(QDialog):
 
     def typed_changed(self):
         self.analyze_button.setEnabled(not self.cancel and session_block_reason() is None
+                                       and self.store.get_setting("ai_engine", "claude-code").lower() != "codex"
                                        and bool(self.source_id or self.typed.text().strip()))
+
+    def refresh_analysis_engine(self):
+        pending = not self.analyze_button.isHidden()
+        codex = self.store.get_setting("ai_engine", "claude-code").lower() == "codex"
+        self.use_claude_button.setVisible(pending and codex and not self.cancel)
+        if not pending or self.cancel:
+            return
+        self.typed_changed()
+        blocked = session_block_reason()
+        if codex:
+            self.message.setText(blocked or f"{ISOLATION_MESSAGE} Claude Code로 전환하거나 직접 등록하세요.")
+        else:
+            categories = ", 기존 분류 이름" if self.store.ai_categories() else ""
+            self.message.setText(blocked or f"공식 Claude Code 구독 CLI로 선택한 원본, 메모{categories}를 전송합니다.")
+
+    def use_claude(self):
+        try:
+            self.store.set_setting("ai_engine", "claude-code")
+        except DatabaseError:
+            self.message.setText("AI 분석 설정을 저장하지 못했습니다. 다시 전환해 주세요.")
+            return
+        self.refresh_analysis_engine()
+        self.engine_changed.emit()
+        self.analyze_button.setFocus()
 
     def commit_typed(self):
         text = self.typed.text().strip()
@@ -398,14 +429,17 @@ class QuickInput(QDialog):
             if proposal.get("approved"):
                 continue
             pos = proposal.get("position", i)
-            status = {"explicit":"원문 명시", "inferred":"추정", "unreadable":"판독 불가", "none":"기한 없음"}[proposal["date_status"]]
+            needs_date = requires_date_confirmation(proposal)
+            status = {"explicit": "원문 명시" if not needs_date else "원문 확인 필요",
+                      "inferred": "추정", "unreadable": "판독 불가", "none": "기한 없음"}[proposal["date_status"]]
             due = proposal["due_date"]
             if pos in self.confirmed:
                 due, status = self.confirmed[pos], "사용자 확인"
-            deadline = f"마감 {due} · {status}" if due else status
+            unresolved = needs_date and pos not in self.confirmed
+            deadline = f"{'AI 날짜 제안' if unresolved else '마감'} {due} · {status}" if due else status
             details = []
             if proposal["date_evidence"]:
-                details.append(("날짜 근거 · " + proposal["date_evidence"], True))
+                details.append((("AI 인용 · " if needs_date else "날짜 근거 · ") + proposal["date_evidence"], True))
             if proposal.get("due_time"):
                 details.append(("마감 시각 · " + proposal["due_time"], False))
                 details.append(("시각 근거 · " + (proposal.get("due_time_evidence") or "원본 확인 필요"), True))
@@ -420,7 +454,8 @@ class QuickInput(QDialog):
                 details.append(("본문에서 시각·조건을 확인할 수 없어 제외했습니다.", True))
             item = QListWidgetItem("\n".join([proposal["title"], deadline, *(line for line, _ in details)]))
             item.setData(Qt.ItemDataRole.UserRole, (pos, proposal["date_status"], due))
-            item.setData(_REVIEW_ROLE, (proposal["title"], deadline, status in ("추정", "판독 불가"), details))
+            item.setData(_REVIEW_ROLE, (proposal["title"], deadline, unresolved, details))
+            item.setData(_DATE_CONFIRM_ROLE, unresolved)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
             self.results.addItem(item)
@@ -432,8 +467,7 @@ class QuickInput(QDialog):
         self.reference_notice.setText(reference)
         self.reference_notice.setVisible(bool(reference))
         self.analyze_button.setVisible(pending)
-        self.analyze_button.setEnabled((record is not None or bool(self.typed.text().strip()))
-                                       and self.cancel is None and session_block_reason() is None)
+        self.refresh_analysis_engine()
         self.cancel_button.setVisible(self.cancel is not None)
         self.cancel_button.setEnabled(self.cancel is not None and not self.cancel.is_set())
         self.manual.setEnabled(self.cancel is None)
@@ -442,10 +476,6 @@ class QuickInput(QDialog):
         if ready:
             self.message.setText("등록할 업무를 선택하고 날짜와 근거를 확인하세요." if count else
                                  "원본은 자료함에 보관됩니다." if reference else "")
-        else:
-            categories = ", 기존 분류 이름" if self.store.ai_categories() else ""
-            self.message.setText(session_block_reason() or
-                                 f"공식 Claude Code 구독 CLI로 선택한 원본, 메모{categories}를 전송합니다.")
 
     def _show_source(self, record):
         title = "원본 자료"
@@ -669,8 +699,8 @@ class QuickInput(QDialog):
         if session_block_reason():
             self.reload()
             return
-        if self.store.get_setting("ai_engine", "claude").lower() == "codex":
-            self.message.setText("Codex 도구 차단 검증이 필요합니다. 직접 등록하거나 설정에서 Claude를 선택하세요.")
+        if self.store.get_setting("ai_engine", "claude-code").lower() == "codex":
+            self.refresh_analysis_engine()
             return
         materials = [value for value in (record["input"], *(d["extracted_text"] for d in record["documents"])) if value.strip()]
         if not materials and not record["images"] and not record["memo"].strip():
@@ -704,6 +734,7 @@ class QuickInput(QDialog):
                 pass  # Closing the application can destroy the dialog before the worker returns.
 
         threading.Thread(target=run, daemon=True).start()
+        self.analysis_changed.emit()
 
     def cancel_analysis(self):
         if self.cancel is not None:
@@ -716,11 +747,11 @@ class QuickInput(QDialog):
             return
         self.attempt = None
         self.cancel = None
-        if attempt.cancel.is_set():
-            self.reload()
-            self.message.setText("분석을 취소했습니다. 원본은 미처리 자료함에 남아 있습니다.")
-            return
         try:
+            if attempt.cancel.is_set():
+                self.reload()
+                self.message.setText("분석을 취소했습니다. 원본은 미처리 자료함에 남아 있습니다.")
+                return
             if error:
                 self.store.mark_analysis_failed(attempt.source_id, attempt.revision)
                 self.reload()
@@ -744,37 +775,87 @@ class QuickInput(QDialog):
         except (ValueError, RuntimeError, DatabaseError) as exc:
             self.reload()
             self.message.setText(str(exc))
+        finally:
+            self.analysis_changed.emit()
 
     def edit_date(self, *args):
         item = self.results.currentItem()
         if not item:
             return
         from datetime import date
-        from PySide6.QtWidgets import QInputDialog
+        from PySide6.QtWidgets import QDialogButtonBox
+        from .qt_details import source_view
+
         pos, _, due = item.data(Qt.ItemDataRole.UserRole)
-        value, ok = QInputDialog.getText(self, "날짜 확인", "마감일 (YYYY-MM-DD, 기한이 없으면 비워 두세요)", text=due or "")
-        if ok:
+        record = self.store.source(self.source_id)
+        if record is None or record["state"] != "ready":
+            return
+        needs_date = item.data(_DATE_CONFIRM_ROLE)
+        dialog = QDialog(self)
+        dialog.setWindowTitle("날짜 확인")
+        dialog.resize(700, 550)
+        layout = QVBoxLayout(dialog)
+        title = self._source_label(layout, "quickSourceTitle")
+        title.setText(record["proposals"][pos]["title"])
+        instruction = self._source_label(layout, "quickSourceMeta")
+        if needs_date and due:
+            instruction.setText(f"AI가 제안한 날짜는 {due}입니다. 아래 원본에서 이 업무의 마감일을 확인하세요.")
+        else:
+            instruction.setText("아래 원본에서 마감일을 확인한 뒤 입력하세요.")
+        layout.addWidget(source_view(dict(record, memo="", proposals=[])), 1)
+        field = QLineEdit("" if needs_date else due or "")
+        field.setPlaceholderText("YYYY-MM-DD")
+        field.setAccessibleName("확인한 마감일")
+        form = QFormLayout()
+        form.addRow("확인한 마감일", field)
+        layout.addLayout(form)
+        error = self._source_label(layout, "quickNotice")
+        actions = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        actions.button(QDialogButtonBox.Save).setText("날짜 확인")
+        actions.button(QDialogButtonBox.Cancel).setText("돌아가기")
+        no_date = actions.addButton("기한 없음", QDialogButtonBox.ButtonRole.ActionRole)
+        confirmed = None
+
+        def save():
+            nonlocal confirmed
+            value = field.text().strip()
             try:
-                self.confirmed[pos] = date.fromisoformat(value.strip()).isoformat() if value.strip() else None
-                selected = {self.results.item(i).data(Qt.ItemDataRole.UserRole)[0]
-                            for i in range(self.results.count()) if self.results.item(i).checkState() == Qt.CheckState.Checked}
-                self.reload()
-                for i in range(self.results.count()):
-                    row = self.results.item(i)
-                    if row.data(Qt.ItemDataRole.UserRole)[0] in selected:
-                        row.setCheckState(Qt.CheckState.Checked)
+                if date.fromisoformat(value).isoformat() != value:
+                    raise ValueError
             except ValueError:
-                self.message.setText("날짜 형식을 확인하세요.")
+                error.setText("마감일을 YYYY-MM-DD 형식으로 입력하세요.")
+                return
+            confirmed = value
+            dialog.accept()
+
+        no_date.clicked.connect(dialog.accept)
+        actions.accepted.connect(save)
+        actions.rejected.connect(dialog.reject)
+        layout.addWidget(actions)
+        field.setFocus()
+        if dialog.exec() != QDialog.Accepted:
+            return
+        self.confirmed[pos] = confirmed
+        checked = {self.results.item(i).data(Qt.ItemDataRole.UserRole)[0]
+                   for i in range(self.results.count()) if self.results.item(i).checkState() == Qt.CheckState.Checked}
+        self.reload()
+        for i in range(self.results.count()):
+            row = self.results.item(i)
+            position = row.data(Qt.ItemDataRole.UserRole)[0]
+            if position == pos:
+                self.results.setCurrentItem(row)
+            if position in checked:
+                row.setCheckState(Qt.CheckState.Checked)
 
     def approve(self):
         checked = [self.results.item(i) for i in range(self.results.count())
                    if self.results.item(i).checkState() == Qt.CheckState.Checked]
         indices = []
         for item in checked:
-            pos, status, _ = item.data(Qt.ItemDataRole.UserRole)
-            if status in ("inferred", "unreadable") and pos not in self.confirmed:
+            pos, _, _ = item.data(Qt.ItemDataRole.UserRole)
+            if item.data(_DATE_CONFIRM_ROLE):
                 self.results.setCurrentItem(item)
-                self.message.setText("추정되거나 읽을 수 없는 날짜를 먼저 확인하세요.")
+                self.message.setText("원문에서 확인되지 않은 마감일은 날짜 확인에서 입력하세요.")
                 return
             indices.append(pos)
         if not indices:
@@ -899,7 +980,7 @@ class QuickInput(QDialog):
         pos = item.data(Qt.ItemDataRole.UserRole)[0] if item else None
         proposal = self.store.source(self.source_id)["proposals"][pos] if pos is not None else {}
         fields = manual_fields(self, proposal.get("title",""), self.confirmed.get(pos,
-            proposal.get("due_date") if proposal.get("date_status") == "explicit" else None))
+            proposal.get("due_date") if proposal.get("date_grounded") else None))
         if fields:
             title, due = fields
             if self.source_id:

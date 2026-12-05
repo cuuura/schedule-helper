@@ -1,10 +1,20 @@
+import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
 import unittest
 from unittest.mock import patch
 
 from schedule_helper import codex
 from schedule_helper._claude_process import Deadline
+
+try:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QPushButton
+except ImportError:
+    QApplication = None
 
 
 class CodexStatusTests(unittest.TestCase):
@@ -34,6 +44,90 @@ class CodexStatusTests(unittest.TestCase):
         self.assertNotIn("synthetic", result.message)
         self.assertNotIn("OPENAI_API_KEY", proc.call_args.args[3])
         self.assertNotIn("CODEX_API_KEY", proc.call_args.args[3])
+
+
+@unittest.skipIf(QApplication is None, "Qt requires PySide6")
+class CodexFallbackTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(["schedule-codex-fallback", "-platform", "offscreen"])
+
+    def wait(self, predicate):
+        finish = monotonic() + 5
+        while not predicate() and monotonic() < finish:
+            QTest.qWait(10)
+        self.assertTrue(predicate())
+
+    def test_diagnostics_are_available_independently_of_the_saved_engine(self):
+        from schedule_helper.desktop_store import DesktopStore
+        from schedule_helper.qt_ai_settings import AiSettings
+
+        report = codex.CodexStatus(True, True, "0.172.0", codex.ISOLATION_MESSAGE)
+        with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "settings.sqlite3") as store:
+            settings = AiSettings(store, lambda: None)
+            try:
+                settings.show()
+                self.app.processEvents()
+                check = next(control for control in settings.findChildren(QPushButton)
+                             if control.text() == "Codex 연결 확인")
+                self.assertTrue(check.isEnabled())
+                with patch.object(codex, "check_subscription", return_value=report) as probe:
+                    QTest.mouseClick(check, Qt.MouseButton.LeftButton)
+                    self.wait(check.isEnabled)
+                    probe.assert_called_once_with()
+                self.assertIsNone(store.get_setting("ai_engine"))
+                store.set_setting("ai_engine", "codex")
+                settings.refresh_engine()
+                self.assertTrue(settings.use_claude_button.isVisible())
+                self.assertIn(codex.ISOLATION_MESSAGE, settings.analysis_engine.text())
+                self.assertEqual(store.get_setting("ai_engine"), "codex")
+                QTest.mouseClick(settings.use_claude_button, Qt.MouseButton.LeftButton)
+                self.assertEqual(store.get_setting("ai_engine"), "claude-code")
+            finally:
+                settings.close()
+
+    def test_legacy_codex_blocks_submission_until_an_explicit_switch_and_retry(self):
+        from schedule_helper.desktop_store import DesktopStore
+        from schedule_helper.qt_input import QuickInput
+
+        original = "이 문서를 읽고 2028-02-29까지 회신하세요."
+        memo = "빠른 입력 메모"
+        response = json.dumps({"tasks": [{"title": "공문 회신", "due_date": "2028-02-29",
+                                         "date_status": "explicit", "date_evidence": "2028-02-29"}]})
+        with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "retry.sqlite3") as store:
+            store.set_setting("ai_engine", "codex")
+            source_id = store.create_source(original, memo=memo)
+            calls = []
+
+            def engine(body, images, *, cancel):
+                calls.append(body)
+                return response
+
+            dialog = QuickInput(store, source_id=source_id, analyze=engine)
+            try:
+                dialog.show()
+                self.app.processEvents()
+                self.assertFalse(dialog.analyze_button.isEnabled())
+                self.assertTrue(dialog.manual.isEnabled())
+                dialog.start()
+                self.assertIsNone(dialog.attempt)
+                self.assertEqual(store.get_setting("ai_engine"), "codex")
+                self.assertIn(codex.ISOLATION_MESSAGE, dialog.message.text())
+                QTest.mouseClick(dialog.use_claude_button, Qt.MouseButton.LeftButton)
+                self.assertEqual(store.get_setting("ai_engine"), "claude-code")
+                self.assertEqual(calls, [])
+                self.assertTrue(dialog.analyze_button.isEnabled())
+                self.assertFalse(dialog.use_claude_button.isVisible())
+                source = store.source(source_id)
+                self.assertEqual((source["input"], source["memo"], source["state"]), (original, memo, "pending"))
+                self.assertFalse(source["has_receipt"] or source["failed"])
+                QTest.mouseClick(dialog.analyze_button, Qt.MouseButton.LeftButton)
+                self.wait(lambda: store.source(source_id)["state"] == "ready")
+                self.assertEqual(len(calls), 1)
+                self.assertIn(original, calls[0])
+                self.assertIn(memo, calls[0])
+            finally:
+                dialog.close()
 
 
 if __name__ == "__main__":

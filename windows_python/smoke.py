@@ -72,7 +72,7 @@ def main(folder):
                 chat = store.start_task_chat(task, f"제출 기한을 {next_due}로 변경해 줘.")
                 store.save_task_chat(chat["id"], {"action":"DEADLINE","date":next_due,
                     "answer":"요청하신 날짜로 변경할 수 있습니다. 적용 전에 기한을 확인해 주세요."})
-        evidence = "제출 기한 2027-03-15 17:00까지 도착분"
+        evidence = "교재 개발 결과보고서 제출 기한 2027-03-15 17:00까지 도착분"
         header = "공문번호: 교무-137\n발신처: 교무처\n시행일: 2027-03-01"
         prior = store.create_source(header)
         from schedule_helper.operations import confirm_key
@@ -85,6 +85,16 @@ def main(folder):
         assert store.replay_receipt(source)=="applied"
         store.create_source("학과 운영비 집행 계획 제출 안내\n담당자에게 제출 일정을 확인해 주세요.",
             images=[("image/png", (Path(__file__).resolve().parents[1]/"poc2_fixtures"/"table.png").read_bytes())])
+        unverified = store.create_source("기한은 추후 안내합니다. 시설 점검표를 준비하세요.")
+        store.save_receipt(unverified, json.dumps({"tasks":[{
+            "title":"시설 점검표 준비", "due_date":"2030-12-31", "date_status":"explicit",
+            "date_evidence":"2030년 12월 31일까지 제출"}]}, ensure_ascii=False))
+        assert store.replay_receipt(unverified) == "applied"
+        assert store.source(unverified)["proposals"][0]["date_grounded"] is False
+        excluded = store.create_source("학과 회람 · 참고용 행사 안내")
+        assert store.dismiss_source(excluded)
+        retry = store.create_source("교과목 변경 신청서 제출")
+        store.mark_analysis_failed(retry, store.source(retry)["revision"])
     print("PASS Qt paste, local receipt, selected approval, durable linked task after restart")
 if __name__=="__main__":
     errors = []

@@ -106,7 +106,7 @@ Get-Content -Encoding UTF8 .\claude-offline.json
 | 결정 | Python 구현 및 증거 | 남은 인수 |
 | --- | --- | --- |
 | Q47 본인 사용 | 현재 사용자용 Inno 설치본과 포터블. [설치 정의](windows_python/setup.iss) | 타 기관 확대 전 공급자 조건·서명 방식 검토 |
-| Q48 수동 엔진 전환 | 사용자 요청으로 직접 API·키 제외. 설정에서 Claude 구독 분석과 Codex 상태 점검을 선택한다. [엔진 설정](schedule_helper/qt_ai_settings.py) · [Codex 진단](schedule_helper/codex.py) | Codex 자료 분석은 제공하지 않는다. 검증된 두 엔진 사이의 실제 분석 전환은 미완료 |
+| Q48 수동 엔진 전환 | Claude 구독으로 분석한다. 설정에서 Codex의 공식 서명·설치·ChatGPT 로그인을 확인한다. 이전 Codex 선택은 유지되며, 사용자가 **Claude Code로 전환**한 뒤 저장된 원본을 다시 분석할 수 있다. [엔진 설정](schedule_helper/qt_ai_settings.py) · [Codex 진단](schedule_helper/codex.py) · [전환 시험](tests/test_codex.py) | 원본 전송 전에 모든 도구와 설정의 격리를 입증하는 Codex 실행 계약이 필요하다. 두 엔진의 실제 분석 전환은 미완료 |
 | Q49 설치형 음성 | 설치 레지스트리 값과 현재 번들 실행 경로를 대조한다. 설치형에서 승인 후 한국어 WinRT 별칭·패키지 ID로 A/B/C를 연결한다. [컨트롤러](schedule_helper/qt_voice.py) · [설치 정의](windows_python/setup.iss) | 대상 PC에 서명된 헬퍼 설치 후 수음·PTT 중단 실측 |
 | Q50 PoC 결과별 판단 | CLI·음성 사용 불가 시 수동 원본·업무 등록을 계속한다. [빠른 입력](schedule_helper/qt_input.py) | 실패한 PoC의 제품 정책 결정은 사용자에게 남음 |
 | Q51 자체 서명 | 러너에서 비내보내기 개인키로 MSIX를 서명하고 내장 서명·서명자를 확인한다. 선택 키트에 공개 인증서·SHA-256과 설치 설명을 넣는다. [서명 스크립트](windows_python/voice-kit.ps1) · [Windows 서명 단계](https://github.com/cuuura/schedule-helper/actions/runs/47517696009) | 대상 장비의 인증서 신뢰와 갱신 |
@@ -148,7 +148,7 @@ Python 후보 `572e82f`의 Windows 실행은 정상 종료했다. 설치형과 �
 공개 사전 릴리스에는 설치 EXE, 포터블 ZIP, 선택 음성 키트, 패키지 EXE의 화면 10장과 SHA-256 목록이 있다. 내려받은 실행본·ZIP·PNG 13개 파일의 해시와 음성 키트 공개 인증서 지문을 대조했다. 화면에는 합성 자료를 사용했다. [Windows 인수 실행](https://github.com/cuuura/schedule-helper/actions/runs/47518757402) · [배포 파일과 실제 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v0.8.1-preview)
 
 
-Codex 공식 설정의 `features.shell_tool`은 명령 실행 도구를 제어한다. 앱 서버의 `mcpServerStatus/list` 범위는 MCP 서버와 도구이며, 읽기 전용 설정은 샌드박스 권한을 다룬다. 로컬 CLI가 생성한 앱 서버 스키마에서 내장·호스팅 도구 전체를 차단하고 그 결과를 검사하는 인터페이스를 확인하지 못했다. 자료 전송은 계속 비활성화했다. [Codex 설정](https://developers.openai.com/codex/config-reference) · [Codex 명령](https://developers.openai.com/codex/cli/reference) · [앱 서버 프로토콜](https://developers.openai.com/codex/app-server)
+Codex CLI 0.172.0-alpha.2의 `exec --help`와 `app-server generate-json-schema` 출력 및 공식 문서를 대조했다. `--ignore-user-config`는 사용자 `config.toml` 로드를 건너뛰고, 읽기 전용 샌드박스는 명령 실행 권한을 제한한다. `features.shell_tool`·`features.apps`·`web_search`는 각각 명령·연결 앱·검색을 제어한다. 앱 서버의 `config/read`는 디스크 설정의 계층을, `thread/start`는 읽은 지시 파일의 경로를, `mcpServerStatus/list`는 MCP 서버의 도구를 확인한다. 공식 SDK가 사용하는 CLI·앱 서버에는 원본을 제출하기 전 같은 실행에서 내장·호스팅 도구 전체를 차단하고 빈 목록을 검증하는 인터페이스를 확인하지 못했다. ChatGPT 로그인 토큰으로 추론하는 공식 예시는 공개 Responses API를 호출하므로 구독 CLI만 쓰는 범위에서 제외했다. Codex 경로는 정해진 버전·로그인 상태 명령으로 제한하고 원본 전송을 보류한다. [Codex 설정](https://developers.openai.com/codex/config-reference) · [Codex 명령](https://developers.openai.com/codex/cli/reference) · [앱 서버 프로토콜](https://developers.openai.com/codex/app-server) · [Codex SDK](https://developers.openai.com/codex/sdk) · [ChatGPT 로그인 추론](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
 ### 0.8.3 취소와 알림 검증
 

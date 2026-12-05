@@ -15,8 +15,9 @@ from ._desktop_schema import (
     COLUMNS, DEADLINE_DETAILS_PURGE, DEADLINE_DETAILS_SCHEMA, PROPOSAL_CATEGORIES_PURGE,
     PROPOSAL_CATEGORIES_SCHEMA, SCHEMA,
 )
-from .deadline_evidence import ground_details, normalize_details
+from .deadline_evidence import date_grounded, ground_details, normalize_details, requires_date_confirmation
 from .task_chat import TaskChatStore
+from .waiting import waiting_join
 
 MAX_IMAGES = 5
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -253,14 +254,18 @@ class DesktopStore(TaskChatStore):
         return path
 
     def tasks(self) -> list[dict]:
+        recheck_clock, recheck_join = waiting_join(self._connection)
         return [dict(row) for row in self._connection.execute(
-            """
+            f"""
             SELECT t.id,t.title,d.due_date AS due,
                 CASE WHEN t.completed_at IS NULL THEN COALESCE(b.state,'할 일') ELSE '끝남' END AS status,
                 COALESCE(b.category,'') AS category,t.reminder_at AS reminder_utc,t.completed_at AS completed_utc,
-                t.created_at AS created_utc,b.recheck_date,p.due_time,p.internal_due,p.priority,p.completion_check
+                t.created_at AS created_utc,b.recheck_date,
+                CASE WHEN t.completed_at IS NULL THEN {recheck_clock} ELSE NULL END AS recheck_time,
+                p.due_time,p.internal_due,p.priority,p.completion_check
             FROM tasks t LEFT JOIN task_deadlines d ON d.task_id=t.id
             LEFT JOIN task_board b ON b.task_id=t.id LEFT JOIN task_plan p ON p.task_id=t.id
+            {recheck_join}
             WHERE NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)
             ORDER BY t.id
             """
@@ -407,16 +412,21 @@ class DesktopStore(TaskChatStore):
             """, (memo, source_id)
         ).rowcount == 1
 
-    def sources(self) -> list[dict]:
+    def sources(self, *, include_dismissed: bool = False) -> list[dict]:
         return [dict(row) for row in self._connection.execute(
             """
             SELECT r.*,(SELECT COUNT(*) FROM ai_registration_images i WHERE i.request_id=r.id) AS image_count,
                 (SELECT COUNT(*) FROM ai_registration_documents d WHERE d.request_id=r.id) AS document_count,
+                (SELECT file_name FROM ai_registration_documents d WHERE d.request_id=r.id
+                    ORDER BY position LIMIT 1) AS first_document,
                 (SELECT COUNT(*) FROM ai_registration_items p WHERE p.request_id=r.id AND p.approved=0) AS proposal_count,
                 EXISTS (SELECT 1 FROM ai_registration_receipts a
                     WHERE a.request_id=r.id AND a.revision=r.revision AND r.state='pending') AS has_receipt
-            FROM ai_registration_requests r WHERE r.state IN ('pending','ready') ORDER BY r.id DESC
-            """
+            FROM ai_registration_requests r
+            WHERE (r.state IN ('pending','ready') OR (? AND r.state='dismissed'))
+                AND NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=r.id)
+            ORDER BY r.id DESC
+            """, (include_dismissed,)
         )]
 
     def ai_categories(self) -> list[str]:
@@ -478,6 +488,20 @@ class DesktopStore(TaskChatStore):
                 self._connection.rollback()
 
     @staticmethod
+    def _source_evidence(connection, source_id):
+        originals = [connection.execute(
+            "SELECT input FROM ai_registration_requests WHERE id=?", (source_id,)
+        ).fetchone()[0]]
+        originals.extend(row[0] for row in connection.execute(
+            "SELECT extracted_text FROM ai_registration_documents WHERE request_id=? "
+            "AND status IN ('extracted','partial') ORDER BY position", (source_id,),
+        ))
+        has_images = connection.execute(
+            "SELECT 1 FROM ai_registration_images WHERE request_id=? LIMIT 1", (source_id,),
+        ).fetchone() is not None
+        return originals, has_images
+
+    @staticmethod
     def _proposals(connection, source_id: int) -> list[dict]:
         proposals = []
         for expected_position, row in enumerate(connection.execute(
@@ -502,6 +526,17 @@ class DesktopStore(TaskChatStore):
                 raise ValueError("저장한 업무 제안의 날짜와 근거가 일치하지 않습니다.")
             proposal["approved"] = bool(proposal["approved"])
             proposals.append(proposal)
+        needs_evidence = any(not proposal["approved"] for proposal in proposals) and connection.execute(
+            "SELECT 1 FROM ai_registration_requests WHERE id=? AND state='ready'", (source_id,),
+        ).fetchone() is not None
+        if needs_evidence:
+            originals, has_images = DesktopStore._source_evidence(connection, source_id)
+            normalized_sources = [" ".join(text.split()) for text in originals if text]
+            for proposal in proposals:
+                if not proposal["approved"] and proposal["date_status"] == "explicit":
+                    proposal["date_grounded"] = date_grounded(
+                        proposal["due_date"], proposal["date_evidence"], originals, title=proposal["title"],
+                    )
         if proposals and connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_registration_deadline_details'"
         ).fetchone():
@@ -515,10 +550,13 @@ class DesktopStore(TaskChatStore):
                     raise ValueError("마감 시각과 조건이 연결된 업무 제안을 확인하세요.")
                 if data["time_grounded"] not in (0, 1) or data["condition_grounded"] not in (0, 1):
                     raise ValueError("마감 시각과 조건의 근거 상태를 확인하세요.")
-                normalize_details({**proposals[position], **data})
+                proposal = proposals[position]
+                details = normalize_details({**proposal, **data})
                 data.update(time_grounded=bool(data["time_grounded"]),
                             condition_grounded=bool(data["condition_grounded"]), details_need_review=True)
-                proposals[position].update(data)
+                if needs_evidence and not proposal["approved"] and details is not None:
+                    data = ground_details(details, proposal["due_date"], originals, has_images, title=proposal["title"])
+                proposal.update(data)
         if proposals and connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_registration_categories'"
         ).fetchone():
@@ -529,7 +567,13 @@ class DesktopStore(TaskChatStore):
                 fields = _category_fields(name, evidence)
                 if type(position) is not int or not 0 <= position < len(proposals) or fields is None or grounded not in (0, 1):
                     raise ValueError("분류가 연결된 업무 제안을 확인하세요.")
-                proposals[position].update(category=fields[0], category_evidence=fields[1], category_grounded=bool(grounded))
+                proposal = proposals[position]
+                if needs_evidence and not proposal["approved"]:
+                    grounded = any(fields[1] in text for text in normalized_sources)
+                    proposal["category_needs_review"] = True
+                    if not (grounded or has_images):
+                        continue
+                proposal.update(category=fields[0], category_evidence=fields[1], category_grounded=bool(grounded))
         return proposals
 
     def linked_sources(self, task_id: int) -> list[dict]:
@@ -630,20 +674,13 @@ class DesktopStore(TaskChatStore):
         has_details = any(details is not None for _, _, _, _, details, _ in proposals)
         has_categories = any(category is not None for _, _, _, _, _, category in proposals)
         if has_details or has_categories:
-            originals = [connection.execute("SELECT input FROM ai_registration_requests WHERE id=?", (source_id,)).fetchone()[0]]
-            originals.extend(row[0] for row in connection.execute(
-                "SELECT extracted_text FROM ai_registration_documents WHERE request_id=? "
-                "AND status IN ('extracted','partial') ORDER BY position", (source_id,),
-            ))
-            has_images = connection.execute(
-                "SELECT 1 FROM ai_registration_images WHERE request_id=? LIMIT 1", (source_id,),
-            ).fetchone() is not None
+            originals, has_images = self._source_evidence(connection, source_id)
         if has_details:
             connection.execute(DEADLINE_DETAILS_SCHEMA)
             connection.execute(DEADLINE_DETAILS_PURGE)
-            for index, (_, due, _, _, details, _) in enumerate(proposals):
+            for index, (title, due, _, _, details, _) in enumerate(proposals):
                 if details is not None:
-                    verified = ground_details(details, due, originals, has_images)
+                    verified = ground_details(details, due, originals, has_images, title=title)
                     connection.execute(
                         "INSERT INTO ai_registration_deadline_details(request_id,position,due_time,due_time_evidence,"
                         "condition,time_grounded,condition_grounded) VALUES (?,?,?,?,?,?,?)",
@@ -740,8 +777,8 @@ class DesktopStore(TaskChatStore):
                 due = item["due_date"]
                 if position in confirmed:
                     due = _date(confirmed[position])
-                elif item["date_status"] in ("inferred", "unreadable"):
-                    raise ValueError("추정하거나 읽을 수 없는 날짜는 직접 확인하세요.")
+                elif requires_date_confirmation(item):
+                    raise ValueError("원문에서 확인되지 않은 마감일을 직접 입력하거나 기한 없음으로 확인하세요.")
                 proposed_time, proposed_condition = item.get("due_time"), item.get("condition")
                 if (proposed_time is not None or proposed_condition is not None) and (
                     confirmed_details is None or position not in confirmed_details

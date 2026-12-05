@@ -16,9 +16,10 @@ class NotificationPresenter:
     def can_show_reminder(self, mode):
         return self.available
 
-    def show_recovery(self, *counts, acknowledge, inactive_interval):
+    def show_recovery(self, *counts, acknowledge, inactive_interval, newly_overdue=0):
         self.counts, self.acknowledge = counts, acknowledge
         self.inactive_interval = inactive_interval
+        self.newly_overdue = newly_overdue
 
     def show_reminder(self, title, detail, **actions):
         self.cards.append((title, detail, actions))
@@ -160,3 +161,69 @@ class DesktopTimingTests(TestCase):
         self.assertEqual(self.tick()[0]["status"], "사전 경고")
         self.assertTrue(self.store.set_status(exact, "끝남"))
         self.assertEqual(self.tick()[0]["status"], "끝남")
+
+    def test_past_date_is_overdue_without_a_fabricated_deadline_signal(self):
+        old = self.store.add_manual("이전 날짜 문서", "2026-06-15")
+        current = self.store.add_manual("오늘 날짜 문서", "2026-06-16")
+        self.store._connection.execute("UPDATE tasks SET created_at=?", (_stamp(self.now - timedelta(days=2)),))
+        initial = {task["id"]: task for task in self.tick()}
+        self.assertTrue(initial[old]["deadline_overdue"])
+        self.assertEqual(initial[old]["status"], "마감 초과")
+        self.assertFalse(initial[current]["deadline_overdue"])
+        self.store.set_setting("work_end", "18:00")
+        self.store.set_setting("workday_override:2026-06-16", "holiday")
+        self.now = self.now.replace(hour=23, minute=59)
+        self.assertFalse(self.tick(recovering=True)[1]["deadline_overdue"])
+        self.assertTrue(self.tick(1)[1]["deadline_overdue"])
+        self.assertEqual(self.presenter.cards, [])
+        self.assertEqual(self.presenter.counts[0], 0)
+
+    def test_no_event_three_day_gap_is_offered_once_until_acknowledged(self):
+        start = self.now
+        self.tick()
+        self.assertIsNone(self.presenter.inactive_interval)
+        self.runtime = self.new_runtime()
+        self.tick(minutes=3 * 24 * 60)
+        self.assertEqual(self.presenter.inactive_interval, (start, self.now))
+        self.assertEqual(self.presenter.counts, (0, 0, 0, 0))
+        self.assertEqual(self.presenter.cards, [])
+        original_interval = self.presenter.inactive_interval
+        self.runtime = self.new_runtime()
+        self.tick(1)
+        self.assertEqual(self.presenter.inactive_interval, original_interval)
+        self.presenter.acknowledge()
+        self.assertIsNone(self.presenter.inactive_interval)
+        self.runtime = self.new_runtime()
+        self.tick(1)
+        self.assertIsNone(self.presenter.inactive_interval)
+
+    def test_recovery_counts_only_newly_overdue_even_when_notifications_are_quiet(self):
+        self.store.set_setting("notification_mode", "0")
+        self.store.set_setting("work_end", "18:00")
+        self.store.set_setting("workday_override:2026-06-17", "holiday")
+        self.store.add_manual("이미 마감 초과", "2026-06-15")
+        self.store.add_manual("근무 종료 마감", "2026-06-16")
+        self.store.add_manual("시간 없는 휴무일 마감", "2026-06-17")
+        self.store._connection.execute("UPDATE tasks SET created_at=?", (_stamp(self.now - timedelta(days=2)),))
+        self.tick()
+        created_later = self.store.add_manual("중단 이후 생성한 업무", "2026-06-17")
+        self.store._connection.execute("UPDATE tasks SET created_at=? WHERE id=?",
+                                       (_stamp(self.now + timedelta(days=1)), created_later))
+        self.runtime = self.new_runtime()
+        self.tick(3 * 24 * 60)
+        self.assertEqual(self.presenter.newly_overdue, 2)
+        self.assertEqual(self.presenter.counts, (0, 0, 0, 0))
+        self.assertEqual(self.presenter.cards, [])
+        earlier_acknowledgement = self.presenter.acknowledge
+
+        upcoming = self.store.add_manual("다음 중단 때 경과", "2026-06-19")
+        self.store._connection.execute("UPDATE tasks SET created_at=? WHERE id=?", (_stamp(self.now), upcoming))
+        self.runtime = self.new_runtime()
+        self.tick(2 * 24 * 60)
+        self.assertEqual(self.presenter.newly_overdue, 3)
+        earlier_acknowledgement()
+        self.assertEqual(self.presenter.newly_overdue, 1)
+        self.presenter.acknowledge()
+        self.runtime = self.new_runtime()
+        self.tick(1)
+        self.assertEqual(self.presenter.newly_overdue, 0)

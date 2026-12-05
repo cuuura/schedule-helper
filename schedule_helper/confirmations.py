@@ -1,6 +1,11 @@
 """One read-only inbox over the durable state of each review workflow."""
 from __future__ import annotations
 
+from datetime import date, datetime
+
+from .planning import PlanningStore
+from .waiting import recheck_text
+
 
 def install(store):
     store._connection.execute("""
@@ -14,15 +19,6 @@ def install(store):
         LEFT JOIN ai_reference_notices n ON n.request_id=r.id WHERE r.state='ready'
         UNION ALL SELECT 'chat',c.task_id,c.id,c.title,'대화 변경 승인',NULL
         FROM workspace_chat c WHERE c.state='review'
-        UNION ALL SELECT 'waiting',t.id,NULL,t.title,'대기 재확인',NULL
-        FROM task_board b JOIN tasks t ON t.id=b.task_id
-        WHERE b.state='기다리는 중' AND b.recheck_date<=date('now','+9 hours')
-        AND t.completed_at IS NULL AND NOT EXISTS(SELECT 1 FROM task_archive a WHERE a.task_id=t.id)
-        UNION ALL SELECT 'annual',NULL,NULL,o.title,'연간 업무',o.category
-        FROM annual_observations o WHERE o.observed < strftime('%Y-01-01','now','+9 hours')
-        AND NOT EXISTS(SELECT 1 FROM annual_decisions d WHERE d.year=CAST(strftime('%Y','now','+9 hours') AS INTEGER)
-            AND d.title=o.title AND d.category=o.category AND d.state<>'확인 대기')
-        GROUP BY o.title,o.category
         UNION ALL SELECT 'annual_cancel',t.id,NULL,t.title,'연간 업무 취소',NULL
         FROM annual_cancellation_checks c JOIN tasks t ON t.id=c.task_id WHERE c.answer IS NULL
         UNION ALL SELECT 'habit',h.id,NULL,h.title,'학습 제안',NULL
@@ -30,6 +26,20 @@ def install(store):
         """)
 
 
-def entries(store):
-    return [dict(row) for row in store._connection.execute(
-        "SELECT * FROM confirmations ORDER BY CASE kind WHEN 'source' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END,title,target,position")]
+def entries(store, *, current: date | datetime | None = None):
+    rows = [dict(row) for row in store._connection.execute("SELECT * FROM confirmations")]
+    planning = PlanningStore(store)
+    for item in planning.waiting_reviews(current):
+        moment = recheck_text(item["recheck_date"], item["recheck_time"])
+        rows.append(dict(kind="waiting", target=item["id"], position=None, title=item["title"],
+                         caption=f"대기 재확인 · {moment}", category=None))
+    annual_day = current.date() if isinstance(current, datetime) else current
+    period_year, basis = planning.current_annual_selection(annual_day)
+    for item in planning.annual_period_candidates(period_year, basis):
+        if item["state"] == "확인 대기":
+            rows.append(dict(kind="annual", target=None, position=None, title=item["title"], category=item["category"],
+                             caption=f"연간 업무 · {item['preparation']}", year=item["year"],
+                             period_year=period_year, basis=basis))
+    priority = {"source": 0, "waiting": 1}
+    return sorted(rows, key=lambda row: (priority.get(row["kind"], 2), row["title"],
+                                         row["target"] or 0, row["position"] or 0))

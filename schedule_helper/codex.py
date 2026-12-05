@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from ._claude_process import CliProcess, Deadline, ProcessInterrupted, open_executable
 from ._windows_signer import verify_publisher
 
-ISOLATION_MESSAGE = "Codex에서 전체 도구와 설정이 격리된 분석 세션을 확인하지 못했습니다."
+ISOLATION_MESSAGE = "모든 도구와 설정의 격리를 확인할 수 없어 Codex 자료 분석을 보류합니다."
 _VERSION = re.compile(r"codex-cli ([0-9][a-zA-Z0-9.+-]{0,39})")
 @dataclass(frozen=True)
 class CodexStatus:
