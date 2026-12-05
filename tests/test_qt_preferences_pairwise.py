@@ -1,6 +1,6 @@
 """Exercise the four general-settings controls across every pair of choices."""
 import json
-from contextlib import closing
+from contextlib import contextmanager
 from itertools import combinations, product
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 try:
-    from PySide6.QtCore import QTime
+    from PySide6.QtCore import QCoreApplication, QEvent, QTime
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QPushButton, QTimeEdit
 except ImportError:
@@ -44,6 +44,16 @@ class PreferencesIntegrationTests(unittest.TestCase):
         combos = {widget.accessibleName(): widget for widget in panel.findChildren(QComboBox)}
         return tuple(combos[name] for name in AXES)
 
+    @staticmethod
+    @contextmanager
+    def widget_lifetime(widget):
+        try:
+            yield widget
+        finally:
+            widget.close()
+            widget.deleteLater()
+            QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
+
     def test_controls_persist_and_drive_the_review_after_restart(self):
         from schedule_helper.desktop_store import DesktopStore
         from schedule_helper.desktop_timing import MODES, NotificationPreferences, read_workday_calendar
@@ -71,7 +81,7 @@ class PreferencesIntegrationTests(unittest.TestCase):
                 with self.subTest(values=values):
                     notice, placement, content, review = values
                     path = Path(directory) / f"case-{number}.sqlite"
-                    with DesktopStore(path) as store, closing(PreferencesPanel(store, lambda: None)) as panel:
+                    with DesktopStore(path) as store, self.widget_lifetime(PreferencesPanel(store, lambda: None)) as panel:
                         fields = self.fields(panel)
                         self.assertEqual(tuple(field.count() for field in fields), tuple(map(len, LEVELS)))
                         for field, selected in zip(fields, values):
@@ -83,7 +93,7 @@ class PreferencesIntegrationTests(unittest.TestCase):
                         controls.findChild(QCheckBox).setChecked(True)
                         clock.setTime(QTime(17, 30))
                         controls.findChild(QPushButton).click()
-                    with DesktopStore(path) as store, closing(PreferencesPanel(store, lambda: None)) as panel:
+                    with DesktopStore(path) as store, self.widget_lifetime(PreferencesPanel(store, lambda: None)) as panel:
                         self.assertEqual(tuple(field.currentIndex() for field in self.fields(panel)), values)
                         settings = OverlaySettings.read(store)
                         self.assertEqual((settings.placement, settings.content), (placement, content))
@@ -95,7 +105,9 @@ class PreferencesIntegrationTests(unittest.TestCase):
                         for original, proposals in examples:
                             source = store.create_source(original)
                             raw = json.dumps({"tasks": proposals}, ensure_ascii=False)
-                            with closing(QuickInput(store, source_id=source, analyze=lambda *_a, **_kw: raw)) as popup:
+                            with self.widget_lifetime(QuickInput(
+                                store, source_id=source, analyze=lambda *_a, **_kw: raw,
+                            )) as popup:
                                 popup.analyze_button.click()
                                 deadline = monotonic() + 3
                                 while popup.attempt is not None and monotonic() < deadline:

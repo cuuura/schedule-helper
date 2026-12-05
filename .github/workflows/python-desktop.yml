@@ -24,8 +24,13 @@ jobs:
       - run: python -m pip install -r windows_python/requirements.txt
       - name: Verify Python data, CLI and UI workflows
         run: |
-          python -m unittest discover -s tests -v
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Native Qt focus, clipboard and window handles belong to each suite's process.
+          $modules = Get-ChildItem tests/test_*.py | Sort-Object Name
+          if (-not $modules) { throw 'No test modules found' }
+          foreach ($module in $modules) {
+            python -m unittest discover -s tests -p $module.Name -v
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           python -m windows_python.smoke "$env:RUNNER_TEMP\schedule-test"
       - name: Verify native Windows AppBar, click-through and foreground recovery
         run: |
