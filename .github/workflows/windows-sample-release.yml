@@ -1,0 +1,45 @@
+name: Windows sample release
+
+on:
+  push:
+    tags:
+      - 'v*-sample'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-attach:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Windows x64 sample
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $release = New-Item -ItemType Directory -Path release
+          $version = $env:GITHUB_REF_NAME -replace '^v0\.(\d+)\.0-sample$', '$1'
+          if ($version -notmatch '^\d+$') { throw "Unsupported sample tag $env:GITHUB_REF_NAME" }
+          $file = "ScheduleHelperSample-v$version.exe"
+          $exe = Join-Path $release.FullName $file
+          $sources = @(Get-ChildItem .\windows_sample\*.cs | ForEach-Object FullName)
+          & $compiler /nologo /warnaserror+ /optimize+ /target:winexe /platform:x64 /codepage:65001 `
+            /win32manifest:windows_sample\ScheduleHelperSample.manifest "/out:$exe" `
+            /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll `
+            /reference:System.Windows.Forms.dll $sources
+          if ($LASTEXITCODE -ne 0) { throw "Sample compilation failed: $LASTEXITCODE" }
+          $probe = Start-Process $exe -ArgumentList '--self-test' -Wait -PassThru
+          if ($probe.ExitCode -ne 0) { throw "Sample self-test failed: $($probe.ExitCode)" }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
+          Set-Content -Encoding Ascii (Join-Path $release.FullName "ScheduleHelperSample-v$version.sha256") "$hash  $file"
+
+      - name: Attach executable and checksum to the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = @(Get-ChildItem -File release | ForEach-Object FullName)
+          gh release upload $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "Release upload failed: $LASTEXITCODE" }
