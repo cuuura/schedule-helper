@@ -6,6 +6,20 @@
 
 Linux 가상환경에서 61개 시험 모듈, 305개 시험을 실행했다. 303개 통과, Windows 전용 2개 건너뜀이었다. 별도 독립 실행에서는 실제 로컬 Tesseract, 권장일·기간, 연간 공문 연결, 학사일정 영향 및 시작 복구 시험 17개가 통과했다. 실 OCR 시험은 합성 PNG의 전화번호와 이메일을 읽고, 가림 처리한 파생 PNG를 다시 인식해 민감 문자열 제거와 비민감 제목 보존을 확인했다. 이 검토에서 실제 기관 자료의 외부 전송은 0회였다. 중간 커밋 `e4d7afb`의 Windows CI는 성공했다. 최종 Windows 결과는 해당 커밋의 실행 기록에서 확인한다. [실 OCR 시험](tests/test_capture_ocr.py) · [중간 Windows CI](https://github.com/cuuura/schedule-helper/actions/runs/47539986669)
 
+### 공개 출시 후보 RC9 실행 결과
+
+Windows 실행 기준은 `python-v1.0.0-rc9`의 제품 커밋 `cfe70f5`이다. 아래 실행은 위 독립 감사 이후 수정한 음성 본문 교정, 업무별 알림 강도 복구, Windows 한글·영문 OCR과 배포 화면을 포함한다.
+
+| 실행한 명령 또는 제품 시나리오 | 결과 |
+|---|---|
+| Windows x64 / Python 3.12, `python -m windows_python.test_suite` | 61개 모듈, 318건 모두 통과. 한국어·영어 설치형 Tesseract의 합성 캡처 인식과 파생 이미지 재판독 포함. |
+| Linux, `QT_QPA_PLATFORM=offscreen python -m windows_python.test_suite` | 318건 중 315건 통과. 로컬 한국어 Tesseract 데이터 1건, Windows 파이프 신원·프로세스 종료 2건 건너뜀. Qt 모듈을 한 프로세스에 누적할 때의 Linux 테마 충돌은 별도 실행에서 재현되어 플랫폼별 CI는 모듈마다 프로세스를 분리한다. |
+| `python -m windows_python.placement_smoke`, `subscription_smoke`, `package_smoke` | 패널 클릭 투과와 포커스 복귀, 설치·포터블 첫 실행, 실제 0.8.5 설치 후 업그레이드, DB 소실 시 중단 및 기존 0.8.5 EXE로 복구 사본 재열기 통과. 공식 Claude CLI 2.1.332/2.1.337 로그아웃 상태에서 전송이 차단됐다. 등록 계약과 변경 적용 시험에는 합성 응답을 사용했다. |
+| `python -m windows_python.capture`, `gh release download` 및 SHA-256 대조 | 패키징된 Windows EXE에서 화면 19장 생성. 설치 EXE, 포터블, 음성 도구, 시험 자료, PNG와 체크섬 등 공개 자산 24개 확인. 공개 URL에서 EXE와 ZIP을 다시 다운로드해 검증본과 바이트 일치를 확인했다. |
+| 미실시 | 실제 로그인된 구독·기관 공문 배치의 등록 정확도, 실제 마이크 수음·PTT 지연, 기관 PC의 멀티모니터·절전 및 장기 실사용. Codex 실분석 개방 조건은 아래 G절을 따른다. |
+
+[Windows CI 원본 기록](https://github.com/cuuura/schedule-helper/actions/runs/47544639081) · [공개 EXE·포터블 및 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc9)
+
 **판정 기준.** 구현됨은 해당 행의 제품 경로가 있고, 일부는 기능 범위·연동 중 남은 부분이 있으며, 미구현은 요청한 제품 실행 경로가 없는 경우다. 실제 기관 PC나 구독 시험이 남은 사실은 별도 열에 표시한다.
 
 ### 승인 항목 A~S
@@ -70,7 +84,7 @@ Linux 가상환경에서 61개 시험 모듈, 305개 시험을 실행했다. 303
 | AT-12 | 구현됨 | [qt_overlay.py · nativeEventFilter](schedule_helper/qt_overlay.py) · [qt_overlay.py · style](schedule_helper/qt_overlay.py) | 상기·입력 투과·조작 모드와 포커스 복귀를 구현했다. | 최종 Windows 패키지에서 외부 창 클릭 전달·한글 IME 확인. |
 | AT-13 | 구현됨 | [desktop.py · attach_overlay](schedule_helper/desktop.py) · [qt_overlay.py · update](schedule_helper/qt_overlay.py) | AppBar·가장자리·트레이 전환과 작업 영역 복구 경로를 제공한다. | 다중 모니터·혼합 DPI 실기 확인. |
 | AT-14 | 구현됨 | [desktop.py · navigate](schedule_helper/desktop.py) · [desktop.py · open_input](schedule_helper/desktop.py) | 탭과 공유 대화 패널·빠른 입력 간 선택과 작성 상태를 유지한다. | 실제 분석 요청 도중 화면 전환 확인. |
-| AT-15 | 합성 입력 경로 검증 · 현장 미검증 | [음성 수신](schedule_helper/qt_voice.py) · [받아쓰기 교정](schedule_helper/qt_input.py) · [Qt 시험](tests/test_qt_voice.py) | 설치형의 받아쓰기 텍스트는 도착 즉시 저장된다. 합성 한국어로 교정·재열기·분석 취소 및 이후 최신 원본을 보내는 흐름을 시험했다. | 실제 한국어 수음, 권한, PTT 반응 시간 실측. |
+| AT-15 | 구현됨 | [qt_voice.py · VoiceInputController](schedule_helper/qt_voice.py) · [qt_input.py · receive_voice](schedule_helper/qt_input.py) · [Qt 시험](tests/test_qt_voice.py) | 설치형의 받아쓰기 텍스트는 도착 즉시 저장된다. 합성 한국어로 교정·재열기·분석 취소 및 이후 최신 원본을 보내는 흐름을 시험했다. | 실제 한국어 수음, 권한, PTT 반응 시간 실측. |
 | AT-16 | 일부 | [qt_input.py · start](schedule_helper/qt_input.py) · [codex.py · check_subscription](schedule_helper/codex.py) | 장애 시 수동 업무와 입력 대기가 유지된다. Codex 실분석으로의 전환은 미개방이다. | 실제 구독 오류·사용량 초과·네트워크 실패 확인. |
 | AT-17 | 구현됨 | [desktop_store.py · _persist_response](schedule_helper/desktop_store.py) · [command_store.py · save](schedule_helper/command_store.py) | 로컬 원본·영수증을 보존하고 승인 대기와 중복 없는 재생을 제공한다. | 실제 장시간 호출 도중 강제 종료 확인. |
 | AT-18 | 구현됨 | [planning.py · annual_candidates](schedule_helper/planning.py) · [planning.py · decide_annual](schedule_helper/planning.py) | 일지와 학사일정으로 준비일을 계산하고 연간 제외·실제 기한 분리를 유지한다. | 기관 이관 자료로 준비 상기 정확도 확인. |
