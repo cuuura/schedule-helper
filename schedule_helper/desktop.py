@@ -71,6 +71,8 @@ class Workspace(QMainWindow):
         from .planning import PlanningStore
         self.planning = PlanningStore(store)
         self.runtime = self.chat = None
+        self.backup_day = None
+        self.backup_failure = ""
         self.task_selection = None
         self.view_month = today().replace(day=1)
         self.section = "통합 현황"
@@ -126,6 +128,11 @@ class Workspace(QMainWindow):
         self.search.setPlaceholderText("업무 검색")
         self.search.setMaximumWidth(240)
         self.search.textChanged.connect(self.refresh)
+        self.category = QComboBox()
+        self.category.setAccessibleName("업무 구분")
+        self.category.addItem("전체 구분", "")
+        self.category.currentIndexChanged.connect(self.refresh)
+        tools.addWidget(self.category)
         tools.addWidget(self.search)
         layout.addLayout(tools)
         self.cal = QFrame()
@@ -134,6 +141,8 @@ class Workspace(QMainWindow):
         self.grid.setSpacing(1)
         self.grid.setContentsMargins(2,2,2,2)
         layout.addWidget(self.cal,3)
+        self.board_title = label("업무 진행판", "subhead")
+        layout.addWidget(self.board_title)
         self.board = QWidget()
         self.board_grid = QHBoxLayout(self.board)
         self.board_grid.setContentsMargins(0,0,0,0)
@@ -162,6 +171,8 @@ class Workspace(QMainWindow):
         self.clock.start()
 
     def select_task(self, ident):
+        if not isinstance(ident, int):
+            return
         self.task_selection = ident
         if self.chat:
             self.chat.set_task(ident)
@@ -195,19 +206,43 @@ class Workspace(QMainWindow):
     def refresh(self, *_):
         occurrences = self.planning.refresh_today() if self.runtime else (0, 0)
         tasks = self.store.tasks()
+        if self.runtime and self.backup_day != today():
+            try:
+                self.planning.daily_backup()
+                self.backup_failure = ""
+                self.backup_day = today()
+            except (OSError, ValueError, RuntimeError) as error:
+                self.backup_failure = "자동 백업 확인 필요 · " + str(error)
         sources = self.store.sources()
         active = [t for t in tasks if t["status"] not in ("완료","끝남")]
         term = self.search.text().strip().casefold()
-        visible = [t for t in tasks if term in t["title"].casefold()]
+        categories = sorted({t["category"] for t in tasks if t["category"]})
+        current_category = self.category.currentData()
+        if categories != [self.category.itemData(i) for i in range(1, self.category.count())]:
+            self.category.blockSignals(True)
+            self.category.clear()
+            self.category.addItem("전체 구분","")
+            for name in categories:
+                self.category.addItem(name, name)
+            self.category.setCurrentIndex(max(0, self.category.findData(current_category)))
+            self.category.blockSignals(False)
+        visible = [t for t in tasks if term in t["title"].casefold() and
+                   (not self.category.currentData() or t["category"] == self.category.currentData())]
+        from .operations import calendar_entries
+        self.dates = calendar_entries(self.store,self.planning,self.view_month.year,visible,today())
         for key, link in self.links.items():
             link.setChecked(key == self.section)
         self.title.setText(self.section)
         self.summary.setText(f"{today():%Y.%m.%d}     ·     미완료 {len(active)}건     ·     확인할 자료 {sum(r['state']=='ready' for r in sources)}건")
+        if self.backup_failure:
+            self.summary.setText(self.summary.text()+"    ·    "+self.backup_failure)
         self.month_title.setText(f"{self.view_month.year}년 {self.view_month.month}월")
         show_cal = self.section in ("달력","통합 현황")
         show_board = self.section in ("업무 진행판","통합 현황")
         self.cal.setVisible(show_cal)
         self.board.setVisible(show_board)
+        self.board_title.setVisible(show_board and self.section == "통합 현황")
+        self.category.setVisible(show_cal or show_board or self.section == "일자별 업무")
         show_plan = self.section == "연간 업무·기록"
         self.plan_panel.setVisible(show_plan)
         self.settings_page.setVisible(self.section == "설정")
@@ -226,8 +261,11 @@ class Workspace(QMainWindow):
             if self.section == "일자별 업무":
                 if self.selected_day:
                     self.title.setText(f"{self.selected_day:%m월 %d일} 업무")
-                for task in visible:
-                    if not self.selected_day or task["due"] == self.selected_day.isoformat():
+                if self.selected_day:
+                    for kind, caption, ident in self.dates.get(self.selected_day.isoformat(), ()):
+                        self.add_row(self.entries, kind+"    "+caption, ident if ident is not None else "tab/0")
+                else:
+                    for task in visible:
                         self.add_row(self.entries,task["title"]+"    "+(task["due"] or "기한 없음"),task["id"])
             elif self.section == "브리핑":
                 for task in sorted(active, key=lambda t: (t["due"] or "9999", t["id"])):
@@ -262,13 +300,9 @@ class Workspace(QMainWindow):
         for i, text in enumerate("월화수목금토일"):
             self.grid.addWidget(label(text,"weekday"),0,i)
         weeks = calendar.Calendar().monthdatescalendar(self.view_month.year,self.view_month.month)
-        academic = self.store._connection.execute("SELECT name,day FROM academic_events").fetchall()
-        predicted = self.planning.annual_candidates(self.view_month.year)
         for week, days in enumerate(weeks,1):
             for col, day in enumerate(days):
-                events = [t["title"] for t in tasks if t["due"] == day.isoformat()]
-                events.extend("학사 · "+name for name, value in academic if value == day.isoformat())
-                events.extend("예상 · "+r["title"] for r in predicted if r["preparation"] == day.isoformat() and r["state"] == "확인 대기")
+                events = [caption if kind=="마감" else kind+" · "+caption for kind,caption,_ in self.dates.get(day.isoformat(),())]
                 day_text = str(day.day) + ("  오늘" if day == today() else "")
                 cell = button(day_text+"\n"+(events[0][:10] if events else "")+
                               (f" +{len(events)-1}" if len(events)>1 else ""),
@@ -337,7 +371,7 @@ class Workspace(QMainWindow):
             self.dialog.raise_()
             self.dialog.activateWindow()
             return
-        self.dialog = QuickInput(self.store,self,ident)
+        self.dialog = QuickInput(self.store,self,ident,voice=getattr(self,"voice",None))
         self.dialog.updated.connect(self.refresh)
         self.dialog.show()
         self.dialog.activateWindow()
@@ -361,7 +395,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db",type=Path,default=default_path())
     parser.add_argument("--dashboard",action="store_true")
-    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture"))
+    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","planning","chat"))
     parser.add_argument("--output",type=Path)
     args = parser.parse_args(argv)
     if args.snapshot and (not args.output or args.db == default_path()):
@@ -379,6 +413,9 @@ def main(argv=None):
             if record["state"] == "ready":
                 apply_auto(store, record["id"])
         window = Workspace(store)
+        if not args.snapshot:
+            from .qt_voice import VoiceInputController
+            window.voice = VoiceInputController(window.open_input,window)
         window.overlay = OverlayController(window.open_dashboard,window.open_input,window.complete)
         from .desktop_timing import ReminderRuntime
         window.runtime = ReminderRuntime(store,window.overlay)
@@ -407,6 +444,11 @@ def main(argv=None):
                 source = next(s for s in store.sources() if s["state"] == state)
                 window.open_input(source["id"])
                 target = window.dialog
+            elif args.snapshot in ("settings", "planning"):
+                window.navigate("설정" if args.snapshot == "settings" else "연간 업무·기록")
+            elif args.snapshot == "chat":
+                window.select_task(next(task["id"] for task in store.tasks() if task["status"] == "하는 중"))
+                window.toggle_chat()
             def capture():
                 try:
                     if args.snapshot == "overlay":
@@ -434,6 +476,8 @@ def main(argv=None):
                 store.set_setting("first_run_notice","1")
             QTimer.singleShot(0,introduction)
         result = app.exec()
+        if getattr(window,"voice",None):
+            window.voice.close()
         window.overlay.close()
         tray.hide()
         return result

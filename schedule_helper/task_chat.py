@@ -54,7 +54,9 @@ class TaskChatStore:
         if type(limit) is not int or not 1 <= limit <= 200:
             raise ValueError("대화 기록 표시 범위를 확인하세요.")
         return [dict(row) for row in self._connection.execute(
-            "SELECT * FROM workspace_chat WHERE (? IS NULL OR task_id=?) ORDER BY id DESC LIMIT ?",
+            "SELECT * FROM workspace_chat WHERE (? IS NULL OR "
+            "(task_id=? AND instance=(SELECT instance FROM task_instances WHERE task_id=workspace_chat.task_id))) "
+            "ORDER BY id DESC LIMIT ?",
             (task_id, task_id, limit),
         )]
 

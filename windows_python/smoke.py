@@ -40,6 +40,11 @@ def main(folder):
             assert store.linked_sources(store.tasks()[0]["id"])
             assert store.approve(ui.source_id,[0])==0
     with DesktopStore(folder/"sample.sqlite3") as store:
+        from schedule_helper.planning import PlanningStore
+        planning = PlanningStore(store)
+        year = today().year
+        planning.import_annual(f"학기말 점검 회의\t{year - 1}-12-01\t교무\t종강")
+        planning.import_annual(f"종강\t{year - 1}-12-18\n종강\t{year}-12-17", academic=True)
         from datetime import timedelta
         for title, offset, status in (("기자재 수리 견적 회신",-1,"할 일"),("참여 교수 확인서 취합",1,"하는 중"),
                 ("강의실 변경 결재",2,"기다리는 중"),("수강 정정 공지",0,"끝남"),("교재 개발 결과보고서 제출",6,"할 일")):

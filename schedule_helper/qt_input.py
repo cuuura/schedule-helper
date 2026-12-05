@@ -30,7 +30,7 @@ class QuickInput(QDialog):
     finished_analysis = Signal(object, object)
     updated = Signal()
 
-    def __init__(self, store, parent=None, source_id=None, analyze=None):
+    def __init__(self, store, parent=None, source_id=None, analyze=None, voice=None):
         super().__init__(parent)
         self.store = store
         self.source_id = source_id
@@ -60,6 +60,8 @@ class QuickInput(QDialog):
         self.memo = QLineEdit()
         self.memo.setPlaceholderText("이 자료에 덧붙일 메모")
         layout.addWidget(self.memo)
+        if voice is not None:
+            layout.addWidget(voice.controls(self.receive_voice, self.can_capture_voice, self))
         self.results = QListWidget()
         self.results.itemDoubleClicked.connect(self.edit_date)
         layout.addWidget(self.results, 1)
@@ -119,6 +121,12 @@ class QuickInput(QDialog):
             record = self.store.source(self.source_id)
             if record and record["memo"] != self.memo.text():
                 self.store.set_source_memo(self.source_id, self.memo.text())
+
+    def can_capture_voice(self):
+        return self.isVisible() and self.cancel is None and not self.memo.isReadOnly()
+
+    def receive_voice(self, text):
+        self.add(text=text)
 
     def add(self, text="", images=(), documents=()):
         if self.cancel:

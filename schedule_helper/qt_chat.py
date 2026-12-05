@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from threading import Event, Thread
 
 from PySide6.QtCore import Qt, Signal, Slot
@@ -97,7 +98,7 @@ class TaskChat(QWidget):
         if task_id != self.task_id:
             self.task_id = task_id
             self.question.clear()
-            self.notice.clear()
+            self.notice.setText("다른 업무의 대화가 진행 중입니다." if self.job and self.job[2] != task_id else "")
         self._refresh()
 
     def _target(self):
@@ -154,12 +155,12 @@ class TaskChat(QWidget):
             return
         try:
             request = self.store.start_task_chat(self.task_id, question)
-        except (ValueError, OSError) as error:
+        except (ValueError, OSError, sqlite3.Error) as error:
             self.notice.setText(str(error))
             return
 
         event = Event()
-        self.job = (request["id"], event)
+        self.job = (request["id"], event, request["task_id"])
         self.question.clear()
         self.notice.setText("Claude Code의 구독과 도구 격리를 확인하고 있습니다.")
         self._refresh()
@@ -190,20 +191,25 @@ class TaskChat(QWidget):
     def receive(self, request_id, proposal, error):
         if not self.job or self.job[0] != request_id:
             return
+        same_target = self.job[2] == self.task_id
         if self.job[1].is_set():
             error = "대화를 취소했습니다."
         self.job = None
+        message = ""
         try:
             if error:
                 self.store.finish_task_chat_without_response(request_id, error)
-                self.notice.setText(error)
+                message = error
             else:
-                saved = self.store.save_task_chat(request_id, proposal)
-                self.notice.setText("" if saved else "대화 대상이 변경되었습니다.")
-        except ValueError:
-            message = "Claude Code 응답 형식이 올바르지 않습니다."
-            self.store.finish_task_chat_without_response(request_id, message)
-            self.notice.setText(message)
+                try:
+                    saved = self.store.save_task_chat(request_id, proposal)
+                    message = "" if saved else "대화 대상이 변경되었습니다."
+                except ValueError:
+                    message = "Claude Code 응답 형식이 올바르지 않습니다."
+                    self.store.finish_task_chat_without_response(request_id, message)
+        except (OSError, sqlite3.Error):
+            message = "대화 응답을 저장하지 못했습니다."
+        self.notice.setText(message if same_target else "")
         self._refresh()
 
     @Slot()
@@ -233,7 +239,7 @@ class TaskChat(QWidget):
         try:
             changed = self.store.review_task_chat(row["id"], approve=approve,
                                                 expected_action=row["action"], expected_date=row["new_due"])
-        except (ValueError, OSError) as error:
+        except (ValueError, OSError, sqlite3.Error) as error:
             self.notice.setText(str(error))
             return
         if changed:

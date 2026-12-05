@@ -6,6 +6,7 @@ import calendar
 import csv
 import io
 import os
+import re
 import sqlite3
 import tempfile
 import unicodedata
@@ -78,6 +79,39 @@ class PlanningStore:
             )
             db.executemany(statement, rows)
         return len(rows)
+
+    def start_history_draft(self, original: str) -> int:
+        if not original.strip() or "\0" in original or len(original.encode("utf-16-le")) // 2 > 8_000:
+            raise ValueError("읽을 수 있는 업무일지 본문을 8,000자 이내로 선택하세요.")
+        with self.store._write() as db:
+            return db.execute(
+                "INSERT INTO history_import_drafts(original,state) VALUES (?,'pending')", (original,)
+            ).lastrowid
+
+    def history_drafts(self) -> list[dict]:
+        return self.rows("SELECT * FROM history_import_drafts WHERE state<>'done' ORDER BY id DESC")
+
+    def save_history_draft(self, draft_id: int, text: str) -> bool:
+        if "\0" in text or len(text.encode("utf-8")) > 4 * 1024 * 1024:
+            raise ValueError("검토할 표준 양식은 최대 4MB입니다.")
+        with self.store._write() as db:
+            return db.execute(
+                "UPDATE history_import_drafts SET draft=?,state='ready' WHERE id=? AND state IN ('pending','ready')",
+                (text, draft_id),
+            ).rowcount == 1
+
+    def apply_history_draft(self, draft_id: int, reviewed: str) -> int:
+        records = parse_annual_tsv(reviewed)
+        if not records:
+            raise ValueError("가져올 업무일지 행을 입력하세요.")
+        with self.store._write() as db:
+            item = db.execute("SELECT draft FROM history_import_drafts WHERE id=? AND state='ready'", (draft_id,)).fetchone()
+            if item is None or item["draft"] != reviewed:
+                raise ValueError("초안이 바뀌었습니다. 검토된 내용을 다시 저장하세요.")
+            db.executemany("INSERT OR REPLACE INTO annual_observations(title,observed,category,anchor) VALUES (?,?,?,?)",
+                           records)
+            db.execute("UPDATE history_import_drafts SET state='done' WHERE id=?", (draft_id,))
+        return len(records)
 
     def annual_candidates(self, year: int) -> list[dict]:
         if not 1 <= year <= 9999:
@@ -525,6 +559,40 @@ class PlanningStore:
 
     def backup(self, destination: str | Path) -> Path:
         return self.copy_database(self.store.path, destination)
+
+    @property
+    def backup_directory(self) -> Path:
+        return self.store.path.parent / (self.store.path.stem + "-automatic-backups")
+
+    def daily_backup(self, local_day: date | None = None) -> Path | None:
+        """Keep distinct automatic daily snapshots for at most 30 calendar days."""
+        if self.store.get_setting("automatic_backup", "on") == "off" and not self.backup_directory.exists():
+            return None
+        current = local_day or today()
+        directory = self.backup_directory
+        if directory.is_symlink():
+            raise OSError("자동 백업 폴더는 실제 폴더 경로여야 합니다.")
+        directory.mkdir(exist_ok=True)
+        threshold = current - timedelta(days=min(29, (current - date.min).days))
+        for path in directory.iterdir():
+            match = re.fullmatch(r"automatic-(\d{4}-\d{2}-\d{2})\.sqlite3", path.name)
+            if match and path.is_file():
+                try:
+                    snapshot_date = _day(match[1])
+                except ValueError:
+                    continue
+                if snapshot_date < threshold:
+                    path.unlink()
+        if self.store.get_setting("automatic_backup", "on") == "off":
+            return None
+        destination = directory / f"automatic-{current.isoformat()}.sqlite3"
+        if not destination.exists():
+            try:
+                self.backup(destination)
+            except FileExistsError:
+                if not destination.is_file():
+                    raise
+        return destination
 
     @staticmethod
     def copy_database(source: str | Path, destination: str | Path) -> Path:

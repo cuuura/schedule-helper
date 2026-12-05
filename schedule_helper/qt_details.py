@@ -101,6 +101,9 @@ def show_task(parent,store,task):
             if status.currentText()=="끝남" and task["status"]!="끝남" and QMessageBox.question(
                     dialog,"업무 완료",completion.text() or "선택한 업무를 완료할까요?")!=QMessageBox.Yes:
                 return
+            if (due.text().strip() or None) != task["due"] and QMessageBox.question(
+                    dialog,"마감일 변경",f"{task['due'] or '없음'} → {due.text().strip() or '없음'}\n실제 마감일을 변경할까요?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
             save_details(store,task,name.text(),due.text(),updated,category.text(),recheck.text(),instant,
                          status=status.currentText())
             dialog.accept()

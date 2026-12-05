@@ -128,6 +128,54 @@ class PlanningTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.planner.copy_database(backup, self.path)
 
+    def test_daily_backup_keeps_thirty_calendar_days_and_preserves_manual_snapshots(self):
+        start = date(2030, 1, 1)
+        self.store.add_manual("백업 전")
+        original = self.planner.daily_backup(start)
+        self.store.add_manual("같은 날 백업 후")
+        self.assertEqual(self.planner.daily_backup(start), original)
+        with DesktopStore(original, read_only=True) as snapshot:
+            self.assertEqual(len(snapshot.tasks()), 1)
+        manual = self.planner.backup(self.planner.backup_directory / "직접 백업.sqlite3")
+        kept = self.planner.daily_backup(start + timedelta(days=1))
+        current = self.planner.daily_backup(start + timedelta(days=30))
+        self.assertFalse(original.exists())
+        self.assertTrue(kept.exists())
+        self.assertTrue(manual.exists())
+        self.assertTrue(current.exists())
+        self.store.set_setting("automatic_backup", "off")
+        self.assertIsNone(self.planner.daily_backup(start + timedelta(days=31)))
+        self.assertFalse(kept.exists())
+        self.assertTrue(manual.exists())
+
+    def test_extraction_only_preserves_evidence_and_unprocessed_drafts_keep_original(self):
+        self.store.set_setting("source_retention", "extracted")
+        marker = "처리 후 지울 원문"
+        source = self.store.create_source(marker)
+        draft = self.store.create_source("아직 처리하지 않은 원문")
+        self.assertTrue(self.store.save_proposals(source, [
+            {"title": "안내 업무", "due_date": "2030-03-01", "date_status": "explicit", "date_evidence": "제출 안내"}
+        ]))
+        self.assertEqual(self.store.approve(source, [0]), 1)
+        saved = self.store.source(source)
+        self.assertIn("추출 결과만", saved["input"])
+        self.assertEqual(saved["proposals"][0]["date_evidence"], "제출 안내")
+        self.assertEqual(self.store.source(draft)["input"], "아직 처리하지 않은 원문")
+        self.assertNotIn(marker.encode(), self.path.read_bytes())
+
+    def test_mixed_history_draft_requires_saved_review_and_applies_once(self):
+        key = self.planner.start_history_draft("임의로 작성한 가상 업무 기록입니다.")
+        valid = "가상 정산\t2025-05-20\t예산\t\n"
+        self.assertTrue(self.planner.save_history_draft(key, valid))
+        with self.assertRaises(ValueError):
+            self.planner.apply_history_draft(key, valid.replace("정산", "변경된 제목"))
+        self.assertEqual(self.planner.annual_candidates(2026), [])
+        self.assertEqual(self.planner.apply_history_draft(key, valid), 1)
+        self.assertEqual(self.planner.annual_candidates(2026)[0]["title"], "가상 정산")
+        with self.assertRaises(ValueError):
+            self.planner.apply_history_draft(key, valid)
+        self.assertEqual(self.planner.history_drafts(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

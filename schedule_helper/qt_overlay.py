@@ -175,6 +175,8 @@ class OverlayController(QObject):
         self._events = _WindowsEvents(self) if self._windows else None
         self._installed = False
         self._hotkey_window = 0
+        self._body_hwnd = 0
+        self._alert_hwnd = 0
         self._hotkeys: dict[int, Callable[[], Any]] = {}
         self._fallbacks: list[QShortcut] = []
         self._editing = False
@@ -295,6 +297,8 @@ class OverlayController(QObject):
                 self._windows.win.UnregisterHotKey(self._hotkey_window, hotkey)
         self._hotkeys.clear()
         self._hotkey_window = 0
+        self._body_hwnd = 0
+        self._alert_hwnd = 0
         for shortcut in self._fallbacks:
             shortcut.setEnabled(False)
             shortcut.deleteLater()
@@ -315,8 +319,9 @@ class OverlayController(QObject):
 
     def _install_shortcuts(self) -> None:
         if self._events is not None:
-            self._app.installNativeEventFilter(self._events)
             self._hotkey_window = int(self.header.winId())
+            self._body_hwnd = int(self.body.winId())
+            self._app.installNativeEventFilter(self._events)
         for identifier, modifiers, key, sequence, callback in (
             (0x245, 0x4002, 0x20, "Ctrl+Space", self._visit_quick),
             (0x246, 0x4003, 0x48, "Ctrl+Alt+H", self._toggle_visible),
@@ -347,10 +352,10 @@ class OverlayController(QObject):
         self.body.setGeometry(x, y + header_height, width, body_height)
 
     def _passive_window(self, hwnd: int) -> bool:
-        windows = (self.header,) if self._editing else (self.header, self.body)
-        if self._alert is not None:
-            windows += (self._alert,)
-        return any(window.testAttribute(Qt.WidgetAttribute.WA_WState_Created) and int(window.winId()) == hwnd for window in windows)
+        # winId() can create a window and synchronously dispatch another native
+        # event. Only compare cached handles inside the application-wide filter.
+        return bool(hwnd) and (hwnd == self._hotkey_window or hwnd == self._alert_hwnd
+                               or (not self._editing and hwnd == self._body_hwnd))
 
     def _restore_if_taken(self, prior: int) -> None:
         if self._windows is not None and not self._passive_window(prior) and self._passive_window(self._windows.foreground()):
@@ -548,6 +553,7 @@ class OverlayController(QObject):
         if self._alert is not None:
             self._alert.close()
             self._alert.deleteLater()
+        self._alert_hwnd = 0
         alert = self._alert = self._window("업무 알림", "overlayAlert")
         layout = QVBoxLayout(alert)
         layout.setContentsMargins(14, 12, 14, 12)
@@ -570,7 +576,8 @@ class OverlayController(QObject):
         alert.move(max(area.left(), area.right() - alert.width() - 15), max(area.top(), area.bottom() - alert.height() - 15))
         prior = self._windows.foreground() if self._windows else 0
         if self._windows:
-            self._windows.style(int(alert.winId()), passive=True)
+            self._alert_hwnd = int(alert.winId())
+            self._windows.style(self._alert_hwnd, passive=True)
         self._showing_from = prior
         try:
             alert.show()

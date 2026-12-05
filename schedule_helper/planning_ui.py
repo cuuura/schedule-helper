@@ -9,7 +9,7 @@ from sqlite3 import Error as DatabaseError
 from PySide6.QtCore import QDate, QDateTime, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
-    QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
     QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -111,7 +111,9 @@ class PlanningPanel(QWidget):
         layout.addLayout(_row(QLabel("계획 연도"), self.year,
                               _button("업무일지 가져오기", lambda: self._import(False)),
                               _button("학사일정 가져오기", lambda: self._import(True)),
-                              _button("TSV 양식 저장", self._annual_template)))
+                              _button("TSV 양식 저장", self._annual_template),
+                              _button("문서에서 일지 검토…", self._import_mixed),
+                              _button("저장한 초안…", self._open_drafts)))
         self.annual = _table(["예상 업무", "분류", "관측 근거", "착수 후보", "상태"], "연간 업무 후보")
         layout.addWidget(self.annual, 3)
         layout.addLayout(_row(*(_button(choice, lambda _, action=choice: self._annual_decision(action))
@@ -156,6 +158,27 @@ class PlanningPanel(QWidget):
                               _button("선택 업무 보관 해제", self._restore_task),
                               _button("연결 원본 삭제…", self._delete_archive_sources),
                               _button("백업 저장…", self._backup), _button("새 파일로 복원…", self._restore_db)))
+        self.retention = QComboBox()
+        self.retention.addItem("원본과 추출 결과", "all")
+        self.retention.addItem("추출 결과만", "extracted")
+        self.retention.setCurrentIndex(1 if self.store.get_setting("source_retention") == "extracted" else 0)
+        self.retention.currentIndexChanged.connect(
+            lambda *_: self._run(lambda: self.store.set_setting("source_retention", self.retention.currentData()),
+                                 "선택한 방식은 다음에 처리하는 자료부터 적용합니다.")
+        )
+        self.automatic = QComboBox()
+        self.automatic.addItem("자동 백업 사용", "on")
+        self.automatic.addItem("자동 백업 중단", "off")
+        self.automatic.setCurrentIndex(1 if self.store.get_setting("automatic_backup") == "off" else 0)
+        self.automatic.currentIndexChanged.connect(
+            lambda *_: self._run(lambda: self.store.set_setting("automatic_backup", self.automatic.currentData()))
+        )
+        layout.addLayout(_row(QLabel("처리 후 자료 보관"), self.retention, self.automatic,
+                              _button("오늘 자동 백업", lambda: self._run(self.planning.daily_backup))))
+        notice = QLabel("자동 백업은 최대 30일 보관합니다. 직접 저장한 백업은 파일을 관리해 주세요.")
+        notice.setWordWrap(True)
+        notice.setObjectName("muted")
+        layout.addWidget(notice)
 
     def _records_page(self):
         layout = self._page("검색·기록·보고")
@@ -252,6 +275,93 @@ class PlanningPanel(QWidget):
                 with Path(filename).open("x", encoding="utf-8-sig", newline="") as stream:
                     stream.write("일정명\t날짜\r\n" if is_academic else "업무명\t관측일\t구분\t기준 학사일정\r\n")
             self._run(write, "양식을 저장했습니다.")
+
+    def _import_mixed(self):
+        from .documents import read_document
+
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "참고할 업무일지 열기", "", "업무일지 (*.txt *.tsv *.docx *.hwpx *.xlsx *.pdf *.hwp)"
+        )
+        if not filename:
+            return
+        try:
+            material = read_document(filename)
+            if not material["extracted_text"].strip():
+                raise ValueError(material["detail"])
+            draft_id = self.planning.start_history_draft(material["extracted_text"])
+            self._edit_history_draft(next(item for item in self.planning.history_drafts() if item["id"] == draft_id))
+        except (ValueError, OSError, DatabaseError) as exc:
+            self.feedback.setText(str(exc))
+
+    def _open_drafts(self):
+        drafts = self.planning.history_drafts()
+        if not drafts:
+            self.feedback.setText("저장한 업무일지 초안이 없습니다.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("저장한 업무일지 초안")
+        layout = QFormLayout(dialog)
+        choices = QComboBox()
+        for item in drafts:
+            brief = item["original"].splitlines()[0][:55]
+            choices.addItem(f"#{item['id']} · {brief}", item)
+        layout.addRow("초안", choices)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Open | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addRow(buttons)
+        if dialog.exec():
+            self._edit_history_draft(choices.currentData())
+
+    def _edit_history_draft(self, item):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("업무일지 원문과 표준 양식 검토")
+        dialog.resize(900, 510)
+        layout = QVBoxLayout(dialog)
+        columns = QHBoxLayout()
+        layout.addLayout(columns, 1)
+        original = QPlainTextEdit(item["original"])
+        original.setReadOnly(True)
+        original.setAccessibleName("업무일지에서 추출한 원문")
+        known = item["draft"]
+        if known is None:
+            try:
+                known = item["original"] if parse_annual_tsv(item["original"]) else None
+            except ValueError:
+                known = None
+        draft = QPlainTextEdit(known if known is not None else "업무명\t관측일\t구분\t기준 학사일정\n")
+        draft.setAccessibleName("검토할 탭 구분 업무일지 초안")
+        for name, widget in (("추출한 원문", original), ("표준 양식 · 날짜는 YYYY-MM-DD", draft)):
+            column = QVBoxLayout()
+            column.addWidget(QLabel(name))
+            column.addWidget(widget)
+            columns.addLayout(column)
+        def save_only():
+            try:
+                self.planning.save_history_draft(item["id"], draft.toPlainText())
+            except (ValueError, OSError, DatabaseError) as exc:
+                warning.setText(str(exc))
+                return
+            dialog.accept()
+            self.feedback.setText("업무일지 초안을 저장했습니다.")
+        def apply():
+            try:
+                text = draft.toPlainText()
+                self.planning.save_history_draft(item["id"], text)
+                count = self.planning.apply_history_draft(item["id"], text)
+            except (ValueError, OSError, DatabaseError) as exc:
+                warning.setText(str(exc))
+                return
+            dialog.accept()
+            self.feedback.setText(f"검토한 업무일지 {count}건을 가져왔습니다.")
+            self.refresh()
+            self.changed()
+        warning = QLabel()
+        warning.setWordWrap(True)
+        layout.addWidget(warning)
+        layout.addLayout(_row(_button("초안 저장", save_only), _button("검토한 행 가져오기", apply),
+                              _button("닫기", dialog.reject)))
+        dialog.exec()
 
     def _annual_decision(self, action):
         item = _selected(self.annual)

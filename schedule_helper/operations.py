@@ -178,3 +178,43 @@ def undo_auto(store, source):
             db.execute("UPDATE ai_registration_requests SET state='ready' WHERE id=?",(source,))
             db.execute("UPDATE ai_registration_policy SET undone_utc=? WHERE request_id=?",(_utc_now(),source))
         return len(rows)
+
+
+def calendar_entries(store, planning, year, tasks, current_day):
+    """Keep actual deadlines distinct from local planning dates and forecasts."""
+    from collections import defaultdict
+    from .desktop_timing import read_workday_calendar
+    result = defaultdict(list)
+    def add(day, caption, kind, task=None):
+        if day:
+            result[str(day)].append((kind, caption, task))
+    calendar = read_workday_calendar(store)
+    by_id = {t["id"]: t for t in tasks}
+    deadlines = {t["id"]: t["due"] for t in store.tasks()}
+    academic = defaultdict(list)
+    for name, value in store._connection.execute("SELECT name,day FROM academic_events ORDER BY day"):
+        academic[name].append(date.fromisoformat(value))
+        add(value, name, "학사")
+    for task in tasks:
+        add(task["due"], task["title"], "마감", task["id"])
+        add(task["recheck_date"], task["title"], "재확인", task["id"])
+    for row in store._connection.execute("SELECT * FROM task_plan"):
+        ident = row["task_id"]
+        if ident not in by_id:
+            continue
+        task = by_id[ident]
+        add(row["internal_due"], task["title"], "내부 취합", ident)
+        if not (row["lead_days"] or row["anchor_task"] or row["anchor_event"]):
+            continue
+        anchor = iso_day(deadlines.get(row["anchor_task"] or ident))
+        basis = date.fromisoformat(anchor) if anchor else current_day
+        if row["anchor_event"]:
+            available = academic.get(row["anchor_event"], [])
+            anchor = min(available, key=lambda day: abs(day-basis)).isoformat() if available else None
+        if anchor:
+            start = calendar.subtract_workdays(date.fromisoformat(anchor), row["lead_days"])
+            add(start, task["title"], "권장 착수", ident)
+    for item in planning.annual_candidates(year):
+        if item["state"] == "확인 대기":
+            add(item["preparation"], item["title"], "예상")
+    return result
