@@ -8,15 +8,6 @@ from .desktop_store import _utc_now
 DATE_TOKEN = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?(?!\d)")
 
 
-def setting(store,key,default=""):
-    row = store._connection.execute("SELECT value FROM sample_settings WHERE key=?",(key,)).fetchone()
-    return row[0] if row else default
-
-
-def configure(store,key,value):
-    store._connection.execute("INSERT OR REPLACE INTO sample_settings(key,value) VALUES(?,?)",(key,str(value)))
-
-
 def task_plan(store, task_id):
     row = store._connection.execute("SELECT * FROM task_plan WHERE task_id=?",(task_id,)).fetchone()
     return dict(row) if row else {}
@@ -28,7 +19,7 @@ def iso_day(value):
 
 def save_details(store,original,title,due,details,category,recheck=None,reminder=None,status=None):
     title=title.strip()
-    if not title or len(title)>200 or len(category)>100:
+    if not title or len(title)>200 or len(category)>100 or any(ord(c)<32 for c in title):
         raise ValueError("업무명과 분류 길이를 확인하세요.")
     due=iso_day(due)
     internal=iso_day(details.get("internal_due"))
@@ -52,6 +43,9 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
             if status == "끝남":
                 db.execute("UPDATE tasks SET completed_at=? WHERE id=?",(_utc_now(),task_id))
             else:
+                if original["completed_utc"]:
+                    db.execute("INSERT INTO task_history(task_id,title,event,at_utc) VALUES(?,?,?,?)",
+                               (task_id,title,"이전 완료",original["completed_utc"]))
                 if status not in ("할 일","하는 중","기다리는 중"): raise ValueError("상태를 확인하세요.")
                 db.execute("UPDATE tasks SET completed_at=NULL WHERE id=?",(task_id,))
                 prior=original["status"] if original["status"] in ("할 일","하는 중") else "할 일"
@@ -66,8 +60,10 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
                     lead_days,anchor_task,anchor_event) VALUES(?,?,?,?,?,?,?,?,?)""",
                    (task_id,internal,cutoff,details["condition"][:500],details["completion_check"][:500],
                     details["priority"],details["lead_days"],details.get("anchor_task"),details.get("anchor_event")))
+        event = (f"마감 {original['due'] or '없음'} → {due or '없음'} · 사용자 지정"
+                 if original["due"] != due else "업무 상세 변경")
         db.execute("INSERT INTO task_history(task_id,title,event,at_utc) VALUES(?,?,?,?)",
-                   (task_id,title,"마감 "+str(original["due"] or "없음")+" → "+str(due or "없음")+" · 사용자 지정",_utc_now()))
+                   (task_id,title,event,_utc_now()))
 
 
 def confirm_key(store, source, number, sender, issued):
@@ -96,7 +92,7 @@ def link_source(store, source, task, position):
         if not any(t["id"]==task for t in store.tasks()):
             raise ValueError("업무가 변경되었습니다.")
         items=store._proposals(db,source)
-        if items and (position is None or position>=len(items) or items[position]["approved"]):
+        if items and (type(position) is not int or position<0 or position>=len(items) or items[position]["approved"]):
             raise ValueError("연결할 미등록 제안을 선택하세요.")
         db.execute("INSERT OR IGNORE INTO ai_task_sources(task_id,request_id) VALUES(?,?)",(task,source))
         if items: store._mark_approved(db,source,position)
@@ -212,7 +208,10 @@ def calendar_entries(store, planning, year, tasks, current_day):
             available = academic.get(row["anchor_event"], [])
             anchor = min(available, key=lambda day: abs(day-basis)).isoformat() if available else None
         if anchor:
-            start = calendar.subtract_workdays(date.fromisoformat(anchor), row["lead_days"])
+            try:
+                start = calendar.subtract_workdays(date.fromisoformat(anchor), row["lead_days"])
+            except OverflowError:
+                continue
             add(start, task["title"], "권장 착수", ident)
     for item in planning.annual_candidates(year):
         if item["state"] == "확인 대기":

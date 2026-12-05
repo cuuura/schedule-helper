@@ -2,7 +2,10 @@
 
 from datetime import date, datetime, timezone
 import re
+from uuid import uuid4
 
+CONTEXT_TURNS = 6
+CONTEXT_CHARS = 2400
 _DATE_IN_QUESTION = re.compile(r"(?<!\d)([0-9]{4})\s*[-./년]\s*([0-9]{1,2})\s*[-./월]\s*([0-9]{1,2})\s*일?(?!\d)")
 
 
@@ -27,6 +30,37 @@ def _target(connection, task_id):
         """, (task_id,)).fetchone()
 
 
+def _session_key(target):
+    return f"task_chat_session/{target['id']}/{target['instance']}"
+
+
+def _current_session(connection, target):
+    key = _session_key(target)
+    row = connection.execute(
+        "SELECT value FROM sample_settings WHERE key IN (?,'chat_session') "
+        "ORDER BY CASE key WHEN ? THEN 0 ELSE 1 END LIMIT 1", (key, key),
+    ).fetchone()
+    return row[0] if row else "initial"
+
+
+def _context(connection, target, session):
+    rows = connection.execute(
+        "SELECT question,answer FROM workspace_chat WHERE task_id=? AND instance=? AND session=? "
+        "AND state IN ('answered','review','applied','undone') AND answer IS NOT NULL "
+        "ORDER BY id DESC LIMIT ?", (target["id"], target["instance"], session, CONTEXT_TURNS),
+    )
+    remaining = CONTEXT_CHARS
+    bounded = []
+    for row in rows:
+        if remaining < 24:
+            break
+        question = " ".join(row["question"].split())[:min(240, remaining // 2)]
+        answer = " ".join(row["answer"].split())[:min(280, remaining - len(question))]
+        remaining -= len(question) + len(answer)
+        bounded.append(dict(question=question, answer=answer))
+    return list(reversed(bounded))
+
+
 class TaskChatStore:
     def start_task_chat(self, task_id, question):
         if not isinstance(question, str) or not question.strip() or len(question) > 4000 or "\0" in question:
@@ -44,11 +78,36 @@ class TaskChatStore:
             target = _target(connection, task_id)
             if target is None or target["completed_at"] is not None:
                 raise ValueError("현재 진행 중인 업무를 선택하세요.")
+            session = _current_session(connection, target)
+            context = _context(connection, target, session)
             cursor = connection.execute("""
                 INSERT INTO workspace_chat(task_id,title,original_due,question,state,instance,session)
-                VALUES (?,?,?,?,'pending',?,COALESCE((SELECT value FROM sample_settings WHERE key='chat_session'),'initial'))
-                """, (task_id, target["title"], target["due_date"], question, target["instance"]))
-            return dict(id=cursor.lastrowid, task_id=task_id, title=target["title"], due_date=target["due_date"], question=question)
+                VALUES (?,?,?,?,'pending',?,?)
+                """, (task_id, target["title"], target["due_date"], question, target["instance"], session))
+            return dict(id=cursor.lastrowid, task_id=task_id, title=target["title"], due_date=target["due_date"],
+                        question=question, context=context)
+
+    def new_task_chat(self, task_id):
+        with self._write() as connection:
+            target = _target(connection, task_id)
+            if target is None:
+                raise ValueError("대화할 업무를 선택하세요.")
+            current = _current_session(connection, target)
+            connection.execute(
+                "UPDATE workspace_chat SET state='dismissed' WHERE task_id=? AND instance=? "
+                "AND session=? AND state IN ('pending','review')", (task_id, target["instance"], current),
+            )
+            connection.execute("INSERT OR REPLACE INTO sample_settings(key,value) VALUES (?,?)",
+                               (_session_key(target), uuid4().hex))
+
+    def current_task_chat_rows(self, task_id, *, limit=20):
+        target = _target(self._connection, task_id)
+        if target is None:
+            return []
+        return [dict(row) for row in self._connection.execute(
+            "SELECT * FROM workspace_chat WHERE task_id=? AND instance=? AND session=? ORDER BY id DESC LIMIT ?",
+            (task_id, target["instance"], _current_session(self._connection, target), max(1, min(limit, 50))),
+        )]
 
     def task_chat_rows(self, task_id=None, *, limit=50):
         if type(limit) is not int or not 1 <= limit <= 200:
@@ -121,5 +180,53 @@ class TaskChatStore:
             connection.execute(
                 "INSERT INTO task_history(task_id,title,event,at_utc) VALUES (?,?,?,?)",
                 (chat["task_id"], chat["title"], event, now),
+            )
+            return True
+
+    def last_task_chat_update(self, task_id):
+        target = _target(self._connection, task_id)
+        if target is None:
+            return None
+        row = self._connection.execute(
+            "SELECT * FROM workspace_chat WHERE task_id=? AND instance=? AND state='applied' "
+            "ORDER BY applied_at DESC,id DESC LIMIT 1", (task_id, target["instance"]),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def undo_task_chat(self, chat_id, *, expected_action, expected_date):
+        with self._write() as connection:
+            chat = connection.execute("SELECT * FROM workspace_chat WHERE id=? AND state='applied'", (chat_id,)).fetchone()
+            if chat is None:
+                return False
+            action, new_due = chat["action"], chat["new_due"]
+            if (action, new_due) != (expected_action, expected_date) or action not in ("COMPLETE", "DEADLINE"):
+                raise ValueError("취소할 변경 내용이 일치하지 않습니다.")
+            target = _target(connection, chat["task_id"])
+            if target is None or (target["instance"], target["title"]) != (chat["instance"], chat["title"]):
+                raise ValueError("대상 업무가 변경되어 되돌릴 수 없습니다.")
+            original = chat["original_due"]
+            newer = connection.execute("""
+                SELECT 1 FROM task_history WHERE task_id=? AND id >
+                    (SELECT MAX(id) FROM task_history WHERE task_id=? AND at_utc=? AND event IN
+                        ('대화에서 완료 확인','대화에서 마감일 변경 확인'))
+                LIMIT 1
+                """, (target["id"], target["id"], chat["applied_at"])).fetchone()
+            if newer is not None:
+                raise ValueError("이후 변경 기록이 있어 되돌릴 수 없습니다.")
+            if action == "COMPLETE":
+                if target["completed_at"] != chat["applied_at"] or target["due_date"] != original:
+                    raise ValueError("완료 이후 업무가 바뀌어서 되돌릴 수 없습니다.")
+                connection.execute("UPDATE tasks SET completed_at=NULL WHERE id=?", (target["id"],))
+            else:
+                if target["completed_at"] is not None or target["due_date"] != new_due:
+                    raise ValueError("적용한 마감일 이후 업무가 바뀌어서 되돌릴 수 없습니다.")
+                if original is None:
+                    connection.execute("DELETE FROM task_deadlines WHERE task_id=?", (target["id"],))
+                else:
+                    connection.execute("UPDATE task_deadlines SET due_date=? WHERE task_id=?", (original, target["id"]))
+            connection.execute("UPDATE workspace_chat SET state='undone' WHERE id=?", (chat_id,))
+            connection.execute(
+                "INSERT INTO task_history(task_id,title,event,at_utc) VALUES (?,?,?,?)",
+                (target["id"], target["title"], "대화 변경 실행 취소", _stamp()),
             )
             return True

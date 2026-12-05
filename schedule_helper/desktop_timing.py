@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
@@ -15,6 +16,7 @@ KST = timezone(timedelta(hours=9), "KST")
 MODES = ("quiet", "normal", "aggressive", "persistent")
 MODE_LABELS = ("조용하게", "일반적으로", "적극적으로", "확실하게")
 _CLOSED = {"완료", "끝남", "취소", "보관"}
+_QUEUE_KEY = "queued_notifications_v1"
 
 
 def _time(value: str | None) -> time | None:
@@ -98,6 +100,8 @@ class _Signal:
     detail: str
     mode: str
     urgent: bool = False
+    snoozed: bool = False
+    completion_check: str = ""
 
 
 def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar) -> Iterable[_Signal]:
@@ -105,7 +109,8 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar) -> I
         return
 
     def signal(at: datetime, detail: str, urgent: bool = False) -> _Signal:
-        return _Signal(task["id"], at.astimezone(UTC), task["title"], detail, mode, urgent)
+        return _Signal(task["id"], at.astimezone(UTC), task["title"], detail, mode, urgent,
+                       completion_check=task.get("completion_check") or "")
 
     recheck = task.get("recheck_date")
     if recheck:
@@ -123,7 +128,8 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar) -> I
     if mode == "normal":
         advance = datetime.combine(day, time(17), KST)
         warning = exact is None and advance < cutoff
-        yield signal(advance if warning else cutoff, "오늘 마감 · 사전 경고" if warning else "마감 시각 도달", not warning)
+        yield signal(advance if warning else cutoff, "오늘 마감 · 사전 경고" if warning else "마감 시각 도달",
+                     not warning or task.get("priority") == 2)
     else:
         if mode == "aggressive":
             yield signal(cutoff - timedelta(hours=3), "마감 3시간 전")
@@ -171,7 +177,6 @@ class ReminderRuntime:
         self._recovering = True
         self._rechecks = 0
         self._occurrences = 0
-        self._recovery_epoch = 0
         if hasattr(overlay, "set_resume_callback"):
             overlay.set_resume_callback(self.resume)
 
@@ -190,6 +195,41 @@ class ReminderRuntime:
                    ON CONFLICT(task_id) DO UPDATE SET due_utc=excluded.due_utc""", (due, task_id),
             )
 
+    @staticmethod
+    def _load_queue(db, tasks, options, calendar) -> dict[int, tuple[_Signal, datetime]]:
+        saved = db.execute("SELECT value FROM sample_settings WHERE key=?", (_QUEUE_KEY,)).fetchone()
+        queued = {}
+        if saved is not None:
+            for task_id, at, release, detail, urgent, snoozed in json.loads(saved[0]):
+                task = tasks.get(task_id)
+                if task is None or options.mode(task) == "quiet":
+                    continue
+                moment, mode = _utc(at), options.mode(task)
+                if not snoozed and not any(item.at == moment and item.detail == detail for item in _signals(task, mode, calendar)):
+                    continue
+                signal = _Signal(task_id, moment, task["title"], detail, mode, urgent, snoozed,
+                                 task.get("completion_check") or "")
+                queued[task_id] = signal, _utc(release)
+        return queued
+
+    @staticmethod
+    def _save_queue(db, queued) -> None:
+        if queued:
+            packed = json.dumps([(key, _stamp(signal.at), _stamp(release), signal.detail, signal.urgent, signal.snoozed)
+                                 for key, (signal, release) in queued.items()], ensure_ascii=False)
+            db.execute("INSERT INTO sample_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE "
+                       "SET value=excluded.value WHERE value<>excluded.value", (_QUEUE_KEY, packed))
+        else:
+            db.execute("DELETE FROM sample_settings WHERE key=?", (_QUEUE_KEY,))
+
+    @staticmethod
+    def _missed(db, signal: _Signal) -> int:
+        if signal.detail == "대기 재확인":
+            return 1
+        db.execute("INSERT OR IGNORE INTO missed_reminders(task_id,title,reminder_utc) VALUES (?,?,?)",
+                   (signal.task_id, signal.title, _stamp(signal.at)))
+        return 0
+
     def refresh(self, tasks: Iterable[Mapping[str, Any]], *, recovering: bool = False, new_occurrences: int = 0) -> list[dict]:
         now = self._clock().astimezone(UTC)
         tasks = list(tasks)
@@ -198,55 +238,83 @@ class ReminderRuntime:
         recovery = recovering or self._recovering or (self._previous is not None and now - self._previous > timedelta(minutes=2))
         deliveries: list[tuple[_Signal, int]] = []
         recovered_rechecks = 0
+        open_tasks = {task["id"]: task for task in tasks if task.get("status") not in _CLOSED}
+        quiet_now = options.quiet_at(now)
+        if hasattr(self.overlay, "set_quiet_reminders"):
+            self.overlay.set_quiet_reminders(quiet_now)
         with self.store._write() as db:
             checkpoint = db.execute("SELECT through_utc FROM reminder_checkpoint WHERE id=1").fetchone()
             previous = _utc(checkpoint[0]) if checkpoint is not None else None
+            queued = self._load_queue(db, open_tasks, options, calendar)
+            released = [release for signal, release in queued.values()
+                        if signal.mode != "persistent" and not signal.urgent and not signal.snoozed]
+            batch_until = min(released, default=now + timedelta(minutes=5))
             if recovery:
                 db.execute("UPDATE notification_dispatch SET state='unknown' WHERE state='attempting'")
+                for signal, _ in queued.values():
+                    recovered_rechecks += self._missed(db, signal)
+                queued.clear()
             snoozes = {task_id: (_utc(value), value) for task_id, value in db.execute("SELECT task_id,due_utc FROM notification_snoozes")}
             if previous is not None and now > previous:
-                for task in tasks:
-                    if task.get("status") in _CLOSED:
-                        continue
+                for task_id, task in open_tasks.items():
                     mode = options.mode(task)
                     recheck = task.get("recheck_date")
                     if recovery and recheck:
                         at = datetime.combine(date.fromisoformat(recheck), time.min, KST)
                         recovered_rechecks += int(previous < at <= now)
-                    task_id = task["id"]
                     signals = list(_signals(task, mode, calendar))
                     if task_id in snoozes:
                         snoozed, encoded = snoozes[task_id]
                         if snoozed and snoozed <= now:
                             db.execute("DELETE FROM notification_snoozes WHERE task_id=? AND due_utc=?", (task_id, encoded))
-                            signals = [_Signal(task_id, snoozed, task["title"], "다시 확인할 업무", mode)] if mode != "quiet" else []
+                            signals = [_Signal(task_id, snoozed, task["title"], "다시 확인할 업무", mode,
+                                               snoozed=True, completion_check=task.get("completion_check") or "")] if mode != "quiet" else []
                         else:
                             signals = []
                     ready = [item for item in signals if previous < item.at <= now and not options.quiet_at(item.at)]
                     if recovery:
                         for item in {event.at: event for event in ready if event.detail != "대기 재확인"}.values():
-                            db.execute("INSERT OR IGNORE INTO missed_reminders(task_id,title,reminder_utc) VALUES (?,?,?)",
-                                       (task_id, task["title"], _stamp(item.at)))
-                    elif ready and not options.quiet_at(now):
+                            self._missed(db, item)
+                    elif ready and not quiet_now:
                         signal = max(ready, key=lambda item: (item.at, item.urgent))
-                        claim = db.execute(
-                            """INSERT OR IGNORE INTO notification_dispatch(task_id,intended_utc,state)
-                               SELECT id,?,'attempting' FROM tasks WHERE id=? AND completed_at IS NULL
-                               AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=tasks.id)""",
-                            (_stamp(signal.at), task_id),
-                        )
-                        if claim.rowcount:
-                            deliveries.append((signal, claim.lastrowid))
+                        release = now if signal.urgent or signal.snoozed or mode == "persistent" else batch_until
+                        queued[task_id] = signal, release
+            if quiet_now:
+                queued.clear()
+            else:
+                self._claim_released(db, queued, deliveries, now)
+            self._save_queue(db, queued)
             if previous is None or now > previous:
                 db.execute("INSERT OR REPLACE INTO reminder_checkpoint(id,through_utc) VALUES (1,?)", (_stamp(now),))
         self._previous = max(self._previous or now, now)
         self._recovering = False
         if recovery:
-            self._recovery_epoch += 1
-            self._rechecks, self._occurrences = recovered_rechecks, new_occurrences
+            self._rechecks += recovered_rechecks
+            self._occurrences += new_occurrences
         self._offer_recovery()
         self._display(deliveries)
         return decorate_tasks(tasks, calendar, now)
+
+    def _claim_released(self, db, queued, deliveries, now):
+        available = getattr(self.overlay, "can_show_reminder", lambda _: True)
+        channel = getattr(self.overlay, "reminder_channel", lambda mode: "card" if mode == "persistent" else "tray")
+        card_batch = None
+        for task_id, (signal, release) in sorted(queued.items(), key=lambda item: (not item[1][0].urgent, item[1][1])):
+            persistent = signal.mode == "persistent"
+            card = channel(signal.mode) == "card"
+            if release > now or not available(signal.mode) or (card and card_batch is not None and (card_batch or persistent)):
+                continue
+            claim = db.execute(
+                """INSERT OR IGNORE INTO notification_dispatch(task_id,intended_utc,state)
+                   SELECT id,?,'attempting' FROM tasks WHERE id=? AND completed_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=tasks.id)""",
+                (_stamp(signal.at), task_id),
+            )
+            del queued[task_id]
+            if claim.rowcount:
+                if card:
+                    card_batch = persistent
+                deliveries.append((signal, claim.lastrowid))
 
     def _display(self, deliveries: list[tuple[_Signal, int]]) -> None:
         persistent = [item for item in deliveries if item[0].mode == "persistent"]
@@ -259,7 +327,8 @@ class ReminderRuntime:
             ids = [dispatch_id for _, dispatch_id in batch]
             task_ids = [signal.task_id for signal, _ in batch]
             title = first.title if len(batch) == 1 else f"챙길 업무 {len(batch)}건"
-            detail = first.detail if len(batch) == 1 else "\n".join(signal.title for signal, _ in batch[:5])
+            detail = "\n".join(filter(None, (first.detail, first.completion_check))) if len(batch) == 1 else \
+                "\n".join(signal.title for signal, _ in batch[:5])
 
             def finish(ids: list[int] = ids) -> None:
                 with self.store._write() as db:
@@ -270,25 +339,29 @@ class ReminderRuntime:
                 for identifier in task_ids:
                     self.snooze(identifier, 60 if mode == "normal" else 10)
 
-            offered = self.overlay.show_reminder(title, detail, mode=first.mode,
-                task_id=first.task_id if len(batch) == 1 else None, snooze=snooze, delivered=finish)
-            if not offered:
+            def undelivered(ids: list[int] = ids) -> None:
                 with self.store._write() as db:
                     db.executemany("UPDATE notification_dispatch SET state='unknown' WHERE id=? AND state='attempting'",
                                    ((identifier,) for identifier in ids))
+                self._offer_recovery()
+
+            offered = self.overlay.show_reminder(title, detail, mode=first.mode,
+                task_id=first.task_id if len(batch) == 1 else None, snooze=snooze, delivered=finish, undelivered=undelivered)
+            if not offered:
+                undelivered()
 
     def _offer_recovery(self) -> None:
         db = self.store._connection
         missed = tuple(row[0] for row in db.execute("SELECT id FROM missed_reminders WHERE acknowledged=0 ORDER BY id"))
         unknown = tuple(row[0] for row in db.execute("SELECT id FROM notification_dispatch WHERE state='unknown' AND acknowledged=0 ORDER BY id"))
-        epoch = self._recovery_epoch
+        rechecks, occurrences = self._rechecks, self._occurrences
 
         def acknowledge() -> None:
             with self.store._write() as transaction:
                 transaction.executemany("UPDATE missed_reminders SET acknowledged=1 WHERE id=?", ((row,) for row in missed))
                 transaction.executemany("UPDATE notification_dispatch SET acknowledged=1 WHERE id=? AND state='unknown'", ((row,) for row in unknown))
-            if epoch == self._recovery_epoch:
-                self._rechecks = self._occurrences = 0
+            self._rechecks = max(0, self._rechecks - rechecks)
+            self._occurrences = max(0, self._occurrences - occurrences)
             self._offer_recovery()
 
         self.overlay.show_recovery(len(missed), len(unknown), self._rechecks, self._occurrences, acknowledge=acknowledge)

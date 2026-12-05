@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)] [string]$OutputDirectory,
     [Version]$PackageVersion = [Version]'1.0.0.0',
     [ValidatePattern('^[0-9a-fA-F]{40}$')] [string]$SigningThumbprint,
+    [switch]$HelperOnly,
     [string]$PdfReaderExecutable
 )
 
@@ -72,6 +73,11 @@ try {
         & (Find-SdkTool 'signtool.exe') sign /fd SHA256 /sha1 $SigningThumbprint $msix
         if ($LASTEXITCODE -ne 0) { throw 'MSIX signing failed.' }
     }
+    if (-not $SigningThumbprint) { Write-Output 'MSIX compiled but is unsigned. Sign it before installing.' }
+    if ($HelperOnly) {
+        Get-FileHash -Algorithm SHA256 -LiteralPath $msix
+        return
+    }
 
     if (-not $PdfReaderExecutable) {
         $pdfOutput = Join-Path $temp.FullName 'pdf'
@@ -92,7 +98,6 @@ try {
     $selfTest = Start-Process -FilePath $app -ArgumentList '--self-test' -Wait -PassThru
     if ($selfTest.ExitCode -ne 0) { throw 'Installed companion app self-test failed.' }
     Get-FileHash -Algorithm SHA256 -LiteralPath @($msix, $app)
-    if (-not $SigningThumbprint) { Write-Output 'MSIX compiled but is unsigned. Sign it before installing.' }
 } finally {
     Remove-Item -LiteralPath $temp.FullName -Recurse -Force
 }

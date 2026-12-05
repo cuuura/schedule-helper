@@ -1,0 +1,177 @@
+"""Review a saved work log side by side with its optional Claude draft."""
+
+from sqlite3 import DatabaseError
+from threading import Event, Thread
+
+from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtWidgets import (
+    QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
+)
+
+from .claude import ClaudeError
+from .historical_log import HEADER, draft_history
+from .planning import parse_annual_tsv
+
+
+class HistoricalDraftDialog(QDialog):
+    finished_draft = Signal(object, object)
+
+    def __init__(self, planning, item, parent=None, *, engine=None):
+        super().__init__(parent)
+        self.planning = planning
+        self.item = item
+        self.engine = engine or draft_history
+        self.attempt = None
+        self.result_message = ""
+        self.imported = False
+        self.setWindowTitle("업무일지 원문과 표준 양식 검토")
+        self.resize(880, 555)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 17, 20, 17)
+        layout.setSpacing(10)
+        columns = QHBoxLayout()
+        layout.addLayout(columns, 1)
+        original = QPlainTextEdit(item["original"])
+        original.setReadOnly(True)
+        original.setAccessibleName("업무일지에서 추출한 원문")
+        known = item["draft"]
+        if known is None:
+            try:
+                known = item["original"] if parse_annual_tsv(item["original"]) else None
+            except ValueError:
+                known = None
+        self.editor = QPlainTextEdit(known if known is not None else "\t".join(HEADER) + "\n")
+        self.editor.setAccessibleName("검토할 탭 구분 업무일지 초안")
+        for name, widget in (("추출한 원문", original), ("표준 양식 · 날짜는 YYYY-MM-DD", self.editor)):
+            column = QVBoxLayout()
+            column.addWidget(QLabel(name))
+            column.addWidget(widget)
+            columns.addLayout(column)
+
+        self.notice = QLabel("초안 제안을 요청하면 표시된 원문이 Claude Code 구독 CLI로 전송됩니다.")
+        self.notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.notice.setWordWrap(True)
+        self.notice.setObjectName("muted")
+        layout.addWidget(self.notice)
+        actions = QHBoxLayout()
+        self.analyze = self._button("Claude로 초안 제안…", self.start_draft)
+        self.cancel = self._button("분석 취소", self.cancel_draft)
+        self.save = self._button("초안 저장", self.save_draft)
+        self.apply = self._button("검토한 행 가져오기", self.apply_draft, primary=True)
+        self.close_button = self._button("닫기", self.reject)
+        for control in (self.analyze, self.cancel, self.save, self.apply):
+            actions.addWidget(control)
+        actions.addStretch()
+        actions.addWidget(self.close_button)
+        layout.addLayout(actions)
+        self.finished_draft.connect(self.receive, Qt.ConnectionType.QueuedConnection)
+        self._update_controls()
+
+    @staticmethod
+    def _button(text, action, *, primary=False):
+        widget = QPushButton(text)
+        widget.setProperty("primary", primary)
+        widget.clicked.connect(action)
+        return widget
+
+    def _update_controls(self):
+        busy = self.attempt is not None
+        self.analyze.setEnabled(not busy)
+        self.editor.setReadOnly(busy)
+        self.apply.setEnabled(not busy)
+        self.save.setEnabled(not busy)
+        self.cancel.setVisible(busy)
+        self.cancel.setEnabled(busy and not self.attempt.is_set())
+
+    @Slot()
+    def start_draft(self):
+        if self.attempt is not None:
+            return
+        if self.planning.store.get_setting("ai_engine", "claude-code").lower() == "codex":
+            self.notice.setText("Codex 도구 차단 검증이 필요합니다. 초안을 직접 편집하거나 설정에서 Claude를 선택하세요.")
+            return
+        button = QMessageBox.question(
+            self, "업무일지 원문 전송",
+            "표시된 원문을 Claude Code로 전송할까요? 초안을 받으면 편집 칸에 제안된 행을 표시합니다.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        )
+        if button != QMessageBox.StandardButton.Yes:
+            return
+        event = self.attempt = Event()
+        self.notice.setText("원문을 보관했습니다. 구독과 도구 격리를 확인한 뒤 초안을 요청합니다.")
+        self._update_controls()
+
+        def generate():
+            try:
+                text = self.engine(self.item["original"], cancel=event)
+                problem = None
+            except ClaudeError as error:
+                text, problem = None, str(error)
+            except Exception:
+                text, problem = None, "초안을 만들지 못했습니다. 원문으로 표준 행을 직접 작성할 수 있습니다."
+            try:
+                self.finished_draft.emit(text, problem)
+            except RuntimeError:
+                pass
+
+        Thread(target=generate, name="ScheduleHelper log draft", daemon=True).start()
+
+    @Slot()
+    def cancel_draft(self):
+        if self.attempt is not None:
+            self.attempt.set()
+            self.notice.setText("초안 요청을 취소하고 있습니다.")
+            self._update_controls()
+
+    @Slot(object, object)
+    def receive(self, text, error):
+        if self.attempt is None:
+            return
+        if self.attempt.is_set():
+            error = "초안 요청을 취소했습니다."
+        self.attempt = None
+        self._update_controls()
+        if error:
+            self.notice.setText(error)
+            return
+        try:
+            count = len(parse_annual_tsv(text))
+            if not self.planning.save_history_draft(self.item["id"], text):
+                raise ValueError("초안 상태가 바뀌었습니다. 저장한 초안을 다시 여세요.")
+        except (ValueError, TypeError, OSError, DatabaseError) as problem:
+            self.notice.setText(str(problem))
+            return
+        self.editor.setPlainText(text)
+        self.notice.setText(f"제안 {count}행을 저장했습니다. 원문과 대조하고 검토한 행만 가져오세요." if count else
+                            "날짜가 명시된 관측 업무를 찾지 못했습니다. 필요한 행을 직접 작성할 수 있습니다.")
+
+    @Slot()
+    def save_draft(self):
+        try:
+            if not self.planning.save_history_draft(self.item["id"], self.editor.toPlainText()):
+                raise ValueError("초안 상태가 바뀌었습니다. 저장한 초안을 다시 여세요.")
+        except (ValueError, OSError, DatabaseError) as problem:
+            self.notice.setText(str(problem))
+            return
+        self.result_message = "업무일지 초안을 저장했습니다."
+        self.accept()
+
+    @Slot()
+    def apply_draft(self):
+        text = self.editor.toPlainText()
+        try:
+            if not parse_annual_tsv(text):
+                raise ValueError("가져올 업무일지 행을 입력하세요.")
+            if not self.planning.save_history_draft(self.item["id"], text):
+                raise ValueError("초안 상태가 바뀌었습니다. 저장한 초안을 다시 여세요.")
+            count = self.planning.apply_history_draft(self.item["id"], text)
+        except (ValueError, OSError, DatabaseError) as problem:
+            self.notice.setText(str(problem))
+            return
+        self.imported = True
+        self.result_message = f"검토한 업무일지 {count}건을 가져왔습니다."
+        self.accept()
+
+    def reject(self):
+        self.cancel_draft()
+        super().reject()

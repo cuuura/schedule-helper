@@ -175,7 +175,7 @@ else:
 
 
 class CliProcess:
-    def __init__(self, command, executable, cwd, env, deadline, executable_fd=None, *, memory_limit=None):
+    def __init__(self, command, executable, cwd, env, deadline, executable_fd=None, *, memory_limit=None, merge_errors=False):
         self.deadline = deadline
         self.stop = Event()
         self.lines = Queue(maxsize=12)
@@ -193,7 +193,8 @@ class CliProcess:
                     options["pass_fds"] = (executable_fd,)
             self.process = subprocess.Popen(
                 command, executable=executable, cwd=cwd, env=env, stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True, **options,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merge_errors else subprocess.DEVNULL,
+                close_fds=True, **options,
             )
             if self.job is not None:
                 self.job.attach_and_resume(self.process.pid)

@@ -7,16 +7,19 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from sqlite3 import Error as DatabaseError
 from typing import Any
 
 from PySide6.QtCore import QDate, QTime, Qt
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
+    QCheckBox, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout, QKeySequenceEdit, QLabel, QPushButton,
     QTimeEdit, QVBoxLayout, QWidget,
 )
 
 from .desktop_timing import KST, MODE_LABELS
 from .korean_holidays import KOREAN_HOLIDAYS
+from .overlay_placement import DEFAULT_HOTKEY, FILTERS, PLACEMENTS, OverlaySettings, hotkey_text, parse_hotkey
 
 
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -87,7 +90,8 @@ def _clock(value: str, default: str) -> QTimeEdit:
 class PreferencesPanel(QWidget):
     """Persistent settings only change when the user invokes a control."""
 
-    def __init__(self, store: Any, changed: Callable[[], Any], parent: QWidget | None = None):
+    def __init__(self, store: Any, changed: Callable[[], Any], parent: QWidget | None = None, *,
+                 overlay: Callable[[], Any] | None = None):
         super().__init__(parent)
         self.store = store
         self.changed = changed
@@ -95,6 +99,7 @@ class PreferencesPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         self._notice = QLabel()
         self._notice.setWordWrap(True)
+        root.addWidget(self._panel_settings(overlay))
 
         work = QGroupBox("근무일과 마감")
         form = QFormLayout(work)
@@ -194,6 +199,68 @@ class PreferencesPanel(QWidget):
         root.addWidget(system)
         root.addWidget(self._notice)
         root.addStretch()
+
+    def _panel_settings(self, overlay: Callable[[], Any] | None) -> QGroupBox:
+        group = QGroupBox("상시 패널")
+        form = QFormLayout(group)
+        placement = QComboBox()
+        placement.addItems(PLACEMENTS)
+        content = QComboBox()
+        content.addItems(FILTERS)
+        side = QComboBox()
+        side.addItem("오른쪽", "right")
+        side.addItem("왼쪽", "left")
+        shortcut = QKeySequenceEdit()
+        shortcut.setMaximumSequenceLength(1)
+        shortcut.setAccessibleName("패널 숨김 단축키")
+
+        def load():
+            value = OverlaySettings.read(self.store)
+            placement.setCurrentIndex(value.placement)
+            content.setCurrentIndex(value.content)
+            side.setCurrentIndex(side.findData(value.side))
+            shortcut.setKeySequence(QKeySequence(hotkey_text(value.hotkey)))
+
+        def save():
+            live = overlay() if overlay else None
+            before = OverlaySettings.read(self.store)
+            try:
+                hotkey = parse_hotkey(shortcut.keySequence().toString(QKeySequence.SequenceFormat.PortableText))
+                requested = OverlaySettings(placement.currentIndex(), content.currentIndex(), side.currentData(), hotkey)
+                if live is not None:
+                    live.configure(requested)
+                try:
+                    with self.store._write() as connection:
+                        connection.executemany(
+                            "INSERT INTO sample_settings(key,value) VALUES (?,?) "
+                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                            (("overlay_placement", str(requested.placement)), ("overlay_content", str(requested.content)),
+                             ("overlay_side", requested.side), ("overlay_hotkey", str(requested.hotkey))),
+                        )
+                except DatabaseError:
+                    if live is not None:
+                        live.configure(before)
+                    raise
+                self._notice.setText("패널 설정을 저장했습니다.")
+                self.changed()
+            except (OSError, ValueError, DatabaseError) as exc:
+                self._notice.setText(str(exc))
+
+        def toggle():
+            live = overlay() if overlay else None
+            if live is not None:
+                live._toggle_visible()
+
+        form.addRow("표시 방식", _line(placement, side))
+        form.addRow("표시할 업무", content)
+        form.addRow("숨김 단축키", _line(shortcut, _button("기본 단축키", lambda: shortcut.setKeySequence(
+            QKeySequence(hotkey_text(DEFAULT_HOTKEY))))))
+        actions = [_button("패널 설정 저장", save)]
+        if overlay is not None:
+            actions.append(_button("패널 표시 / 숨김", toggle))
+        form.addRow(_line(*actions))
+        load()
+        return group
 
     def _add_override(self, form: QFormLayout, label: str, prefix: str, records: list[tuple[str, str]]) -> None:
         target, mode = QComboBox(), QComboBox()

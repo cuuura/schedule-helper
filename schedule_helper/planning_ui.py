@@ -314,54 +314,14 @@ class PlanningPanel(QWidget):
             self._edit_history_draft(choices.currentData())
 
     def _edit_history_draft(self, item):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("업무일지 원문과 표준 양식 검토")
-        dialog.resize(900, 510)
-        layout = QVBoxLayout(dialog)
-        columns = QHBoxLayout()
-        layout.addLayout(columns, 1)
-        original = QPlainTextEdit(item["original"])
-        original.setReadOnly(True)
-        original.setAccessibleName("업무일지에서 추출한 원문")
-        known = item["draft"]
-        if known is None:
-            try:
-                known = item["original"] if parse_annual_tsv(item["original"]) else None
-            except ValueError:
-                known = None
-        draft = QPlainTextEdit(known if known is not None else "업무명\t관측일\t구분\t기준 학사일정\n")
-        draft.setAccessibleName("검토할 탭 구분 업무일지 초안")
-        for name, widget in (("추출한 원문", original), ("표준 양식 · 날짜는 YYYY-MM-DD", draft)):
-            column = QVBoxLayout()
-            column.addWidget(QLabel(name))
-            column.addWidget(widget)
-            columns.addLayout(column)
-        def save_only():
-            try:
-                self.planning.save_history_draft(item["id"], draft.toPlainText())
-            except (ValueError, OSError, DatabaseError) as exc:
-                warning.setText(str(exc))
-                return
-            dialog.accept()
-            self.feedback.setText("업무일지 초안을 저장했습니다.")
-        def apply():
-            try:
-                text = draft.toPlainText()
-                self.planning.save_history_draft(item["id"], text)
-                count = self.planning.apply_history_draft(item["id"], text)
-            except (ValueError, OSError, DatabaseError) as exc:
-                warning.setText(str(exc))
-                return
-            dialog.accept()
-            self.feedback.setText(f"검토한 업무일지 {count}건을 가져왔습니다.")
-            self.refresh()
-            self.changed()
-        warning = QLabel()
-        warning.setWordWrap(True)
-        layout.addWidget(warning)
-        layout.addLayout(_row(_button("초안 저장", save_only), _button("검토한 행 가져오기", apply),
-                              _button("닫기", dialog.reject)))
-        dialog.exec()
+        from .qt_log_import import HistoricalDraftDialog
+
+        dialog = HistoricalDraftDialog(self.planning, item, self)
+        if dialog.exec():
+            self.feedback.setText(dialog.result_message)
+            if dialog.imported:
+                self.refresh()
+                self.changed()
 
     def _annual_decision(self, action):
         item = _selected(self.annual)

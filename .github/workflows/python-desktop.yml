@@ -37,6 +37,10 @@ jobs:
           & $iscc windows_python/setup.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Compress-Archive -Path dist/ScheduleHelper -DestinationPath release/ScheduleHelper-Python-Portable.zip
+      - name: Build and verify the optional self-signed WinRT voice kit
+        run: ./windows_python/voice-kit.ps1 -ReleaseDirectory release
+      - name: Verify clean installer and portable startup with the packaged PDF worker
+        run: python -m windows_python.package_smoke release
       - name: Capture the actual packaged application
         run: |
           $app = (Resolve-Path 'dist/ScheduleHelper/ScheduleHelper.exe').Path
@@ -53,4 +57,11 @@ jobs:
       - if: startsWith(github.ref, 'refs/tags/python-v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload $env:GITHUB_REF_NAME (Get-ChildItem release -File).FullName
+        run: |
+          gh release view $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --json isDraft
+          if ($LASTEXITCODE) {
+            gh release create $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --verify-tag --draft --title $env:GITHUB_REF_NAME --notes "Python desktop for Windows"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $assets = @(Get-ChildItem release -File | ForEach-Object FullName)
+          gh release upload $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --clobber

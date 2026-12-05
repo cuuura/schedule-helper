@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt, Signal
-from PySide6.QtGui import QImage, QKeySequence, QShortcut
+from PySide6.QtGui import QImage, QKeySequence, QShortcut, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
@@ -18,6 +18,44 @@ def button(label, action, primary=False):
     widget.setProperty("primary", primary)
     widget.clicked.connect(action)
     return widget
+
+
+def manual_fields(parent, title="", due=""):
+    from datetime import date
+    from PySide6.QtWidgets import QDialogButtonBox
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("직접 등록")
+    form = QFormLayout(dialog)
+    name = QLineEdit(title)
+    name.setMinimumWidth(320)
+    name.setMaxLength(200)
+    deadline = QLineEdit(due or "")
+    deadline.setPlaceholderText("YYYY-MM-DD · 기한이 없으면 비워 두세요")
+    form.addRow("업무명", name)
+    form.addRow("실제 마감", deadline)
+    actions = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+    actions.button(QDialogButtonBox.Save).setText("등록")
+    actions.button(QDialogButtonBox.Cancel).setText("취소")
+    error = QLabel()
+    form.addRow(error)
+    def submit():
+        if not name.text().strip():
+            error.setText("업무명을 입력하세요.")
+            return
+        value = deadline.text().strip()
+        try:
+            if value and date.fromisoformat(value).isoformat() != value:
+                raise ValueError
+        except ValueError:
+            error.setText("마감일을 YYYY-MM-DD 형식으로 입력하세요.")
+            return
+        dialog.accept()
+    actions.accepted.connect(submit)
+    actions.rejected.connect(dialog.reject)
+    form.addRow(actions)
+    if dialog.exec() == QDialog.Accepted:
+        return name.text().strip(), deadline.text().strip() or None
+    return None
 
 
 def heading(text):
@@ -36,6 +74,7 @@ class QuickInput(QDialog):
         self.source_id = source_id
         self.engine = analyze
         self.cancel = None
+        self.last_preview = None
         self.attempt = None
         self.setWindowTitle("빠른 입력 · 업무 비서")
         self.resize(760, 565)
@@ -57,11 +96,16 @@ class QuickInput(QDialog):
         self.sources.setWordWrap(True)
         self.sources.setObjectName("material")
         layout.addWidget(self.sources)
+        self.preview = QHBoxLayout()
+        self.preview.setAlignment(Qt.AlignLeft)
+        layout.addLayout(self.preview)
         self.memo = QLineEdit()
         self.memo.setPlaceholderText("이 자료에 덧붙일 메모")
         layout.addWidget(self.memo)
         if voice is not None:
             layout.addWidget(voice.controls(self.receive_voice, self.can_capture_voice, self))
+        self.undo_button = button("방금 자동 등록 취소", self.undo_registration)
+        layout.addWidget(self.undo_button)
         self.results = QListWidget()
         self.results.itemDoubleClicked.connect(self.edit_date)
         layout.addWidget(self.results, 1)
@@ -88,8 +132,24 @@ class QuickInput(QDialog):
     def reload(self):
         record = self.store.source(self.source_id) if self.source_id else None
         ready = bool(record and record["state"] == "ready")
+        pending = not record or record["state"] == "pending"
+        can_undo = bool(record and self.store._connection.execute("""SELECT 1 FROM ai_registration_auto_tasks a JOIN ai_registration_policy p
+            ON a.request_id=p.request_id WHERE a.request_id=? AND a.task_id IS NOT NULL AND p.undone_utc IS NULL""",(self.source_id,)).fetchone())
+        self.undo_button.setVisible(can_undo)
+        preview_key = (self.source_id,record["revision"],len(record["images"])) if record else None
+        if preview_key != self.last_preview:
+            self.last_preview = preview_key
+            while self.preview.count():
+                self.preview.takeAt(0).widget().deleteLater()
+            for idx, (_,data) in enumerate(record["images"] if record else (),1):
+                thumb = QLabel()
+                pixmap = QPixmap()
+                if pixmap.loadFromData(data):
+                    thumb.setPixmap(pixmap.scaled(120,76,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+                thumb.setToolTip(f"캡처 {idx} · 원본·공문 정보에서 확대")
+                self.preview.addWidget(thumb)
         self.inspect_button.setEnabled(bool(record))
-        self.dismiss_button.setEnabled(bool(record) and self.cancel is None)
+        self.dismiss_button.setEnabled(bool(record) and record["state"] in ("pending","ready") and self.cancel is None)
         self.results.clear()
         self.memo.setText(record.get("memo", "") if record else "")
         self.memo.setReadOnly(ready)
@@ -109,7 +169,7 @@ class QuickInput(QDialog):
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
             self.results.addItem(item)
-        self.analyze_button.setVisible(not ready)
+        self.analyze_button.setVisible(pending)
         self.analyze_button.setEnabled(record is not None and self.cancel is None)
         self.approve_button.setVisible(ready and self.results.count() > 0)
         self.check_date.setVisible(ready and self.results.count() > 0)
@@ -181,6 +241,16 @@ class QuickInput(QDialog):
                 self.message.setText(str(exc))
                 break
 
+    def undo_registration(self):
+        from .operations import undo_auto
+        if QMessageBox.question(self,"자동 등록 취소","방금 자동으로 등록된 업무를 취소하고 확인함으로 돌려보낼까요?") == QMessageBox.Yes:
+            try:
+                undo_auto(self.store, self.source_id)
+                self.reload()
+                self.updated.emit()
+            except ValueError as exc:
+                self.message.setText(str(exc))
+
     def dismiss(self):
         if self.source_id and not self.cancel and QMessageBox.question(self, "처리 제외", "이 자료를 처리 대기열에서 제외할까요?") == QMessageBox.Yes:
             self.store.dismiss_source(self.source_id)
@@ -245,6 +315,12 @@ class QuickInput(QDialog):
             return
         self.save_memo()
         record = self.store.source(self.source_id)
+        if record and record["has_receipt"] and self.store.replay_receipt(self.source_id) == "applied":
+            from .operations import apply_auto
+            apply_auto(self.store, self.source_id)
+            self.reload()
+            self.updated.emit()
+            return
         if not record or record["state"] != "pending":
             return
         if self.store.get_setting("ai_engine", "claude").lower() == "codex":
@@ -342,17 +418,24 @@ class QuickInput(QDialog):
     def manual_task(self):
         if self.cancel:
             return
-        from PySide6.QtWidgets import QInputDialog
-        title, ok = QInputDialog.getText(self, "직접 등록", "업무명")
-        if ok and title.strip():
+        item = self.results.currentItem()
+        pos = item.data(Qt.ItemDataRole.UserRole)[0] if item else None
+        proposal = self.store.source(self.source_id)["proposals"][pos] if pos is not None else {}
+        fields = manual_fields(self, proposal.get("title",""), self.confirmed.get(pos,
+            proposal.get("due_date") if proposal.get("date_status") == "explicit" else None))
+        if fields:
+            title, due = fields
             if self.source_id:
-                item = self.results.currentItem()
-                pos = item.data(Qt.ItemDataRole.UserRole)[0] if item else None
-                if not self.store.register_source_manually(self.source_id, title.strip(), position=pos):
+                try:
+                    added = self.store.register_source_manually(self.source_id, title, due, position=pos)
+                except ValueError as exc:
+                    self.message.setText(str(exc))
+                    return
+                if not added:
                     self.message.setText("등록할 제안을 선택하세요.")
                     return
             else:
-                self.store.add_manual(title.strip())
+                self.store.add_manual(title, due)
             self.updated.emit()
             self.accept()
 

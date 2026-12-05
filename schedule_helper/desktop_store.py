@@ -236,7 +236,7 @@ class DesktopStore(TaskChatStore):
             SELECT t.id,t.title,d.due_date AS due,
                 CASE WHEN t.completed_at IS NULL THEN COALESCE(b.state,'할 일') ELSE '끝남' END AS status,
                 COALESCE(b.category,'') AS category,t.reminder_at AS reminder_utc,t.completed_at AS completed_utc,
-                t.created_at AS created_utc,b.recheck_date,p.due_time,p.internal_due,p.priority
+                t.created_at AS created_utc,b.recheck_date,p.due_time,p.internal_due,p.priority,p.completion_check
             FROM tasks t LEFT JOIN task_deadlines d ON d.task_id=t.id
             LEFT JOIN task_board b ON b.task_id=t.id LEFT JOIN task_plan p ON p.task_id=t.id
             WHERE NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)

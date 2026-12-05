@@ -8,8 +8,8 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QLockFile, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QIcon, QPixmap
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
@@ -43,6 +43,18 @@ QLineEdit,QComboBox {padding:6px;} QLabel#material {background:#e3efe7;padding:1
 QPushButton#day {text-align:left;border:0;border-radius:0;background:white;padding:3px 5px;}
 QPushButton#day:hover {background:#e3f1e7;} QPushButton#day[today="true"] {background:#cbe6d6;color:#114730;}
 QPushButton#day[outside="true"] {background:#f5f6f3;color:#85928b;}
+QLabel#weekday {background:#eff4f0;}
+QLabel#laneHeader {font-size:11pt;font-weight:700;padding:4px 2px 8px;}
+QLabel#laneHeader[state="할 일"] {border-bottom:3px solid #bd764d;}
+QLabel#laneHeader[state="하는 중"] {border-bottom:3px solid #37856d;}
+QLabel#laneHeader[state="기다리는 중"] {border-bottom:3px solid #b49748;}
+QLabel#laneHeader[state="끝남"] {border-bottom:3px solid #91a49d;}
+QListWidget#boardRows::item {padding:9px 3px;}
+QTabWidget::pane,QGroupBox {border:1px solid #d1ded5;border-radius:6px;background:#fff;}
+QGroupBox {margin-top:14px;padding:14px 10px 8px;}
+QGroupBox::title {subcontrol-origin:margin;left:10px;padding:0 6px;font-weight:bold;}
+QTabBar::tab {padding:8px 12px;border-bottom:2px solid transparent;background:#edf2ee;}
+QTabBar::tab:selected {border-bottom:2px solid #22765b;color:#12573f;background:white;}
 QLabel#weekday {font-size:9pt;font-weight:700;color:#547263;padding:2px;}
 QFrame#lane {border:1px solid #d5dfd6;border-radius:7px;background:#fff;}
 """
@@ -160,7 +172,7 @@ class Workspace(QMainWindow):
         options = QWidget()
         settings_layout = QVBoxLayout(options)
         settings_layout.addWidget(AiSettings(store, self.refresh))
-        settings_layout.addWidget(PreferencesPanel(store, self.refresh))
+        settings_layout.addWidget(PreferencesPanel(store, self.refresh, overlay=lambda: self.overlay))
         self.settings_page.setWidget(options)
         layout.addWidget(self.settings_page, 1)
         self.chat_layout = root
@@ -327,11 +339,24 @@ class Workspace(QMainWindow):
             pane = QFrame()
             pane.setObjectName("lane")
             box = QVBoxLayout(pane)
-            box.addWidget(label(f"{state}   {len(group)}","subhead"))
+            cap = label(f"{state}   {len(group)}","laneHeader")
+            cap.setProperty("state",state)
+            box.addWidget(cap)
             rows = QListWidget()
+            rows.setObjectName("boardRows")
+            rows.setWordWrap(True)
             rows.setStyleSheet("QListWidget{border:0;padding:0;}")
             for t in group:
-                self.add_row(rows,t["title"]+"\n"+(t["due"] or "기한 미정"),t["id"])
+                deadline = t["due"] or "기한 미정"
+                if t["status"] != "끝남" and t["due"]:
+                    days = (date.fromisoformat(t["due"])-today()).days
+                    if days < 0:
+                        deadline += "  ·  기한 경과"
+                    elif days in (0,1):
+                        deadline += "  ·  "+("오늘" if not days else "내일")
+                self.add_row(rows,t["title"]+"\n"+deadline,t["id"])
+                if t["category"]:
+                    rows.item(rows.count()-1).setToolTip(t["category"])
             rows.itemClicked.connect(lambda item: self.select_task(item.data(Qt.UserRole)))
             rows.itemDoubleClicked.connect(lambda item: self.detail(item.data(Qt.UserRole)))
             box.addWidget(rows)
@@ -352,10 +377,10 @@ class Workspace(QMainWindow):
             self.open_input(ident)
 
     def manual(self):
-        from PySide6.QtWidgets import QInputDialog
-        title, ok = QInputDialog.getText(self,"직접 등록","업무명")
-        if ok and title.strip():
-            self.store.add_manual(title.strip())
+        from .qt_input import manual_fields
+        fields = manual_fields(self)
+        if fields:
+            self.store.add_manual(*fields)
             self.refresh()
 
     def detail(self,ident):
@@ -416,7 +441,7 @@ def main(argv=None):
         if not args.snapshot:
             from .qt_voice import VoiceInputController
             window.voice = VoiceInputController(window.open_input,window)
-        window.overlay = OverlayController(window.open_dashboard,window.open_input,window.complete)
+        window.overlay = OverlayController(window.open_dashboard,window.open_input,window.complete, settings=store)
         from .desktop_timing import ReminderRuntime
         window.runtime = ReminderRuntime(store,window.overlay)
         window.overlay.set_resume_callback(window.runtime.resume)
@@ -426,6 +451,7 @@ def main(argv=None):
         menu = QMenu()
         menu.addAction("대시보드",window.open_dashboard)
         menu.addAction("빠른 입력",window.open_input)
+        menu.addAction("상시 패널 표시 / 숨김",window.overlay._toggle_visible)
         def quit_app():
             if QMessageBox.question(window,"업무 비서 종료","종료하면 업무 알림이 멈춥니다. 종료할까요?")==QMessageBox.Yes:
                 app.quit()
