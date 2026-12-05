@@ -651,7 +651,7 @@ def analyze(text, images=(), *, timeout=150.0, cancel=None):
         raise
 
 
-def check_subscription(*, timeout=15.0, cancel=None):
+def check_subscription(*, timeout=45.0, cancel=None):
     """Verify the installed CLI and subscription login without sending source material."""
     deadline = _deadline(timeout, cancel)
     try:

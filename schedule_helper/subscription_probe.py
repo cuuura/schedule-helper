@@ -288,7 +288,7 @@ def run_probe(mode="offline", *, timeout=150.0, cancel_after=5.0, cancel=None, p
         if progress is not None:
             progress("auth", 0, 1)
         try:
-            version = check_subscription(timeout=min(15.0, timeout), cancel=cancel)
+            version = check_subscription(timeout=min(45.0, timeout), cancel=cancel)
             report["subscription_check"] = "verified"
             if version is not None:
                 report["cli_version"] = version

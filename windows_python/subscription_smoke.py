@@ -20,7 +20,7 @@ SIGNED_UPDATE_SHA256 = "22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656
 def probe(executable, mode, report, expected_exit, *, env=None):
     run = subprocess.run(
         [executable, "--subscription-check", mode, "--report", report],
-        cwd=report.parent, timeout=60, check=False, env=env,
+        cwd=report.parent, timeout=120, check=False, env=env,
     )
     if run.returncode != expected_exit:
         raise RuntimeError(f"{mode}: expected exit {expected_exit}, got {run.returncode}")
@@ -42,7 +42,9 @@ def verify_signed_out(executable, root, binary, version, expected, *, env):
         assert b"--claudeai" in login_help.stdout
         for mode in ("--auth-only", "--registration-only"):
             report = probe(executable, mode, root / f"{version}-{mode[2:]}.json", 3, env=env)
-            assert report["subscription_check"] == "auth" and report["source_cases_attempted"] == 0
+            outcome = (report.get("subscription_check"), report.get("source_cases_attempted"))
+            if outcome != ("auth", 0):
+                raise AssertionError(f"{version} {mode}: expected signed-out auth before submission, observed {outcome}")
     finally:
         binary.unlink()
     print(f"Packaged Claude {version} detected signed-out state before sending any fixture", flush=True)
