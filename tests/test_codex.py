@@ -12,7 +12,7 @@ from schedule_helper._claude_process import Deadline
 try:
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QPushButton
+    from PySide6.QtWidgets import QApplication
 except ImportError:
     QApplication = None
 
@@ -68,13 +68,18 @@ class CodexFallbackTests(unittest.TestCase):
             try:
                 settings.show()
                 self.app.processEvents()
-                check = next(control for control in settings.findChildren(QPushButton)
-                             if control.text() == "Codex 연결 확인")
+                self.assertIn("Claude Code · 선택됨", settings.analysis_engine.text())
+                check = settings.codex_check
+                self.assertFalse(check.isVisible())
+                settings.advanced_toggle.click()
+                self.assertTrue(check.isVisible())
                 self.assertTrue(check.isEnabled())
                 with patch.object(codex, "check_subscription", return_value=report) as probe:
                     QTest.mouseClick(check, Qt.MouseButton.LeftButton)
                     self.wait(check.isEnabled)
                     probe.assert_called_once_with()
+                self.assertIn("0.172.0", settings.codex_status.text())
+                self.assertEqual(settings.claude_status.text(), "연결 확인 전")
                 self.assertIsNone(store.get_setting("ai_engine"))
                 store.set_setting("ai_engine", "codex")
                 settings.refresh_engine()
@@ -83,6 +88,45 @@ class CodexFallbackTests(unittest.TestCase):
                 self.assertEqual(store.get_setting("ai_engine"), "codex")
                 QTest.mouseClick(settings.use_claude_button, Qt.MouseButton.LeftButton)
                 self.assertEqual(store.get_setting("ai_engine"), "claude-code")
+            finally:
+                settings.close()
+
+    def test_claude_login_and_synthetic_registration_report_different_results(self):
+        from schedule_helper import claude
+        from schedule_helper.desktop_store import DesktopStore
+        from schedule_helper.qt_ai_settings import AiSettings
+
+        with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "settings.sqlite3") as store:
+            settings = AiSettings(store, lambda: None)
+            settings.show()
+            try:
+                with (patch.object(claude, "check_subscription", side_effect=claude.ClaudeError("auth")),
+                      patch.object(claude, "login_subscription", return_value="2.1.337") as login):
+                    settings.claude_check.click()
+                    self.wait(settings.claude_check.isEnabled)
+                    self.assertIn("구독 로그인이 필요", settings.claude_status.text())
+                    self.assertIsNone(store.get_setting("claude_login_verified_utc"))
+                    login.assert_not_called()
+                    settings.claude_login.click()
+                    self.wait(settings.claude_check.isEnabled)
+                    login.assert_called_once_with()
+                self.assertIn("2.1.337", settings.claude_status.text())
+                self.assertIsNotNone(store.get_setting("claude_login_verified_utc"))
+                self.assertEqual(settings.claude_registration.text(), "합성 자료 등록 검증 전")
+                dialog = settings.open_subscription_probe()
+                dialog.report_completed.emit({"mode": "offline-fixtures", "status": "complete"})
+                self.assertEqual(settings.claude_registration.text(), "합성 자료 등록 검증 전")
+                dialog.report_completed.emit({"mode": "registration-only", "subscription_check": "verified",
+                                              "registration": {"verified": False}})
+                self.assertIn("검증 미완료", settings.claude_registration.text())
+                dialog.report_completed.emit({"mode": "registration-only", "subscription_check": "verified",
+                                              "registration": {"verified": True}})
+                self.assertIn("검증 성공", settings.claude_registration.text())
+                self.assertIsNotNone(store.get_setting("claude_test_verified_utc"))
+                reopened = AiSettings(store, lambda: None)
+                self.assertIn("구독 확인", reopened.previous_checks.text())
+                self.assertIn("합성 등록", reopened.previous_checks.text())
+                self.assertEqual(reopened.claude_status.text(), "연결 확인 전")
             finally:
                 settings.close()
 

@@ -11,6 +11,7 @@ from pathlib import Path
 import platform
 import re
 import stat
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -21,6 +22,7 @@ from ._windows_signer import verify_publisher
 from .deadline_evidence import DETAIL_KEYS, _quote, normalize_details
 
 OFFICIAL_VERSION = "2.1.332"
+SUBSCRIPTION_LOGIN_ARGS = ("--restricted", "--safe-mode", "--setting-sources", "", "auth", "login", "--claudeai")
 MAX_RECEIPT_BYTES = 64 * 1024
 MAX_INPUT_CHARS = 42000
 MAX_CATEGORY_NAMES = 32
@@ -63,15 +65,18 @@ return tasks:[] without no_action_required.
 Respond with JSON only. For the isolation preflight, return exactly {"tasks":[]}."""
 MESSAGES = {
     "unavailable": "공식 Claude Code CLI를 찾지 못했습니다.",
+    "native_required": "Claude 명령 스크립트만 찾았습니다. 설치 안내에서 공식 Windows 네이티브 Claude Code를 설치하세요.",
     "unsupported_cli": "공식 Claude Code 네이티브 설치본의 서명 또는 무결성을 확인하지 못했습니다.",
     "isolation": "Claude Code의 도구와 설정이 격리된 분석 세션을 확인하지 못했습니다.",
     "auth": "Claude Code CLI에서 개인 Claude 구독으로 로그인한 뒤 다시 시도하세요.",
+    "login_closed": "Claude 구독 로그인이 완료되지 않았습니다. 다시 로그인하거나 연결 확인을 실행하세요.",
     "timeout": "Claude Code 응답 제한 시간이 지났습니다.",
     "cancelled": "Claude Code 분석을 취소했습니다.",
     "invalid_response": "Claude Code 응답 형식이 올바르지 않습니다.",
     "no_proposals": "업무를 추출하지 못했습니다. 원본은 자료함에 남아 있습니다. 더 선명한 캡처로 다시 분석하거나 직접 등록하세요.",
     "limit": "Claude Code 구독 사용 한도에 도달했습니다.",
     "cli_error": "Claude Code를 시작하거나 분석을 완료하지 못했습니다.",
+    "version_changed": "Claude Code 버전이 바뀌었습니다. 새 품질 응답 파일을 선택하세요.",
 }
 
 
@@ -307,6 +312,16 @@ def _check_policy():
         raise ClaudeError("isolation") from None
 
 
+def _cli_directories(windows):
+    yield Path.home() / ".local" / "bin"
+    if not windows:
+        return
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        location = Path(entry.strip().strip('"'))
+        if location.is_absolute():
+            yield location
+
+
 @contextmanager
 def _verified_binary(deadline):
     machine = platform.machine().lower()
@@ -314,33 +329,48 @@ def _verified_binary(deadline):
     info = BINARIES.get((sys.platform, arch))
     if not info:
         raise ClaudeError("unsupported_cli")
-    native_name = "claude.exe" if os.name == "nt" else "claude"
-    path = Path.home() / ".local" / "bin" / native_name
+    windows = sys.platform == "win32"
+    native_name = "claude.exe" if windows else "claude"
+    directories = tuple(dict.fromkeys(_cli_directories(windows)))
+    visited = set()
     try:
-        path = path.resolve(strict=True)
-        with open_executable(path) as binary:
-            descriptor = binary.fileno()
-            file = os.fstat(descriptor)
-            if not stat.S_ISREG(file.st_mode):
-                raise ClaudeError("unsupported_cli")
-            verified = False
-            if file.st_size == info[0]:
-                digest = hashlib.sha256()
-                for block in iter(lambda: binary.read(1024 * 1024), b""):
-                    deadline.check()
-                    digest.update(block)
-                verified = digest.hexdigest() == info[1]
-            if not verified and os.name == "nt":
-                with TemporaryDirectory(prefix="schedule-claude-signature-") as work:
-                    verified = verify_publisher(path, "Anthropic, PBC", work, _private_environment(work), deadline)
-            if not verified:
-                raise ClaudeError("unsupported_cli")
-            launch = str(path) if os.name == "nt" else f"/proc/self/fd/{descriptor}"
-            yield [str(path)], launch, descriptor if os.name != "nt" else None
-    except FileNotFoundError:
-        raise ClaudeError("unavailable") from None
+        for directory in directories:
+            deadline.check()
+            try:
+                path = (directory / native_name).resolve(strict=True)
+            except FileNotFoundError:
+                continue
+            if path in visited:
+                continue
+            visited.add(path)
+            if (windows and path.suffix.lower() != ".exe") or not path.is_file():
+                continue
+            with open_executable(path) as binary:
+                descriptor = binary.fileno()
+                file = os.fstat(descriptor)
+                if not stat.S_ISREG(file.st_mode):
+                    continue
+                verified = False
+                if file.st_size == info[0]:
+                    digest = hashlib.sha256()
+                    for block in iter(lambda: binary.read(1024 * 1024), b""):
+                        deadline.check()
+                        digest.update(block)
+                    verified = digest.hexdigest() == info[1]
+                if not verified and windows:
+                    with TemporaryDirectory(prefix="schedule-claude-signature-") as work:
+                        verified = verify_publisher(path, "Anthropic, PBC", work, _private_environment(work), deadline)
+                if verified:
+                    launch = str(path) if windows else f"/proc/self/fd/{descriptor}"
+                    yield [str(path)], launch, None if windows else descriptor
+                    return
     except OSError:
         raise ClaudeError("cli_error") from None
+    if visited:
+        raise ClaudeError("unsupported_cli")
+    if windows and any((folder / name).is_file() for folder in directories for name in ("claude.cmd", "claude.bat")):
+        raise ClaudeError("native_required")
+    raise ClaudeError("unavailable")
 
 
 def _private_environment(work):
@@ -482,7 +512,8 @@ def _exchange(command, program, fd, work, text, images, deadline, *, instruction
     (path / "mcp.json").write_text('{"mcpServers":{}}', encoding="utf-8")
     (path / "settings.json").write_text(
         '{"disableAllHooks":true,"disableClaudeAiConnectors":true,"autoMemoryEnabled":false,'
-        '"disableWorkflows":true,"claudeMdExcludes":["**"]}', encoding="utf-8",
+        '"disableWorkflows":true,"claudeMdExcludes":["**"],'
+        '"enabledPlugins":{"cc-plugin-verbs@builtin":false}}', encoding="utf-8",
     )
     arguments = [
         "-p", "--restricted", "--safe-mode", "--tools", "", "--setting-sources", "",
@@ -523,13 +554,24 @@ def _deadline(timeout, cancel, *, check_policy=False):
     return Deadline(timeout, cancel, gate=_require_ai_session if check_policy else None)
 
 
-def _run_request(text, images, timeout, cancel, instructions):
+def _installed_version(command, program, fd, work, deadline):
+    with _launch(command, program, fd, ["--version"], work, deadline) as session:
+        session.send(None)
+        first = session.read()
+        status = first and session.read() is None and session.wait() == 0
+    version = re.fullmatch(rb"([0-9][A-Za-z0-9.+-]{0,39}) \(Claude Code\)", first.strip()) if status else None
+    return version[1].decode("ascii") if version else None
+
+
+def _run_request(text, images, timeout, cancel, instructions, *, required_version=None):
     text, images = _input(text, images)
     deadline = _deadline(timeout, cancel, check_policy=True)
     try:
         deadline.check()
         _check_policy()
         with _verified_binary(deadline) as (command, program, fd), TemporaryDirectory(prefix="schedule-claude-") as work:
+            if required_version is not None and _installed_version(command, program, fd, work, deadline) != required_version:
+                raise ClaudeError("version_changed")
             return _exchange(command, program, fd, work, text, images, deadline, instructions=instructions)
     except ProcessInterrupted as error:
         disable_ai_for_session(error.code)
@@ -541,9 +583,9 @@ def _run_request(text, images, timeout, cancel, instructions):
         raise ClaudeError("cli_error") from None
 
 
-def analyze_receipt(text, images=(), *, timeout=150.0, cancel=None):
+def analyze_receipt(text, images=(), *, timeout=150.0, cancel=None, required_version=None):
     """Obtain bounded result text for durable storage before task validation."""
-    return _run_request(text, images, timeout, cancel, INSTRUCTIONS)
+    return _run_request(text, images, timeout, cancel, INSTRUCTIONS, required_version=required_version)
 
 
 def parse_task_update(raw):
@@ -568,11 +610,11 @@ def propose_task_update(title, question, due_date=None, *, context=(), timeout=1
         'messages. Use no tools. Return exactly '
         '{"action":"NONE","date":null,"answer":"…"} with a concise answer in Korean. '
         'Use COMPLETE only for a reported or explicitly requested completion, DEADLINE only when the user explicitly '
-        'requests an absolute date printed in user_question, and NONE for uncertain dates, unrelated questions or any '
+        'requests a date in requested_deadlines (an explicit date, or day of the existing deadline month), and NONE for uncertain dates, unrelated questions or any '
         'other mutation. date is null except for DEADLINE, where it must be YYYY-MM-DD. Never claim to have applied anything. '
         'For the isolation preflight, return exactly {"tasks":[]}.'
     )
-    from .task_chat import CONTEXT_CHARS, CONTEXT_TURNS
+    from .task_chat import CONTEXT_CHARS, CONTEXT_TURNS, requested_deadlines
 
     prior = []
     budget = CONTEXT_CHARS
@@ -590,7 +632,7 @@ def propose_task_update(title, question, due_date=None, *, context=(), timeout=1
         if not budget:
             break
     data = json.dumps(dict(selected_title=title, existing_due=due_date, user_question=question,
-                           prior_conversation=prior), ensure_ascii=False)
+                           prior_conversation=prior, requested_deadlines=requested_deadlines(question, due_date)), ensure_ascii=False)
     raw = _run_request(data, (), timeout, cancel, prompt)
     try:
         return parse_task_update(raw)
@@ -617,13 +659,30 @@ def check_subscription(*, timeout=15.0, cancel=None):
         _check_policy()
         with _verified_binary(deadline) as (command, program, fd), TemporaryDirectory(prefix="schedule-claude-") as work:
             _auth(command, program, fd, work, deadline)
-            with _launch(command, program, fd, ["--version"], work, deadline) as session:
-                session.send(None)
-                first = session.read()
-                status = first and session.read() is None and session.wait() == 0
-            version = re.fullmatch(rb"([0-9][A-Za-z0-9.+-]{0,39}) \(Claude Code\)", first.strip()) if status else None
-            return version[1].decode("ascii") if version else None
+            return _installed_version(command, program, fd, work, deadline)
     except ProcessInterrupted as error:
         raise ClaudeError(error.code) from None
     except OSError:
         raise ClaudeError("cli_error") from None
+
+
+def login_subscription():
+    """Open the vendor's Windows login console and verify the resulting subscription."""
+    if sys.platform != "win32":
+        raise ClaudeError("unsupported_cli")
+    deadline = _deadline(20.0, None)
+    try:
+        _check_policy()
+        with TemporaryDirectory(prefix="schedule-claude-login-") as work:
+            with _verified_binary(deadline) as (command, program, _):
+                args = [*command, *SUBSCRIPTION_LOGIN_ARGS]
+                child = subprocess.Popen(args, executable=program, cwd=work, env=_private_environment(work),
+                                         creationflags=subprocess.CREATE_NEW_CONSOLE)
+            with child:
+                if child.wait() != 0:
+                    raise ClaudeError("login_closed")
+    except ProcessInterrupted as error:
+        raise ClaudeError(error.code) from None
+    except OSError:
+        raise ClaudeError("cli_error") from None
+    return check_subscription()

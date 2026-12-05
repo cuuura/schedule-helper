@@ -27,6 +27,9 @@ def main():
         "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
         "ANTHROPIC_BASE_URL", "PYTHONPATH",
     ))
+    if args == ["--version"]:
+        print("2.1.332 (Claude Code)")
+        return 0
     if "auth" in args:
         if mode == "auth":
             emit(dict(loggedIn=False))
@@ -38,7 +41,9 @@ def main():
         assert args[args.index(flag) + 1] == ""
     assert {"--restricted", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"} <= set(args)
     assert json.loads(Path("mcp.json").read_text()) == {"mcpServers": {}}
-    assert json.loads(Path("settings.json").read_text())["disableAllHooks"] is True
+    settings = json.loads(Path("settings.json").read_text())
+    assert settings["disableAllHooks"] is True
+    assert settings["enabledPlugins"] == {"cc-plugin-verbs@builtin": False}
     for command, answer in (
         ("initialize", dict(commands=[], account=dict(apiProvider="firstParty"))),
         ("mcp_status", dict(mcpServers=[])),
@@ -55,8 +60,9 @@ def main():
         Path(marker).write_text(str(os.getpid()))
         time.sleep(60)
         return 1
+    plugins = [{"name": "cc-plugin-verbs", "path": "builtin"}] if mode == "unexpected_plugin" else []
     emit(dict(type="system", subtype="init", tools=["Read"] if mode == "tool_inventory" else [],
-              plugins=[], mcp_servers=[], skills=[], apiKeySource="none",
+              plugins=plugins, mcp_servers=[], skills=[], apiKeySource="none",
               permissionMode="dontAsk", cwd=os.getcwd()))
     if mode == "tool_block":
         emit(dict(type="assistant", message=dict(content=[dict(type="tool_use", name="Read")])))

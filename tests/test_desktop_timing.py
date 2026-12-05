@@ -105,6 +105,46 @@ class DesktopTimingTests(TestCase):
         self.assertEqual(statuses[waiting]["status"], "기다리는 중")
         self.assertEqual([title for title, _, _ in self.presenter.cards], ["현재 업무 알림"])
 
+    def test_late_created_date_only_task_uses_end_without_repeating_an_earlier_warning(self):
+        self.store.set_setting("work_end", "18:00")
+        early = self.store.add_manual("먼저 등록한 업무", self.now.date().isoformat())
+        self.store._connection.execute("UPDATE tasks SET created_at=? WHERE id=?", (_stamp(self.now), early))
+        self.now = self.now.replace(hour=16, minute=59)
+        self.tick()
+        for _ in range(6):
+            self.tick(1)
+        self.assertEqual([(title, detail.splitlines()[0]) for title, detail, _ in self.presenter.cards],
+                         [("먼저 등록한 업무", "오늘 마감 · 사전 경고")])
+
+        self.now = self.now.replace(minute=30)
+        self.tick(recovering=True)
+        late = self.store.add_manual("경고 이후 등록한 업무", self.now.date().isoformat())
+        self.store._connection.execute("UPDATE tasks SET created_at=? WHERE id=?", (_stamp(self.now), late))
+        self.now = self.now.replace(minute=59)
+        self.tick(recovering=True)
+        self.tick(1)
+        self.assertEqual([(title, detail.splitlines()[0]) for title, detail, _ in self.presenter.cards],
+                         [("먼저 등록한 업무", "오늘 마감 · 사전 경고"), ("경고 이후 등록한 업무", "마감 시각 도달")])
+
+    def test_converted_annual_task_sends_preparation_on_next_workday_not_a_deadline(self):
+        self.now = datetime(2027, 4, 6, 8, 59, tzinfo=KST)
+        planner = PlanningStore(self.store)
+        planner.import_annual("연간 교재 계획\t2025-04-04\t학사\t\n")
+        task = planner.decide_annual(planner.annual_candidates(2027)[0], "올해도 진행")
+        self.store._connection.execute("UPDATE tasks SET created_at=? WHERE id=?", (_stamp(self.now - timedelta(days=10)), task))
+        self.store.set_setting("workday_override:2027-04-05", "holiday")
+        self.store.set_setting("notification_quiet_hours", "22:00/07:00")
+        initial = self.tick()[0]
+        self.assertIsNone(initial["due"])
+        self.assertFalse(initial["deadline_overdue"])
+        for _ in range(6):
+            self.tick(1)
+        self.assertEqual([(title, detail.splitlines()[0]) for title, detail, _ in self.presenter.cards],
+                         [("연간 교재 계획", "권장 착수일 도래")])
+        self.assertNotIn("기한 ", self.presenter.cards[0][1])
+        self.tick(1)
+        self.assertEqual(len(self.presenter.cards), 1)
+
     def test_restart_distinguishes_queued_and_attempted_alerts(self):
         first = self.add_reminder("아직 발송 대기", 1)
         second = self.add_reminder("카드 표시 시도", 1)

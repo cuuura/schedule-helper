@@ -29,7 +29,8 @@ def button(label, action, primary=False):
 
 def manual_fields(parent, title="", due=""):
     from datetime import date
-    from PySide6.QtWidgets import QDialogButtonBox
+    from PySide6.QtCore import QDate
+    from PySide6.QtWidgets import QCalendarWidget, QDialogButtonBox, QMenu, QToolButton, QWidgetAction
     dialog = QDialog(parent)
     dialog.setWindowTitle("직접 등록")
     form = QFormLayout(dialog)
@@ -39,15 +40,40 @@ def manual_fields(parent, title="", due=""):
     deadline = QLineEdit(due or "")
     deadline.setPlaceholderText("YYYY-MM-DD · 기한이 없으면 비워 두세요")
     form.addRow("업무명", name)
-    form.addRow("실제 마감", deadline)
+    date_row = QHBoxLayout()
+    date_row.addWidget(deadline)
+    picker = QToolButton()
+    picker.setText("달력")
+    picker.setAccessibleName("마감일 달력 열기")
+    menu = QMenu(picker)
+    calendar = QCalendarWidget()
+    calendar_action = QWidgetAction(menu)
+    calendar_action.setDefaultWidget(calendar)
+    menu.addAction(calendar_action)
+    def set_day(day):
+        deadline.setText(day.toString("yyyy-MM-dd"))
+        menu.close()
+    def show_day():
+        selected = QDate.fromString(deadline.text(), "yyyy-MM-dd")
+        calendar.setSelectedDate(selected if selected.isValid() else QDate.currentDate())
+    calendar.clicked.connect(set_day)
+    calendar.activated.connect(set_day)
+    menu.aboutToShow.connect(show_day)
+    picker.setMenu(menu)
+    picker.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    date_row.addWidget(picker)
+    form.addRow("실제 마감", date_row)
     actions = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
     actions.button(QDialogButtonBox.Save).setText("등록")
     actions.button(QDialogButtonBox.Cancel).setText("취소")
     error = QLabel()
     form.addRow(error)
     def submit():
-        if not name.text().strip():
-            error.setText("업무명을 입력하세요.")
+        from .desktop_store import _title
+        try:
+            _title(name.text())
+        except ValueError as problem:
+            error.setText(str(problem))
             return
         value = deadline.text().strip()
         try:
@@ -171,6 +197,7 @@ class QuickInput(QDialog):
     updated = Signal()
     analysis_changed = Signal()
     engine_changed = Signal()
+    connection_requested = Signal()
 
     def __init__(self, store, parent=None, source_id=None, analyze=None, voice=None, open_chat=None):
         super().__init__(parent)
@@ -324,6 +351,9 @@ class QuickInput(QDialog):
         for control in (self.cancel_button, self.check_date, self.use_claude_button, self.analyze_button, self.approve_button):
             actions.addWidget(control)
         layout.addLayout(actions)
+        self.connection_button = button("AI 연결 설정 열기", lambda: self.connection_requested.emit())
+        self.connection_button.hide()
+        layout.addWidget(self.connection_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.confirmed = {}
         self.finished_analysis.connect(self.receive)
         self.paste_key = QShortcut(QKeySequence.StandardKey.Paste, content)
@@ -409,6 +439,7 @@ class QuickInput(QDialog):
         self.scroll.ensureWidgetVisible(view.question)
 
     def reload(self):
+        self.connection_button.hide()
         record = self.store.source(self.source_id) if self.source_id else None
         ready = bool(record and record["state"] == "ready")
         pending = not record or record["state"] == "pending"
@@ -838,6 +869,7 @@ class QuickInput(QDialog):
                 self.store.mark_analysis_failed(attempt.source_id, attempt.revision)
                 self.reload()
                 self.message.setText(error)
+                self.connection_button.setVisible(self.parentWidget() is not None)
                 return
             source = attempt.source_id
             review_mode = attempt.review_mode if session_block_reason() is None else 0
@@ -1063,7 +1095,9 @@ class QuickInput(QDialog):
         item = self.results.currentItem()
         pos = item.data(Qt.ItemDataRole.UserRole)[0] if item else None
         proposal = self.store.source(self.source_id)["proposals"][pos] if pos is not None else {}
-        fields = manual_fields(self, proposal.get("title",""), self.confirmed.get(pos,
+        record = self.store.source(self.source_id) if self.source_id else None
+        first_line = next((line.strip() for line in (record["input"] if record else "").splitlines() if line.strip()), "")
+        fields = manual_fields(self, proposal.get("title") or " ".join(first_line.split())[:200], self.confirmed.get(pos,
             proposal.get("due_date") if proposal.get("date_grounded") else None))
         if fields:
             title, due = fields

@@ -22,6 +22,7 @@ _RECOVERY_KEY = "reminder_recovery_counts_v1"
 _OVERDUE_KEY = "reminder_recovery_overdue_v1"
 _INACTIVE_KEY = "reminder_inactive_interval_v1"
 _INACTIVE_GAP = timedelta(minutes=2)
+_PREPARATION_NOTICE_TIME = time(9)
 
 
 def _time(value: str | None) -> time | None:
@@ -64,6 +65,14 @@ class WorkdayCalendar:
         while count:
             day -= timedelta(days=1)
             count -= int(self.working(day))
+        return day
+
+    def preparation_day(self, nominal: date) -> date | None:
+        day = nominal
+        while not self.working(day):
+            if day == date.max:
+                return None
+            day += timedelta(days=1)
         return day
 
     def cutoff(self, day: date, exact: time | None = None) -> datetime | None:
@@ -159,6 +168,16 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
         yield _Signal(task["id"], utc_at, task["title"], detail, mode, urgent,
                       completion_check=task.get("completion_check") or "", due_label=due_label)
 
+    created = _utc(task.get("created_utc"))
+    if nominal := task.get("annual_preparation"):
+        preparation_day = calendar.preparation_day(date.fromisoformat(nominal))
+        if preparation_day is not None:
+            at = datetime.combine(preparation_day, _PREPARATION_NOTICE_TIME, KST)
+            # A task converted during its own preparation day may still receive the cue.
+            if created is not None and created.astimezone(KST).date() == preparation_day:
+                at = max(at, created)
+            yield from signal(at, "권장 착수일 도래")
+
     recheck = task.get("recheck_date")
     if recheck:
         yield from signal(recheck_moment(recheck, task.get("recheck_time"), KST), "대기 재확인")
@@ -174,7 +193,7 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
         return
     if mode == "normal":
         advance = datetime.combine(day, time(17), KST)
-        warning = exact is None and advance < cutoff
+        warning = exact is None and advance < cutoff and (created is None or created <= advance)
         yield from signal(advance if warning else cutoff, "오늘 마감 · 사전 경고" if warning else "마감 시각 도달",
                           not warning or task.get("priority") == 2)
     else:

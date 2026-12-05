@@ -21,6 +21,22 @@ def _mentioned_dates(question):
             continue
 
 
+def requested_deadlines(question, existing_due):
+    explicit = tuple(_mentioned_dates(question))
+    if explicit or not existing_due:
+        return explicit
+    # Resolve the short form shown in the dashboard mockup against the selected deadline.
+    if re.search(r"다음|지난|이번|내년|올해|[0-9]\s*(?:월|년|[./-])", question):
+        return ()
+    match = re.search(r"(?:마감(?:일)?|기한)(?:을|를|은|는)?\s*([0-9]{1,2})일(?:로|까지)(?:\s|$)", question)
+    if not match:
+        return ()
+    try:
+        return (date.fromisoformat(existing_due).replace(day=int(match[1])).isoformat(),)
+    except ValueError:
+        return ()
+
+
 def _target(connection, task_id):
     return connection.execute("""
         SELECT t.id,t.title,t.completed_at,d.due_date,ti.instance
@@ -109,6 +125,25 @@ class TaskChatStore:
             (task_id, target["instance"], _current_session(self._connection, target), max(1, min(limit, 50))),
         )]
 
+    def shared_chat_rows(self, limit=30):
+        """One local timeline, including prior desktop sessions for extant tasks."""
+        return [dict(row) for row in self._connection.execute("""
+            SELECT c.* FROM workspace_chat c JOIN task_instances ti
+              ON ti.task_id=c.task_id AND ti.instance=c.instance
+            WHERE NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=c.task_id)
+            ORDER BY c.id DESC LIMIT ?
+        """, (max(1, min(limit, 200)),))]
+
+    def pending_chat_review(self, task_id, request_id=None):
+        row = self._connection.execute("""
+            SELECT c.* FROM workspace_chat c JOIN task_instances ti
+              ON ti.task_id=c.task_id AND ti.instance=c.instance
+            WHERE c.task_id=? AND c.state='review' AND (? IS NULL OR c.id=?)
+              AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=c.task_id)
+            ORDER BY c.id DESC LIMIT 1
+        """, (task_id, request_id, request_id)).fetchone()
+        return dict(row) if row else None
+
     def task_chat_rows(self, task_id=None, *, limit=50):
         if type(limit) is not int or not 1 <= limit <= 200:
             raise ValueError("대화 기록 표시 범위를 확인하세요.")
@@ -133,10 +168,10 @@ class TaskChatStore:
         analysis = parse_task_update(proposal)
         action, day, answer = analysis["action"], analysis["date"], analysis["answer"]
         with self._write() as connection:
-            row = connection.execute("SELECT question FROM workspace_chat WHERE id=? AND state='pending'", (chat_id,)).fetchone()
+            row = connection.execute("SELECT question,original_due FROM workspace_chat WHERE id=? AND state='pending'", (chat_id,)).fetchone()
             if row is None:
                 return False
-            if action == "DEADLINE" and day not in _mentioned_dates(row["question"]):
+            if action == "DEADLINE" and day not in requested_deadlines(row["question"], row["original_due"]):
                 # A date supplied only by the model cannot become actionable.
                 action, day, answer = "NONE", None, "요청에 변경할 마감일을 연도와 함께 적어 주세요."
             connection.execute(
@@ -170,7 +205,7 @@ class TaskChatStore:
                 connection.execute("UPDATE tasks SET completed_at=? WHERE id=?", (now, chat["task_id"]))
                 event = "대화에서 완료 확인"
             else:
-                if day not in _mentioned_dates(chat["question"]):
+                if day not in requested_deadlines(chat["question"], chat["original_due"]):
                     raise ValueError("요청에서 마감일을 확인할 수 없습니다.")
                 connection.execute(
                     "INSERT OR REPLACE INTO task_deadlines(task_id,due_date) VALUES (?,?)", (chat["task_id"], day)

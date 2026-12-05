@@ -209,7 +209,12 @@ class DesktopStore(TaskChatStore):
         return path
 
     def tasks(self) -> list[dict]:
+        from .annual_preparation import has_annual_preparations
+
         recheck_clock, recheck_join = waiting_join(self._connection)
+        has_preparation = has_annual_preparations(self._connection)
+        preparation_date = "ap.preparation_date" if has_preparation else "NULL"
+        preparation_join = "LEFT JOIN annual_preparations ap ON ap.task_id=t.id" if has_preparation else ""
         return [dict(row) for row in self._connection.execute(
             f"""
             SELECT t.id,t.title,d.due_date AS due,
@@ -217,10 +222,11 @@ class DesktopStore(TaskChatStore):
                 COALESCE(b.category,'') AS category,t.reminder_at AS reminder_utc,t.completed_at AS completed_utc,
                 t.created_at AS created_utc,b.recheck_date,
                 CASE WHEN t.completed_at IS NULL THEN {recheck_clock} ELSE NULL END AS recheck_time,
-                p.due_time,p.internal_due,p.priority,p.completion_check
+                p.due_time,p.internal_due,p.priority,p.completion_check,{preparation_date} AS annual_preparation
             FROM tasks t LEFT JOIN task_deadlines d ON d.task_id=t.id
             LEFT JOIN task_board b ON b.task_id=t.id LEFT JOIN task_plan p ON p.task_id=t.id
             {recheck_join}
+            {preparation_join}
             WHERE NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)
             ORDER BY t.id
             """

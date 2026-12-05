@@ -75,8 +75,37 @@ class NativeTaskChatTests(unittest.TestCase):
         QTimer.singleShot(50, lambda: QApplication.activeModalWidget().button(QMessageBox.StandardButton.Yes).click())
         QTest.mouseClick(pane.undo_button, Qt.MouseButton.LeftButton)
         self.assertEqual(self.store.tasks()[0]["due"], "2028-05-11")
-        QTest.mouseClick(pane.new_button, Qt.MouseButton.LeftButton)
-        self.assertEqual(pane.history.toPlainText(), "")
+        other = self.store.add_manual("연구 계획 회의")
+        pane.set_task(other)
+        self.assertIn("시설 안전 점검", pane.history.toPlainText())
+        self.assertFalse(pane.review.isVisible())
+
+    def test_inbox_opens_selected_request_even_after_recent_history_scrolls_out(self):
+        from PySide6.QtWidgets import QListWidgetItem
+        from schedule_helper.desktop import Workspace
+        from schedule_helper.confirmations import entries
+        for day in (18, 20):
+            row = self.store.start_task_chat(self.task, f"결과보고서 마감 {day}일로 바꿔줘")
+            self.store.save_task_chat(row["id"], dict(action="DEADLINE", date=f"2028-05-{day}", answer="변경 확인"))
+        for _ in range(30):
+            row = self.store.start_task_chat(self.task, "지금 상태")
+            self.store.save_task_chat(row["id"], dict(action="NONE", date=None, answer="확인했습니다."))
+        window = Workspace(self.store)
+        try:
+            window.review_items = [r for r in entries(self.store) if r["kind"] == "chat"]
+            self.assertEqual(len(window.review_items), 2)
+            requested = min(r["position"] for r in window.review_items)
+            index = next(i for i, r in enumerate(window.review_items) if r["position"] == requested)
+            item = QListWidgetItem()
+            item.setData(Qt.UserRole, f"review/{index}")
+            window.open_row(item)
+            self.assertEqual(window.chat.pending["id"], requested)
+            self.assertIn("2028-05-18", window.chat.change.text())
+            self.assertEqual(self.store.tasks()[0]["due"], "2028-05-11")
+            self._answer_confirmation(window.chat, True)
+            self.assertEqual(self.store.tasks()[0]["due"], "2028-05-18")
+        finally:
+            window.close()
 
     def test_offline_failure_is_visible_and_no_action_runs(self):
         from schedule_helper.claude import ClaudeError

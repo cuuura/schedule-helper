@@ -52,8 +52,15 @@ class ClaudeTransportTests(unittest.TestCase):
         self.assertEqual(parsed["tasks"][0]["due_date"], "2028-05-12")
         self.assertEqual(parsed["document"]["issued"], "2028-05-01")
 
+    def test_quality_recording_checks_same_executable_version_before_source(self):
+        self.assert_failure("ok", "version_changed", required_version="2.1.333")
+        self.assertFalse(self.marker.exists())
+        self.assertIn("tasks", claude.parse_receipt(self.call("ok", required_version="2.1.332")))
+        self.assertTrue(self.marker.exists())
+
     def test_auth_and_tool_fail_closed_before_source(self):
-        for mode, code in (("auth", "auth"), ("tool_inventory", "isolation"), ("tool_block", "isolation")):
+        for mode, code in (("auth", "auth"), ("tool_inventory", "isolation"), ("tool_block", "isolation"),
+                           ("unexpected_plugin", "isolation")):
             with self.subTest(mode=mode), patch.object(claude, "_SESSION", claude._SessionPolicy()):
                 self.assert_failure(mode, code)
                 self.assertFalse(self.marker.exists())
@@ -82,6 +89,39 @@ class ClaudeTransportTests(unittest.TestCase):
         self.assertEqual(receipt, "{not json")
         with self.assertRaises(claude.ClaudeError):
             claude.parse_receipt(receipt)
+
+    def test_interactive_login_launches_only_verified_cli_then_checks_subscription(self):
+        program = "C:/Test Profile/.local/bin/claude.exe"
+
+        @contextmanager
+        def verified(_deadline):
+            yield [program], program, None
+
+        with (
+            patch.object(claude.sys, "platform", "win32"),
+            patch.object(claude, "_check_policy"),
+            patch.object(claude, "_verified_binary", verified),
+            patch.object(claude.subprocess, "CREATE_NEW_CONSOLE", 16, create=True),
+            patch.object(claude.subprocess, "Popen") as launch,
+            patch.object(claude, "check_subscription", return_value="2.1.337") as check,
+            patch.dict(os.environ, {"ANTHROPIC_API_KEY": "synthetic", "CLAUDE_CODE_OAUTH_TOKEN": "synthetic"}),
+        ):
+            launch.return_value.wait.return_value = 0
+            self.assertEqual(claude.login_subscription(), "2.1.337")
+            self.assertEqual(launch.call_args.args[0], [program, "--restricted", "--safe-mode", "--setting-sources", "",
+                                                       "auth", "login", "--claudeai"])
+            options = launch.call_args.kwargs
+            self.assertEqual(options["executable"], program)
+            self.assertEqual(options["creationflags"], 16)
+            self.assertNotIn("ANTHROPIC_API_KEY", options["env"])
+            self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", options["env"])
+            self.assertNotIn("stdout", options)
+            check.assert_called_once_with()
+            launch.return_value.wait.return_value = 1
+            with self.assertRaises(claude.ClaudeError) as cancelled:
+                claude.login_subscription()
+            self.assertEqual(cancelled.exception.code, "login_closed")
+            check.assert_called_once_with()
 
     def test_process_deadline_and_cancel(self):
         before = monotonic()

@@ -12,10 +12,30 @@ import tempfile
 import time
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from schedule_helper.overlay_placement import OverlaySettings, _MonitorInfo
 from schedule_helper.qt_overlay import OverlayController
+
+
+def _rect_tuple(bounds) -> tuple[int, int, int, int]:
+    return bounds.left, bounds.top, bounds.right, bounds.bottom
+
+
+def _assert_aligned(header, body, monitor_bounds) -> None:
+    if any(abs(delta) > 1 for delta in (header[0] - body[0], header[2] - body[2], header[3] - body[1])):
+        raise AssertionError(f"native header/body edges do not line up: {header}, {body}")
+    left, top, right, bottom = monitor_bounds
+    for part in (header, body):
+        if not (left - 1 <= part[0] < part[2] <= right + 1 and top - 1 <= part[1] < part[3] <= bottom + 1):
+            raise AssertionError(f"native panel extends outside its selected monitor: {part} in {monitor_bounds}")
+
+
+def _passive_taps(bounds) -> tuple[tuple[int, int], ...]:
+    width, height = bounds.right - bounds.left, bounds.bottom - bounds.top
+    return tuple((bounds.left + width * column // 4, bounds.top + 8 if row == 0 else bounds.top + height * row // 4)
+                 for column, row in ((2, 0), (1, 1), (2, 2), (3, 3), (1, 3)))
 
 
 def external(root: Path) -> int:
@@ -59,20 +79,41 @@ def main(root: Path) -> None:
     user.GetWindowRect.restype = wintypes.BOOL
     user.GetForegroundWindow.argtypes = ()
     user.GetForegroundWindow.restype = wintypes.HWND
+    user.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
+    user.GetCursorPos.restype = wintypes.BOOL
     user.SetCursorPos.argtypes = (ctypes.c_int, ctypes.c_int)
     user.SetCursorPos.restype = wintypes.BOOL
+    user.GetDpiForWindow.argtypes = (wintypes.HWND,)
+    user.GetDpiForWindow.restype = wintypes.UINT
+    user.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+    user.MonitorFromPoint.restype = wintypes.HMONITOR
+    user.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    user.PostMessageW.restype = wintypes.BOOL
     user.mouse_event.argtypes = (wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t)
     user.mouse_event.restype = None
     user.keybd_event.argtypes = (wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t)
     user.keybd_event.restype = None
+    callback_type = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG,
+                                      wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
+    user.SetWinEventHook.argtypes = (wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, callback_type,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.DWORD)
+    user.SetWinEventHook.restype = wintypes.HANDLE
+    user.UnhookWinEvent.argtypes = (wintypes.HANDLE,)
+    user.UnhookWinEvent.restype = wintypes.BOOL
 
     overlay = OverlayController(lambda: None, lambda: None, lambda _: None)
+    original_foreground = int(user.GetForegroundWindow() or 0)
+    original_identity = overlay._windows.identity(original_foreground) if original_foreground else None
+    original_pointer = wintypes.POINT()
+    if not user.GetCursorPos(ctypes.byref(original_pointer)):
+        raise ctypes.WinError(ctypes.get_last_error())
     child = subprocess.Popen([sys.executable, "-m", "windows_python.placement_smoke", "--external", str(root)])
 
-    def tick_until(condition, label: str, seconds: float = 5):
+    def tick_until(condition, label: str, seconds: float = 5, *, process_qt=True):
         until = time.monotonic() + seconds
         while time.monotonic() < until:
-            app.processEvents()
+            if process_qt:
+                app.processEvents()
             value = condition()
             if value:
                 return value
@@ -108,12 +149,62 @@ def main(root: Path) -> None:
     def foreground():
         return int(user.GetForegroundWindow() or 0)
 
-    def measure(monitor):
+    def monitor_info(monitor):
         info = _MonitorInfo()
         info.cbSize = ctypes.sizeof(info)
         if not overlay._windows.win.GetMonitorInfoW(monitor, ctypes.byref(info)):
             raise ctypes.WinError(ctypes.get_last_error())
-        return info.work.left, info.work.top, info.work.right, info.work.bottom
+        return info
+
+    def measure(monitor):
+        return _rect_tuple(monitor_info(monitor).work)
+
+    def monitor_under_pointer():
+        point = wintypes.POINT()
+        if not user.GetCursorPos(ctypes.byref(point)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return user.MonitorFromPoint(point, 2)
+
+    def observe_foreground(perform, expected, label):
+        events = []
+
+        @callback_type
+        def record(_hook, _event, hwnd, _object, _child, _thread, _when):
+            events.append(int(hwnd or 0))
+
+        # EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT. Observe transient changes too.
+        hook = user.SetWinEventHook(3, 3, None, record, 0, 0, 0)
+        if not hook:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if foreground() != expected:
+                raise AssertionError(f"{label}: external window did not hold foreground at start")
+            perform()
+            until = time.monotonic() + 0.40
+            while time.monotonic() < until:
+                app.processEvents()
+                if foreground() != expected:
+                    raise AssertionError(f"{label}: foreground polling observed an unexpected change")
+                time.sleep(0.02)
+            if any(handle != expected for handle in events):
+                raise AssertionError(f"{label}: WinEvent reported an unexpected foreground activation")
+            return {"duration_ms": 400, "foreground_events": len(events), "unexpected_events": 0}
+        finally:
+            user.UnhookWinEvent(hook)
+
+    def geometry_on(screen, expected_monitor):
+        handles = (overlay._hotkey_window, overlay._body_hwnd)
+        def on_monitor():
+            return all(overlay._windows.win.MonitorFromWindow(hwnd, 2) == expected_monitor for hwnd in handles)
+
+        tick_until(on_monitor, f"panel did not appear on the selected screen {screen.name()}")
+        dpis = tuple(user.GetDpiForWindow(hwnd) for hwnd in handles)
+        if not dpis[0] or dpis[0] != dpis[1]:
+            raise AssertionError(f"header/body Win32 DPI differs on {screen.name()}: {dpis}")
+        header, body = (_rect_tuple(rect(hwnd)) for hwnd in handles)
+        _assert_aligned(header, body, _rect_tuple(monitor_info(expected_monitor).monitor))
+        return {"screen": screen.name(), "qt_scale": screen.devicePixelRatio(), "win32_dpi": dpis[0],
+                "header": header, "body": body}
 
     try:
         external_hwnd = tick_until(read_hwnd, "external Qt window did not appear", 20)
@@ -123,18 +214,23 @@ def main(root: Path) -> None:
                    "could not give the external test window real foreground input")
 
         overlay.update([{"id": 1, "title": "작업 영역 테스트", "due": "2030-01-01", "status": "할 일"}])
-        overlay.show()
+        target_monitor = monitor_under_pointer()
+        foreground_evidence = {"passive_panel": observe_foreground(overlay.show, external_hwnd, "passive overlay")}
         tick_until(lambda: overlay.body.isVisible(), "floating body did not appear")
-        if foreground() != external_hwnd:
-            raise AssertionError("passive overlay took focus from the external window")
+        first_screen = overlay._screen
+        measured_screens = [geometry_on(first_screen, target_monitor)]
         body = rect(overlay._body_hwnd)
         if not overlay._windows.win.SetWindowPos(external_hwnd, None, body.left - 180, body.top - 15,
                                                 body.right - body.left + 210, body.bottom - body.top + 55, 0x0014):
             raise ctypes.WinError(ctypes.get_last_error())
-        before_click = click_count()
-        click_at((body.left + body.right) // 2, (body.top + body.bottom) // 2)
-        tick_until(lambda: (click_count() == before_click + 1 and foreground() == external_hwnd),
-                   "click over the passive body did not reach the separate Windows process")
+        before_taps = click_count()
+        points = _passive_taps(body)
+        for count, (x, y) in enumerate(points, 1):
+            click_at(x, y)
+            tick_until(lambda: click_count() >= before_taps + count, f"passive body click {count}/{len(points)} never reached the external process")
+            if click_count() != before_taps + count or foreground() != external_hwnd:
+                raise AssertionError(f"passive body click {count}/{len(points)} duplicated or moved focus")
+        delivered_taps = click_count() - before_taps
 
         header = rect(overlay._hotkey_window)
         local = overlay._heading.mapTo(overlay.header, overlay._heading.rect().center())
@@ -146,6 +242,36 @@ def main(root: Path) -> None:
         user.keybd_event(0x1B, 0, 2, 0)
         tick_until(lambda: not overlay._editing and foreground() == external_hwnd,
                    "Escape did not return foreground focus to the external window")
+        if click_count() != before_taps + delivered_taps:
+            raise AssertionError("the editing header click leaked to the external process")
+
+        def show_reminder():
+            if not overlay.show_reminder("작업 영역 테스트", "마감 10분 전", mode="persistent", task_id=1):
+                raise AssertionError("persistent reminder did not display")
+
+        foreground_evidence["persistent_alert"] = observe_foreground(show_reminder, external_hwnd, "persistent reminder")
+        if overlay._alert is None or not overlay._alert.isVisible():
+            raise AssertionError("persistent reminder did not stay visible during foreground observation")
+        overlay._alert.hide()
+
+        other_screens = [screen for screen in app.screens() if screen != first_screen]
+        if other_screens:
+            # Launch the same floating panel on each real screen by selecting it with
+            # the pointer. This does not change DPI settings or simulate another display.
+            for screen in (*other_screens, first_screen):
+                overlay.hide()
+                QCursor.setPos(screen.geometry().center())
+                app.processEvents()
+                if app.screenAt(QCursor.pos()) != screen:
+                    raise AssertionError(f"could not position the pointer on {screen.name()}")
+                intended_monitor = monitor_under_pointer()
+                overlay.show()
+                tick_until(overlay.body.isVisible, f"panel body did not reappear on {screen.name()}")
+                observed = geometry_on(screen, intended_monitor)
+                if screen != first_screen:
+                    measured_screens.append(observed)
+                if foreground() != external_hwnd:
+                    raise AssertionError("reopening on a different monitor took external foreground")
 
         monitor = overlay._windows.win.MonitorFromWindow(overlay._hotkey_window, 2)
         baseline = measure(monitor)
@@ -154,17 +280,49 @@ def main(root: Path) -> None:
                               "AppBar did not reserve right-side Windows work area")
         if not overlay._appbar.registered or reserved[0] != baseline[0]:
             raise AssertionError("AppBar registered on the wrong side")
+        appbar = overlay._appbar
+        # Remove the Shell registration for this test window only. Retain the
+        # controller's remembered state so its real TaskbarCreated handler must reset it.
+        stale = appbar._data(overlay._hotkey_window)
+        if not appbar.shell.SHAppBarMessage(1, ctypes.byref(stale)):
+            raise AssertionError("could not remove the harness AppBar registration from the Shell")
+        tick_until(lambda: measure(monitor) == baseline, "test AppBar work area was not released before TaskbarCreated",
+                   process_qt=False)
+        if not appbar.registered or not appbar.taskbar_created:
+            raise AssertionError("the controller did not retain the stale registration or register TaskbarCreated")
+        if not user.PostMessageW(overlay._hotkey_window, appbar.taskbar_created, 0, 0):
+            raise ctypes.WinError(ctypes.get_last_error())
+        rebound = tick_until(lambda: (area if (area := measure(monitor)) == reserved else None),
+                             "TaskbarCreated did not re-reserve the native Shell work area")
+        if not appbar.registered or foreground() != external_hwnd:
+            raise AssertionError("AppBar re-registration did not stay passive")
+        appbar_geometry = geometry_on(first_screen, monitor)
         overlay.close()
         tick_until(lambda: measure(monitor) == baseline, "closing Python AppBar did not release work area")
         evidence = {"baseline": baseline, "reserved": reserved, "released": measure(monitor),
-                    "external_clicks": click_count(), "foreground_restored": True}
+                    "external_clicks": click_count(), "foreground_restored": True,
+                    "passive_body": {"attempted": len(points), "delivered": delivered_taps, "header_leaks": 0},
+                    "foreground": foreground_evidence,
+                    "floating_monitors": measured_screens,
+                    "mixed_dpi_observed": len({item["win32_dpi"] for item in measured_screens}) > 1,
+                    "appbar_geometry": appbar_geometry,
+                    "taskbar_created": {"stimulus": "targeted test message after removing only our AppBar",
+                                        "work_area_with_registration_removed": baseline,
+                                        "work_area_after_handler": rebound},
+                    "not_run": ["target-PC PoC-0", "actual Explorer restart", "whole-system sleep/RDP",
+                                "full-screen application", "physical Korean IME", "AppBar process termination",
+                                "live drag between monitors"]}
+        if not evidence["mixed_dpi_observed"]:
+            evidence["not_run"].append("mixed-DPI monitors unavailable in the session")
         (root / "placement-result.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
-        print("PASS Windows native AppBar work-area reservation/release, passive click-through and focus restoration", flush=True)
+        print("PASS Windows native click-through, activation tracking, monitor geometry and targeted TaskbarCreated recovery", flush=True)
     finally:
         overlay.close()
         if child.poll() is None:
             child.terminate()
         child.wait(timeout=10)
+        user.SetCursorPos(original_pointer.x, original_pointer.y)
+        overlay._windows.restore(original_foreground, original_identity)
 
 
 if __name__ == "__main__":

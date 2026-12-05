@@ -96,6 +96,7 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
             "task_deadlines": ("due_date",), "task_plan": ("internal_due",),
             "task_board": ("recheck_date",), "academic_events": ("day",),
             "annual_observations": ("observed",),
+            "annual_preparations": ("preparation_date",),
             "recurrence_rules": ("first_date",), "recurrence_occurrences": ("occurrence_date",),
             "habit_reminder_occurrences": ("local_day",),
             "ai_registration_items": ("due_date",), "ai_document_suggestions": ("issued",),

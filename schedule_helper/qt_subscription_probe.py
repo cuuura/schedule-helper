@@ -20,6 +20,7 @@ _AUTH_TIMEOUT = 15.0
 _FAILURES = {
     "auth": "공식 Claude Code에서 구독 로그인이 필요합니다.",
     "unavailable": "공식 Claude Code를 실행하지 못했습니다.",
+    "native_required": "공식 Windows 네이티브 Claude Code 설치가 필요합니다.",
     "unsupported_cli": "이 Claude Code 버전의 실행 조건을 확인하지 못했습니다.",
     "isolation": "도구 차단과 실행 격리를 확인하지 못했습니다.",
     "limit": "구독 사용량 제한에 도달했습니다.",
@@ -118,6 +119,7 @@ class SubscriptionProbeDialog(QDialog):
 
     _finished = Signal(object)
     _progressed = Signal(str, int, int)
+    report_completed = Signal(dict)
 
     def __init__(self, parent=None, *, runner=None, writer=None):
         super().__init__(parent)
@@ -129,6 +131,7 @@ class SubscriptionProbeDialog(QDialog):
         self._event: Event | None = None
         self._closing = False
         self._report: dict | None = None
+        self._field_dialog = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 20)
@@ -158,6 +161,10 @@ class SubscriptionProbeDialog(QDialog):
         controls.addWidget(self.live)
         controls.addStretch()
         layout.addLayout(controls)
+        self.field_quality = QPushButton("현장 공문 오프라인 비교…")
+        self.field_quality.setAccessibleDescription("비식별 공문의 정답과 기록된 응답을 이 PC에서 비교")
+        self.field_quality.clicked.connect(self.open_field_quality)
+        layout.addWidget(self.field_quality, alignment=Qt.AlignmentFlag.AlignLeft)
 
         self.status = _label("검증 방법을 선택하세요.")
         layout.addWidget(self.status)
@@ -195,6 +202,19 @@ class SubscriptionProbeDialog(QDialog):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
         ) == QMessageBox.StandardButton.Yes:
             self._start("live")
+
+    def open_field_quality(self):
+        from .qt_field_quality import FieldQualityDialog
+
+        if self._field_dialog is None:
+            dialog = self._field_dialog = FieldQualityDialog(self)
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            dialog.finished.connect(self._release_field_quality)
+            dialog.open()
+        return self._field_dialog
+
+    def _release_field_quality(self):
+        self._field_dialog = None
 
     def _confirm_registration(self) -> None:
         if QMessageBox.question(
@@ -255,7 +275,7 @@ class SubscriptionProbeDialog(QDialog):
             self.status.setText("합성 자료 분석 및 임시 DB 등록을 확인하고 있습니다.")
 
     def _set_modes_enabled(self, enabled: bool) -> None:
-        for control in (self.offline, self.auth, self.registration, self.live):
+        for control in (self.offline, self.auth, self.registration, self.live, self.field_quality):
             control.setEnabled(enabled)
 
     def cancel(self) -> None:
@@ -287,6 +307,7 @@ class SubscriptionProbeDialog(QDialog):
             super().reject()
             return
         self._report = result
+        self.report_completed.emit(result)
         self._set_modes_enabled(True)
         self.stop.hide()
         self.progress.hide()

@@ -7,25 +7,52 @@ import sqlite3
 from threading import Event, Thread
 
 from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QTextBrowser,
+    QApplication, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QMessageBox, QPushButton, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
 from .claude import ClaudeError, disable_ai_for_session, propose_task_update, session_block_reason
 
 
+class ChatInput(QPlainTextEdit):
+    paste_capture = Signal()
+    returnPressed = Signal()
+
+    def text(self):
+        return self.toPlainText()
+
+    def setText(self, value):
+        self.setPlainText(value)
+
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and event.modifiers() == Qt.KeyboardModifier.NoModifier:
+            self.returnPressed.emit()
+            event.accept()
+            return
+        mime = QApplication.clipboard().mimeData() if event.matches(QKeySequence.StandardKey.Paste) else None
+        if mime is not None and mime.hasImage():
+            self.paste_capture.emit()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+
 class TaskChat(QWidget):
     updated = Signal()
     finished = Signal(int, object, object)
 
-    def __init__(self, store, parent=None, *, engine=None):
+    def __init__(self, store, parent=None, *, engine=None, register=None):
         super().__init__(parent)
         self.store = store
+        self.register = register
         self.engine = engine or propose_task_update
         self.task_id = None
         self.job = None
         self.pending = None
+        self.review_id = None
         self.limit = 20
         self.setObjectName("task-chat")
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -36,17 +63,16 @@ class TaskChat(QWidget):
         layout.setContentsMargins(15, 17, 15, 17)
         layout.setSpacing(10)
         header = QHBoxLayout()
-        header.addWidget(self._label("업무 대화", "subhead"))
+        header.addWidget(self._label("AI 대화", "subhead"))
         header.addStretch()
-        self.new_button = self._button("새 대화", self.new_chat)
-        header.addWidget(self.new_button)
+        header.addWidget(self._button("접기", self.hide))
         layout.addLayout(header)
         self.selected = self._label("", "material")
         self.selected.setAccessibleName("선택한 업무")
         layout.addWidget(self.selected)
         self.history = QTextBrowser()
         self.history.setObjectName("chatHistory")
-        self.history.setAccessibleName("선택 업무 대화 기록")
+        self.history.setAccessibleName("공유 업무 대화 기록")
         self.history.setOpenLinks(False)
         self.history.setOpenExternalLinks(False)
         layout.addWidget(self.history, 1)
@@ -67,16 +93,22 @@ class TaskChat(QWidget):
         self.undo_button = self._button("최근 변경 취소…", self.undo)
         layout.addWidget(self.undo_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
-        self.question = QLineEdit()
-        self.question.setMaxLength(4000)
+        self.question = ChatInput()
+        self.question.paste_capture.connect(lambda: self.open_registration("paste"))
+        self.question.setFixedHeight(62)
+        self.question.setTabChangesFocus(True)
         self.question.setAccessibleName("업무 대화 입력")
         self.question.setPlaceholderText("마감 변경 또는 완료 요청")
         self.question.returnPressed.connect(self.send)
         self.question.textChanged.connect(self._enable)
         layout.addWidget(self.question)
         actions = QHBoxLayout()
-        self.send_button = self._button("Claude에 보내기", self.send, primary=True)
+        self.send_button = self._button("보내기", self.send, primary=True)
         self.cancel_button = self._button("대화 취소", self.cancel)
+        self.register_button = self._button("일정 등록…", lambda: self.open_registration())
+        self.attach_button = self._button("첨부…", lambda: self.open_registration("attach"))
+        actions.addWidget(self.attach_button)
+        actions.addWidget(self.register_button)
         actions.addWidget(self.send_button)
         actions.addWidget(self.cancel_button)
         layout.addLayout(actions)
@@ -106,8 +138,12 @@ class TaskChat(QWidget):
     def set_task(self, task_id):
         if task_id != self.task_id:
             self.task_id = task_id
-            self.question.clear()
+            self.review_id = None
             self.notice.setText("다른 업무의 대화가 진행 중입니다." if self.job and self.job[2] != task_id else "")
+        self._refresh()
+
+    def show_review(self, request_id):
+        self.review_id = request_id
         self._refresh()
 
     def _target(self):
@@ -119,9 +155,13 @@ class TaskChat(QWidget):
         if not hasattr(self, "send_button"):
             return
         active = self.task_id is not None and getattr(self, "available", False) and session_block_reason() is None
-        self.question.setEnabled(active and self.job is None)
+        self.question.setEnabled((active or self.register is not None) and self.job is None)
         self.send_button.setEnabled(active and self.job is None and bool(self.question.text().strip()))
-        self.new_button.setEnabled(self.task_id is not None and self.job is None)
+        self.attach_button.setVisible(self.register is not None)
+        self.attach_button.setEnabled(self.job is None)
+        self.register_button.setVisible(self.register is not None)
+        self.register_button.setEnabled(self.job is None)
+        self.send_button.setVisible(active)
         self.cancel_button.setVisible(self.job is not None)
         self.cancel_button.setEnabled(self.job is not None and not self.job[1].is_set())
 
@@ -131,9 +171,10 @@ class TaskChat(QWidget):
         if target:
             badge = target["title"] + "\n" + (f"마감 {target['due']}" if target["due"] else "마감일 없음")
         else:
-            badge = "대화할 업무를 선택하세요."
+            badge = "일정을 입력하거나 변경할 업무를 선택하세요."
         self.selected.setText(badge)
-        rows = self.store.current_task_chat_rows(self.task_id, limit=self.limit) if target else []
+        rows = self.store.shared_chat_rows(limit=self.limit)
+        self.question.setPlaceholderText("일정 입력 또는 선택 업무 변경" if self.register else "선택 업무 변경 요청")
         history = []
         for row in reversed(rows):
             answer = row["answer"] or ("응답 대기" if self.job and self.job[0] == row["id"] else "응답이 저장되지 않았습니다.")
@@ -147,12 +188,12 @@ class TaskChat(QWidget):
                                                 ("Claude", answer[:1080], "#f2f5f8")):
                 message = escape(content).replace("\n", "<br>")
                 history.append(f'<table width="100%" cellspacing="0" cellpadding="8"><tr>'
-                               f'<td bgcolor="{background}"><b>{author}</b><br>{message}</td>'
+                               f'<td bgcolor="{background}"><b>{author} · {escape(row["title"])}</b><br>{message}</td>'
                                '</tr></table><br>')
         self.history.setHtml("".join(history))
         bar = self.history.verticalScrollBar()
         bar.setValue(bar.maximum())
-        self.pending = next((row for row in rows if row["state"] == "review"), None)
+        self.pending = self.store.pending_chat_review(self.task_id, self.review_id) if target else None
         self.review.setVisible(self.pending is not None)
         if self.pending is not None:
             self.change.setText(self._change_text(self.pending))
@@ -172,6 +213,9 @@ class TaskChat(QWidget):
     @Slot()
     def send(self):
         question = self.question.text().strip()
+        if not self.available and self.register is not None:
+            self.open_registration()
+            return
         if not self.available or self.job is not None or not question:
             return
         if session_block_reason():
@@ -243,16 +287,10 @@ class TaskChat(QWidget):
         self._refresh()
 
     @Slot()
-    def new_chat(self):
-        if self.task_id is None or self.job is not None:
-            return
-        try:
-            self.store.new_task_chat(self.task_id)
-            self.question.clear()
-            self.notice.setText("새 대화를 시작했습니다. 이전 문맥은 전송하지 않습니다.")
-            self._refresh()
-        except (ValueError, OSError, sqlite3.Error) as error:
-            self.notice.setText(str(error))
+    def open_registration(self, action=None):
+        if self.register is not None and self.job is None:
+            if self.register(self.question.text().strip(), action):
+                self.question.clear()
 
     @Slot()
     def undo(self):
@@ -313,6 +351,8 @@ class TaskChat(QWidget):
             self.notice.setText("업무에 반영했습니다." if approve else "선택한 제안을 제외했습니다.")
         else:
             self.notice.setText("이미 처리한 제안입니다.")
+        if changed:
+            self.review_id = None
         self._refresh()
         if changed and approve:
             self.updated.emit()

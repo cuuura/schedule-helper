@@ -134,6 +134,7 @@ COLUMNS = {
     'annual_observations': ('title', 'category', 'observed', 'anchor'),
     'academic_events': ('name', 'day'),
     'annual_decisions': ('title', 'category', 'year', 'state', 'task_id'),
+    'annual_preparations': ('task_id', 'preparation_date'),
     'task_archive': ('task_id', 'archived_utc', 'annual_cancellation'),
     'ai_task_sources': ('task_id', 'request_id'),
     'ai_deleted_sources': ('request_id', 'deleted_utc'),

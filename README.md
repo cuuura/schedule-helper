@@ -2,9 +2,9 @@
 
 ## Windows 실행
 
-Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [최신 설치 EXE](https://github.com/cuuura/schedule-helper/releases/latest/download/ScheduleHelper-Python-Setup.exe) · [포터블 ZIP과 실행 화면](https://github.com/cuuura/schedule-helper/releases/latest)
+Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc4/ScheduleHelper-Python-Setup.exe) · [후보 무설치판과 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc4) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
 
-AI 설정에서 **Claude 구독 검증…**을 열면 오프라인 검사와 로그인 상태 확인을 실행할 수 있습니다. 합성 공문 1건 등록 검사는 로그인한 Claude CLI의 구독 사용량을 사용하며, 별도 임시 데이터베이스에 결과를 저장하고 다시 열어 확인합니다.
+**설정 → AI 연결·등록**에서 **Claude 구독 로그인…**을 누르면 공식 Windows CLI의 로그인 창이 열립니다. CLI가 없다면 **Claude 설치 안내…**를 엽니다. 로그인 창을 마치면 앱이 연결을 확인하며, **Claude 연결 확인**으로 다시 검사할 수 있습니다. 시험 분석은 **고급 연결 진단 → Claude 구독 검증…**에서 실행합니다. 합성 공문 1건 등록 검사는 로그인한 Claude CLI의 구독 사용량을 사용하며, 별도 임시 데이터베이스에 결과를 저장하고 다시 열어 확인합니다.
 
 **설정 → 일반 → 세부 설정**에서 포인터가 패널 본문 위에 있을 때의 투명도를 조절할 수 있습니다. 날짜가 적힌 자료를 AI가 기한 없음으로 제안하면 원문을 확인하고 날짜를 입력하거나 기한 없음을 직접 선택합니다.
 
@@ -14,7 +14,7 @@ AI 설정에서 **Claude 구독 검증…**을 열면 오프라인 검사와 로
 2. **Claude로 분석**을 누르면 공식 Claude Code CLI의 개인 구독 로그인과 도구 차단을 검사합니다. 선택한 본문·캡처와 메모가 구독 서비스에 전송됩니다. 이미 사용 중인 업무 분류가 있으면 그 이름도 분류 후보로 함께 전송합니다. API 키 입력은 필요하지 않습니다. **설정 → AI 연결·등록 → Claude 연결 확인**에서 로그인 상태를 볼 수 있습니다. [Claude Code 설치](https://code.claude.com/docs/en/setup) · [구독 로그인](https://code.claude.com/docs/en/authentication)
 3. 제안의 업무명, 날짜와 근거를 확인합니다. 추정되었거나 읽을 수 없는 날짜는 직접 정한 뒤 **선택 업무 등록**을 누릅니다. 등록된 업무를 두 번 클릭하면 마감 조건과 연결 원본을 볼 수 있습니다.
 4. 분석 도중 **분석 취소**를 누르면 뒤늦게 도착한 응답도 등록하지 않습니다. 원본과 메모는 미처리 자료함에서 다시 열 수 있습니다.
-5. 구독을 사용할 수 없을 때는 **직접 등록**으로 원본에 업무를 연결합니다. **설정 → AI 연결·등록 → Codex 연결 확인**에서 공식 CLI 설치와 ChatGPT 로그인 상태를 확인할 수 있습니다. Codex 문서 분석은 도구와 설정 격리의 검증이 남아 보류합니다. 기존 설정에서 Codex를 선택했다면 빠른 입력의 **Claude Code로 전환**을 누르고 **Claude로 분석**으로 저장된 원본을 다시 분석할 수 있습니다.
+5. 구독을 사용할 수 없을 때는 **직접 등록**으로 원본에 업무를 연결합니다. **설정 → AI 연결·등록 → 고급 연결 진단 → Codex 연결 확인**에서 공식 CLI 설치와 ChatGPT 로그인 상태를 확인할 수 있습니다. Codex 문서 분석은 도구와 설정 격리의 검증이 남아 보류합니다. 기존 설정에서 Codex를 선택했다면 빠른 입력의 **Claude Code로 전환**을 누르고 **Claude로 분석**으로 저장된 원본을 다시 분석할 수 있습니다.
 
 업무를 추출하지 못한 자료는 **미처리 자료함 → 재시도 대기**에 남습니다. 참고용으로 판정한 자료는 사유를 확인함에 표시합니다.
 
@@ -113,3 +113,23 @@ python -m schedule_helper --db demo.sqlite3 list --all
 - [PoC-1 합성 공문 20건](poc1_korean_notices.json) · [PoC-2 합성 이미지 정답표](poc2_fixtures/answers.json)
 
 `python score_image_poc.py results.json`은 이미지별 `id`, `document_number`, `deadline`을 대조하고 항목별 분모와 허위 날짜 수를 집계합니다. `deadline`은 `YYYY-MM-DD` 또는 `null`을 사용합니다. 읽을 수 없는 이미지에 날짜를 만든 경우 종료 코드 1, 입력 형식이 잘못된 경우 2를 반환합니다. 합성 자료는 채점 경로를 확인하는 데 사용합니다.
+
+### 비식별 공문 배치의 실제 응답 기록
+
+자료 목록과 정답 파일을 나눠 작성합니다. 자료 목록은 `schema_version` 1, `provenance`가 `real_redacted`인 UTF-8 JSON입니다. `notices`에 공문 ID와 `text` 또는 `images`를 넣습니다. 두 항목을 함께 넣을 수 있고, 이미지 순서는 목록의 순서를 따릅니다. 목록 파일의 폴더를 기준으로 PNG·JPEG 상대 경로를 작성합니다. 공문 1~500건을 기록할 수 있으며 공문 한 건의 이미지는 최대 5장, 장당 5 MiB, 합계 20 MiB입니다. [공개 비식별 자료 예시](examples/field-quality/materials.json) · [별도 정답 예시](examples/field-quality/labels.json)
+
+본문과 이미지를 검토해 개인 식별정보를 제거하고 외부 전송이 허용된 자료로 목록을 만듭니다. `--confirm-deidentified`를 지정하면 공식 Claude Code CLI가 각 공문의 본문과 이미지를 구독 서비스에 전송합니다. 케이스별 격리 확인과 실제 분석에 구독 사용량이 들 수 있습니다. 정답 파일은 응답을 기록한 뒤 오프라인 품질 비교에서 선택합니다.
+
+```powershell
+py -3.12 schedule_helper_app.py --quality-capture --manifest "C:\field\materials.json" --output "C:\field\receipts.json" --confirm-deidentified
+```
+
+설치형과 포터블에서 같은 옵션으로 실행할 수 있습니다.
+
+```powershell
+$argsForCapture = '--quality-capture --manifest "C:\field\materials.json" --output "C:\field\receipts.json" --confirm-deidentified --cancel-file "C:\field\cancel.flag"'
+$capture = Start-Process -FilePath ".\ScheduleHelper.exe" -ArgumentList $argsForCapture -Wait -PassThru
+$capture.ExitCode
+```
+
+콘솔에서는 `Ctrl+C`로, 패키지에서는 다른 창에서 지정한 `cancel.flag` 파일을 만들어 취소합니다. 완료된 공문의 응답은 지정한 JSON 파일에 차례로 저장합니다. 이어서 기록하려면 취소 파일을 지우고 같은 자료 목록과 출력 경로를 지정합니다. 자료 또는 CLI 버전이 바뀌면 새 응답 파일을 사용합니다. 종료 코드 0은 전체 응답 기록, 130은 취소, 1은 CLI·응답 오류, 2는 경로·형식 오류입니다.

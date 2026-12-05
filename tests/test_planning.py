@@ -56,6 +56,41 @@ class PlanningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.planner.set_annual_start_month("calendar", 3)
 
+    def test_annual_conversion_and_restore_keep_preparation_separate_from_deadline(self):
+        from schedule_helper.operations import calendar_entries
+
+        self.planner.import_annual("교재 계획\t2025-04-04\t학사\t개강\n")
+        self.planner.import_annual("개강\t2025-04-02\n개강\t2027-04-02\n", True)
+        candidate = self.planner.annual_candidates(2027)[0]
+        self.assertEqual(candidate["preparation"], "2027-04-04")  # Sunday.
+        task = self.planner.decide_annual(candidate, "올해도 진행")
+        self.planner.import_annual("교재 계획\t2026-04-20\t학사\t\n")
+        self.store.set_setting("workday_override:2027-04-05", "holiday")
+        self.assertEqual(self.planner.annual_candidates(2027)[0]["preparation"], "2027-04-04")
+
+        backed_up = self.planner.backup(self.path.parent / "annual-backup.sqlite3")
+        restored = self.planner.copy_database(backed_up, self.path.parent / "annual-restore.sqlite3")
+        with DesktopStore(restored) as reopened:
+            entry = reopened.tasks()[0]
+            self.assertIsNone(entry["due"])
+            self.assertIsNone(entry["reminder_utc"])
+            self.assertEqual(entry["annual_preparation"], "2027-04-04")
+            events = calendar_entries(reopened, PlanningStore(reopened), 2027, [entry], date(2027, 4, 1))
+            self.assertEqual(events["2027-04-06"], [("권장 착수", "교재 계획 · 기준 2027-04-04", task)])
+            self.assertFalse(any(kind in ("마감", "예상") for items in events.values() for kind, _, _ in items))
+
+    def test_legacy_annual_conversion_uses_current_evidence_for_missing_preparation_once(self):
+        self.planner.import_annual("교재 계획\t2025-04-04\t학사\t\n")
+        task = self.planner.decide_annual(self.planner.annual_candidates(2027)[0], "올해도 진행")
+        self.store._connection.execute("DROP TABLE annual_preparations")  # Legacy releases stored only the link.
+        self.assertIsNone(self.store.tasks()[0]["annual_preparation"])
+        self.planner.refresh_today(datetime(2027, 4, 1, 9, tzinfo=KST))
+        self.assertEqual(self.store.tasks()[0]["annual_preparation"], "2027-04-04")
+        self.planner.import_annual("교재 계획\t2026-04-20\t학사\t\n")
+        self.planner.refresh_today(datetime(2027, 4, 1, 10, tzinfo=KST))
+        self.assertEqual(self.store.tasks()[0]["id"], task)
+        self.assertEqual(self.store.tasks()[0]["annual_preparation"], "2027-04-04")
+
     def test_cancel_answers_are_retained_as_next_year_evidence_without_suppressing_forecast(self):
         self.planner.import_annual("장학 안내\t2025-03-04\t학사\t개강\n"
                                    "교재 신청\t2025-03-05\t교무\t개강\n")

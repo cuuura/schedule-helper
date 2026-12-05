@@ -133,7 +133,7 @@ def measure(text_cases, image_cases, *, live=False, timeout=150.0, cancel=None, 
         except ClaudeError as failure:
             errors[failure.code] += 1
             return failure.code not in {
-                "auth", "unavailable", "unsupported_cli", "isolation", "limit", "invalid_response", "session_disabled",
+                "auth", "unavailable", "native_required", "unsupported_cli", "isolation", "limit", "invalid_response", "session_disabled",
                 "cancelled",
             }
         return True

@@ -8,7 +8,12 @@ import subprocess
 import sys
 import tempfile
 
-from schedule_helper.claude import BINARIES, OFFICIAL_VERSION
+from schedule_helper.claude import BINARIES, OFFICIAL_VERSION, SUBSCRIPTION_LOGIN_ARGS
+
+# The baseline takes the pinned-hash path. This version exercises Windows publisher verification.
+SIGNED_UPDATE_VERSION = "2.1.337"
+SIGNED_UPDATE_SIZE = 381035680
+SIGNED_UPDATE_SHA256 = "22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a"
 
 
 def probe(executable, mode, report, expected_exit):
@@ -19,6 +24,27 @@ def probe(executable, mode, report, expected_exit):
     if run.returncode != expected_exit:
         raise RuntimeError(f"{mode}: expected exit {expected_exit}, got {run.returncode}")
     return json.loads(report.read_text(encoding="utf-8"))
+
+
+def verify_signed_out(executable, root, binary, version, expected):
+    url = f"https://downloads.claude.ai/claude-code-releases/{version}/win32-x64/claude.exe"
+    staged = root / f"claude-{version}.exe"
+    subprocess.run(["curl.exe", "--fail", "--silent", "--show-error", "--location", "--retry", "2",
+                    "--max-time", "180", "--output", staged, url], check=True, timeout=560)
+    size, digest = expected
+    with staged.open("rb") as stream:
+        assert staged.stat().st_size == size and hashlib.file_digest(stream, "sha256").hexdigest() == digest
+    staged.rename(binary)  # Windows rename refuses to overwrite an existing installation.
+    try:
+        login_help = subprocess.run([binary, *SUBSCRIPTION_LOGIN_ARGS, "--help"], cwd=root,
+                                    capture_output=True, check=True, timeout=30)
+        assert b"--claudeai" in login_help.stdout
+        for mode in ("--auth-only", "--registration-only"):
+            report = probe(executable, mode, root / f"{version}-{mode[2:]}.json", 3)
+            assert report["subscription_check"] == "auth" and report["source_cases_attempted"] == 0
+    finally:
+        binary.unlink()
+    print(f"Packaged Claude {version} detected signed-out state before sending any fixture", flush=True)
 
 
 def main(executable):
@@ -37,21 +63,8 @@ def main(executable):
         absent = probe(executable, "--auth-only", root / "unavailable.json", 3)
         assert absent["subscription_check"] == "unavailable" and absent["source_cases_attempted"] == 0
         binary.parent.mkdir(parents=True, exist_ok=True)
-        url = f"https://downloads.claude.ai/claude-code-releases/{OFFICIAL_VERSION}/win32-x64/claude.exe"
-        staged = root / "official.exe"
-        subprocess.run(["curl.exe", "--fail", "--silent", "--show-error", "--location", "--retry", "2",
-                        "--max-time", "180", "--output", staged, url], check=True, timeout=560)
-        size, digest = BINARIES[("win32","x64")]
-        with staged.open("rb") as stream:
-            assert staged.stat().st_size == size and hashlib.file_digest(stream,"sha256").hexdigest() == digest
-        # A Windows rename refuses to overwrite a binary that appeared during the download.
-        staged.rename(binary)
-        try:
-            logged_out = probe(executable, "--auth-only", root / "signed-out.json", 3)
-            assert logged_out["subscription_check"] == "auth" and logged_out["source_cases_attempted"] == 0
-        finally:
-            binary.unlink()
-        print("Packaged official Windows CLI distinguished missing installation from signed-out subscription", flush=True)
+        verify_signed_out(executable, root, binary, OFFICIAL_VERSION, BINARIES[("win32", "x64")])
+        verify_signed_out(executable, root, binary, SIGNED_UPDATE_VERSION, (SIGNED_UPDATE_SIZE, SIGNED_UPDATE_SHA256))
 
 
 if __name__ == "__main__":

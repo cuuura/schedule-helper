@@ -329,6 +329,12 @@ def calendar_entries(store, planning, year, tasks, current_day):
     for task in tasks:
         add(task["due"], task["title"], "마감", task["id"])
         add(task["recheck_date"], task["title"], "재확인", task["id"])
+        if nominal := task.get("annual_preparation"):
+            preparation = calendar.preparation_day(date.fromisoformat(nominal))
+            caption = task["title"]
+            if preparation is not None and preparation.isoformat() != nominal:
+                caption += f" · 기준 {nominal}"
+            add(preparation, caption, "권장 착수", task["id"])
     for row in store._connection.execute("SELECT * FROM task_plan"):
         ident = row["task_id"]
         if ident not in by_id:

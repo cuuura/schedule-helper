@@ -18,6 +18,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from ._desktop_schema import HISTORY_IMPORT_FILES_SCHEMA
+from .annual_preparation import has_annual_preparations, save_annual_preparation
 from .desktop_store import DesktopStore, _date, _documents, _title, _utc_now
 from .waiting import recheck_clock, recheck_moment, recheck_text, set_recheck_clock, waiting_join
 from .working_database import validate_workspace_snapshot
@@ -169,8 +170,12 @@ class PlanningStore:
         events = defaultdict(list)
         for row in self.rows("SELECT name,day FROM academic_events ORDER BY day"):
             events[row["name"]].append(_day(row["day"]))
+        stored = has_annual_preparations(self.store._connection)
+        accepted = "p.preparation_date" if stored else "NULL"
+        preparation_join = "LEFT JOIN annual_preparations p ON p.task_id=d.task_id" if stored else ""
         decisions = {(r["title"], r["category"], r["year"]): r for r in self.rows(
-            "SELECT * FROM annual_decisions WHERE year IN (?,?)", (year - 1, year)
+            f"SELECT d.*,{accepted} AS accepted_preparation FROM annual_decisions d {preparation_join} "
+            "WHERE d.year IN (?,?)", (year - 1, year)
         )}
         grouped = defaultdict(list)
         for row in self.rows(
@@ -203,7 +208,7 @@ class PlanningStore:
             prior_evidence = prior_state if prior_state in ("올해 해당 없음", "다시 올 수 있음") else None
             result.append({"title": key[0], "category": key[1], "year": year, "observed": observed.isoformat(),
                            "anchor": anchor, "observed_anchor": observed_anchor, "target_anchor": target_anchor,
-                           "anchor_offset": anchor_offset, "preparation": preparation.isoformat(),
+                           "anchor_offset": anchor_offset, "preparation": decision.get("accepted_preparation") or preparation.isoformat(),
                            "prior_decision": prior_evidence,
                            "evidence_years": len({_day(item["observed"]).year for item in observations}),
                            "state": decision.get("state", "확인 대기"), "task_id": decision.get("task_id")})
@@ -269,6 +274,7 @@ class PlanningStore:
             if choice == "올해도 진행":
                 task_id = self.store._insert_task(db, key[0], None)
                 db.execute("INSERT INTO task_board(task_id,state,category) VALUES (?,'할 일',?)", (task_id, key[1]))
+                save_annual_preparation(db, task_id, _day(actual["preparation"]))
             db.execute(
                 "INSERT OR REPLACE INTO annual_decisions(title,category,year,state,task_id) VALUES (?,?,?,?,?)",
                 (*key, choice, task_id),
@@ -580,7 +586,20 @@ class PlanningStore:
         now = local_now or datetime.now(KST)
         local = now.astimezone(KST).replace(tzinfo=None) if now.tzinfo is not None else now
         with self.store._write() as db:
+            self._fill_legacy_annual_preparations(db)
             return self._materialize_recurrences(db, local.date()), self._materialize_habits(db, local)
+
+    def _fill_legacy_annual_preparations(self, db) -> None:
+        missing = ("AND NOT EXISTS (SELECT 1 FROM annual_preparations p WHERE p.task_id=d.task_id)"
+                   if has_annual_preparations(db) else "")
+        existing = defaultdict(set)
+        for year, task_id in db.execute("SELECT d.year,d.task_id FROM annual_decisions d JOIN tasks t ON t.id=d.task_id "
+                                        "WHERE d.state='올해도 진행' " + missing):
+            existing[year].add(task_id)
+        for year, tasks in existing.items():
+            for candidate in self.annual_candidates(year):
+                if candidate["task_id"] in tasks:
+                    save_annual_preparation(db, candidate["task_id"], _day(candidate["preparation"]))
 
     def history(self, query: str = "") -> list[dict]:
         query = query.strip()

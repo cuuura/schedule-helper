@@ -18,7 +18,8 @@ def install(store):
         LEFT JOIN ai_registration_items i ON i.request_id=r.id AND i.approved=0
         LEFT JOIN ai_reference_notices n ON n.request_id=r.id WHERE r.state='ready'
         UNION ALL SELECT 'chat',c.task_id,c.id,c.title,'대화 변경 승인',NULL
-        FROM workspace_chat c WHERE c.state='review'
+        FROM workspace_chat c JOIN task_instances ti ON ti.task_id=c.task_id AND ti.instance=c.instance
+        WHERE c.state='review' AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=c.task_id)
         UNION ALL SELECT 'annual_cancel',t.id,NULL,t.title,'연간 업무 취소',NULL
         FROM annual_cancellation_checks c JOIN tasks t ON t.id=c.task_id WHERE c.answer IS NULL
         UNION ALL SELECT 'habit',h.id,NULL,h.title,'학습 제안',NULL

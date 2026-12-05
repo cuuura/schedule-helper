@@ -44,6 +44,13 @@ class TaskChatTests(unittest.TestCase):
         self.assertEqual(self.store.task_chat_rows()[0]["state"], "answered")
         self.assertFalse(self.store.review_task_chat(entry["id"], approve=True, expected_action="DEADLINE", expected_date="2028-05-12"))
 
+    def test_short_deadline_requires_an_unambiguous_existing_month(self):
+        from schedule_helper.task_chat import requested_deadlines
+        self.assertEqual(requested_deadlines("보고서 마감 18일로 바꿔줘", "2028-05-11"), ("2028-05-18",))
+        for request, due in (("마감 18일로 바꿔줘", None), ("마감 30일로 바꿔줘", "2028-02-15"),
+                             ("다음 달 마감 18일로 바꿔줘", "2028-05-11")):
+            self.assertFalse(requested_deadlines(request, due))
+
     def test_declined_and_stale_changes(self):
         identity = self.date_proposal()
         self.assertTrue(self.store.review_task_chat(identity, approve=False))

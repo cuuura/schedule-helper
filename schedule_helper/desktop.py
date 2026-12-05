@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
@@ -44,12 +44,18 @@ QToolBar#navigation QToolButton:hover,QToolBar#navigation QToolButton:focus {bac
 QLabel#heading {font-size:20pt;font-weight:700;color:#172b43;}
 QLabel#subhead {font-size:12pt;font-weight:700;color:#263f5b;}
 QLabel#muted {color:#54667b;font-size:9pt;}
-QFrame#surface,QListWidget,QTextBrowser,QTextEdit,QLineEdit,QComboBox {background:#ffffff;border:1px solid #d3dde8;border-radius:6px;}
+QFrame#surface,QListWidget,QTextBrowser,QTextEdit,QPlainTextEdit,QLineEdit,QComboBox,QAbstractSpinBox {background:#ffffff;color:#20334c;border:1px solid #d3dde8;border-radius:6px;}
 QListWidget {padding:4px;}
 QListWidget::item {padding:8px;border-bottom:1px solid #e3e9f0;}
 QListWidget::item:selected {background:#e1edfa;color:#173e69;}
-QLineEdit,QComboBox {padding:6px 9px;selection-background-color:#275f9c;selection-color:#ffffff;}
-QLineEdit:focus,QComboBox:focus,QTextEdit:focus {border:1px solid #386da4;}
+QLineEdit,QComboBox,QAbstractSpinBox {padding:6px 9px;selection-background-color:#275f9c;selection-color:#ffffff;}
+QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus,QTextEdit:focus,QPlainTextEdit:focus {border:1px solid #386da4;}
+QLineEdit:disabled,QComboBox:disabled,QAbstractSpinBox:disabled,QTextEdit:disabled,QPlainTextEdit:disabled {background:#edf2f7;color:#566881;border-color:#d3dce6;}
+QCheckBox:disabled,QRadioButton:disabled {color:#566881;}
+QComboBox QAbstractItemView,QMenu {background:#ffffff;color:#20334c;selection-background-color:#245c97;selection-color:#ffffff;border:1px solid #bccddd;}
+QMenu::item:selected {background:#245c97;color:white;}
+QMenu::item:disabled {color:#566881;}
+QToolTip {background:#fffaf0;color:#20334c;border:1px solid #bccddd;}
 QLabel#material {background:#e8eff7;color:#254769;padding:10px 12px;border-radius:5px;}
 QPushButton#monthArrow {font-size:12pt;font-weight:700;padding:2px 4px;}
 QTabWidget::pane,QGroupBox {border:1px solid #d0dbe7;border-radius:6px;background:#fff;}
@@ -64,6 +70,36 @@ QHeaderView::section {background:#eef3f8;color:#405872;border:0;border-bottom:1p
 QFrame#chatReview {background:#fffaef;border:1px solid #dfc48b;border-radius:6px;}
 QTextBrowser#chatHistory {background:white;border:0;}
 """
+
+
+def apply_theme(app):
+    """Keep the application's light surfaces paired with matching Qt colors."""
+    app.styleHints().setColorScheme(Qt.ColorScheme.Light)
+    app.setStyle("Fusion")
+    role = QPalette.ColorRole
+    normal = {
+        role.Window: "#f3f6fa", role.WindowText: "#20334c",
+        role.Base: "#ffffff", role.AlternateBase: "#f7f9fc", role.Text: "#20334c",
+        role.PlaceholderText: "#53677e", role.Button: "#ffffff", role.ButtonText: "#20334c",
+        role.Highlight: "#245c97", role.HighlightedText: "#ffffff", role.Accent: "#245c97",
+        role.ToolTipBase: "#fffaf0", role.ToolTipText: "#20334c",
+        role.Link: "#205889", role.LinkVisited: "#574883", role.BrightText: "#ffffff",
+        role.Light: "#ffffff", role.Midlight: "#e8eef5", role.Mid: "#adbcd0",
+        role.Dark: "#596e85", role.Shadow: "#20334c",
+    }
+    disabled = {
+        role.WindowText: "#566881", role.Base: "#edf2f7", role.Text: "#566881",
+        role.PlaceholderText: "#566881", role.Button: "#edf2f7", role.ButtonText: "#566881",
+        role.Highlight: "#d5e0ed", role.HighlightedText: "#415975", role.Accent: "#d5e0ed",
+    }
+    palette = app.style().standardPalette()
+    for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive, QPalette.ColorGroup.Disabled):
+        colors = {**normal, **disabled} if group == QPalette.ColorGroup.Disabled else normal
+        for target, color in colors.items():
+            palette.setColor(group, target, QColor(color))
+    app.setPalette(palette)
+    app.setStyleSheet(STYLE)
+
 
 def today():
     return datetime.now(KST).date()
@@ -227,12 +263,18 @@ class Workspace(QMainWindow):
                                                    ordinary_workspace=adopt_restored is not None, diagnose=self.diagnose))
         general.setWidget(options)
         self.settings_page.addTab(general,"일반")
-        ai = QWidget()
-        ai_layout = QVBoxLayout(ai)
+        ai = QScrollArea()
+        ai.setWidgetResizable(True)
+        ai_options = QWidget()
+        ai_layout = QVBoxLayout(ai_options)
         self.ai_settings = AiSettings(store, self.refresh)
         self.ai_settings.engine_changed.connect(self.refresh_input_engine)
+        self.input_return = button("입력하던 일정으로 돌아가기", self._resume_input)
+        self.input_return.hide()
+        ai_layout.addWidget(self.input_return, alignment=Qt.AlignmentFlag.AlignLeft)
         ai_layout.addWidget(self.ai_settings)
         ai_layout.addStretch()
+        ai.setWidget(ai_options)
         self.settings_page.addTab(ai,"AI 연결·등록")
         layout.addWidget(self.settings_page, 1)
         self.chat_layout = root
@@ -252,7 +294,7 @@ class Workspace(QMainWindow):
     def _ensure_chat(self):
         if self.chat is None:
             from .qt_chat import TaskChat
-            self.chat = TaskChat(self.store, self)
+            self.chat = TaskChat(self.store, self, register=self._register_from_chat)
             self.chat.setFixedWidth(315)
             self.chat.updated.connect(self.refresh)
             self.chat.set_task(self.task_selection)
@@ -266,6 +308,34 @@ class Workspace(QMainWindow):
             self.chat.show()
         else:
             self.chat.setVisible(not self.chat.isVisible())
+
+    def _register_from_chat(self, text, action=None):
+        if self.dialog and self.dialog.isVisible():
+            # A new request must never append to an unrelated document under review.
+            if self.dialog.source_id or self.dialog.typed.text().strip():
+                if self.dialog.attempt is not None:
+                    self.chat.notice.setText("진행 중인 분석이 끝나면 일정을 등록할 수 있습니다.")
+                    return False
+                self.dialog.reject()
+                if self.dialog.isVisible():
+                    return False
+        if text:
+            from sqlite3 import DatabaseError
+            try:
+                source = self.store.create_source(text)
+            except (DatabaseError, ValueError) as error:
+                self.chat.notice.setText(str(error))
+                return False
+            if self.dialog and self.dialog.isVisible():
+                self.dialog.reject()
+            self.open_input(source)
+        else:
+            self.open_input()
+        if action == "paste":
+            self.dialog.paste()
+        elif action == "attach":
+            self.dialog.attach()
+        return True
 
     def _chat_in_quick_input(self):
         if self.dialog and self.dialog.isVisible():
@@ -474,6 +544,7 @@ class Workspace(QMainWindow):
                 self.select_task(review["target"])
                 if not self.chat or not self.chat.isVisible():
                     self.toggle_chat()
+                self.chat.show_review(review["position"])
             elif kind == "annual":
                 self.navigate("연간 업무·기록")
                 self.plan_panel.select_annual_review(review)
@@ -514,6 +585,21 @@ class Workspace(QMainWindow):
         if show_task(self,self.store,task):
             self.refresh()
 
+    def _configure_input(self):
+        if not self.dialog or self.dialog.attempt is not None or not self.dialog.commit_typed():
+            return
+        self.dialog.save_memo()
+        self._input_source = self.dialog.source_id
+        self.dialog.reject()
+        self.navigate("설정")
+        self.settings_page.setCurrentIndex(1)
+        self.input_return.show()
+        self.open_dashboard()
+
+    def _resume_input(self):
+        self.input_return.hide()
+        self.open_input(self._input_source)
+
     def refresh_input_engine(self):
         if self.dialog and self.dialog.isVisible():
             self.dialog.refresh_analysis_engine()
@@ -527,6 +613,7 @@ class Workspace(QMainWindow):
         owner = self.dialog
         owner.finished.connect(lambda _: self._restore_chat_from_input(owner))
         owner.finished.connect(lambda _: self.refresh_inbox())
+        self.dialog.connection_requested.connect(self._configure_input)
         self.dialog.updated.connect(self.refresh)
         self.dialog.engine_changed.connect(self.ai_settings.refresh_engine)
         self.dialog.analysis_changed.connect(self.refresh_inbox)
@@ -600,7 +687,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path)
     parser.add_argument("--dashboard",action="store_true")
-    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","planning","chat","inbox","reminder","connection","subscription","duplicate","materials","unverified","omitted","history"))
+    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","advanced","planning","chat","inbox","reminder","connection","subscription","duplicate","materials","unverified","omitted","history"))
     parser.add_argument("--output",type=Path)
     args = parser.parse_args(argv)
     if args.snapshot and (not args.output or args.db is None or args.db.resolve() == default_path().resolve()):
@@ -608,8 +695,11 @@ def main(argv=None):
     app = QApplication(sys.argv[:1])
     app.setApplicationName("ScheduleHelper")
     app.setWindowIcon(QIcon(str(Path(__file__).parent / "assets" / "calendar.ico")))
-    app.setStyle("Fusion")
-    app.setStyleSheet(STYLE)
+    if args.snapshot == "advanced":
+        from ._advanced_snapshot import check_advanced, open_advanced, seed_dark_host
+
+        seed_dark_host(app)
+    apply_theme(app)
     from .qt_overlay import OverlayController
     with working_database(default_path(), args.db) as selected, DesktopStore(selected.path) as store:
         from .operations import resume_analyses
@@ -670,6 +760,8 @@ def main(argv=None):
                 target.show()
             elif args.snapshot in ("settings", "planning"):
                 window.navigate("설정" if args.snapshot == "settings" else "연간 업무·기록")
+            elif args.snapshot == "advanced":
+                advanced_view = open_advanced(window)
             elif args.snapshot in ("connection", "subscription"):
                 window.navigate("설정")
                 window.settings_page.setCurrentIndex(1)
@@ -688,6 +780,8 @@ def main(argv=None):
                 window.toggle_chat()
             def capture():
                 try:
+                    if args.snapshot == "advanced":
+                        check_advanced(*advanced_view)
                     if args.snapshot == "overlay":
                         image = window.overlay.header.grab()
                         body = window.overlay.body.grab()

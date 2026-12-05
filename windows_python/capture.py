@@ -12,13 +12,14 @@ def main(executable: Path, database: Path, destination: Path) -> None:
     if not database.is_file():
         raise FileNotFoundError(database)
     destination.mkdir(parents=True, exist_ok=True)
-    for screen in ("dashboard", "review", "capture", "overlay", "settings", "planning", "chat", "inbox", "reminder", "connection", "subscription", "duplicate", "materials", "unverified", "omitted", "history"):
+    for screen in ("dashboard", "review", "capture", "overlay", "settings", "advanced", "planning", "chat", "inbox", "reminder", "connection", "subscription", "duplicate", "materials", "unverified", "omitted", "history"):
         png = destination / f"ScheduleHelper-{screen}.png"
         log = database.parent / f"capture-{screen}.log"
         png.unlink(missing_ok=True)
         log.unlink(missing_ok=True)
         args = [str(executable.resolve()), "--db", str(database.resolve()),
                 "--snapshot", screen, "--output", str(png.resolve())]
+        diagnostic = ""
         try:
             run = subprocess.run(args, env={**os.environ, "SCHEDULEHELPER_SNAPSHOT_LOG": str(log.resolve())},
                                  timeout=45, check=False)
@@ -30,6 +31,8 @@ def main(executable: Path, database: Path, destination: Path) -> None:
                     raise RuntimeError(f"{screen}: unhandled exception while rendering the packaged GUI")
         if run.returncode:
             raise RuntimeError(f"{screen}: packaged GUI exited {run.returncode} (0x{run.returncode & 0xffffffff:08x})")
+        if screen == "advanced" and "advanced-contrast dark-input controls=5" not in diagnostic:
+            raise RuntimeError("advanced: packaged settings did not produce text contrast measurements")
         with png.open("rb") as image:
             header = image.read(24)
         if len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
