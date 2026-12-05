@@ -47,7 +47,7 @@ internal static class CliTransportSmoke
             {
                 var run = AiTaskClient.AnalyzeWithExecutableAsync(childPath, "취소 검증", null, TimeSpan.FromSeconds(20), token.Token);
                 if (!SpinWait.SpinUntil(() => File.Exists(pidPath) && new FileInfo(pidPath).Length > 0, 8000))
-                    throw new Exception("Fixture did not launch its child");
+                    throw new Exception("Fixture did not reach cancellation checkpoint");
                 using (var child = Process.GetProcessById(Int32.Parse(File.ReadAllText(pidPath))))
                 {
                     token.Cancel();
@@ -60,7 +60,7 @@ internal static class CliTransportSmoke
                     if (!child.WaitForExit(4000))
                     {
                         child.Kill();
-                        throw new Exception("Child process survived cancellation");
+                        throw new Exception("CLI process survived cancellation");
                     }
                 }
             }
@@ -77,7 +77,7 @@ internal static class CliTransportSmoke
         Console.OutputEncoding = new UTF8Encoding(false);
         if (args.Length == 1 && args[0] == "--idle")
         {
-            Thread.Sleep(TimeSpan.FromMinutes(2));
+            File.WriteAllText(typeof(CliTransportSmoke).Assembly.Location + ".escaped", "child ran");
             return 1;
         }
         if (args.Length == 1 && args[0] == "--run")
@@ -95,12 +95,18 @@ internal static class CliTransportSmoke
         bool stall = Path.GetFileNameWithoutExtension(typeof(CliTransportSmoke).Assembly.Location) == "CancelSmoke";
         if (args.Contains("auth") && stall)
         {
-            using (var child = Process.Start(new ProcessStartInfo(typeof(CliTransportSmoke).Assembly.Location, "--idle") { UseShellExecute = false }))
+            string binary = typeof(CliTransportSmoke).Assembly.Location;
+            try
             {
-                File.WriteAllText(typeof(CliTransportSmoke).Assembly.Location + ".pid", child.Id.ToString());
-                child.WaitForExit();
-                return 1;
+                using (var attempted = Process.Start(new ProcessStartInfo(binary, "--idle") { UseShellExecute = false }))
+                    attempted.WaitForExit(2000);
             }
+            catch (System.ComponentModel.Win32Exception) { }
+            if (File.Exists(binary + ".escaped")) throw new Exception("Fixture spawned an unconfined descendant");
+            using (var self = Process.GetCurrentProcess())
+                File.WriteAllText(binary + ".pid", self.Id.ToString());
+            Thread.Sleep(TimeSpan.FromMinutes(2));
+            return 1;
         }
         if (args.Contains("auth"))
         {

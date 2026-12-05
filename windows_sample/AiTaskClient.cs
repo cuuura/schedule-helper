@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -104,7 +105,7 @@ namespace ScheduleHelperSample
                     var authArgs = new[] { "--restricted", "--safe-mode", "--setting-sources", "", "auth", "status" };
                     using (var auth = new CliProcess(StartInfo(executable, work, authArgs)))
                     {
-                        auth.Process.StandardInput.Close();
+                        auth.CloseInput();
                         var output = new StringBuilder();
                         string line;
                         while ((line = await auth.Output.ReadLineAsync(deadline.Token).ConfigureAwait(false)) != null)
@@ -143,7 +144,7 @@ namespace ScheduleHelperSample
                             throw IsolationError();
 
                         await cli.WriteLineAsync(BuildUserMessage(input, imageList), limit).ConfigureAwait(false);
-                        cli.Process.StandardInput.Close();
+                        cli.CloseInput();
                         var proposals = await ReadTurnAsync(cli, work, false, limit).ConfigureAwait(false);
                         string trailing;
                         while ((trailing = await cli.Output.ReadLineAsync(limit).ConfigureAwait(false)) != null)
@@ -558,38 +559,103 @@ namespace ScheduleHelperSample
 
         private sealed class CliProcess : IDisposable
         {
-            internal readonly Process Process;
             internal readonly BoundedLines Output;
             private readonly Job job;
             private readonly Task errors;
+            private readonly AnonymousPipeServerStream input, output, error;
+            private IntPtr process;
 
             internal CliProcess(ProcessStartInfo info)
             {
                 job = new Job();
-                Process = new Process { StartInfo = info };
                 try
                 {
-                    if (!Process.Start()) throw new Win32Exception();
-                    if (!Process.HasExited) job.Attach(Process);
-                    Output = new BoundedLines(Process.StandardOutput);
-                    errors = DrainAsync(Process.StandardError);
+                    input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
+                    output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+                    error = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+                    process = StartSuspendedInJob(info, job, input, output, error);
+                    Output = new BoundedLines(new StreamReader(output, Utf8));
+                    errors = DrainAsync(new StreamReader(error, Utf8));
                 }
                 catch
                 {
-                    try { if (!Process.HasExited) Process.Kill(); }
-                    catch (InvalidOperationException) { }
-                    catch (Win32Exception) { }
                     Dispose();
                     throw;
                 }
             }
 
+            private static IntPtr StartSuspendedInJob(ProcessStartInfo info, Job job, AnonymousPipeServerStream input,
+                AnonymousPipeServerStream output, AnonymousPipeServerStream error)
+            {
+                IntPtr size = IntPtr.Zero;
+                InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+                if (size == IntPtr.Zero) throw new Win32Exception();
+                IntPtr attributes = IntPtr.Zero, handles = IntPtr.Zero, environment = IntPtr.Zero;
+                bool initialized = false, resumed = false;
+                var child = new ChildProcessInformation();
+                try
+                {
+                    attributes = Marshal.AllocHGlobal(size);
+                    if (!InitializeProcThreadAttributeList(attributes, 1, 0, ref size)) throw new Win32Exception();
+                    initialized = true;
+                    var inherited = new[] { input.ClientSafePipeHandle.DangerousGetHandle(),
+                        output.ClientSafePipeHandle.DangerousGetHandle(), error.ClientSafePipeHandle.DangerousGetHandle() };
+                    int handleBytes = inherited.Length * IntPtr.Size;
+                    handles = Marshal.AllocHGlobal(handleBytes);
+                    Marshal.Copy(inherited, 0, handles, inherited.Length);
+                    const int handleList = 0x00020002;
+                    if (!UpdateProcThreadAttribute(attributes, 0, new IntPtr(handleList), handles, new IntPtr(handleBytes),
+                        IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
+
+                    var env = new List<string>();
+                    foreach (DictionaryEntry variable in info.EnvironmentVariables)
+                        env.Add((string)variable.Key + "=" + (string)variable.Value);
+                    env.Sort(StringComparer.OrdinalIgnoreCase);
+                    environment = Marshal.StringToHGlobalUni(String.Join("\0", env) + "\0");
+                    var startup = new ExtendedStartupInfo();
+                    startup.Info.Size = Marshal.SizeOf(typeof(ExtendedStartupInfo));
+                    startup.Info.Flags = 0x00000100; // STARTF_USESTDHANDLES
+                    startup.Info.Input = inherited[0];
+                    startup.Info.Output = inherited[1];
+                    startup.Info.Error = inherited[2];
+                    startup.Attributes = attributes;
+                    const uint flags = 0x00000004 | 0x00000400 | 0x00080000 | 0x08000000;
+                    var commandLine = new StringBuilder(QuoteArgument(info.FileName)).Append(' ').Append(info.Arguments);
+                    if (!CreateProcess(info.FileName, commandLine, IntPtr.Zero, IntPtr.Zero, true, flags, environment,
+                        info.WorkingDirectory, ref startup, out child)) throw new Win32Exception();
+
+                    // The initial thread cannot start hooks or inherit unrelated handles before containment.
+                    job.Attach(child.Process);
+                    input.DisposeLocalCopyOfClientHandle();
+                    output.DisposeLocalCopyOfClientHandle();
+                    error.DisposeLocalCopyOfClientHandle();
+                    if (ResumeThread(child.Thread) != 1) throw new Win32Exception();
+                    resumed = true;
+                    return child.Process;
+                }
+                finally
+                {
+                    if (child.Thread != IntPtr.Zero) CloseHandle(child.Thread);
+                    if (!resumed && child.Process != IntPtr.Zero)
+                    {
+                        TerminateProcess(child.Process, 1);
+                        WaitForSingleObject(child.Process, 1000);
+                        CloseHandle(child.Process);
+                    }
+                    if (initialized) DeleteProcThreadAttributeList(attributes);
+                    Marshal.FreeHGlobal(attributes);
+                    Marshal.FreeHGlobal(handles);
+                    Marshal.FreeHGlobal(environment);
+                }
+            }
+
+            internal void CloseInput() { input.Dispose(); }
+
             internal async Task WriteLineAsync(string line, CancellationToken token)
             {
                 token.ThrowIfCancellationRequested();
-                var stream = Process.StandardInput.BaseStream;
                 byte[] bytes = Utf8.GetBytes(line + "\n");
-                await WithCancellation(WriteAsync(stream, bytes, token), token).ConfigureAwait(false);
+                await WithCancellation(WriteAsync(input, bytes, token), token).ConfigureAwait(false);
             }
 
             private static async Task<bool> WriteAsync(Stream stream, byte[] bytes, CancellationToken token)
@@ -610,8 +676,9 @@ namespace ScheduleHelperSample
 
             internal bool Finish()
             {
-                if (!Process.WaitForExit(1000)) return false;
-                return Process.ExitCode == 0 && Task.WhenAny(errors, Task.Delay(1000)).GetAwaiter().GetResult() == errors &&
+                uint exitCode;
+                if (WaitForSingleObject(process, 1000) != 0 || !GetExitCodeProcess(process, out exitCode)) return false;
+                return exitCode == 0 && Task.WhenAny(errors, Task.Delay(1000)).GetAwaiter().GetResult() == errors &&
                     errors.Status == TaskStatus.RanToCompletion;
             }
 
@@ -619,8 +686,62 @@ namespace ScheduleHelperSample
             {
                 job.Dispose();
                 if (errors != null) ObserveFailure(errors);
-                Process.Dispose();
+                if (process != IntPtr.Zero)
+                {
+                    WaitForSingleObject(process, 2000);
+                    CloseHandle(process);
+                    process = IntPtr.Zero;
+                }
+                if (input != null) input.Dispose();
+                if (output != null) output.Dispose();
+                if (error != null) error.Dispose();
             }
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct StartupInfo
+            {
+                internal int Size;
+                internal IntPtr Reserved, Desktop, Title;
+                internal uint X, Y, XSize, YSize, XCharacters, YCharacters, Fill, Flags;
+                internal ushort ShowWindow, ReservedCount;
+                internal IntPtr ReservedBytes, Input, Output, Error;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct ExtendedStartupInfo
+            {
+                internal StartupInfo Info;
+                internal IntPtr Attributes;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct ChildProcessInformation
+            {
+                internal IntPtr Process, Thread;
+                internal uint ProcessId, ThreadId;
+            }
+
+            [DllImport("kernel32.dll", SetLastError = true)]
+            private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            private static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value,
+                IntPtr size, IntPtr previous, IntPtr returnSize);
+            [DllImport("kernel32.dll")]
+            private static extern void DeleteProcThreadAttributeList(IntPtr list);
+            [DllImport("kernel32.dll", EntryPoint = "CreateProcessW", CharSet = CharSet.Unicode, SetLastError = true)]
+            private static extern bool CreateProcess(string application, StringBuilder commandLine, IntPtr processAttributes,
+                IntPtr threadAttributes, bool inheritHandles, uint flags, IntPtr environment, string directory,
+                ref ExtendedStartupInfo startupInfo, out ChildProcessInformation information);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            private static extern uint ResumeThread(IntPtr thread);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            private static extern bool CloseHandle(IntPtr handle);
         }
 
         private sealed class Job : IDisposable
@@ -642,9 +763,9 @@ namespace ScheduleHelperSample
                 }
             }
 
-            internal void Attach(Process process)
+            internal void Attach(IntPtr process)
             {
-                if (!AssignProcessToJobObject(handle, process.Handle) && !process.HasExited)
+                if (!AssignProcessToJobObject(handle, process))
                     throw new Win32Exception();
             }
 
