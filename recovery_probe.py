@@ -1,5 +1,6 @@
 """SQLite recovery PoC using synthetic inputs only."""
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import shutil
@@ -17,8 +18,24 @@ CREATE TABLE requests (
     applied INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE tasks (
-    request_id INTEGER PRIMARY KEY REFERENCES requests(id),
-    title TEXT NOT NULL
+    request_id INTEGER NOT NULL REFERENCES requests(id),
+    command_index INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    PRIMARY KEY (request_id, command_index)
+);
+"""
+
+RECURRENCE_SCHEMA = """
+CREATE TABLE recurring_tasks (
+    id INTEGER PRIMARY KEY,
+    first_due_at TEXT NOT NULL,
+    occurrence_count INTEGER NOT NULL
+);
+CREATE TABLE occurrences (
+    task_id INTEGER NOT NULL REFERENCES recurring_tasks(id),
+    occurrence_number INTEGER NOT NULL,
+    due_at TEXT NOT NULL,
+    PRIMARY KEY (task_id, occurrence_number)
 );
 """
 
@@ -30,26 +47,26 @@ def connect(path):
 
 
 def apply(db, interrupt=False):
-    # Reserve the writer before reading the already-applied marker.
-    db.execute("BEGIN IMMEDIATE")
     with db:
+        # Reserve the writer before reading the already-applied marker.
+        db.execute("BEGIN IMMEDIATE")
         response, applied = db.execute(
             "SELECT response, applied FROM requests WHERE id = 1"
         ).fetchone()
         if applied or response is None:
             return False
         commands = json.loads(response)
-        for command in commands:
+        for command_index, command in enumerate(commands):
             # The caller selected material analysis. Model output cannot change that.
             if set(command) != {"action", "title"} or command["action"] != "CREATE_TASK":
                 raise ValueError("Unsupported material-analysis action")
             title = command["title"]
             if not isinstance(title, str) or not title.strip():
                 raise ValueError("Missing task title")
-            db.execute("INSERT INTO tasks VALUES (1, ?)", (title,))
+            db.execute("INSERT INTO tasks VALUES (1, ?, ?)", (command_index, title))
+        db.execute("UPDATE requests SET applied = 1 WHERE id = 1")
         if interrupt:
             os._exit(71)
-        db.execute("UPDATE requests SET applied = 1 WHERE id = 1")
         return True
 
 
@@ -60,55 +77,133 @@ def check(condition, description):
 
 
 def run(path):
-    db = connect(path)
-    db.executescript(SCHEMA)
-    with db:
-        db.execute("INSERT INTO requests (id, material) VALUES (1, 'synthetic notice')")
+    material = "synthetic notice"
+    titles = ("Synthetic task", "Another synthetic task", "Synthetic task")
+    commands = [{"action": "CREATE_TASK", "title": title} for title in titles]
+    response = json.dumps(commands)
+    invalid_response = json.dumps([*commands, {"action": "SET_STATUS", "title": titles[0]}])
+    expected_tasks = [(1, index, title) for index, title in enumerate(titles)]
     child = [sys.executable, str(Path(__file__).resolve())]
-    result = subprocess.run([*child, "--interrupt", "before-response", str(path)])
-    check(result.returncode == 71 and not apply(db), "input survives exit before response")
-    with db:
-        db.execute(
-            "UPDATE requests SET response = ? WHERE id = 1",
-            (json.dumps([{"action": "CREATE_TASK", "title": "Synthetic task"},
-                         {"action": "SET_STATUS", "title": "Synthetic task"}]),),
-        )
-    try:
-        apply(db)
-    except ValueError:
-        check(db.execute("SELECT count(*) FROM tasks").fetchone() == (0,),
-              "document status action rejected and partial write rolled back")
-    else:
-        raise AssertionError("Document status action was accepted")
-    with db:
-        db.execute(
-            "UPDATE requests SET response = ? WHERE id = 1",
-            (json.dumps([{"action": "CREATE_TASK", "title": "Synthetic task"}]),),
-        )
-    result = subprocess.run([*child, "--interrupt", "during-apply", str(path)])
-    check(result.returncode == 71 and db.execute(
-        "SELECT applied, (SELECT count(*) FROM tasks) FROM requests"
-    ).fetchone() == (0, 0), "forced exit rolls back an uncommitted task")
-    db.close()
 
-    with connect(path) as reopened:
-        check(apply(reopened), "saved response applies after restart")
-        check(not apply(reopened) and reopened.execute(
-            "SELECT count(*) FROM tasks"
-        ).fetchone() == (1,), "replay creates no duplicate")
-    reopened.close()
+    with closing(connect(path)) as db:
+        db.executescript(SCHEMA)
+        with db:
+            db.execute("INSERT INTO requests (id, material) VALUES (1, ?)", (material,))
+
+    result = subprocess.run([*child, "--interrupt", "before-response", str(path)])
+    with closing(connect(path)) as db:
+        check(
+            result.returncode == 71 and not apply(db)
+            and snapshot(db) == ([(1, material, None, 0)], []),
+            "input survives exit before response",
+        )
+        with db:
+            db.execute("UPDATE requests SET response = ? WHERE id = 1", (invalid_response,))
+        try:
+            apply(db)
+        except ValueError:
+            check(
+                snapshot(db) == ([(1, material, invalid_response, 0)], []),
+                "disallowed final action rolls back the entire task batch",
+            )
+        else:
+            raise AssertionError("Document status action was accepted")
+        with db:
+            db.execute("UPDATE requests SET response = ? WHERE id = 1", (response,))
+
+    result = subprocess.run([*child, "--interrupt", "during-apply", str(path)])
+    with closing(connect(path)) as reopened:
+        check(
+            result.returncode == 71 and snapshot(reopened) == ([(1, material, response, 0)], []),
+            "forced exit rolls back the entire uncommitted task batch",
+        )
+        expected = ([(1, material, response, 1)], expected_tasks)
+        check(
+            apply(reopened) and snapshot(reopened) == expected,
+            "saved response applies all three tasks in order after restart",
+        )
+    with closing(connect(path)) as reopened:
+        check(
+            not apply(reopened) and snapshot(reopened) == expected,
+            "replay preserves the batch without creating duplicates",
+        )
+
+
+def materialize_occurrences(db, interrupt=False):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        first_due_at, occurrence_count = db.execute(
+            "SELECT first_due_at, occurrence_count FROM recurring_tasks WHERE id = 1"
+        ).fetchone()
+        first_due_at = datetime.fromisoformat(first_due_at)
+        db.executemany(
+            """
+            INSERT INTO occurrences VALUES (1, ?, ?)
+            ON CONFLICT (task_id, occurrence_number) DO NOTHING
+            """,
+            (
+                (number, (first_due_at + timedelta(days=number - 1)).isoformat())
+                for number in range(1, occurrence_count + 1)
+            ),
+        )
+        if interrupt:
+            os._exit(71)
+
+
+def run_recurrence_case(path):
+    first_due_at = datetime(2026, 1, 1, 9, tzinfo=timezone.utc)
+    occurrence_count = 500
+    with closing(connect(path)) as db:
+        db.executescript(RECURRENCE_SCHEMA)
+        with db:
+            db.execute(
+                "INSERT INTO recurring_tasks VALUES (1, ?, ?)",
+                (first_due_at.isoformat(), occurrence_count),
+            )
+    child = [sys.executable, str(Path(__file__).resolve())]
+    result = subprocess.run([*child, "--interrupt", "during-recurrence", str(path)])
+    occurrences_query = (
+        "SELECT task_id, occurrence_number, due_at FROM occurrences "
+        "ORDER BY task_id, occurrence_number"
+    )
+
+    with closing(connect(path)) as reopened:
+        check(
+            result.returncode == 71
+            and reopened.execute(occurrences_query).fetchall() == [],
+            "forced exit rolls back all uncommitted occurrences",
+        )
+        materialize_occurrences(reopened)
+        occurrences = reopened.execute(occurrences_query).fetchall()
+        check(
+            [row[:2] for row in occurrences] == [(1, number) for number in range(1, 501)]
+            and occurrences[0][2] == "2026-01-01T09:00:00+00:00"
+            and occurrences[-1][2] == "2027-05-15T09:00:00+00:00"
+            and is_consistent(reopened),
+            "restart restores 500 consecutive occurrence keys and the expected endpoints",
+        )
+
+    with closing(connect(path)) as reopened:
+        materialize_occurrences(reopened)
+        check(
+            reopened.total_changes == 0
+            and reopened.execute(occurrences_query).fetchall() == occurrences,
+            "replay preserves all 500 occurrences without writing duplicates",
+        )
 
 
 def insert_pair(db, request_id, material, title):
     with db:
         db.execute("INSERT INTO requests VALUES (?, ?, NULL, 1)", (request_id, material))
-        db.execute("INSERT INTO tasks VALUES (?, ?)", (request_id, title))
+        db.execute("INSERT INTO tasks VALUES (?, 0, ?)", (request_id, title))
 
 
 def snapshot(db):
     return (
         db.execute("SELECT id, material, response, applied FROM requests ORDER BY id").fetchall(),
-        db.execute("SELECT request_id, title FROM tasks ORDER BY request_id").fetchall(),
+        db.execute(
+            "SELECT request_id, command_index, title FROM tasks ORDER BY request_id, command_index"
+        ).fetchall(),
     )
 
 
@@ -163,7 +258,7 @@ def run_backup_cases(directory):
 
     expected = (
         baseline_requests + [(2, "Concurrent request", None, 1)],
-        baseline_tasks + [(2, "Concurrent task")],
+        baseline_tasks + [(2, 0, "Concurrent task")],
     )
     with closing(connect(source_path)) as source, closing(connect(backup_path)) as backup:
         check(
@@ -207,9 +302,15 @@ if __name__ == "__main__":
         if sys.argv[2] == "before-response":
             connection.execute("SELECT material FROM requests WHERE id = 1").fetchone()
             os._exit(71)
-        apply(connection, interrupt=True)
+        if sys.argv[2] == "during-apply":
+            apply(connection, interrupt=True)
+        elif sys.argv[2] == "during-recurrence":
+            materialize_occurrences(connection, interrupt=True)
+        else:
+            raise SystemExit(f"Unknown interruption stage: {sys.argv[2]}")
     else:
         with TemporaryDirectory() as directory:
             root = Path(directory)
             run(root / "probe.sqlite3")
+            run_recurrence_case(root / "recurrence.sqlite3")
             run_backup_cases(root)

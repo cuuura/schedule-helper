@@ -1,0 +1,7 @@
+[
+  {"id": "table", "images": ["table.png"], "document_number": "가상-101", "deadline": "2026-12-11", "unreadable": false},
+  {"id": "multi-page", "images": ["multi-1.png", "multi-2.png"], "document_number": "가상-102", "deadline": "2026-12-18", "unreadable": false},
+  {"id": "cropped", "images": ["cropped.png"], "document_number": "가상-103", "deadline": null, "unreadable": false},
+  {"id": "low-resolution", "images": ["low-resolution.png"], "document_number": "가상-104", "deadline": "2026-12-24", "unreadable": false},
+  {"id": "unreadable", "images": ["unreadable.png"], "document_number": null, "deadline": null, "unreadable": true}
+]
