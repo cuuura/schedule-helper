@@ -11,6 +11,7 @@ internal static class TaskPlanEditor
     internal static void Show(IWin32Window owner, TaskStore store, SampleTask task)
     {
         var plan = store.ReadTaskPlans()[task.Id];
+        string sourceIdentity = store.ReadTaskSourceIdentity(task.Id);
         using (var form = new Form { Text = task.Title + " · 상세", ClientSize = new Size(500, 440),
                                      StartPosition = FormStartPosition.CenterParent })
         {
@@ -54,6 +55,13 @@ internal static class TaskPlanEditor
             AddRow(grid, "완료 확인 문구", check);
             AddRow(grid, "권장 착수 기준", anchor);
             AddRow(grid, "기준 며칠 전 (근무일)", lead);
+            var originals = new Button { Text = "연결 원본과 근거…", AutoSize = true, AccessibleName = "업무 원본 보기" };
+            originals.Click += delegate
+            {
+                using (var viewer = new TaskSourceViewer(store, task, sourceIdentity, form.Font))
+                    viewer.ShowDialog(form);
+            };
+            AddRow(grid, "업무 자료", originals);
             var ok =
                 new Button { Text = "저장", DialogResult = DialogResult.OK, Enabled = !task.CompletedUtc.HasValue };
             grid.Controls.Add(ok);

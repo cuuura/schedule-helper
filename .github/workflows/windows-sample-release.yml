@@ -25,7 +25,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $release = New-Item -ItemType Directory -Path release
-          $productVersion = '0.7.1'
+          $productVersion = '0.7.2'
           $version = '0'
           if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
             if ($env:GITHUB_REF_NAME -notmatch '^v0\.(\d+)\.(\d+)-sample$') { throw "Unsupported sample tag $env:GITHUB_REF_NAME" }
@@ -50,10 +50,6 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
           Set-Content -Encoding Ascii (Join-Path $release.FullName "ScheduleHelperSample-v$version.sha256") "$hash  $file"
 
-      - name: Launch the packaged desktop application
-        shell: powershell
-        run: .\.github\scripts\check-packaged-window.ps1 -Executable (Get-ChildItem .\release\*.exe).FullName
-
       - name: Exercise the native quick input window
         shell: powershell
         timeout-minutes: 3
@@ -70,7 +66,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Quick input smoke compilation failed' }
           & $probe $env:RUNNER_TEMP
           if ($LASTEXITCODE -ne 0) { throw 'Quick input smoke failed' }
-          foreach ($suite in @('AiContractSmoke', 'CliTransportSmoke', 'DashboardSmoke', 'OverlaySmoke', 'DocumentImportSmoke')) {
+          foreach ($suite in @('AiContractSmoke', 'CliTransportSmoke', 'DashboardSmoke', 'OverlaySmoke', 'DocumentImportSmoke', 'SourceViewerSmoke')) {
             $program = Join-Path $env:RUNNER_TEMP "$suite.exe"
             $resource = @()
             if ($suite -eq 'DocumentImportSmoke') { $resource += "/resource:$pdfReader,ScheduleHelperSample.PdfReader.exe" }
@@ -83,6 +79,10 @@ jobs:
             if ($suite -eq 'CliTransportSmoke') { & $program --run } else { & $program $env:RUNNER_TEMP }
             if ($LASTEXITCODE -ne 0) { throw "$suite failed" }
           }
+
+      - name: Launch the packaged desktop application
+        shell: powershell
+        run: .\.github\scripts\check-packaged-window.ps1 -Executable (Get-ChildItem .\release\*.exe).FullName
 
       - name: Build and sign the optional voice package
         if: success() || failure()
@@ -102,12 +102,27 @@ jobs:
             Compress-Archive -Path "$out\*" -DestinationPath 'release/ScheduleHelper-voice-kit.zip'
           } finally { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" }
 
+      - name: Collect verified Windows screenshots
+        shell: pwsh
+        run: |
+          $images = @{
+            'packaged-dashboard' = 'dashboard'
+            'quick-input' = 'quick-input'
+            'quick-input-document' = 'document'
+            'ai-review' = 'ai-review'
+            'ai-registered' = 'ai-registered'
+            'overlay' = 'overlay'
+            'task-sources' = 'task-sources'
+          }
+          foreach ($item in $images.GetEnumerator()) {
+            Copy-Item -ErrorAction Stop (Join-Path $env:RUNNER_TEMP ($item.Key + '.png')) ("release/ScheduleHelper-" + $item.Value + '.png')
+          }
+
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-quick-input
-          path: |
-            ${{ runner.temp }}/quick-input.png
-            ${{ runner.temp }}/quick-input-document.png
+          name: windows-screenshots
+          if-no-files-found: error
+          path: release/ScheduleHelper-*.png
 
       - name: Verify Codex status routing with local fixtures
         shell: powershell
@@ -124,9 +139,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          Copy-Item (Join-Path $env:RUNNER_TEMP 'dashboard.png') release/ScheduleHelper-dashboard.png
-          Copy-Item (Join-Path $env:RUNNER_TEMP 'quick-input.png') release/ScheduleHelper-quick-input.png
-          Copy-Item (Join-Path $env:RUNNER_TEMP 'quick-input-document.png') release/ScheduleHelper-document.png
           Get-ChildItem -File release | Where-Object { $_.Extension -in '.exe', '.zip', '.png' } | Sort-Object Name | ForEach-Object {
             $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
             "$digest  $($_.Name)"

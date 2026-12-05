@@ -10,6 +10,7 @@ namespace ScheduleHelperSample
 internal sealed partial class SampleWindow
 {
     private WorkspaceDashboard dashboard;
+    private WorkspaceHeader workspaceHeader;
     private NativeTaskOverlay overlay;
     private NativeTaskNotifications notifications;
     private NotifyIcon tray;
@@ -44,7 +45,9 @@ internal sealed partial class SampleWindow
             if (aiWindow != null)
                 aiWindow.OpenSavedRequest(id);
         });
+        workspaceHeader = new WorkspaceHeader();
         Controls.Add(dashboard);
+        Controls.Add(workspaceHeader);
         overlay = new NativeTaskOverlay(OpenDashboard, inbox, capture, ConfirmOverlayTask, delegate {
             OpenDashboard();
             dashboard.ShowReviews();
@@ -195,6 +198,7 @@ internal sealed partial class SampleWindow
         var pending = store.ListPendingAiRequests();
         int confirmations = TotalConfirmations(now.ToKoreanTime().Date);
         int unprocessed = pending.Count(p => !p.IsReady);
+        workspaceHeader.UpdateCounts(tasks.Count - completed, confirmations);
         dashboard.ShowQueueCounts(confirmations, unprocessed);
         overlay.Update(tasks, dates, store.ListBoardStates(), null, now, confirmations, unprocessed, calendar, plans);
         notifications.Update(tasks, dates, null, now, recovering, calendar, store.ReadNotificationPreferences(),

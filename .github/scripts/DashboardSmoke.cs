@@ -99,6 +99,7 @@ internal class DashboardSmoke
                     form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
                     bitmap.Save(Path.Combine(args[0], "dashboard.png"), ImageFormat.Png);
                 }
+                store.BackupTo(Path.Combine(args[0], "screenshot-fixture.sqlite3"));
                 VerifyWaitingDialog(store, dashboard);
             }
             DailyBackup.Run(db, ScheduleClock.Today);

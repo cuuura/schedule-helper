@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -19,11 +20,15 @@ namespace ScheduleHelperSample
 
     internal sealed class NativeTaskOverlay : IDisposable
     {
-        private static readonly Color Ink = Color.FromArgb(30, 43, 62);
-        private static readonly Color Navy = Color.FromArgb(31, 53, 82);
-        private static readonly Color Muted = Color.FromArgb(76, 89, 109);
-        private static readonly Color Alert = Color.FromArgb(164, 49, 32);
-        private static readonly Color Soon = Color.FromArgb(151, 76, 19);
+        private static readonly Color Ink = Color.FromArgb(31, 47, 43);
+        private static readonly Color Teal = Color.FromArgb(20, 104, 93);
+        private static readonly Color TealTint = Color.FromArgb(226, 243, 238);
+        private static readonly Color Surface = Color.FromArgb(249, 251, 250);
+        private static readonly Color Muted = Color.FromArgb(76, 97, 91);
+        private static readonly Color Alert = Color.FromArgb(161, 54, 43);
+        private static readonly Color AlertTint = Color.FromArgb(252, 237, 232);
+        private static readonly Color Soon = Color.FromArgb(145, 83, 23);
+        private static readonly Color SoonTint = Color.FromArgb(253, 245, 224);
         private readonly HeaderWindow header = new HeaderWindow();
         private readonly BodyWindow body = new BodyWindow();
         private readonly Timer hover = new Timer { Interval = 90 };
@@ -365,8 +370,8 @@ namespace ScheduleHelperSample
 
         private void UpdateHeader()
         {
-            header.Caption = editing ? "조작 중 · Esc로 닫기" : "업무 비서 · 미완료 " + openCount.ToString(CultureInfo.CurrentCulture);
-            header.BackColor = emphasized ? Color.FromArgb(119, 53, 25) : Navy;
+            header.UpdateCaption(editing ? "조작 중 · Esc로 닫기" : "업무 비서", "미완료 " + openCount.ToString(CultureInfo.CurrentCulture));
+            header.BackColor = emphasized ? Color.FromArgb(122, 61, 29) : Teal;
         }
 
         private void ToggleEdit()
@@ -570,7 +575,14 @@ namespace ScheduleHelperSample
 
         private sealed class HeaderWindow : OverlayWindow
         {
-            private string caption = "업무 비서 · 미완료 0";
+            private readonly Font heading = new Font("Malgun Gothic", 11F, FontStyle.Bold);
+            private readonly Button menu = new Button
+            {
+                Text = "≡", AccessibleName = "대시보드 열기", TabStop = false, FlatStyle = FlatStyle.Flat,
+                ForeColor = Color.White, UseVisualStyleBackColor = false, Cursor = Cursors.Hand
+            };
+            private string caption = "업무 비서";
+            private string count = "미완료 0";
             internal event Action ToggleRequested;
             internal event Action DashboardRequested;
             internal event Action DragRequested;
@@ -581,33 +593,79 @@ namespace ScheduleHelperSample
             internal HeaderWindow() : base("업무 비서 · 오버레이 헤더")
             {
                 ForeColor = Color.White;
-                BackColor = Navy;
+                BackColor = Teal;
                 Cursor = Cursors.Hand;
                 DoubleBuffered = true;
+                menu.FlatAppearance.BorderSize = 0;
+                menu.Font = heading;
+                menu.Click += delegate { if (DashboardRequested != null) DashboardRequested(); };
+                Controls.Add(menu);
             }
 
-            internal string Caption
+            internal void UpdateCaption(string title, string countLabel)
             {
-                set
-                {
-                    if (caption == value)
-                        return;
-                    caption = value;
-                    AccessibleDescription = value + " · 오른쪽은 대시보드";
-                    Invalidate();
-                }
+                if (caption == title && count == countLabel)
+                    return;
+                caption = title;
+                count = countLabel;
+                AccessibleDescription = title + " · " + countLabel;
+                Invalidate();
+            }
+
+            protected override void OnLayout(LayoutEventArgs args)
+            {
+                base.OnLayout(args);
+                if (menu == null)
+                    return;
+                int edge = Math.Max(5, ClientSize.Height / 6);
+                int size = Math.Max(1, ClientSize.Height - edge * 2);
+                menu.Bounds = new Rectangle(Math.Max(0, ClientSize.Width - size - edge), edge, size, size);
+            }
+
+            protected override void OnBackColorChanged(EventArgs args)
+            {
+                base.OnBackColorChanged(args);
+                if (menu == null)
+                    return;
+                menu.BackColor = Blend(BackColor, Color.White, 20);
+                menu.FlatAppearance.MouseOverBackColor = Blend(BackColor, Color.White, 38);
+                menu.FlatAppearance.MouseDownBackColor = Blend(BackColor, Color.Black, 25);
+            }
+
+            private static Color Blend(Color from, Color to, int amount)
+            {
+                int keep = 255 - amount;
+                return Color.FromArgb((from.R * keep + to.R * amount) / 255,
+                    (from.G * keep + to.G * amount) / 255, (from.B * keep + to.B * amount) / 255);
             }
 
             protected override void OnPaint(PaintEventArgs args)
             {
                 base.OnPaint(args);
-                int menu = ClientSize.Height;
-                var title = new Rectangle(12, 0, Math.Max(1, ClientSize.Width - menu - 12), ClientSize.Height);
-                var end = new Rectangle(Math.Max(0, ClientSize.Width - menu), 0, menu, ClientSize.Height);
-                TextRenderer.DrawText(args.Graphics, caption, Font, title, ForeColor,
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-                TextRenderer.DrawText(args.Graphics, "≡", Font, end, ForeColor,
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+                int pad = Math.Max(12, ClientSize.Height / 3);
+                int available = Math.Max(1, menu.Left - pad * 2);
+                int badgeWidth = Math.Min(available / 2, TextRenderer.MeasureText(count, Font).Width + 16);
+                int height = Math.Max(1, ClientSize.Height - pad);
+                var badge = new Rectangle(Math.Max(pad, menu.Left - badgeWidth - 10), (ClientSize.Height - height) / 2, badgeWidth, height);
+                if (badge.Width >= 45)
+                {
+                    args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (var path = new GraphicsPath())
+                    using (var fill = new SolidBrush(Blend(BackColor, Color.White, 42)))
+                    {
+                        int radius = Math.Min(badge.Height, badge.Width);
+                        path.AddArc(badge.Left, badge.Top, radius, radius, 90, 180);
+                        path.AddArc(badge.Right - radius, badge.Top, radius, radius, 270, 180);
+                        path.CloseFigure();
+                        args.Graphics.FillPath(fill, path);
+                    }
+                    TextRenderer.DrawText(args.Graphics, count, Font, badge, Color.White,
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
+                }
+                int end = badge.Width >= 45 ? badge.Left - 8 : menu.Left - 8;
+                var title = new Rectangle(pad, 0, Math.Max(1, end - pad), ClientSize.Height);
+                TextRenderer.DrawText(args.Graphics, caption, heading, title, ForeColor,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
 
             protected override void OnMouseDown(MouseEventArgs args)
@@ -622,7 +680,7 @@ namespace ScheduleHelperSample
                 base.OnMouseUp(args);
                 if (args.Button != MouseButtons.Left || !ClientRectangle.Contains(args.Location))
                     return;
-                if (args.X >= ClientSize.Width - ClientSize.Height)
+                if (menu.Bounds.Contains(args.Location))
                 {
                     if (DashboardRequested != null)
                         DashboardRequested();
@@ -631,6 +689,13 @@ namespace ScheduleHelperSample
                 {
                     ToggleRequested();
                 }
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                base.Dispose(disposing);
+                if (disposing)
+                    heading.Dispose();
             }
 
             protected override void WndProc(ref Message message)

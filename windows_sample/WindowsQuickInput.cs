@@ -32,6 +32,8 @@ namespace ScheduleHelperSample
         private readonly ListView pending = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, AccessibleName = "미처리 자료 목록" };
         private readonly ListView confirmations = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, AccessibleName = "확인 대기 목록" };
         private readonly ListView registrations = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, AccessibleName = "자동 등록 기록" };
+        private readonly Label sourceSummary = new Label { AutoSize = true };
+        private readonly Label selectionSummary = new Label { AutoSize = true };
         private readonly Label notice = new Label { AutoSize = true, Dock = DockStyle.Fill };
         private readonly Label engineNotice = new Label { AutoSize = true, Margin = new Padding(8, 6, 3, 3) };
         private readonly Label referenceNotice = new Label { AutoSize = true, Dock = DockStyle.Fill, UseMnemonic = false, Visible = false };
@@ -78,8 +80,8 @@ namespace ScheduleHelperSample
             Text = "빠른 입력 · 스케쥴 헬퍼";
             Font = font;
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(715, 565);
-            MinimumSize = new Size(620, 465);
+            ClientSize = new Size(840, 610);
+            MinimumSize = new Size(660, 545);
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
             tabs.TabPages.Add(quick);
@@ -98,6 +100,7 @@ namespace ScheduleHelperSample
                 shared.Click+=delegate { openConversation(); };
                 ((FlowLayoutPanel)showResults.Parent).Controls.Add(shared);
             }
+            StyleInputWindow();
             files.Click += AddFiles;
             linkOriginal.Click+=delegate{ RunUi(ReviewDocumentLinks); };
             linkResult.Click+=delegate{ RunUi(ReviewDocumentLinks); };
@@ -158,93 +161,57 @@ namespace ScheduleHelperSample
 
         private void BuildQuickPage()
         {
-            var heading = new Label { Text = "Ctrl+V로 붙여넣기", AutoSize = true, Margin = new Padding(3, 6, 3, 7) };
-            compose.ColumnCount = 1;
-            compose.RowCount = 8;
-            compose.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            compose.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            compose.RowStyles.Add(new RowStyle(SizeType.Absolute, 145F));
-            compose.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            compose.RowStyles.Add(new RowStyle(SizeType.Absolute, 70F));
-            compose.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            compose.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            compose.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            compose.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            compose.Controls.Add(heading, 0, 0);
-            sources.BackColor = Color.FromArgb(243, 246, 251);
+            SetPageGrid(compose, SizeType.AutoSize, SizeType.Absolute, SizeType.AutoSize,
+                SizeType.Percent, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize);
+            compose.RowStyles[1].Height = 145;
+            compose.Controls.Add(SectionIntro("원본 자료", sourceSummary, paste), 0, 0);
             compose.Controls.Add(sources, 0, 1);
-            compose.Controls.Add(new Label { Text = "추가 메모 (선택)", AutoSize = true }, 0, 2);
+            compose.Controls.Add(SectionLabel("추가 메모 (선택)"), 0, 2);
             compose.Controls.Add(memo, 0, 3);
-            var transmission = Buttons(microphone, analyze, cancel);
-            transmission.Controls.Add(engineNotice);
-            compose.Controls.Add(transmission, 0, 4);
+            compose.Controls.Add(engineNotice, 0, 4);
             compose.Controls.Add(notice, 0, 5);
-            compose.Controls.Add(Buttons(paste, fresh, defer, manual, linkOriginal, showResults, reviewSettings), 0, 6);
+            compose.Controls.Add(Buttons(analyze, cancel, microphone), 0, 6);
+            compose.Controls.Add(Buttons(fresh, defer, manual, linkOriginal, showResults, reviewSettings), 0, 7);
 
-            results.ColumnCount = 1;
-            results.RowCount = 5;
-            results.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            results.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            results.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            results.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            results.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            results.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            results.Controls.Add(new Label { Text = "분석 결과", AutoSize = true, Margin = new Padding(3, 6, 3, 7) }, 0, 0);
+            SetPageGrid(results, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent,
+                SizeType.AutoSize, SizeType.AutoSize);
+            results.Controls.Add(SectionIntro("업무 제안", selectionSummary), 0, 0);
             results.Controls.Add(resultNotice, 0, 1);
             results.Controls.Add(referenceNotice, 0, 2);
+            StyleColumns(proposals, new[] { "업무 제안", "마감일", "원본 근거" }, new[] { 43, 24, 33 });
+            results.Controls.Add(proposals, 0, 3);
+            results.Controls.Add(Buttons(approve, dateReview, originals, linkResult, dismissReference), 0, 4);
+            results.Controls.Add(Buttons(resultManual, resultDefer, resultFresh, showConfirmation), 0, 5);
             results.SizeChanged += delegate
             {
                 referenceNotice.MaximumSize = new Size(Math.Max(1, results.ClientSize.Width - results.Padding.Horizontal), 0);
             };
-            proposals.Columns.Add("업무 제안", 310);
-            proposals.Columns.Add("날짜", 120);
-            proposals.Columns.Add("근거", 235);
-            results.Controls.Add(proposals, 0, 3);
-            results.Controls.Add(Buttons(approve, linkResult, dateReview, originals, dismissReference, resultManual, resultDefer, resultFresh, showConfirmation), 0, 4);
             quick.Controls.Add(compose);
             quick.Controls.Add(results);
         }
 
         private void BuildInbox()
         {
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(10), ColumnCount = 1, RowCount = 3 };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            pending.Columns.Add("자료", 300);
-            pending.Columns.Add("첨부", 100);
-            pending.Columns.Add("저장 시각", 150);
-            pending.Columns.Add("상태", 100);
-            layout.Controls.Add(inboxNotice, 0, 0);
-            layout.Controls.Add(pending, 0, 1);
-            layout.Controls.Add(Buttons(reopen, dismiss), 0, 2);
-            inbox.Controls.Add(layout);
+            StyleColumns(pending, new[] { "자료", "첨부", "저장 시각", "상태" }, new[] { 46, 17, 22, 15 });
+            AddListPage(inbox, "미처리 자료", inboxNotice, pending, reopen, dismiss);
         }
 
         private void BuildReviewPages()
         {
-            confirmations.Columns.Add("확인할 업무", 270);
-            confirmations.Columns.Add("날짜", 155);
-            confirmations.Columns.Add("근거", 240);
-            AddListPage(confirmation, confirmationNotice, confirmations, openConfirmation);
-            registrations.Columns.Add("자료", 135);
-            registrations.Columns.Add("등록 시각", 170);
-            registrations.Columns.Add("업무", 85);
-            registrations.Columns.Add("상태", 140);
-            AddListPage(automaticHistory, historyNotice, registrations, undo);
+            StyleColumns(confirmations, new[] { "확인할 업무", "마감일", "원본 근거" }, new[] { 41, 25, 34 });
+            AddListPage(confirmation, "확인 대기", confirmationNotice, confirmations, openConfirmation);
+            StyleColumns(registrations, new[] { "자료", "등록 시각", "업무", "상태" }, new[] { 24, 35, 14, 27 });
+            AddListPage(automaticHistory, "자동 등록 기록", historyNotice, registrations, undo);
         }
 
-        private static void AddListPage(TabPage page, Label message, ListView list, Button action)
+        private void AddListPage(TabPage page, string title, Label message, ListView list, params Button[] actions)
         {
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(10), ColumnCount = 1, RowCount = 3 };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.Controls.Add(message, 0, 0);
-            layout.Controls.Add(list, 0, 1);
-            layout.Controls.Add(Buttons(action), 0, 2);
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill };
+            SetPageGrid(layout, SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize);
+            layout.Controls.Add(SectionIntro(title), 0, 0);
+            layout.Controls.Add(message, 0, 1);
+            layout.Controls.Add(list, 0, 2);
+            layout.Controls.Add(Buttons(actions), 0, 3);
             page.Controls.Add(layout);
         }
 
@@ -575,25 +542,24 @@ namespace ScheduleHelperSample
             {
                 AiAnalysisImage image = images[index];
                 var card = SourceCard("캡처 " + (index + 1).ToString(CultureInfo.InvariantCulture));
-                card.Image = ReadThumbnail(image, 108, 71);
+                card.Image = ReadThumbnail(image, 124, 70);
                 card.Click += delegate { PreviewOriginal(image); };
                 sources.Controls.Add(card);
             }
-            files.Size = new Size(108, 101);
-            files.AutoSize = false;
-            files.FlatStyle = FlatStyle.Flat;
-            files.BackColor = Color.White;
+            StyleSourceCard(files, true);
             sources.Controls.Add(files);
             sources.Controls.SetChildIndex(files, sources.Controls.Count - 1);
         }
 
-        private static Button SourceCard(string label)
+        private Button SourceCard(string label)
         {
-            return new Button
+            var card = new Button
             {
-                Text = label, Size = new Size(120, 101), BackColor = Color.White, FlatStyle = FlatStyle.Flat,
-                TextImageRelation = TextImageRelation.ImageAboveText, AccessibleName = label
+                Text = label, TextImageRelation = TextImageRelation.ImageAboveText, AccessibleName = label,
+                UseMnemonic = false
             };
+            StyleSourceCard(card, false);
+            return card;
         }
 
         private void ClearSourceCards()
@@ -1152,11 +1118,13 @@ namespace ScheduleHelperSample
             catch (InvalidOperationException error) { engineNotice.Text = error.Message; }
             analyze.Enabled = canAnalyze && CanEditSource() && request != null;
             analyze.Text = request != null && request.AnalysisFailed ? "다시 분석" : "분석";
+            cancel.Visible = analysis != null;
             cancel.Enabled = analysis != null && !analysis.IsCancellationRequested;
             manual.Visible = request != null;
             manual.Enabled = resultManual.Enabled = CanRegisterManually();
             dateReview.Enabled = !busy && ready && proposals.SelectedItems.Count == 1;
             approve.Enabled = !busy && ready && proposals.CheckedItems.Count > 0;
+            UpdateInputSummaries(ready);
             reopen.Enabled = dismiss.Enabled = !busy && pending.SelectedItems.Count == 1;
             openConfirmation.Enabled = !busy && confirmations.SelectedItems.Count == 1;
             showConfirmation.Enabled = !busy;
@@ -1180,10 +1148,8 @@ namespace ScheduleHelperSample
 
         private void ShowNotice(string message, bool error = false)
         {
-            notice.Text = message;
-            notice.ForeColor = error ? Color.Maroon : SystemColors.ControlText;
-            resultNotice.Text = message;
-            resultNotice.ForeColor = notice.ForeColor;
+            StyleStatus(notice, message, error);
+            StyleStatus(resultNotice, message, error);
             if (tabs.SelectedTab == inbox)
             {
                 inboxNotice.Text = message;
@@ -1238,6 +1204,7 @@ namespace ScheduleHelperSample
             if (analysis != null)
                 analysis.Cancel();
             base.OnFormClosed(args);
+            ReleaseInputVisuals();
         }
 
         protected override void Dispose(bool disposing)

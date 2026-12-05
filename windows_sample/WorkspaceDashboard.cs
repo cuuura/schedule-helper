@@ -55,6 +55,7 @@ internal sealed partial class WorkspaceDashboard : TabControl
         this.store = store;
         this.openInput = openInput;
         Dock = DockStyle.Fill;
+        StyleNavigation();
         var insightsPage = new TabPage("검색·습관·보고");
         TabPages.AddRange(new[] { overview, calendarPage, boardPage, management, dayPage, briefPage, annualPage,
                                   historyPage, reviewPage, inboxPage, insightsPage, settingsPage });
@@ -65,10 +66,14 @@ internal sealed partial class WorkspaceDashboard : TabControl
         var calendarLayout = CreateNavigationLayout(calendarPage);
         var boardLayout = CreateNavigationLayout(boardPage);
         var top = Actions();
+        top.BackColor = Color.White;
+        top.Padding = new Padding(9, 5, 9, 5);
         top.Name = "workspaceToolbar";
         Multiline = true;
-        Button(top, "◀", delegate { MoveMonth(-1); });
+        caption.Font = NativeVisuals.Heading;
+        caption.Padding = new Padding(2, 1, 10, 1);
         top.Controls.Add(caption);
+        Button(top, "◀", delegate { MoveMonth(-1); });
         Button(top, "▶", delegate { MoveMonth(1); });
         Button(top, "오늘", delegate {
             viewing = ScheduleClock.Today;
@@ -92,14 +97,15 @@ internal sealed partial class WorkspaceDashboard : TabControl
             RefreshViews();
         };
         var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        body.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
-        body.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
+        body.RowStyles.Add(new RowStyle(SizeType.Percent, 61));
+        body.RowStyles.Add(new RowStyle(SizeType.Percent, 39));
         for (int i = 0; i < 7; i++)
             month.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 7));
         month.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
         for (int i = 0; i < 6; i++)
             month.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 6));
         body.Controls.Add(month, 0, 0);
+        body.Padding = new Padding(9, 0, 7, 5);
         var board = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1 };
         for (int i = 0; i < 4; i++)
         {
@@ -119,7 +125,7 @@ internal sealed partial class WorkspaceDashboard : TabControl
             {
                 EditSelected(lane);
             };
-            board.Controls.Add(lane, i, 0);
+            board.Controls.Add(CreateLane(i,lane), i, 0);
         }
         body.Controls.Add(board, 0, 1);
         var overviewContent = new Panel { Dock = DockStyle.Fill };
@@ -128,6 +134,9 @@ internal sealed partial class WorkspaceDashboard : TabControl
         overviewLayout.Controls.Add(top, 0, 0);
         overviewLayout.Controls.Add(overviewContent, 0, 1);
         var chatActions = Actions();
+        var chatHeader = Actions();
+        chatHeader.Controls.Add(new Label { AutoSize = true, Text = "AI 대화", Font = NativeVisuals.Heading,
+            Padding = new Padding(0,0,5,0) });
         Button(chatActions, "분석 준비", delegate {
             if (String.IsNullOrWhiteSpace(chat.Text))
                 return;
@@ -137,19 +146,33 @@ internal sealed partial class WorkspaceDashboard : TabControl
             chat.Clear();
             openInput(id);
         });
-        Button(chatActions, "접기", delegate { SetConversationVisible(false); });
+        Button(chatHeader, "접기", delegate { SetConversationVisible(false); });
         Button(chatActions, "선택 업무에 질문", delegate { BeginChat(null); });
         Button(chatActions, "변경 되돌리기", UndoLastChat);
-        Button(chatActions, "새 대화", delegate {
+        Button(chatHeader, "새 대화", delegate {
             store.SetWorkspaceSetting("chat_session", Guid.NewGuid().ToString("N"));
             RefreshChatHistory();
         });
+        sidebar.BackColor = NativeVisuals.Canvas;
+        sidebar.Padding = new Padding(10);
+        conversation.BorderStyle = BorderStyle.None;
+        conversation.BackColor = NativeVisuals.Canvas;
+        conversation.ForeColor = NativeVisuals.Ink;
+        chat.Height = 66;
+        chatActions.Dock = DockStyle.Bottom;
+        chat.Dock = DockStyle.Bottom;
         sidebar.Controls.Add(conversation);
-        sidebar.Controls.Add(chatActions);
-        sidebar.Controls.Add(chat);
         sidebar.Controls.Add(chatTarget);
-        sidebar.Controls.Add(new Label { Text = "AI 대화", Dock = DockStyle.Top, Height = 26 });
-        sidebar.Visible = store.WorkspaceSetting("chat_panel") != "closed";
+        sidebar.Controls.Add(chatHeader);
+        sidebar.Controls.Add(chat);
+        sidebar.Controls.Add(chatActions);
+        string chatPreference = store.WorkspaceSetting("chat_panel");
+        sidebar.Visible = chatPreference == "open" || (chatPreference != "closed" && Width >= 900);
+        Resize += delegate {
+            if (!IsHandleCreated) return;
+            string preference = store.WorkspaceSetting("chat_panel");
+            if (preference == null) sidebar.Visible = Width >= 900;
+        };
         dayPage.Controls.Add(daily);
         var dayTools = Actions();
         Button(dayTools, "모든 날짜", delegate {
@@ -299,6 +322,8 @@ internal sealed partial class WorkspaceDashboard : TabControl
         {
             Run(action);
         };
+        NativeVisuals.Apply(button);
+        if (title == "빠른 입력" || title == "선택 업무에 질문") NativeVisuals.Primary(button);
         host.Controls.Add(button);
     }
     private void Run(Action action)
@@ -394,6 +419,8 @@ internal sealed partial class WorkspaceDashboard : TabControl
                 if (selection[i] == task.Id)
                     lanes[i].Items[lanes[i].Items.Count - 1].Selected = true;
             }
+            for (int i=0; i<lanes.Length; i++)
+                laneLabels[i].Text = states[i] + "   " + lanes[i].Items.Count;
             BuildCalendar(visible, due);
         }
         if (SelectedTab == dayPage)
@@ -582,16 +609,8 @@ internal sealed partial class WorkspaceDashboard : TabControl
             {
                 DateTime date = start.AddDays(i);
                 var items = titles[date].ToArray();
-                var cell =
-                    new Button { Dock = DockStyle.Fill,
-                                 FlatStyle = FlatStyle.Flat,
-                                 TextAlign = ContentAlignment.TopLeft,
-                                 AutoEllipsis = true,
-                                 Margin = new Padding(1),
-                                 BackColor = date == ScheduleClock.Today ? Color.LightCyan : Color.White,
-                                 ForeColor = date.Month == viewing.Month ? Color.Black : Color.Gray,
-                                 Text = date.Day + (KoreanHolidayTable.GetName(date) == null ? "" : " " + KoreanHolidayTable.GetName(date)) + (items.Length == 0 ? "" : "\n" + String.Join(" · ", items)) };
-                cell.FlatAppearance.BorderColor = Color.Gainsboro;
+                var cell = new CalendarCell(date, viewing.Month, items);
+                dayTip.SetToolTip(cell, String.Join(Environment.NewLine, items));
                 cell.Click += delegate
                 {
                     selectedDay = date;

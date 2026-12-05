@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -70,6 +72,8 @@ internal static class OverlaySmoke
                 Require(list.Items.Count == 1 && list.Items[0].Text == tasks[1].Title, "priority filter did not isolate important tasks");
                 overlay.SetContent(NativeOverlayContent.All);
                 Require(list.Items.Count == 2, "all-work filter hid qualifying open tasks");
+                SaveOverlayScreenshot(root, work, overlay, header, body, list);
+                overlay.Update(tasks, dates, board, TimeSpan.FromHours(18), baseline, 2, 3, null, plans);
                 Cursor.Position = new Point(body.Left + body.Width / 2, body.Top + 30);
                 WaitFor(delegate { return body.Opacity < 0.2; }, "hover did not lower opacity");
                 Click();
@@ -130,6 +134,102 @@ internal static class OverlaySmoke
         {
             Cursor.Position = pointer;
             Directory.Delete(directory, true);
+        }
+    }
+
+    private static void SaveOverlayScreenshot(string directory, Rectangle work, NativeTaskOverlay overlay,
+        Form header, Form body, ListView list)
+    {
+        DateTime day = new DateTime(2026, 12, 9);
+        DateTime now = day.AddHours(13).ToKoreanUtc();
+        var tasks = new[]
+        {
+            new SampleTask { Id = 1, Title = "기자재 수리 견적 회신" },
+            new SampleTask { Id = 2, Title = "참여 교수 7명 확인서 취합", ReminderUtc = now.AddMinutes(-20) },
+            new SampleTask { Id = 3, Title = "성적 입력 안내 발송" },
+            new SampleTask { Id = 4, Title = "교재 개발 결과보고서 제출" },
+            new SampleTask { Id = 5, Title = "강의실 변경 결재" }
+        };
+        var dates = new Dictionary<long, DateTime> { { 1, day.AddDays(-1) }, { 3, day }, { 4, day.AddDays(6) } };
+        var board = new Dictionary<long, string> { { 5, "기다리는 중" } };
+        overlay.Update(tasks, dates, board, TimeSpan.FromHours(18), now, 3, 1);
+        Cursor.Position = new Point(work.Left + 12, work.Bottom - 12);
+        WaitFor(delegate { return header.Visible && body.Visible && body.Opacity >= 0.9 && list.Items.Count == tasks.Length; },
+            "populated overlay did not become readable before capture");
+        Require(tasks.All(task => list.Items.Cast<ListViewItem>().Any(item => item.Text == task.Title)),
+            "the populated overlay did not contain all screenshot tasks");
+        Require(list.Groups.Count >= 4, "the screenshot fixture did not render the intended task groups");
+
+        Rectangle bounds = Rectangle.Union(header.Bounds, body.Bounds);
+        Require(header.Left == body.Left && header.Bottom == body.Top && bounds.Width >= 300 && bounds.Height >= 380
+            && work.Contains(bounds), "overlay screenshot has unexpected header/body bounds");
+        header.Update();
+        body.Update();
+        list.Update();
+        Application.DoEvents();
+        DwmFlush();
+        string path = Path.Combine(directory, "overlay.png");
+        using (Bitmap screenshot = CaptureDesktop(bounds))
+        {
+            Rectangle title = new Rectangle(header.Left - bounds.Left, header.Top - bounds.Top, header.Width, header.Height);
+            Rectangle content = list.RectangleToScreen(list.ClientRectangle);
+            content.Offset(-bounds.Left, -bounds.Top);
+            Require(CountPixels(screenshot, title, color => color.R < 85 && color.G < 115 && color.B > color.R + 12)
+                    > title.Width * title.Height / 3, "the captured native overlay header was missing");
+            Require(CountPixels(screenshot, title, color => color.R > 170 && color.G > 170 && color.B > 170) > 20,
+                "the captured native overlay header text was missing");
+            Require(CountPixels(screenshot, content, color => color.R >= 220 && color.G >= 220 && color.B >= 220)
+                    > content.Width * content.Height / 3, "the captured native overlay body was missing");
+            Require(CountPixels(screenshot, content, color => color.R > color.G + 25 && color.R > color.B + 25 && color.R < 220) > 24,
+                "the captured native overlay did not show its colored task content");
+            screenshot.Save(path, ImageFormat.Png);
+        }
+        using (var saved = new Bitmap(path))
+            Require(saved.Size == bounds.Size && saved.RawFormat.Guid == ImageFormat.Png.Guid,
+                "overlay screenshot dimensions or file format changed on save");
+        Console.WriteLine("PASS captured populated native overlay {0}×{1} at {2}", bounds.Width, bounds.Height, path);
+    }
+
+    private static int CountPixels(Bitmap bitmap, Rectangle area, Func<Color, bool> match)
+    {
+        area = Rectangle.Intersect(area, new Rectangle(Point.Empty, bitmap.Size));
+        int count = 0;
+        for (int y = area.Top; y < area.Bottom; y++)
+            for (int x = area.Left; x < area.Right; x++)
+                if (match(bitmap.GetPixel(x, y)))
+                    count++;
+        return count;
+    }
+
+    private static Bitmap CaptureDesktop(Rectangle area)
+    {
+        const uint sourceCopyWithLayeredWindows = 0x40CC0020;
+        var bitmap = new Bitmap(area.Width, area.Height, PixelFormat.Format24bppRgb);
+        try
+        {
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            {
+                IntPtr destination = graphics.GetHdc();
+                IntPtr screen = GetDC(IntPtr.Zero);
+                try
+                {
+                    if (screen == IntPtr.Zero || !BitBlt(destination, 0, 0, area.Width, area.Height,
+                        screen, area.Left, area.Top, sourceCopyWithLayeredWindows))
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not capture the native overlay desktop region.");
+                }
+                finally
+                {
+                    if (screen != IntPtr.Zero)
+                        ReleaseDC(IntPtr.Zero, screen);
+                    graphics.ReleaseHdc(destination);
+                }
+            }
+            return bitmap;
+        }
+        catch
+        {
+            bitmap.Dispose();
+            throw;
         }
     }
 
@@ -217,4 +317,9 @@ internal static class OverlaySmoke
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint dx, uint dy, uint buttons, UIntPtr extra);
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr GetDC(IntPtr window);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr window, IntPtr context);
+    [DllImport("gdi32.dll", SetLastError = true)] private static extern bool BitBlt(IntPtr destination, int x, int y,
+        int width, int height, IntPtr source, int sourceX, int sourceY, uint operation);
+    [DllImport("dwmapi.dll")] private static extern int DwmFlush();
 }
