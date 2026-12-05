@@ -36,10 +36,11 @@ namespace ScheduleHelperSample
                     MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
                 long id=retry==null?store.StartChat(chatTask,chat.Text):Int64.Parse(retry[0]);
                 var rows=store.ChatRows();var r=rows.Single(x=>x[0]==id.ToString());
-                var previous=rows.Where(x=>x[1]==r[1] && x[5]!=null && Int64.Parse(x[0])<id).Take(2).Reverse()
+                var previous=rows.Where(x=>x[10]==r[10] && x[5]!=null && Int64.Parse(x[0])<id).Take(2).Reverse()
                     .Select(x=>new {request=x[4].Substring(0,Math.Min(250,x[4].Length)),answer=x[5].Substring(0,Math.Min(250,x[5].Length))});
                 var payload=new JavaScriptSerializer().Serialize(new {task=r[2],deadline=r[3],user_request=r[4],today=TaskStore.CalendarDate(DateTime.Today),recent=previous.ToArray()});
                 talking=new CancellationTokenSource();chatTarget.Text="분석 중 · "+r[2];chat.Clear();
+                EngineRouting.RequireClaude(store);
                 var proposal=await AiTaskClient.AnalyzeChatAsync(payload,talking.Token);
                 if(IsDisposed || Disposing)return;
                 store.SaveChat(id,proposal);OpenChatRow(store.ChatRows().Single(x=>x[0]==r[0]));
@@ -67,7 +68,7 @@ namespace ScheduleHelperSample
             if(MessageBox.Show(this,last[2]+" 변경을 되돌릴까요?","실행 취소",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
             store.UndoChat(Int64.Parse(last[0]));RefreshViews();
         }
-        private async void DraftImport()
+        private void DraftImport()
         {
             if(talking!=null)return;
             using(var form=new Form{Text="업무일지 이관 초안",Width=660,Height=390,StartPosition=FormStartPosition.CenterParent})
@@ -76,15 +77,28 @@ namespace ScheduleHelperSample
                 var start=new Button{Dock=DockStyle.Bottom,Text="붙여넣은 일지를 외부 AI로 전송",DialogResult=DialogResult.OK};
                 form.Controls.Add(input);form.Controls.Add(start);
                 if(form.ShowDialog(this)!=DialogResult.OK || String.IsNullOrWhiteSpace(input.Text))return;
-                try
-                {
-                    talking=new CancellationTokenSource();
-                    string draft=await AiTaskClient.DraftHistoryAsync(input.Text,talking.Token);
-                    if(!IsDisposed && !Disposing)Import(false,draft);
-                }
-                catch(Exception error){if(!IsDisposed)MessageBox.Show(this,error.Message,"이관 초안");}
-                finally{if(talking!=null){talking.Dispose();talking=null;}}
+                long id=store.StartImportDraft(input.Text);
+                ContinueImportDraft(store.ImportDrafts().Single(r=>r[0]==id.ToString()));
             }
+        }
+        private async void ContinueImportDraft(string[] row)
+        {
+            if(talking!=null)return;
+            try
+            {
+                long id=Int64.Parse(row[0]);string draft=row[2];
+                if(row[3]=="pending")
+                {
+                    EngineRouting.RequireClaude(store);
+                    talking=new CancellationTokenSource();
+                    draft=await AiTaskClient.DraftHistoryAsync(row[1],talking.Token);
+                    if(IsDisposed || Disposing)return;
+                    store.SaveImportDraft(id,draft);
+                }
+                Import(false,draft,id);
+            }
+            catch(Exception error){if(!IsDisposed)MessageBox.Show(this,error.Message+"\n원문은 확인함에 저장했습니다.","이관 초안");}
+            finally{if(talking!=null){talking.Dispose();talking=null;}if(!IsDisposed && !Disposing)RefreshViews();}
         }
         protected override void Dispose(bool disposing)
         {if(disposing && talking!=null)talking.Cancel();base.Dispose(disposing);}

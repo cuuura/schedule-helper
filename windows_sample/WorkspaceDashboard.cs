@@ -28,6 +28,7 @@ namespace ScheduleHelperSample
         private readonly TextBox conversation=new TextBox {Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical};
         private readonly Panel sidebar=new Panel { Dock=DockStyle.Right, Width=245, Padding=new Padding(8)};
         private DateTime viewing=DateTime.Today;
+        private DateTime? selectedDay;
         private readonly Panel settings=new Panel { Dock=DockStyle.Fill, AutoScroll=true,Padding=new Padding(15) };
         private readonly FlowLayoutPanel settingsActions=Actions();
         private readonly string[] states={"할 일","하는 중","기다리는 중","끝남"};
@@ -36,6 +37,9 @@ namespace ScheduleHelperSample
             this.store=store;this.openInput=openInput;
             Dock=DockStyle.Fill;
             TabPages.AddRange(new[]{overview,management,dayPage,briefPage,annualPage,historyPage,reviewPage,settingsPage});
+            var insightsPage=new TabPage("검색·습관·보고");
+            var insights=new WorkspaceInsights(store,Font,RefreshViews);
+            insightsPage.Controls.Add(insights);TabPages.Insert(TabPages.IndexOf(settingsPage),insightsPage);
             management.Controls.Add(editor);
             var top=Actions();
             Button(top,"◀",delegate { MoveMonth(-1); });top.Controls.Add(caption);Button(top,"▶",delegate { MoveMonth(1); });
@@ -67,7 +71,9 @@ namespace ScheduleHelperSample
             Button(chatActions,"선택 업무에 질문",delegate { BeginChat(null); });Button(chatActions,"변경 되돌리기",UndoLastChat);
             sidebar.Controls.Add(conversation);sidebar.Controls.Add(chatActions);sidebar.Controls.Add(chat);sidebar.Controls.Add(chatTarget);
             sidebar.Controls.Add(new Label {Text="AI 대화",Dock=DockStyle.Top,Height=26});sidebar.Visible=false;
-            dayPage.Controls.Add(daily);briefPage.Controls.Add(briefing); historyPage.Controls.Add(history);
+            dayPage.Controls.Add(daily);
+            var dayTools=Actions();Button(dayTools,"모든 날짜",delegate{selectedDay=null;RefreshViews();});dayPage.Controls.Add(dayTools);briefPage.Controls.Add(briefing); historyPage.Controls.Add(history);
+            var historyTools=Actions();Button(historyTools,"업무 보관함",delegate{using(var f=new WindowsTaskArchive(store,Font,RefreshViews))f.ShowDialog(this);});historyPage.Controls.Add(historyTools);
             var annualTools=Actions();annualTools.Controls.Add(year);
             year.ValueChanged+=delegate { RefreshViews(); };
             Button(annualTools,"업무일지 가져오기",delegate { Import(false); });Button(annualTools,"학사일정 가져오기",delegate { Import(true); });
@@ -127,13 +133,14 @@ namespace ScheduleHelperSample
             if(SelectedTab==dayPage)
             {
                 daily.Items.Clear();
-                foreach(var t in visible.Where(t=>due.ContainsKey(t.Id)).OrderBy(t=>due[t.Id])) Row(daily,t,t.Title,TaskStore.CalendarDate(due[t.Id]));
-                foreach(var e in store.AcademicEvents()) Row(daily,null,e[0],e[1]);
+                foreach(var t in visible.Where(t=>due.ContainsKey(t.Id) && (!selectedDay.HasValue || due[t.Id]==selectedDay.Value)).OrderBy(t=>due[t.Id])) Row(daily,t,t.Title,TaskStore.CalendarDate(due[t.Id]));
+                foreach(var e in store.AcademicEvents().Where(e=>!selectedDay.HasValue || e[1]==TaskStore.CalendarDate(selectedDay.Value))) Row(daily,null,e[0],e[1]);
             }
             if(SelectedTab==briefPage)
             {
                 var active=visible.Where(t=>!t.CompletedUtc.HasValue).ToList();
-                var late=active.Where(t=>due.ContainsKey(t.Id) && TaskStore.ClassifyDeadline(DateTime.Now,due[t.Id],store.ReadWorkEnd())==DeadlineStatus.Overdue).ToList();
+                var calendar=store.ReadWorkdayCalendar();
+                var late=active.Where(t=>due.ContainsKey(t.Id) && calendar.Classify(DateTime.Now,due[t.Id])==DeadlineStatus.Overdue).ToList();
                 var upcoming=active.Where(t=>due.ContainsKey(t.Id) && due[t.Id]>=DateTime.Today && due[t.Id]<DateTime.Today.AddDays(7));
                 briefing.Text=DateTime.Today.ToString("yyyy년 M월 d일")+" 업무 브리핑\n\n미완료 "+active.Count+"건 · 마감 초과 "+late.Count+"건\n"+
                     String.Join("\n",late.Select(t=>"• "+t.Title))+"\n\n이번 주 마감\n"+String.Join("\n",upcoming.OrderBy(t=>due[t.Id]).Select(t=>due[t.Id].ToString("M/d")+"   "+t.Title));
@@ -148,6 +155,9 @@ namespace ScheduleHelperSample
             if(SelectedTab==reviewPage)
             {
                 review.Items.Clear();
+                foreach(var h in store.ListHabitProposals().Where(h=>h.State=="pending"))Row(review,h,"학습 제안",h.Title,h.IntervalDays+"일 간격");
+                foreach(var d in store.ImportDrafts()) Row(review,d,"이관 초안",d[3]=="ready"?"초안 검토":"분석 재시도","");
+                foreach(var a in store.ListAnnualCancellationConfirmations())Row(review,a,"전환 업무 취소",a.Title,a.Year.ToString());
                 foreach(var c in store.ChatRows().Where(x=>x[8]=="review" || x[8]=="pending"))Row(review,new ChatRow(c),"AI 대화 · "+ChatState(c[8]),c[2]+" · "+c[4],c[7]??"");
                 foreach(var r in store.ListWaitingChecks(DateTime.Today))Row(review,Int64.Parse(r[0]),"대기 재확인",r[1],r[2]);
                 foreach(var c in store.AnnualCandidates(DateTime.Today.Year).Where(c=>!c.TaskId.HasValue && c.State!="올해 해당 없음"))Row(review,c,"예상 업무",c.Title,TaskStore.CalendarDate(c.Preparation));
@@ -173,7 +183,7 @@ namespace ScheduleHelperSample
                         BackColor=date==DateTime.Today?Color.LightCyan:Color.White,ForeColor=date.Month==viewing.Month?Color.Black:Color.Gray,
                         Text=date.Day+(items.Length==0?"":"\n"+String.Join(" · ",items))};
                     cell.FlatAppearance.BorderColor=Color.Gainsboro;
-                    cell.Click+=delegate { SelectedTab=dayPage;daily.Items.Clear();foreach(string title in items)Row(daily,null,title,TaskStore.CalendarDate(date)); };
+                    cell.Click+=delegate { selectedDay=date;SelectedTab=dayPage;RefreshViews(); };
                     month.Controls.Add(cell,i%7,i/7+1);
                 }
             }finally{month.ResumeLayout();}
@@ -182,8 +192,8 @@ namespace ScheduleHelperSample
         { if(view.SelectedItems.Count==1) EditTask((SampleTask)view.SelectedItems[0].Tag); }
         private void EditTask(SampleTask task)
         {
-            if(task.CompletedUtc.HasValue)return;
-            using(var dialog=new Form{Text=task.Title,Width=440,Height=215,StartPosition=FormStartPosition.CenterParent})
+
+            using(var dialog=new Form{Text=task.Title,Width=460,Height=290,StartPosition=FormStartPosition.CenterParent})
             {
                 var form=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,Padding=new Padding(8)};
                 var state=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=230};state.Items.AddRange(states);
@@ -192,8 +202,14 @@ namespace ScheduleHelperSample
                 var previous=store.WorkspaceRows("SELECT recheck_date FROM task_board WHERE task_id=?",1,task.Id.ToString()).FirstOrDefault();
                 if(previous!=null && previous[0]!=null){date.Value=TaskStore.ParseCalendar(previous[0]);date.Checked=true;}
                 form.Controls.Add(state);form.Controls.Add(new Label{Text="대기 재확인 날짜",AutoSize=true});form.Controls.Add(date);
-                var ok=new Button{Text="변경 확인",DialogResult=DialogResult.OK,AutoSize=true};form.Controls.Add(ok);dialog.Controls.Add(form);
-                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                var archive=new Button{Text="보관하기",AutoSize=true,DialogResult=DialogResult.Ignore};
+                var cancelAnnual=new Button{Text="올해 전환한 업무 취소",AutoSize=true,DialogResult=DialogResult.Abort,Visible=store.CanCancelAnnualTask(task.Id)};
+                form.Controls.Add(archive);form.Controls.Add(cancelAnnual);
+                var ok=new Button{Enabled=!task.CompletedUtc.HasValue,Text="변경 확인",DialogResult=DialogResult.OK,AutoSize=true};form.Controls.Add(ok);dialog.Controls.Add(form);
+                var answer=dialog.ShowDialog(this);
+                if(answer==DialogResult.Ignore){store.ArchiveTask(task.Id);RefreshViews();return;}
+                if(answer==DialogResult.Abort){store.CancelAnnualTask(task.Id);RefreshViews();return;}
+                if(answer!=DialogResult.OK)return;
                 if(state.SelectedIndex==3)store.Complete(task.Id);
                 else store.SetBoardDetails(task.Id,(string)state.SelectedItem,null,date.Checked?date.Value.Date:(DateTime?)null);
             }
@@ -202,7 +218,16 @@ namespace ScheduleHelperSample
         private void OpenReview()
         {
             if(review.SelectedItems.Count!=1)return;object tag=review.SelectedItems[0].Tag;
-            if(tag is ChatRow)OpenChatRow(((ChatRow)tag).Value);
+            if(tag is HabitProposal){WorkspaceInsights.ReviewHabitProposal(this,store,(HabitProposal)tag);RefreshViews();}
+            else if(tag is string[])ContinueImportDraft((string[])tag);
+            else if(tag is AnnualCancellationConfirmation)
+            {
+                var c=(AnnualCancellationConfirmation)tag;
+                var decision=MessageBox.Show(this,c.Title+" 업무가 올해 다시 올 수 있나요?\n예 · 다시 올 수 있음   아니요 · 올해 더 없음","전환 업무 취소 확인",MessageBoxButtons.YesNoCancel);
+                if(decision!=DialogResult.Cancel)store.ResolveAnnualCancellation(c.TaskId,decision==DialogResult.Yes);
+                RefreshViews();
+            }
+            else if(tag is ChatRow)OpenChatRow(((ChatRow)tag).Value);
             else if(tag is long)EditTask(store.List().Single(t=>t.Id==(long)tag));
             else if(tag is AnnualCandidate){year.Value=DateTime.Today.Year;SelectedTab=annualPage;
                 foreach(ListViewItem row in annual.Items)if(((AnnualCandidate)row.Tag).Title==((AnnualCandidate)tag).Title && ((AnnualCandidate)row.Tag).Category==((AnnualCandidate)tag).Category){row.Selected=true;row.EnsureVisible();break;}}
@@ -213,7 +238,7 @@ namespace ScheduleHelperSample
             if(annual.SelectedItems.Count!=1)return;
             store.DecideAnnual((int)year.Value,(AnnualCandidate)annual.SelectedItems[0].Tag,choice);RefreshViews();
         }
-        private void Import(bool academic,string draft=null)
+        private void Import(bool academic,string draft=null,long? draftId=null)
         {
             using(var dialog=new Form{Text=academic?"학사일정 가져오기":"업무일지 가져오기",Width=720,Height=420,StartPosition=FormStartPosition.CenterParent})
             {
@@ -226,7 +251,7 @@ namespace ScheduleHelperSample
                 if(dialog.ShowDialog(this)!=DialogResult.OK)return;
                 var rows=text.Lines.Where(l=>!String.IsNullOrWhiteSpace(l)).Select(l=>l.Split('\t')).ToList();
                 if(rows.Count==0) return;
-                store.ImportCalendarRows(rows,academic);RefreshViews();
+                store.ImportCalendarRows(rows,academic,draftId);RefreshViews();
             }
         }
     }

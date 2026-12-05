@@ -53,6 +53,7 @@ namespace ScheduleHelperSample
             VerifyRecurrences(path);
             VerifyAiRegistration(path);
             VerifyAiReviewPolicy(path);
+            VerifyArchive(path);
             VerifyBackup(path);
             Require(WindowsStartup.BuildCommand(@"C:\Program Files\ScheduleHelper\ScheduleHelperSample.exe") ==
                 "\"C:\\Program Files\\ScheduleHelper\\ScheduleHelperSample.exe\"", "startup path must be quoted");
@@ -63,6 +64,85 @@ namespace ScheduleHelperSample
         private const string AiCaptureMemo = "마감 근거를 따로 확인";
         private const string AiCapturePng =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNusAAAAASUVORK5CYII=";
+
+        private static void VerifyArchive(string path)
+        {
+            const string sourceMarker = "source-erase-fixture-93d7d77c";
+            DateTime now = DateTime.UtcNow.AddDays(1);
+            var sourceImage = new AiAnalysisImage("image/png", Convert.FromBase64String(AiCapturePng));
+            long sourceId;
+            long sharedTask;
+            long remainingTask;
+            long annualTask;
+            using (var store = new TaskStore(path))
+            {
+                sourceId = store.CreateAiRequest(sourceMarker, new[] { sourceImage }, "합성 삭제 메모");
+                Require(store.SaveAiResponse(sourceId, new[]
+                {
+                    new AiTaskProposal("공유 원본 업무", null, AiDateStatus.None, null),
+                    new AiTaskProposal("나머지 원본 업무", null, AiDateStatus.None, null)
+                }) && store.ApproveAiRequest(sourceId, new[] { 0, 1 }) == 2, "record source links for each approved task");
+                sharedTask = store.List().Single(item => item.Title == "공유 원본 업무").Id;
+                remainingTask = store.List().Single(item => item.Title == "나머지 원본 업무").Id;
+                Require(store.ArchiveTask(sharedTask) && !store.ArchiveTask(sharedTask) &&
+                    !store.List().Any(item => item.Id == sharedTask) && store.List(includeArchived: true).Any(item => item.Id == sharedTask),
+                    "archiving hides one task without removing its identity");
+                var shared = store.ReadArchivedSourceCounts(sharedTask);
+                Require(shared.Removable == 0 && shared.Shared == 1 &&
+                    store.DeleteArchivedTaskSources(sharedTask, shared).Shared == 1 &&
+                    store.WorkspaceRows("SELECT input FROM ai_registration_requests WHERE id=?", 1,
+                        sourceId.ToString(System.Globalization.CultureInfo.InvariantCulture)).Single()[0] == sourceMarker,
+                    "source cleanup detaches a shared original and preserves the remaining task's source");
+
+                string recurrenceTitle = "보관할 반복 회차";
+                var occurrence = new DateTime(2028, 1, 2);
+                long rule = store.AddRecurrence(recurrenceTitle, occurrence, 1);
+                Require(store.MaterializeRecurrences(occurrence) > 0, "create an occurrence to archive");
+                long occurrenceId = store.List().Single(item => item.Title == recurrenceTitle).Id;
+                Require(store.ArchiveTask(occurrenceId) && store.MaterializeRecurrences(occurrence) == 0 &&
+                    !store.List().Any(item => item.Id == occurrenceId), "archiving an occurrence leaves its deduplication key");
+                Require(store.StopRecurrence(rule, occurrence) && store.RestoreArchivedTask(occurrenceId) &&
+                    store.List().Single(item => item.Title == recurrenceTitle).Id == occurrenceId,
+                    "restoring an archived occurrence returns the same task");
+
+                store.Add("보관할 알림", now.AddMinutes(5));
+                var scheduled = store.List().Single(item => item.Title == "보관할 알림");
+                store.AdvanceReminderCheckpoint(now);
+                Require(store.ArchiveTask(scheduled.Id) &&
+                    !store.RecoverMissedReminders(now.AddMinutes(10)).Any(item => item.TaskId == scheduled.Id),
+                    "archived tasks are excluded from recovery");
+
+                store.ImportCalendarRows(new[] { new[] { "취소할 연간 업무", "2033-05-10", "합성", "" } }, false);
+                var candidate = store.AnnualCandidates(2034).Single(item => item.Title == "취소할 연간 업무");
+                store.DecideAnnual(2034, candidate, "올해도 진행");
+                annualTask = store.AnnualCandidates(2034).Single(item => item.Title == candidate.Title).TaskId.Value;
+                Require(store.CanCancelAnnualTask(annualTask) && store.CancelAnnualTask(annualTask) &&
+                    !store.CancelAnnualTask(annualTask) && !store.RestoreArchivedTask(annualTask) &&
+                    store.ListAnnualCancellationConfirmations().Single().TaskId == annualTask,
+                    "annual cancellation archives the converted task and creates one durable confirmation");
+            }
+
+            using (var store = new TaskStore(path))
+            {
+                Require(store.ReadArchivedSourceCounts(sharedTask).Shared == 0 && store.ArchiveTask(remainingTask),
+                    "detached shared source must stay detached after reopening");
+                var lastCopy = store.ReadArchivedSourceCounts(remainingTask);
+                Require(lastCopy.Shared == 0 && lastCopy.Removable == 1 &&
+                    store.DeleteArchivedTaskSources(remainingTask, lastCopy).Removable == 1 &&
+                    store.WorkspaceRows("SELECT input,memo FROM ai_registration_requests WHERE id=?", 2,
+                        sourceId.ToString(System.Globalization.CultureInfo.InvariantCulture)).Single().All(String.IsNullOrEmpty) &&
+                    store.WorkspaceRows("SELECT data FROM ai_registration_images WHERE request_id=?", 1,
+                        sourceId.ToString(System.Globalization.CultureInfo.InvariantCulture)).Count == 0,
+                    "the last linked task can remove the stored original text, memo and images");
+                Require(store.ListAnnualCancellationConfirmations().Single().Year == 2034 &&
+                    store.ResolveAnnualCancellation(annualTask, false) && !store.ResolveAnnualCancellation(annualTask, true) &&
+                    store.AnnualCandidates(2034).Single(item => item.Title == "취소할 연간 업무").State == "올해 해당 없음",
+                    "annual cancellation confirmation survives reopening and applies exactly once");
+            }
+            Require(!System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(path)).Contains(sourceMarker),
+                "secure deletion clears the erased text from the live database file");
+            Console.WriteLine("PASS archive · hidden reminders, recurrence identity, shared source deletion and annual cancellation");
+        }
 
         private static void VerifyAiReviewPolicy(string path)
         {
@@ -461,6 +541,10 @@ namespace ScheduleHelperSample
                         restored.ListAiAutomaticRegistrations().Any(item => item.UndoneUtc.HasValue) &&
                         restored.ReadAiReviewMode() == AiReviewMode.Automatic,
                         "restore preserves automatic registration, undo history and the selected review mode");
+                    Require(restored.ListArchivedTasks().Any(item => item.AnnualCancellation) &&
+                        restored.AnnualCandidates(2034).Single(item => item.Title == "취소할 연간 업무").State == "올해 해당 없음" &&
+                        restored.WorkspaceRows("SELECT request_id FROM ai_deleted_sources", 1).Count == 1,
+                        "restore preserves archive, permanent source deletion and annual cancellation decisions");
                     Require(restored.MaterializeRecurrences(new DateTime(2029, 1, 3)) == 0 &&
                         restored.MaterializeRecurrences(new DateTime(2029, 1, 10)) == 2,
                         "restored rules must preserve identity and generate only new occurrences");

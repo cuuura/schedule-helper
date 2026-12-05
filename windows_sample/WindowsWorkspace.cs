@@ -15,6 +15,7 @@ namespace ScheduleHelperSample
         
         private string workspaceDb;
         private DateTime? backupDate;
+        private DateTime retryBackupAfter;
         private string backupError;
         private bool backingUp;
 
@@ -27,7 +28,7 @@ namespace ScheduleHelperSample
             dashboard=new WorkspaceDashboard(store,editor,capture,review,inbox,
                 delegate(long id){capture();if(aiWindow!=null)aiWindow.OpenSavedRequest(id);});
             Controls.Add(dashboard);
-            overlay=new NativeTaskOverlay(OpenDashboard,inbox,capture,ConfirmOverlayTask);
+            overlay=new NativeTaskOverlay(OpenDashboard,inbox,capture,ConfirmOverlayTask,delegate { OpenDashboard();dashboard.ShowReviews(); });
             notifications=new NativeTaskNotifications(store,OpenDashboard,ConfirmOverlayTask,overlay.SetEmphasized);
             int mode=1;int saved;
             if(Int32.TryParse(store.WorkspaceSetting("notification_mode"),out saved) && saved>=0 && saved<=3)mode=saved;
@@ -41,6 +42,11 @@ namespace ScheduleHelperSample
                 if(!overlay.SetPlacement((NativeOverlayPlacement)index))throw new InvalidOperationException("작업 영역을 확보하지 못했습니다.");
                 store.SetWorkspaceSetting("overlay_placement",index.ToString());});
             dashboard.AddSetting("근무 종료 시각",delegate { EditWorkEnd(this,EventArgs.Empty); });
+            dashboard.AddSetting("AI 엔진 선택…", delegate
+            {
+                using (var engineSettings = new AiEngineSettings(store, panelFont))
+                    engineSettings.ShowDialog(this);
+            });
             dashboard.AddSetting("상시 패널 표시 / 숨김",ToggleOverlay);
             dashboard.AddSetting("백업 저장",delegate {SaveBackup(this,EventArgs.Empty);});
             dashboard.AddSetting("백업 복원",delegate {RestoreBackup(this,EventArgs.Empty);});
@@ -67,12 +73,23 @@ namespace ScheduleHelperSample
         }
         private void RefreshWorkspace(DateTime now,bool recovering)
         {
-            var tasks=store.List();var dates=store.ListDeadlineDates();var workEnd=store.ReadWorkEnd();
+            store.MaterializeHabitReminders(now.ToLocalTime());
+            var tasks=store.List();
+            int completed=tasks.Count(t=>t.CompletedUtc.HasValue);
+            if(completed!=lastHabitCount){store.RefreshHabitProposals();lastHabitCount=completed;}
+            var dates=store.ListDeadlineDates();var workEnd=store.ReadWorkEnd();
             var pending=store.ListPendingAiRequests();
-            overlay.Update(tasks,dates,store.ListBoardStates(),workEnd,now,store.CountAiConfirmations()+store.ListWaitingChecks(now.ToLocalTime().Date).Count,pending.Count(p=>!p.IsReady));
+            overlay.Update(tasks,dates,store.ListBoardStates(),workEnd,now,TotalConfirmations(now.ToLocalTime().Date),pending.Count(p=>!p.IsReady));
             notifications.Update(tasks,dates,workEnd,now,recovering);
             if(Visible)dashboard.RefreshViews();
-            if(workspaceDb!=null && !backingUp && backupDate!=DateTime.Today)StartBackup();
+            if(workspaceDb!=null && !backingUp && backupDate!=DateTime.Today && now>=retryBackupAfter)StartBackup();
+        }
+        private int lastHabitCount=-1;
+        private int TotalConfirmations(DateTime today)
+        {
+            return store.CountHabitConfirmations()+store.CountAiConfirmations()+store.ListWaitingChecks(today).Count+store.ImportDrafts().Count+
+                store.ListAnnualCancellationConfirmations().Count+store.ChatRows().Count(r=>r[8]=="review" || r[8]=="pending")+
+                store.AnnualCandidates(today.Year).Count(c=>!c.TaskId.HasValue && c.State!="올해 해당 없음");
         }
         private async void StartBackup()
         {
@@ -82,7 +99,7 @@ namespace ScheduleHelperSample
                 await System.Threading.Tasks.Task.Run(delegate { DailyBackup.Run(path,today); });
                 backupError=null;backupDate=today;
             }
-            catch(Exception e){backupError=e.Message;backupDate=today;if(!IsDisposed)SetStatus("자동 백업 실패 · "+e.Message,true);}
+            catch(Exception e){backupError=e.Message;retryBackupAfter=DateTime.UtcNow.AddMinutes(10);if(!IsDisposed)SetStatus("자동 백업 실패 · "+e.Message,true);}
             finally{backingUp=false;}
         }
         private void DisposeWorkspace()
@@ -99,15 +116,23 @@ namespace ScheduleHelperSample
         {
             string folder=Path.GetFullPath(database)+".backups";Directory.CreateDirectory(folder);
             string target=Path.Combine(folder,TaskStore.CalendarDate(today)+".sqlite3");
-            if(!File.Exists(target))
-            {
-                using(var copy=new TaskStore(database)) copy.BackupTo(target);
-            }
             foreach(string file in Directory.GetFiles(folder,"????-??-??.sqlite3"))
             {
                 DateTime day;
                 if(DateTime.TryParseExact(Path.GetFileNameWithoutExtension(file),"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,
                     System.Globalization.DateTimeStyles.None,out day) && day<=today.AddDays(-30))File.Delete(file);
+            }
+            foreach(string snapshot in Directory.GetFiles(folder,"update-*.sqlite3"))
+            {
+                string name=Path.GetFileNameWithoutExtension(snapshot);
+                DateTime stamp;Guid id;
+                if(name.Length==57 && DateTime.TryParseExact(name.Substring(7,17),"yyyyMMddHHmmssfff",System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal|System.Globalization.DateTimeStyles.AdjustToUniversal,out stamp) &&
+                    Guid.TryParseExact(name.Substring(25),"N",out id) && stamp.ToLocalTime().Date<=today.AddDays(-30))File.Delete(snapshot);
+            }
+            if(!File.Exists(target))
+            {
+                using(var copy=new TaskStore(database)) copy.BackupTo(target);
             }
         }
     }

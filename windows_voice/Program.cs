@@ -11,6 +11,7 @@ namespace ScheduleHelperVoice;
 internal static class Program
 {
     private const string PackagePrefix = "ScheduleHelper.VoiceHelper_";
+    private const string PublisherSuffix = "_7d1tg3d4szqnw";
     private const string PipePrefix = "ScheduleHelperVoice-";
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
@@ -18,7 +19,8 @@ internal static class Program
     {
         // Do not activate the speech APIs when launched as a loose executable.
         string? package = CurrentPackage();
-        if (package == null || !package.StartsWith(PackagePrefix, StringComparison.Ordinal))
+        if (package == null || !package.StartsWith(PackagePrefix, StringComparison.Ordinal) ||
+            !package.EndsWith(PublisherSuffix, StringComparison.Ordinal))
             return 2;
         if (args.Length != 2 || args[0] != "--session" || !Guid.TryParseExact(args[1], "N", out Guid id))
             return 1;
@@ -159,6 +161,8 @@ internal static class Program
             if (recognizer.State != SpeechRecognizerState.Idle)
                 await session.CancelAsync();
         }
+        if (status == "ok" && !completion.Task.IsCompleted)
+            await Task.WhenAny(completion.Task, Task.Delay(750));
         if (completion.Task.IsCompletedSuccessfully && status == "ok")
         {
             var result = await completion.Task;

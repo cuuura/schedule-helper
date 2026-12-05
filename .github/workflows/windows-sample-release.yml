@@ -63,14 +63,19 @@ jobs:
           }
 
       - name: Build and sign the optional voice package
+        if: success() || failure()
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Stop'
           $out = Join-Path $env:RUNNER_TEMP 'voice-kit'
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=ScheduleHelper Local Voice' -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable
           try {
-            .\windows_voice\Build-WindowsVoice.ps1 -OutputDirectory $out -SigningThumbprint $cert.Thumbprint
+            $number = if ($env:GITHUB_REF_NAME -match '^v0\.(\d+)\.0-sample$') { $Matches[1] } else { '7' }
+            .\windows_voice\Build-WindowsVoice.ps1 -OutputDirectory $out -PackageVersion "0.$number.0.0" -SigningThumbprint $cert.Thumbprint
             Export-Certificate -Cert $cert -FilePath (Join-Path $out 'ScheduleHelperVoice.cer') | Out-Null
             Copy-Item windows_voice/Install-WindowsVoice.ps1 $out
+            Copy-Item windows_voice/README.md $out
+            .\windows_installer\build.ps1 -CompanionPath (Join-Path $out 'ScheduleHelperInstalled.exe') -ReleaseFolder (Resolve-Path release).Path -Version "0.$number.0"
             Compress-Archive -Path "$out\*" -DestinationPath 'release/ScheduleHelper-voice-kit.zip'
           } finally { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" }
 

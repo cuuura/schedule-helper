@@ -43,23 +43,27 @@ internal static class OverlaySmoke
                 var dates = new Dictionary<long, DateTime> { { tasks[0].Id, DateTime.Today.AddDays(-1) } };
                 var board = new Dictionary<long, string> { { tasks[0].Id, "기다리는 중" } };
                 overlay.Update(tasks, dates, board, TimeSpan.FromHours(18), baseline, 2, 3);
+                IntPtr beforeShow = GetForegroundWindow();
                 overlay.Show();
                 Application.DoEvents();
                 Form header = FindWindow("업무 비서 · 오버레이 헤더");
                 Form body = FindWindow("업무 비서 · 오버레이 본문");
+                IntPtr afterShow = GetForegroundWindow();
+                Console.WriteLine("Overlay foreground before=0x{0:x} after=0x{1:x} host=0x{2:x} header=0x{3:x} body=0x{4:x}",
+                    beforeShow.ToInt64(), afterShow.ToInt64(), host.Handle.ToInt64(), header.Handle.ToInt64(), body.Handle.ToInt64());
                 Require(header.Handle != body.Handle, "overlay must use distinct top-level windows");
-                Require(GetForegroundWindow() == host.Handle, "showing the overlay stole focus");
+                Require(beforeShow == host.Handle && afterShow == beforeShow, "showing the overlay stole focus");
                 Require((GetWindowLong(body.Handle, -20) & (Transparent | NoActivate)) == (Transparent | NoActivate), "passive body is not click-through");
 
                 var list = body.Controls.OfType<ListView>().Single();
                 Require(list.Groups.Cast<ListViewGroup>().Any(group => group.Header.StartsWith("마감 초과")), "overdue task grouping missing");
                 Cursor.Position = new Point(body.Left + body.Width / 2, body.Top + 30);
                 WaitFor(delegate { return body.Opacity < 0.2; }, "hover did not lower opacity");
-                mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-                mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+                Click();
                 WaitFor(delegate { return backgroundClicks == 1; }, "hover click did not reach the window behind the overlay");
 
-                SendMessage(header.Handle, 0x0202, new IntPtr(1), new IntPtr(0x00090010));
+                Cursor.Position = new Point(header.Left + 16, header.Top + 12);
+                Click();
                 WaitFor(delegate { return GetForegroundWindow() == body.Handle; }, "header did not activate the body");
                 Require((GetWindowLong(body.Handle, -20) & (Transparent | NoActivate)) == 0, "editing body retained passive styles");
                 SendKeys.SendWait("{ESC}");
@@ -133,6 +137,12 @@ internal static class OverlaySmoke
     {
         if (!condition)
             throw new InvalidOperationException(failure);
+    }
+
+    private static void Click()
+    {
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
     }
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);

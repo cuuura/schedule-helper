@@ -32,8 +32,10 @@ namespace ScheduleHelperSample
         private long[] balloonDispatches = new long[0];
         private bool balloonDisplayed;
         private NotificationCard card;
+        private long? cardTaskId;
         private NativeNotificationMode mode = NativeNotificationMode.Normal;
         private bool disposed;
+        private bool quiet;
 
         internal NativeTaskNotifications(TaskStore store, Action openDashboard, Action<SampleTask> requestComplete, Action<bool> setOverlayEmphasis)
         {
@@ -63,9 +65,11 @@ namespace ScheduleHelperSample
         }
 
         internal void Update(IReadOnlyList<SampleTask> tasks, IReadOnlyDictionary<long, DateTime> deadlines,
-            TimeSpan? workEnd, DateTime nowUtc, bool recovering)
+            TimeSpan? workEnd, DateTime nowUtc, bool recovering, WorkdayCalendar calendar = null,
+            NotificationPreferences preferences = null, IReadOnlyDictionary<long, DateTime> rechecks = null)
         {
             openTasks = tasks.Where(task => !task.CompletedUtc.HasValue).ToDictionary(task => task.Id);
+            quiet = preferences != null && preferences.IsQuiet(nowUtc.ToLocalTime());
             if (recovering || !observedThrough.HasValue)
             {
                 if (!observedThrough.HasValue || nowUtc > observedThrough.Value)
@@ -81,13 +85,22 @@ namespace ScheduleHelperSample
 
             DateTime previous = observedThrough.Value;
             observedThrough = nowUtc;
-            if (mode == NativeNotificationMode.Quiet)
+            if (quiet)
+            {
+                ClearVisibleAlerts();
+                setOverlayEmphasis(false);
                 return;
+            }
+            if (card != null && cardTaskId.HasValue && !openTasks.ContainsKey(cardTaskId.Value))
+                card.Close();
 
             var due = new List<Signal>();
             bool emphasize = false;
             foreach (SampleTask task in openTasks.Values)
             {
+                NativeNotificationMode taskMode = preferences == null ? mode : preferences.ModeFor(task.Id, mode);
+                if (taskMode == NativeNotificationMode.Quiet)
+                    continue;
                 DateTime snoozedUntil;
                 if (snoozes.TryGetValue(task.Id, out snoozedUntil))
                 {
@@ -95,42 +108,52 @@ namespace ScheduleHelperSample
                         continue;
                     snoozes.Remove(task.Id);
                     if (snoozedUntil > previous)
-                        due.Add(new Signal(task.Id, snoozedUntil, "다시 확인할 업무", false));
+                        due.Add(new Signal(task.Id, snoozedUntil, "다시 확인할 업무", false, taskMode));
                     continue;
                 }
-                Collect(due, task.Id, task.ReminderUtc, previous, nowUtc, "알림 시각 도달", false);
+                DateTime recheck;
+                if (rechecks != null && rechecks.TryGetValue(task.Id, out recheck))
+                    Collect(due, task.Id, ToUtc(recheck.Date), previous, nowUtc, "대기 재확인", false, taskMode);
+                Collect(due, task.Id, task.ReminderUtc, previous, nowUtc, "알림 시각 도달", false, taskMode);
+                if (taskMode == NativeNotificationMode.Normal && task.ReminderUtc.HasValue)
+                    continue;
                 DateTime date;
-                if (!workEnd.HasValue || !deadlines.TryGetValue(task.Id, out date))
+                if (!deadlines.TryGetValue(task.Id, out date))
+                    continue;
+                TimeSpan? end = calendar == null ? workEnd : calendar.EndOn(date);
+                if (!end.HasValue)
                     continue;
 
-                DateTime localDeadline = date.Date.Add(workEnd.Value);
+                DateTime localDeadline = date.Date.Add(end.Value);
                 DateTime? deadline = ToUtc(localDeadline);
                 if (!deadline.HasValue)
                     continue;
-                if (mode == NativeNotificationMode.Normal)
+                if (taskMode == NativeNotificationMode.Normal)
                 {
                     DateTime warning = date.Date.AddHours(17);
                     DateTime? point = warning < localDeadline ? ToUtc(warning) : deadline;
-                    Collect(due, task.Id, point, previous, nowUtc, warning < localDeadline ? "오늘 마감 · 사전 경고" : "마감 시각 도달", warning >= localDeadline);
+                    Collect(due, task.Id, point, previous, nowUtc, warning < localDeadline ? "오늘 마감 · 사전 경고" : "마감 시각 도달", warning >= localDeadline, taskMode);
                 }
                 else
                 {
-                    if (mode == NativeNotificationMode.Aggressive)
+                    if (taskMode == NativeNotificationMode.Aggressive)
                     {
-                        Collect(due, task.Id, ShiftBack(deadline.Value, TimeSpan.FromHours(3)), previous, nowUtc, "마감 3시간 전", false);
-                        Collect(due, task.Id, ShiftBack(deadline.Value, TimeSpan.FromHours(1)), previous, nowUtc, "마감 1시간 전", false);
+                        Collect(due, task.Id, ShiftBack(deadline.Value, TimeSpan.FromHours(3)), previous, nowUtc, "마감 3시간 전", false, taskMode);
+                        Collect(due, task.Id, ShiftBack(deadline.Value, TimeSpan.FromHours(1)), previous, nowUtc, "마감 1시간 전", false, taskMode);
                         emphasize |= deadline.Value >= nowUtc && deadline.Value - nowUtc <= TimeSpan.FromHours(1);
                     }
-                    Collect(due, task.Id, ShiftBack(deadline.Value, TimeSpan.FromMinutes(10)), previous, nowUtc, "마감 10분 전", true);
+                    Collect(due, task.Id, ShiftBack(deadline.Value, TimeSpan.FromMinutes(10)), previous, nowUtc, "마감 10분 전", true, taskMode);
                 }
             }
             setOverlayEmphasis(emphasize);
+            if (preferences != null)
+                due.RemoveAll(item => preferences.IsQuiet(item.At.ToLocalTime()));
 
             var latest = due.GroupBy(item => item.TaskId).Select(group => group.OrderByDescending(item => item.At)
                 .ThenByDescending(item => item.Urgent).First()).OrderByDescending(item => item.Urgent).ThenBy(item => item.At);
             foreach (Signal item in latest)
             {
-                if (mode == NativeNotificationMode.Persistent)
+                if (item.Mode == NativeNotificationMode.Persistent)
                     persistent.Enqueue(item);
                 else if (item.Urgent)
                     ShowBalloon(new[] { item });
@@ -164,10 +187,11 @@ namespace ScheduleHelperSample
             return dateTime.Ticks < offset.Ticks ? (DateTime?)null : dateTime - offset;
         }
 
-        private static void Collect(List<Signal> signals, long id, DateTime? at, DateTime previous, DateTime now, string label, bool urgent)
+        private static void Collect(List<Signal> signals, long id, DateTime? at, DateTime previous, DateTime now, string label, bool urgent,
+            NativeNotificationMode mode)
         {
             if (at.HasValue && at.Value > previous && at.Value <= now)
-                signals.Add(new Signal(id, at.Value, label, urgent));
+                signals.Add(new Signal(id, at.Value, label, urgent, mode));
         }
 
         private void ShowBalloon(Signal[] signals)
@@ -178,7 +202,7 @@ namespace ScheduleHelperSample
 
         private void ShowNextBalloon()
         {
-            if (disposed || balloonIcon != null)
+            if (disposed || quiet || balloonIcon != null)
                 return;
             while (balloons.Count > 0)
             {
@@ -268,7 +292,7 @@ namespace ScheduleHelperSample
 
         private void ShowNextPersistent()
         {
-            if (disposed || mode != NativeNotificationMode.Persistent || card != null)
+            if (disposed || quiet || card != null)
                 return;
             while (persistent.Count > 0)
             {
@@ -290,8 +314,9 @@ namespace ScheduleHelperSample
             SampleTask task;
             if (card != null || !openTasks.TryGetValue(item.TaskId, out task))
                 return;
-            var next = new NotificationCard(item.Label, task.Title, keepOpen, mode == NativeNotificationMode.Normal ? 60 : 10);
+            var next = new NotificationCard(item.Label, task.Title, keepOpen, item.Mode == NativeNotificationMode.Normal ? 60 : 10);
             card = next;
+            cardTaskId = item.TaskId;
             bool displayed = false;
             next.Shown += delegate
             {
@@ -304,6 +329,7 @@ namespace ScheduleHelperSample
                 if (dispatch.HasValue && !displayed)
                     FinishDispatches(new[] { dispatch.Value }, false);
                 card = null;
+                cardTaskId = null;
                 ShowNextPersistent();
             };
             next.OpenDashboard.Click += delegate { next.Close(); openDashboard(); };
@@ -320,6 +346,7 @@ namespace ScheduleHelperSample
                 if (dispatch.HasValue && !displayed)
                     FinishDispatches(new[] { dispatch.Value }, false);
                 card = null;
+                cardTaskId = null;
                 next.Dispose();
                 throw;
             }
@@ -349,13 +376,15 @@ namespace ScheduleHelperSample
             internal readonly DateTime At;
             internal readonly string Label;
             internal readonly bool Urgent;
+            internal readonly NativeNotificationMode Mode;
 
-            internal Signal(long taskId, DateTime at, string label, bool urgent)
+            internal Signal(long taskId, DateTime at, string label, bool urgent, NativeNotificationMode mode)
             {
                 TaskId = taskId;
                 At = at;
                 Label = label;
                 Urgent = urgent;
+                Mode = mode;
             }
         }
 

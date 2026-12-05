@@ -15,6 +15,21 @@ namespace ScheduleHelperSample
         [STAThread]
         private static int Main(string[] args)
         {
+            if (args.Length == 1 && args[0] == "--backup-for-update")
+            {
+                try
+                {
+                    string path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ScheduleHelperSample","tasks.sqlite3");
+                    if(File.Exists(path))
+                    {
+                        // Snapshot using a read-only database handle before applying this version's migrations.
+                        string folder=path+".backups";Directory.CreateDirectory(folder);
+                        TaskStore.RestoreTo(path,Path.Combine(folder,"update-"+DateTime.UtcNow.ToString("yyyyMMddHHmmssfff")+"-"+Guid.NewGuid().ToString("N")+".sqlite3"));
+                    }
+                    return 0;
+                }
+                catch(Exception ex){Console.Error.WriteLine(ex.Message);return 1;}
+            }
             if (args.Length == 1 && args[0] == "--verify-ai-registration")
                 return SyntheticRegistrationCheck.Run();
             string databasePath = null;

@@ -101,10 +101,12 @@ namespace ScheduleHelperSample
         internal static string CalendarDate(DateTime day) { return day.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture); }
         internal static DateTime ParseCalendar(string value) { return DateTime.ParseExact(value,"yyyy-MM-dd",CultureInfo.InvariantCulture); }
 
-        internal void ImportCalendarRows(IEnumerable<string[]> records,bool academic)
+        internal void ImportCalendarRows(IEnumerable<string[]> records,bool academic,long? draftId=null)
         {
             WriteTransaction(delegate
             {
+                if(draftId.HasValue && !WorkspaceRows("SELECT id FROM history_import_drafts WHERE state='ready' AND id=?",1,draftId.Value.ToString()).Any())
+                    throw new InvalidOperationException("이미 처리한 이관 자료입니다.");
                 foreach(var row in records)
                 {
                     if(row.Length!=(academic?2:4) || String.IsNullOrWhiteSpace(row[0]) || row.Any(s=>s==null || s.Length>300 || s.IndexOf('\0')>=0))
@@ -113,6 +115,7 @@ namespace ScheduleHelperSample
                     if (academic) WorkspaceChange("INSERT OR IGNORE INTO academic_events(name,day) VALUES(?,?)",row[0].Trim(),day);
                     else WorkspaceChange("INSERT OR REPLACE INTO annual_observations(title,observed,category,anchor) VALUES(?,?,?,?)",row[0].Trim(),day,row[2].Trim(),row[3].Trim());
                 }
+                if(draftId.HasValue) WorkspaceChange("UPDATE history_import_drafts SET state='done' WHERE id=?",draftId.Value.ToString());
             });
         }
 

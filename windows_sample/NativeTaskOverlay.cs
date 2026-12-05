@@ -62,6 +62,8 @@ namespace ScheduleHelperSample
             this.openQuickInput = openQuickInput;
             this.requestComplete = requestComplete;
             appBar = new OverlayAppBar(header);
+            header.PassiveActivation += RestorePassiveFocus;
+            body.PassiveActivation += RestorePassiveFocus;
             header.ToggleRequested += ToggleEdit;
             header.HideRequested += delegate { if (visible) Hide(); else Show(); };
             header.ShellPositionChanged += QueueAppBarLayout;
@@ -102,9 +104,10 @@ namespace ScheduleHelperSample
             if (placement != NativeOverlayPlacement.AppBar)
                 Place(area, null);
             body.SetEditing(false);
+            IntPtr foreground = Native.GetForegroundWindow();
             if (placement != NativeOverlayPlacement.Edge)
-                body.Show();
-            header.Show();
+                ShowPassive(body, foreground);
+            ShowPassive(header, foreground);
             hover.Start();
         }
 
@@ -134,7 +137,7 @@ namespace ScheduleHelperSample
                 placement = NativeOverlayPlacement.Overlay;
                 Place(Screen.FromRectangle(header.Bounds).WorkingArea, null);
                 if (!body.Visible)
-                    body.Show();
+                    ShowPassive(body, Native.GetForegroundWindow());
                 return false;
             }
             if (placement != NativeOverlayPlacement.AppBar)
@@ -142,7 +145,7 @@ namespace ScheduleHelperSample
             if (placement == NativeOverlayPlacement.Edge && !editing)
                 body.Hide();
             else if (!body.Visible)
-                body.Show();
+                ShowPassive(body, Native.GetForegroundWindow());
             return true;
         }
 
@@ -212,6 +215,21 @@ namespace ScheduleHelperSample
         {
             appBar.Forget();
             QueueAppBarLayout();
+        }
+
+        private void ShowPassive(OverlayWindow window, IntPtr previous)
+        {
+            window.ShowPassive(previous);
+            RestorePassiveFocus(previous);
+        }
+
+        private void RestorePassiveFocus(IntPtr previous)
+        {
+            if (editing || previous == IntPtr.Zero || previous == header.Handle || previous == body.Handle)
+                return;
+            IntPtr active = Native.GetForegroundWindow();
+            if ((active == header.Handle || active == body.Handle) && Native.IsWindowVisible(previous))
+                Native.SetForegroundWindow(previous);
         }
 
         internal void SetEmphasized(bool value)
@@ -357,7 +375,7 @@ namespace ScheduleHelperSample
             {
                 bool peek = header.Bounds.Contains(cursor) || (body.Visible && body.Bounds.Contains(cursor));
                 if (peek && !body.Visible)
-                    body.Show();
+                    ShowPassive(body, Native.GetForegroundWindow());
                 else if (!peek && body.Visible)
                     body.Hide();
             }
@@ -416,6 +434,8 @@ namespace ScheduleHelperSample
         {
             protected readonly Font UiFont = new Font("Malgun Gothic", 10F);
             protected bool IsEditing;
+            internal event Action<IntPtr> PassiveActivation;
+            private IntPtr showingFrom;
 
             protected OverlayWindow(string name)
             {
@@ -425,7 +445,22 @@ namespace ScheduleHelperSample
                 AutoScaleMode = AutoScaleMode.Dpi;
                 FormBorderStyle = FormBorderStyle.None;
                 StartPosition = FormStartPosition.Manual;
+                ShowInTaskbar = false;
                 TopMost = true;
+            }
+
+            internal void ShowPassive(IntPtr foreground)
+            {
+                showingFrom = foreground;
+                try
+                {
+                    Native.EnsureNoActivation(Handle);
+                    Show();
+                }
+                finally
+                {
+                    showingFrom = IntPtr.Zero;
+                }
             }
 
             protected override bool ShowWithoutActivation { get { return !IsEditing; } }
@@ -450,6 +485,8 @@ namespace ScheduleHelperSample
                     return;
                 }
                 base.WndProc(ref message);
+                if (message.Msg == 0x0006 && !IsEditing && (message.WParam.ToInt32() & 0xffff) != 0 && PassiveActivation != null)
+                    PassiveActivation(message.LParam != IntPtr.Zero ? message.LParam : showingFrom);
             }
 
             protected override void Dispose(bool disposing)
@@ -787,6 +824,13 @@ namespace ScheduleHelperSample
                 int original = GetWindowLong(window, StyleIndex);
                 int passiveFlags = Transparent | NoActivate;
                 SetWindowLong(window, StyleIndex, passive ? original | passiveFlags : original & ~passiveFlags);
+                SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0, 0x0037);
+            }
+
+            internal static void EnsureNoActivation(IntPtr window)
+            {
+                int style = GetWindowLong(window, StyleIndex);
+                SetWindowLong(window, StyleIndex, (style | NoActivate | ToolWindow) & ~AppWindow);
                 SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0, 0x0037);
             }
         }

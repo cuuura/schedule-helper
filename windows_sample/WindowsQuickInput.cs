@@ -33,6 +33,7 @@ namespace ScheduleHelperSample
         private readonly ListView confirmations = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, AccessibleName = "확인 대기 목록" };
         private readonly ListView registrations = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, AccessibleName = "자동 등록 기록" };
         private readonly Label notice = new Label { AutoSize = true, Dock = DockStyle.Fill };
+        private readonly Label engineNotice = new Label { AutoSize = true, Margin = new Padding(8, 6, 3, 3) };
         private readonly Label resultNotice = new Label { AutoSize = true, Dock = DockStyle.Fill };
         private readonly Label inboxNotice = new Label { AutoSize = true, Dock = DockStyle.Fill };
         private readonly Label confirmationNotice = new Label { AutoSize = true, Dock = DockStyle.Fill };
@@ -141,6 +142,7 @@ namespace ScheduleHelperSample
             RefreshInbox();
             UpdateButtons();
             Shown += delegate { ActivateCapture(); };
+            Activated += delegate { UpdateButtons(); };
         }
 
         private void BuildQuickPage()
@@ -163,7 +165,7 @@ namespace ScheduleHelperSample
             compose.Controls.Add(new Label { Text = "추가 메모 (선택)", AutoSize = true }, 0, 2);
             compose.Controls.Add(memo, 0, 3);
             var transmission = Buttons(microphone, analyze, cancel);
-            transmission.Controls.Add(new Label { Text = "분석하면 로그인한 Claude Code를 통해 외부 서비스에 자료가 전송됩니다.", AutoSize = true, Margin = new Padding(8, 6, 3, 3) });
+            transmission.Controls.Add(engineNotice);
             compose.Controls.Add(transmission, 0, 4);
             compose.Controls.Add(notice, 0, 5);
             compose.Controls.Add(Buttons(paste, fresh, defer, manual, showResults, reviewSettings), 0, 6);
@@ -323,7 +325,12 @@ namespace ScheduleHelperSample
             RunUi(delegate
             {
                 if (analysis != null)
-                    throw new InvalidOperationException("분석이 끝나면 음성 입력을 다시 시작하세요.");
+                {
+                    store.CreateAiRequest(text);
+                    RefreshInbox();
+                    ShowNotice("음성 내용을 새 자료로 저장했습니다.");
+                    return;
+                }
                 if (request == null || request.IsReady)
                 {
                     SaveMemo();
@@ -626,6 +633,7 @@ namespace ScheduleHelperSample
             AiReviewMode mode;
             try
             {
+                EngineRouting.RequireClaude(store);
                 SaveMemo();
                 submitted = ReadRequest(request.Id);
                 submittedImages = store.ReadAiRequestImages(submitted.Id, submitted.Revision);
@@ -654,7 +662,7 @@ namespace ScheduleHelperSample
             int automaticallyRegistered = 0;
             try
             {
-                AiTaskProposal[] result = await AiTaskClient.AnalyzeAsync(input, submittedImages, attempt.Token);
+                AiTaskProposal[] result = await EngineRouting.AnalyzeAsync(store, input, submittedImages, attempt.Token);
                 attempt.Token.ThrowIfCancellationRequested();
                 if (!closed && !IsDisposed)
                 {
@@ -1095,7 +1103,15 @@ namespace ScheduleHelperSample
             paste.Enabled = files.Enabled = CanEditSource();
             memo.ReadOnly = !CanEditSource();
             fresh.Enabled = resultFresh.Enabled = !busy;
-            analyze.Enabled = CanEditSource() && request != null;
+            bool canAnalyze = false;
+            try
+            {
+                EngineRouting.RequireClaude(store);
+                engineNotice.Text = "분석하면 로그인한 Claude Code를 통해 외부 서비스에 자료가 전송됩니다.";
+                canAnalyze = true;
+            }
+            catch (InvalidOperationException error) { engineNotice.Text = error.Message; }
+            analyze.Enabled = canAnalyze && CanEditSource() && request != null;
             analyze.Text = request != null && request.AnalysisFailed ? "다시 분석" : "분석";
             cancel.Enabled = busy && !analysis.IsCancellationRequested;
             manual.Visible = request != null;
@@ -1183,6 +1199,8 @@ namespace ScheduleHelperSample
         {
             if (disposing)
             {
+                if (voice != null)
+                    voice.StateChanged -= VoiceStateChanged;
                 memoTimer.Dispose();
                 ClearSourceCards();
             }

@@ -9,6 +9,16 @@ namespace ScheduleHelperSample
         // Trust is established by Windows Authenticode before inspecting the publisher name.
         internal static bool IsAnthropic(string path)
         {
+            return IsPublisher(path,"Anthropic, PBC");
+        }
+
+        internal static bool IsOpenAI(string path)
+        {
+            return IsPublisher(path,"OpenAI OpCo, LLC");
+        }
+
+        private static bool IsPublisher(string path,string publisher)
+        {
             var file=new FileInfo { Size=(uint)Marshal.SizeOf(typeof(FileInfo)), Path=path };
             IntPtr ptr=Marshal.AllocHGlobal((int)file.Size);
             try
@@ -20,7 +30,7 @@ namespace ScheduleHelperSample
                 {
                     if(WinVerifyTrust(new IntPtr(-1),ref action,ref verify)!=0)return false;
                     using(var cert=new X509Certificate2(X509Certificate.CreateFromSignedFile(path)))
-                        return String.Equals(cert.GetNameInfo(X509NameType.SimpleName,false),"Anthropic, PBC",StringComparison.Ordinal);
+                        return String.Equals(cert.GetNameInfo(X509NameType.SimpleName,false),publisher,StringComparison.Ordinal);
                 }
                 finally {verify.StateAction=2;WinVerifyTrust(new IntPtr(-1),ref action,ref verify);}
             }

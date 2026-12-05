@@ -17,6 +17,7 @@ namespace ScheduleHelperSample
     internal sealed class VoiceInputController : NativeWindow, IDisposable
     {
         private const string PackagePrefix = "ScheduleHelper.VoiceHelper_";
+        private const string PublisherSuffix = "_7d1tg3d4szqnw";
         private const string PipePrefix = "ScheduleHelperVoice-";
         private const string Alias = "ScheduleHelperKoreanVoice.exe";
         private const int ToggleHotkey = 0x4B0, PushToTalkHotkey = 0x4B1;
@@ -183,7 +184,8 @@ namespace ScheduleHelperSample
                         if (!stopSent)
                         {
                             timeout = Task.Delay(TimeSpan.FromSeconds(125));
-                            if (!disposed) SetStatus("한국어 음성 인식 중 · 종료 버튼 또는 같은 단축키로 멈출 수 있습니다.");
+                            if (!disposed) SetStatus(run.Mode == "C" ? "한국어 음성 인식 중 · 누른 키를 놓으면 종료합니다." :
+                                "한국어 음성 인식 중 · 종료 버튼 또는 같은 단축키로 멈출 수 있습니다.");
                         }
                         read = reader.ReadLineAsync();
                         continue;
@@ -252,6 +254,7 @@ namespace ScheduleHelperSample
 
         private static bool ValidateHelper(NamedPipeServerStream pipe, string claimedPackage)
         {
+            if (!claimedPackage.EndsWith(PublisherSuffix, StringComparison.Ordinal)) return false;
             uint pid;
             if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out pid)) return false;
             IntPtr proc = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION

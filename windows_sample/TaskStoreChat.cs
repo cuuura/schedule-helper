@@ -22,7 +22,28 @@ namespace ScheduleHelperSample
     internal sealed partial class TaskStore
     {
         private void EnsureChatSchema()
-        {Execute("CREATE TABLE IF NOT EXISTS workspace_chat(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL,title TEXT NOT NULL,original_due TEXT,question TEXT NOT NULL,answer TEXT,action TEXT,new_due TEXT,state TEXT NOT NULL,applied_at TEXT)");}
+        {
+            Execute("CREATE TABLE IF NOT EXISTS task_instances(task_id INTEGER PRIMARY KEY,instance TEXT NOT NULL UNIQUE)");
+            Execute("INSERT OR IGNORE INTO task_instances SELECT id,hex(randomblob(16)) FROM tasks");
+            Execute("CREATE TRIGGER IF NOT EXISTS chat_task_insert AFTER INSERT ON tasks BEGIN INSERT OR REPLACE INTO task_instances VALUES(NEW.id,hex(randomblob(16))); END");
+            Execute("CREATE TABLE IF NOT EXISTS workspace_chat(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL,title TEXT NOT NULL,original_due TEXT,question TEXT NOT NULL,answer TEXT,action TEXT,new_due TEXT,state TEXT NOT NULL,applied_at TEXT)");
+            if(!ReadSnapshotColumns(database,"workspace_chat").Contains("instance"))
+                Execute("ALTER TABLE workspace_chat ADD COLUMN instance TEXT");
+            Execute("UPDATE workspace_chat SET state='dismissed' WHERE instance IS NULL AND state IN ('pending','review','applied')");
+            Execute("CREATE TRIGGER IF NOT EXISTS chat_task_delete AFTER DELETE ON tasks BEGIN UPDATE workspace_chat SET state='dismissed' WHERE task_id=OLD.id AND state IN ('pending','review','applied'); DELETE FROM task_instances WHERE task_id=OLD.id; END");
+            Execute("CREATE TABLE IF NOT EXISTS history_import_drafts(id INTEGER PRIMARY KEY,original TEXT NOT NULL,draft TEXT,state TEXT NOT NULL)");
+        }
+        internal long StartImportDraft(string original)
+        {
+            if(String.IsNullOrWhiteSpace(original) || original.Length>8000)throw new ArgumentException("8,000자 이내로 입력하세요.");
+            WorkspaceChange("INSERT INTO history_import_drafts(original,state) VALUES(?,'pending')",original);
+            return ReadLastInsertedRowId();
+        }
+        internal List<string[]> ImportDrafts()
+        {return WorkspaceRows("SELECT id,original,draft,state FROM history_import_drafts WHERE state!='done' ORDER BY id DESC",4);}
+        internal void SaveImportDraft(long id,string draft)
+        {WorkspaceChange("UPDATE history_import_drafts SET draft=?,state='ready' WHERE id=? AND state='pending'",draft,id.ToString());}
+
         internal long StartChat(SampleTask task,string question)
         {
             if(String.IsNullOrWhiteSpace(question) || question.Length>4000 || question.IndexOf('\0')>=0)throw new ArgumentException("요청을 4,000자 이내로 입력하세요.");
@@ -31,12 +52,12 @@ namespace ScheduleHelperSample
                 var current=List().Single(x=>x.Id==task.Id);
                 if(current.CompletedUtc.HasValue || current.Title!=task.Title)throw new InvalidOperationException("대상 업무가 변경됐습니다.");
                 DateTime due;
-                WorkspaceChange("INSERT INTO workspace_chat(task_id,title,original_due,question,state) VALUES(?,?,?,?,'pending')",
-                    task.Id.ToString(),task.Title,ListDeadlineDates().TryGetValue(task.Id,out due)?CalendarDate(due):null,question);id=ReadLastInsertedRowId();});
+                WorkspaceChange("INSERT INTO workspace_chat(task_id,title,original_due,question,state,instance) VALUES(?,?,?,?,'pending',(SELECT instance FROM task_instances WHERE task_id=?))",
+                    task.Id.ToString(),task.Title,ListDeadlineDates().TryGetValue(task.Id,out due)?CalendarDate(due):null,question,task.Id.ToString());id=ReadLastInsertedRowId();});
             return id;
         }
         internal List<string[]> ChatRows()
-        {return WorkspaceRows("SELECT id,task_id,title,original_due,question,answer,action,new_due,state,applied_at FROM workspace_chat ORDER BY id DESC",10);}
+        {return WorkspaceRows("SELECT id,task_id,title,original_due,question,answer,action,new_due,state,applied_at,instance FROM workspace_chat ORDER BY id DESC",11);}
         internal void SaveChat(long id,ChatProposal p)
         { WorkspaceChange("UPDATE workspace_chat SET answer=?,action=?,new_due=?,state=? WHERE id=? AND state='pending'",p.Answer,p.Action,p.Date,p.Action=="NONE"?"answered":"review",id.ToString()); }
         internal void ReviewChat(long id,bool apply)
