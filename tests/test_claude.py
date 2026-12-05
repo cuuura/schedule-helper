@@ -123,6 +123,40 @@ class ClaudeTransportTests(unittest.TestCase):
             self.assertEqual(cancelled.exception.code, "login_closed")
             check.assert_called_once_with()
 
+    def test_windows_path_accepts_only_verified_native_executables_and_identifies_shims(self):
+        from schedule_helper._claude_process import Deadline
+
+        fixture_root = self.marker.parent.resolve()
+        profile = fixture_root / "profile"
+        default = profile / ".local" / "bin"
+        candidate = fixture_root / "WinGet Links"
+        default.mkdir(parents=True)
+        candidate.mkdir()
+        unsigned = default / "claude.exe"
+        official = candidate / "claude.exe"
+        unsigned.write_bytes(b"unsigned")
+        official.write_bytes(b"signed fixture")
+        (candidate / "claude.cmd").write_bytes(b"never execute this shim")
+        search = os.pathsep.join(("relative", f'"{candidate}"'))
+        with (
+            patch.object(claude.Path, "home", return_value=profile),
+            patch.object(claude.sys, "platform", "win32"),
+            patch.object(claude.platform, "machine", return_value="AMD64"),
+            patch.dict(os.environ, {"PATH": search}),
+            patch.object(claude, "verify_publisher", side_effect=lambda path, *_: path == official) as verify,
+        ):
+            with claude._verified_binary(Deadline(5, None)) as (command, program, fd):
+                self.assertEqual((command, program, fd), ([str(official)], str(official), None))
+            self.assertEqual([call.args[:2] for call in verify.call_args_list],
+                             [(unsigned, "Anthropic, PBC"), (official, "Anthropic, PBC")])
+            unsigned.unlink()
+            official.unlink()
+            with self.assertRaises(claude.ClaudeError) as shim:
+                with claude._verified_binary(Deadline(5, None)):
+                    self.fail("A script wrapper must never become the CLI executable")
+            self.assertEqual(shim.exception.code, "native_required")
+            self.assertEqual(verify.call_count, 2)
+
     def test_process_deadline_and_cancel(self):
         before = monotonic()
         self.assert_failure("stall", "timeout", timeout=4)
