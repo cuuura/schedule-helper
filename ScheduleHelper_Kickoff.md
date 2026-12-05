@@ -1,7 +1,16 @@
 # ScheduleHelper 추가 검토 및 개발 착수
 2026-12-05 · 기준 문서 ScheduleHelper_Design_Review_v2.0.md
 
-Q47~Q65를 최신 결정으로 적용한다. 본인 사용부터 시작하며, 오버레이 기본, 설치형 음성 헬퍼, 시작프로그램과 종료 경고, 수동 엔진 전환 및 고급 API 키 설정을 기준으로 삼는다. PoC 실패 시 기능별로 결정한다.
+Q47~Q65를 기준으로 본인 사용부터 시작한다. 기본 오버레이, 설치형 음성 헬퍼, 시작프로그램과 종료 경고, 수동 엔진 전환을 적용한다. AI 등록은 이후 사용자 지시에 따라 구독 로그인 CLI로만 연결한다. 이 지시는 검토서 Q48과 목업 7쪽의 API 키 폴백 항목에 우선한다. PoC 실패 시 기능별로 결정한다.
+
+## AI 등록과 목업 적용 순서
+
+1. **구독 CLI를 대상 Windows PC에서 검증한다.** 설치·공식 로그인·합성 호출을 확인한 뒤 동일한 실행 경로에서 유효 도구 목록과 설정 격리를 확인한다. Claude Code는 도구 차단 옵션이 있는 후보이며, 앱에서 공식 CLI를 사용하는 형태가 공급자 조건에 맞는지도 먼저 확인한다. 현재 확인한 Codex `exec`는 모든 도구가 꺼졌음을 입증할 방법을 확인하지 못했다. 도구 목록과 설정 격리가 확인된 경로에서만 원본을 전송한다.
+2. **목업 3·6쪽의 자료 흐름을 구현한다.** 빠른 입력에서 붙여넣은 캡처·텍스트와 분석 상태를 로컬 미처리 자료함에 저장한다. 사용자가 `분석`을 누를 때 외부 전송을 안내하고 원본을 보낸다. 실패하면 동일 자료에서 재시도·직접 등록·제외할 수 있다.
+3. **분석 결과와 등록을 연결한다.** 제안에는 업무명과 근거가 있는 날짜를 담는다. 원문 명시·추정·판독 불가를 구분하고, 날짜가 불확실한 건은 확인함에 모은다. 사용자 확인을 받아 등록하는 경로를 먼저 검증한다. 위험도에 따른 자동 등록과 실행 취소는 해당 정책을 별도로 검사한 뒤 연결한다.
+4. **최소 AI 등록 완료를 판정한다.** 대상 Windows에서 구독 CLI가 합성 캡처·텍스트를 실제로 분석하고, 빠른 입력과 미처리 자료함이 목업 흐름과 맞으며, 승인한 제안만 SQLite에 등록돼야 한다. 승인 취소와 실패 시 기존 업무가 바뀌지 않아야 한다. 재시작 후 저장된 제안은 재호출 없이 승인할 수 있어야 하고, 같은 제안을 반복 승인해도 중복 업무가 없어야 한다.
+
+상시 오버레이와 전체 대시보드의 화면 대조에는 목업 2·4쪽을 사용한다. 목업은 배치와 정보 구조의 기준이며 색·글꼴·간격은 확정값으로 취급하지 않는다.
 
 | 영역 | 추가 결정·검증 항목 |
 |---|---|
@@ -62,4 +71,5 @@ Linux에서 Python 3.12와 SQLite 3.53.1로 합성 입력을 사용해 다음 �
 - [Microsoft 음성 인식 및 패키지 ID](https://learn.microsoft.com/en-us/windows/apps/develop/input/speech-recognition)
 - [Microsoft WM_NCHITTEST](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-nchittest)
 - [Codex 비대화형 실행](https://learn.chatgpt.com/docs/non-interactive-mode)
+- [Claude Code CLI 옵션](https://code.claude.com/docs/en/cli-reference) · [Claude Code 사용 조건](https://code.claude.com/docs/en/legal-and-compliance)
 - [SQLite Online Backup API](https://sqlite.org/backup.html)
