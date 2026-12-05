@@ -517,19 +517,24 @@ class PlanningStore:
             return [dict(row) for row in db.execute("SELECT * FROM academic_event_ids ORDER BY day,name")]
 
     def move_academic_event(self, event_id: int, expected: date, scheduled: date) -> bool:
+        from .academic_impact import queue
+
         with self.store._write() as db:
             self._prepare_repeat_schema(db)
-            current = db.execute("SELECT day FROM academic_event_ids WHERE id=?", (event_id,)).fetchone()
-            if current is None or current[0] != expected.isoformat():
+            current = db.execute("SELECT name,day FROM academic_event_ids WHERE id=?", (event_id,)).fetchone()
+            if current is None or current["day"] != expected.isoformat():
                 return False
             if scheduled == expected:
                 return True
             repeats.freeze_academic_preparations(db, event_id, expected, read_workday_calendar(self.store))
-            return db.execute("""
+            changed = db.execute("""
                 UPDATE academic_events SET day=? WHERE day=? AND (name,day)=(
                     SELECT name,day FROM academic_event_ids WHERE id=?
                 )
                 """, (scheduled.isoformat(), expected.isoformat(), event_id)).rowcount == 1
+            if changed:
+                queue(db, event_id, current["name"], expected, scheduled)
+            return changed
 
     def add_repeat(self, title: str, rule: repeats.RecurrenceRule, *, through: date | None = None,
                    transaction=None) -> int:
@@ -904,7 +909,7 @@ class PlanningStore:
                      t["internal_due"] or "", self._display_timestamp(t["reminder_at"]),
                      self._display_timestamp(t["completed_at"]), self._display_timestamp(t["archived_utc"]),
                      IMPORTANCE_LABELS[t["importance"]], DEADLINE_LABELS.get(t["deadline_source"], ""),
-                     {"date": "날짜", "datetime": "날짜·시각"}.get(t["deadline_precision"], ""),
+                     {"date": "날짜", "datetime": "날짜·시각", "period": "기간", "undetermined": "미정"}.get(t["deadline_precision"], ""),
                      t["estimated_due"] or "", t["deadline_raw"] or "")
                     for t in self._report_tasks(first, last))
         if destination.suffix.lower() == ".csv":

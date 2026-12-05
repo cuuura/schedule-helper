@@ -24,6 +24,7 @@ from .workspace_metadata import (
     has_workspace_metadata, save_habit_request, store_group_proposals, store_habit_defaults,
 )
 from .habit_learning import has_habit_learning
+from .task_recommendations import adopt_schedule, normalize_schedule, read_proposal_schedules, store_proposal_schedules
 from .waiting import waiting_join
 
 MAX_IMAGES = 5
@@ -662,6 +663,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                     raise ValueError("업무 묶음의 제안 위치를 확인하세요.")
                 label, evidence = group_proposal_fields(label, evidence)
                 proposals[position].update(group_label=label, group_evidence=evidence)
+        read_proposal_schedules(connection, source_id, proposals)
         return proposals
 
     def linked_sources(self, task_id: int) -> list[dict]:
@@ -777,20 +779,24 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             "INSERT INTO ai_registration_items(request_id,position,title,due_date,date_status,date_evidence) "
             "VALUES (?,?,?,?,?,?)",
             ((source_id, index, title, due, status, evidence)
-             for index, (title, due, status, evidence, _, _, _) in enumerate(proposals)),
+             for index, (title, due, status, evidence, *_) in enumerate(proposals)),
         )
-        has_details = any(details is not None for _, _, _, _, details, _, _ in proposals)
-        has_categories = any(category is not None for _, _, _, _, _, category, _ in proposals)
-        sections = [(title, section) for title, *_, section in proposals]
+        has_details = any(row[4] is not None for row in proposals)
+        has_categories = any(row[5] is not None for row in proposals)
+        sections = [(row[0], row[6]) for row in proposals]
+        schedules = [(row[0], row[7]) for row in proposals]
         has_sections = any(section for _, section in sections)
-        if has_details or has_categories or has_sections:
+        has_schedules = any(schedule for _, schedule in schedules)
+        if has_details or has_categories or has_sections or has_schedules:
             originals, has_images = self._source_evidence(connection, source_id)
+        if has_schedules:
+            store_proposal_schedules(self, connection, source_id, schedules, originals)
         if has_sections:
             store_group_proposals(connection, source_id, sections, originals)
         if has_details:
             connection.execute(DEADLINE_DETAILS_SCHEMA)
             connection.execute(DEADLINE_DETAILS_PURGE)
-            for index, (title, due, _, _, details, _, _) in enumerate(proposals):
+            for index, (title, due, _, _, details, *_) in enumerate(proposals):
                 if details is not None:
                     verified = ground_details(details, due, originals, has_images, title=title)
                     connection.execute(
@@ -803,7 +809,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             categories = set(self.ai_categories())
             normalized_sources = [" ".join(text.split()) for text in originals if text]
             retained = []
-            for index, (_, _, _, _, _, candidate, _) in enumerate(proposals):
+            for index, (_, _, _, _, _, candidate, *_) in enumerate(proposals):
                 if candidate is None or candidate[0] not in categories:
                     continue
                 name, quote = candidate
@@ -930,6 +936,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 ):
                     proposal_deadline(connection, task_id, source_id, item, due, corrected=position in confirmed,
                                       clock=due_time)
+                adopt_schedule(connection, task_id, source_id, item, annual["existing_due"] if annual and due is None else due)
                 self._mark_approved(connection, source_id, position)
                 approved += 1
             if approved:
@@ -992,7 +999,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
 
 
 def _normalize_proposals(proposals: Iterable[Mapping]) -> list[
-    tuple[str, str | None, int, str | None, dict | None, tuple[str, str] | None, tuple[str, str] | None]
+    tuple[str, str | None, int, str | None, dict | None, tuple[str, str] | None, tuple[str, str] | None, dict | None]
 ]:
     results = []
     seen = set()
@@ -1017,7 +1024,7 @@ def _normalize_proposals(proposals: Iterable[Mapping]) -> list[
         details = normalize_details(dict(proposal, due_date=due, date_status=raw_status))
         category = _category_fields(proposal.get("category"), proposal.get("category_evidence"))
         section = group_proposal_fields(proposal.get("group_label"), proposal.get("group_evidence"))
-        results.append((title, due, status, evidence, details, category, section))
+        results.append((title, due, status, evidence, details, category, section, normalize_schedule(proposal.get("schedule"))))
     return results
 
 

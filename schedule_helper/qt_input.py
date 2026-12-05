@@ -521,6 +521,12 @@ class QuickInput(QDialog):
                 details.append((f"원문 날짜 단서 · {cue}" if cue else "날짜가 있는지 캡처·첨부 원본을 확인하세요.", True))
             if proposal["date_evidence"]:
                 details.append((("AI 인용 · " if needs_date else "날짜 근거 · ") + proposal["date_evidence"], True))
+            if schedule := proposal.get("schedule"):
+                from .task_recommendations import schedule_labels
+
+                details.extend((line, False) for line in schedule_labels({**schedule, "due": due if not unresolved else None}))
+                if schedule.get("period_evidence") and schedule["period_evidence"] != proposal["date_evidence"]:
+                    details.append(("기간 근거 · " + schedule["period_evidence"], True))
             if proposal.get("due_time"):
                 details.append(("마감 시각 · " + proposal["due_time"], False))
                 details.append(("시각 근거 · " + (proposal.get("due_time_evidence") or "원본 확인 필요"), True))
@@ -726,6 +732,7 @@ class QuickInput(QDialog):
     def inspect(self, *, selected_positions=None):
         from .qt_details import source_view
         from .operations import confirm_key, matches, link_source
+        from .source_corrections import apply_source_correction, has_correction_text, preview_source_correction
         from PySide6.QtWidgets import QComboBox
         record = self.store.source(self.source_id)
         if not record:
@@ -793,14 +800,47 @@ class QuickInput(QDialog):
                 self.accept()
         connect_source = button("선택 업무에 원본 연결", link)
 
+        def correct():
+            try:
+                approval = preview_source_correction(self.store, self.source_id, choices.currentData(), proposal_choice.currentData())
+                if approval is None:
+                    raise ValueError("정정 표현과 새 마감이 원문에서 확인되고, 공문과 업무명이 일치하는 미완료 업무를 선택하세요.")
+                def deadline(day, clock):
+                    return f"{day} {clock}" if clock else f"{day} (시각 미명시)"
+                message = (f"{approval.title}\n{deadline(approval.before, approval.before_clock)} → "
+                           f"{deadline(approval.after, approval.after_clock)}\n\n원문 근거 · {approval.evidence}")
+                prompt = QMessageBox(QMessageBox.Question, "정정 공문의 마감 반영", message,
+                                     QMessageBox.Yes | QMessageBox.No, dialog)
+                prompt.setTextFormat(Qt.TextFormat.PlainText)
+                prompt.setDefaultButton(QMessageBox.No)
+                if prompt.exec() != QMessageBox.Yes:
+                    return
+                transaction = apply_source_correction(self.store, approval)
+            except (OSError, ValueError, DatabaseError) as error:
+                QMessageBox.information(dialog, "정정 공문의 마감 반영", str(error))
+                return
+            owner = self.parentWidget()
+            if transaction and owner is not None and hasattr(owner.window(), "offer_task_undo"):
+                owner.window().offer_task_undo(transaction)
+            self.updated.emit()
+            dialog.accept()
+            self.reload()
+            if self.store.source(self.source_id)["state"] == "approved":
+                self.accept()
+
+        correction = button("정정 공문의 마감 반영…", correct)
+        correction.setVisible(record["state"] == "ready" and bool(proposals) and has_correction_text(self.store, self.source_id))
+
         def sync_link():
             connect_source.setEnabled(record["state"] in ("ready", "pending") and choices.currentData() is not None and
                                       (not record["proposals"] or proposal_choice.currentData() is not None))
+            correction.setEnabled(choices.currentData() is not None and proposal_choice.currentData() is not None)
 
         choices.currentIndexChanged.connect(sync_link)
         proposal_choice.currentIndexChanged.connect(sync_link)
         sync_link()
         layout.addWidget(connect_source)
+        layout.addWidget(correction)
         dialog.exec()
 
     def start(self):
@@ -847,7 +887,11 @@ class QuickInput(QDialog):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) != QMessageBox.Yes:
             return
-        body = build_source_prompt(record["memo"], materials, self.store.ai_categories(), habit_rules=habits["rules"])
+        from .task_recommendations import source_reference_day
+
+        reference = source_reference_day(record["created_utc"])
+        body = build_source_prompt(record["memo"], materials, self.store.ai_categories(), habit_rules=habits["rules"],
+                                   reference_day=reference.isoformat() if reference else None)
         original_id, original_revision = self.source_id, record["revision"]
         def original_is_current():
             latest = self.store.source(original_id)

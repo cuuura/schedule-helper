@@ -68,7 +68,7 @@ def _prepare(mode, payload, images, *, cancel=None):
         except LocalOcrError as error:
             raise TransmissionError(
                 "로컬 OCR에서 캡처 글자를 충분히 확인할 수 없어 원본을 보내지 않았습니다. "
-                "Windows에서 해당 언어의 OCR을 설치하거나, 본문을 텍스트로 추가하거나 직접 등록하세요."
+                "설정에서 Tesseract OCR과 판독 언어를 확인하세요. 본문을 텍스트로 추가하거나 직접 등록할 수 있습니다."
             ) from error
     return redacted if masking else payload, images, count, image_hits
 

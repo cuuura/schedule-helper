@@ -287,7 +287,7 @@ def apply_auto(store,source):
         added=0
         for p in store._proposals(db,source):
             if (p["approved"] or requires_date_confirmation(p) or p.get("details_need_review")
-                    or p.get("due_time") or p.get("condition") or p.get("category") or p.get("category_needs_review")
+                    or p.get("due_time") or p.get("condition") or p.get("category") or p.get("category_needs_review") or p.get("schedule")
                     or not grounded(text,p,row["mode"])
                     or annual_options(store, source, p["title"], p["due_date"], position=p["position"])):
                 continue
@@ -361,6 +361,7 @@ def calendar_entries(store, planning, year, tasks, current_day, *, preview_month
     from collections import defaultdict
     from calendar import monthrange
     from .desktop_timing import habit_preparation_day, read_workday_calendar
+    from .task_recommendations import finish_day, preparation_day
     from .recurrence_schedule import has_schema as has_repeat_schema
     result = defaultdict(list)
     def add(day, caption, kind, task=None):
@@ -377,8 +378,15 @@ def calendar_entries(store, planning, year, tasks, current_day, *, preview_month
         add(task["due"], task["title"], "마감", task["id"])
         if task.get("estimated_due") and task["estimated_due"] != task["due"]:
             add(task["estimated_due"], task["title"], "추정 기한", task["id"])
+        if task.get("period_start"):
+            add(task["period_start"], task["title"], "기간 시작", task["id"])
+            if task["period_end"] != task["period_start"]:
+                add(task["period_end"], task["title"], "기간 끝", task["id"])
+        planned = preparation_day(task, calendar)
+        add(planned, task["title"], "권장 착수", task["id"])
+        add(finish_day(task), task["title"], "권장 완료", task["id"])
         add(task["recheck_date"], task["title"], "재확인", task["id"])
-        if not task.get("reminder_utc") and not task.get("completed_utc"):
+        if planned is None and not task.get("reminder_utc") and not task.get("completed_utc"):
             add(habit_preparation_day(task, calendar), task["title"], "습관 착수", task["id"])
         if nominal := task.get("annual_preparation"):
             preparation = calendar.preparation_day(date.fromisoformat(nominal))

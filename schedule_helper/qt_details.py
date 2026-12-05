@@ -147,6 +147,16 @@ def show_task(parent,store,task):
         evidence.setWordWrap(True)
         evidence.setTextFormat(Qt.TextFormat.PlainText)
         form.addRow("마감 근거", evidence)
+    from .task_recommendations import schedule_labels
+
+    schedule = list(schedule_labels(task))
+    if task.get("period_evidence") and task["period_evidence"] != task.get("deadline_raw"):
+        schedule.append(task["period_evidence"])
+    if schedule:
+        plans = QLabel("\n".join(schedule))
+        plans.setWordWrap(True)
+        plans.setTextFormat(Qt.TextFormat.PlainText)
+        form.addRow("기간·권장 처리일", plans)
     cutoff=entry("명시 마감 시각",plan.get("due_time"),"HH:MM")
     internal=entry("내부 취합 마감",plan.get("internal_due"),"YYYY-MM-DD")
     condition=entry("마감 조건",plan.get("condition"))

@@ -189,6 +189,8 @@ def habit_preparation_day(task: Mapping[str, Any], calendar: WorkdayCalendar) ->
 def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
              aggressive_minutes=DEFAULT_AGGRESSIVE_MINUTES,
              date_only_alert=DEFAULT_DATE_ONLY_ALERT_TIME) -> Iterable[_Signal]:
+    from .task_recommendations import finish_day, preparation_day
+
     if task.get("status") in _CLOSED or mode == "quiet":
         return
 
@@ -206,11 +208,11 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
 
     created = _utc(task.get("created_utc"))
     if nominal := task.get("annual_preparation"):
-        preparation_day = calendar.preparation_day(date.fromisoformat(nominal))
-        if preparation_day is not None:
-            at = datetime.combine(preparation_day, _PREPARATION_NOTICE_TIME, KST)
+        annual_day = calendar.preparation_day(date.fromisoformat(nominal))
+        if annual_day is not None:
+            at = datetime.combine(annual_day, _PREPARATION_NOTICE_TIME, KST)
             # A task converted during its own preparation day may still receive the cue.
-            if created is not None and created.astimezone(KST).date() == preparation_day:
+            if created is not None and created.astimezone(KST).date() == annual_day:
                 at = max(at, created)
             yield from signal(at, "권장 착수일 도래")
 
@@ -220,7 +222,7 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
     reminder = _utc(task.get("reminder_utc"))
     if reminder:
         yield from signal(reminder, "알림 시각 도달")
-    elif (preparation := habit_preparation_day(task, calendar)) is not None:
+    elif preparation_day(task, calendar) is None and (preparation := habit_preparation_day(task, calendar)) is not None:
         clock = _time(task.get("habit_clock")) or calendar.end_on(preparation)
         if clock is not None:
             yield from signal(datetime.combine(preparation, clock, KST), "업무 습관 · 권장 착수")
@@ -228,6 +230,13 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
         if estimate := task.get("estimated_due"):
             check_at = datetime.combine(date.fromisoformat(estimate), date_only_alert, KST)
             yield from signal(check_at, "추정 기한 확인")
+    if (start := preparation_day(task, calendar)) is not None:
+        at = datetime.combine(start, _PREPARATION_NOTICE_TIME, KST)
+        if created and created.astimezone(KST).date() == start:
+            at = max(at, created)
+        yield from signal(at, "권장 착수일 도래")
+    if finish := finish_day(task):
+        yield from signal(datetime.combine(finish, date_only_alert, KST), "권장 완료일 도래")
     if not task.get("due") or (mode == "normal" and reminder):
         return
     day = date.fromisoformat(task["due"])
@@ -277,12 +286,18 @@ def _overdue(day: date | None, cutoff: datetime | None, moment: datetime) -> boo
 def decorate_tasks(tasks: Iterable[Mapping[str, Any]], calendar: WorkdayCalendar, moment: datetime,
                    options: NotificationPreferences | None = None) -> list[dict]:
     """Derive the shared deadline marker and the panel's display status."""
+    from .task_recommendations import finish_day, preparation_day
+
     result = []
     for original in tasks:
         task = dict(original)
         result.append(task)
         task["deadline_overdue"] = False
         task["deadline_status"] = ""
+        if start := preparation_day(task, calendar):
+            task["recommended_start"] = start.isoformat()
+        elif task.get("recommended_start"):
+            task["recommended_start"] = None
         if task.get("status") in _CLOSED:
             continue
         status = task.get("status") or ""
@@ -318,6 +333,10 @@ def decorate_tasks(tasks: Iterable[Mapping[str, Any]], calendar: WorkdayCalendar
             label = "내일 마감"
         elif cutoff and cutoff - moment <= timedelta(hours=24):
             label = "24시간 이내"
+        if label is None and (finish := finish_day(task)):
+            day_delta = (finish - moment.astimezone(KST).date()).days
+            if day_delta <= 0:
+                label = "처리 지연" if day_delta < 0 else "오늘 권장 완료"
         if label:
             task["status"] = label + (" · 대기" if status == "기다리는 중" else "")
         if day and exact:

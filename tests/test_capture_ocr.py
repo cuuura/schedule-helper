@@ -2,9 +2,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipIf, skipUnless
 from unittest.mock import patch
+import os
 import sys
 
-from schedule_helper.capture_ocr import LocalOcrError, LocalOcrUnavailable, OcrLine, examine, recognize
+from schedule_helper.capture_ocr import (LocalOcrError, LocalOcrUnavailable, OcrLine, _redact_lines,
+                                         examine, installed_languages, recognize)
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.transmission import TransmissionError, _inspect, authorize, prepare, set_policy
 
@@ -63,6 +65,15 @@ class LocalCaptureTests(TestCase):
             with self.assertRaises(TransmissionError):
                 prepare("confirm", "본문", [original], confirm=lambda *_: self.fail("Unverified capture"))
 
+    def test_contact_tokens_split_across_ocr_lines_are_removed(self):
+        lines = (OcrLine("Mail person@", (20, 20, 250, 20)),
+                 OcrLine("example . invalid", (20, 40, 250, 20)),
+                 OcrLine("Call 010-", (20, 60, 250, 20)),
+                 OcrLine("1234-5678", (20, 80, 250, 20)),
+                 OcrLine("Due 2028-05-12", (20, 100, 250, 20)))
+        redacted, found = _redact_lines(lines, _inspect)
+        self.assertEqual((redacted, found), (["Mail [REDACTED]", "Call [REDACTED]", "Due 2028-05-12"], 2))
+
     def test_cancelling_local_capture_check_prevents_preparation(self):
         from threading import Event
 
@@ -71,7 +82,7 @@ class LocalCaptureTests(TestCase):
         with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "workspace.sqlite3") as store:
             source_id = store.create_source("보존할 원문")
             set_policy(store, "mask")
-            def delayed_recognize(_):
+            def delayed_recognize(_, **_options):
                 released.wait(2)
                 raise LocalOcrError()
             def cancel():
@@ -129,7 +140,11 @@ class LocalCaptureTests(TestCase):
         try:
             texts = [line.text for line in recognize(raw)]
         except LocalOcrUnavailable:
-            self.skipTest("No OCR language for the current Windows profile")
+            if os.getenv("SCHEDULEHELPER_REQUIRE_TESSERACT") == "1":
+                raise
+            self.skipTest("No local Tesseract OCR installation or language data")
+        if os.getenv("SCHEDULEHELPER_REQUIRE_TESSERACT") == "1":
+            self.assertEqual(set(installed_languages()), {"영어", "한국어"})
         self.assertTrue(any("010-1234-5678" in line.replace(" ", "") for line in texts), texts)
         prepared, hits = examine([original], masking=True, redact=_inspect)
         self.assertEqual(hits, 2)

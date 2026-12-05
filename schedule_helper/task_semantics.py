@@ -2,6 +2,8 @@
 
 from datetime import date
 
+from .task_recommendations import select_task_schedule
+
 
 IMPORTANCE_LABELS = ("일반", "중요", "매우 중요", "낮음")
 DEADLINE_LABELS = {"document": "원문 명시", "user": "사용자 지정", "recurrence": "반복 규칙", "legacy": "출처 미확인"}
@@ -27,9 +29,10 @@ def has_table(db, name):
 def task_semantics_query(db):
     deadline = has_table(db, "task_deadline_data")
     importance = has_table(db, "task_importance")
+    schedule, schedule_join = select_task_schedule(db)
     joins = (
         (" LEFT JOIN task_deadline_data dd ON dd.task_id=t.id" if deadline else "") +
-        (" LEFT JOIN task_importance tii ON tii.task_id=t.id" if importance else "")
+        (" LEFT JOIN task_importance tii ON tii.task_id=t.id" if importance else "") + schedule_join
     )
     rule = "EXISTS(SELECT 1 FROM recurrence_occurrences ro WHERE ro.task_id=t.id)"
     if has_table(db, "recurrence_slots"):
@@ -37,10 +40,12 @@ def task_semantics_query(db):
     legacy = f"CASE WHEN d.due_date IS NULL THEN NULL WHEN {rule} THEN 'recurrence' ELSE 'legacy' END"
     source = f"COALESCE(dd.source_kind,{legacy})" if deadline else legacy
     importance_value = "COALESCE(tii.level,p.priority,0)" if importance else "COALESCE(p.priority,0)"
+    precision = ("CASE WHEN tr.period_start IS NOT NULL AND tr.period_end IS NOT NULL THEN 'period' ELSE 'undetermined' END"
+                 if schedule_join else "'undetermined'")
     fields = (f"{source} AS deadline_source, {importance_value} AS importance, "
-              "CASE WHEN d.due_date IS NULL THEN NULL WHEN p.due_time IS NULL THEN 'date' ELSE 'datetime' END AS deadline_precision, " +
+              f"CASE WHEN d.due_date IS NULL THEN {precision} WHEN p.due_time IS NULL THEN 'date' ELSE 'datetime' END AS deadline_precision, " +
               ("dd.raw_expression AS deadline_raw,dd.estimated_due,dd.estimate_status" if deadline else
-               "NULL AS deadline_raw,NULL AS estimated_due,NULL AS estimate_status"))
+               "NULL AS deadline_raw,NULL AS estimated_due,NULL AS estimate_status") + f",{schedule}")
     return fields, joins, importance_value
 
 

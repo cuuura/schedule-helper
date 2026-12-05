@@ -7,6 +7,7 @@ from PySide6.QtCore import QUrl, Signal, Slot, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QComboBox, QLabel, QFormLayout, QGroupBox, QHBoxLayout, QMessageBox, QToolButton, QWidget
 
+from .capture_ocr import installed_languages
 from .claude import ClaudeError
 from .codex import ISOLATION_MESSAGE
 from .operations import undo_auto
@@ -14,6 +15,7 @@ from .qt_input import button
 from .transmission import POLICIES, set_policy
 
 _SETUP_GUIDE = "https://code.claude.com/docs/en/setup"
+_OCR_GUIDE = "https://tesseract-ocr.github.io/tessdoc/Installation.html"
 
 
 def _line(value=""):
@@ -66,6 +68,11 @@ class AiSettings(QGroupBox):
         form.addRow(_line("가림을 선택하면 로컬에서 감지한 민감정보를 가리고 캡처를 새 이미지로 만듭니다. "
                           "가림이나 확인에서 캡처 글자를 판독할 수 없으면 전송을 중단합니다. "
                           "기관이 전송을 금지하면 ‘외부 AI 전송 금지’를 선택하세요."))
+        self.ocr_languages = _line()
+        ocr = QHBoxLayout()
+        ocr.addWidget(self.ocr_languages, 1)
+        ocr.addWidget(button("OCR 설치 안내…", lambda: QDesktopServices.openUrl(QUrl(_OCR_GUIDE))))
+        form.addRow("캡처 OCR", ocr)
         form.addRow("Codex", _line("설치·ChatGPT 로그인 확인 전용 · 자료 분석 보류"))
 
         self.advanced_toggle = QToolButton()
@@ -86,6 +93,11 @@ class AiSettings(QGroupBox):
 
         form.addRow("자동 등록", button("자동 등록 취소…", self.undo))
         self.connection_checked.connect(self._display_connection)
+
+    def showEvent(self, event):
+        languages = installed_languages()
+        self.ocr_languages.setText("설치 언어 · " + ", ".join(languages) if languages else "Tesseract OCR 설치 필요")
+        super().showEvent(event)
 
     def _save_transmission_policy(self):
         value = self.transmission_policy.currentData()

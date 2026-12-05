@@ -70,6 +70,9 @@ class CategoryReviewTests(unittest.TestCase):
                                           ensure_ascii=False)
 
                     source = store.create_source(ORIGINAL)
+                    # The saved source was received on the following calendar day in Korea.
+                    store._connection.execute("UPDATE ai_registration_requests SET created_utc=? WHERE id=?",
+                                              ("2030-03-03T15:05:00Z", source))
                     dialog = QuickInput(store, source_id=source, analyze=engine)
                     dialog.show()
                     self.app.processEvents()
@@ -77,6 +80,7 @@ class CategoryReviewTests(unittest.TestCase):
                     QTest.mouseClick(dialog.analyze_button, Qt.MouseButton.LeftButton)
                     self.wait(lambda: dialog.attempt is None)
                     self.assertEqual(transmitted, [{"user_instruction": "", "materials": [ORIGINAL],
+                                                    "reference_day_kst": "2030-03-04",
                                                     "candidate_categories": ["학사/학생/교무", "사업/예산", "시설/서무", "교무"]}])
                     self.assertEqual(dialog.results.count(), 1)
                     self.assertIn("분류 제안 · 교무 · 본문 일치", dialog.results.item(0).text())

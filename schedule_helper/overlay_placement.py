@@ -99,11 +99,15 @@ def select_tasks(tasks: tuple, mode: int, group, preparation_limit=5) -> list:
     if mode == 1:
         return ordered
     regular = [task for task in ordered if due_group(task) > 2]
-    def preparation_key(task):
+    def planning_day(task):
         start = task[5] if len(task) > 5 else ""
-        return (start or "9999", -task[4], task[2] or "9999", task[0])
+        finish = task[8] if len(task) > 8 else ""
+        return start or finish
+
+    def preparation_key(task):
+        return (planning_day(task) or "9999", -task[4], task[2] or "9999", task[0])
     if mode == 2:
-        regular = [task for task in regular if task[4] > 0 or task[2] or (len(task) > 5 and task[5])]
+        regular = [task for task in regular if task[4] > 0 or task[2] or planning_day(task)]
         regular.sort(key=preparation_key)
     else:
         regular.sort(key=lambda task: (due_group(task), preparation_key(task)))

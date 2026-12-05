@@ -544,7 +544,7 @@ class WorkspaceMetadata(HabitLearning):
     def work_group_progress(self):
         if not has_workspace_metadata(self._connection):
             return {}
-        return {group: (done, count - cancelled) for group, done, count, cancelled in self._connection.execute(
+        return {group: (done, count - cancelled, cancelled) for group, done, count, cancelled in self._connection.execute(
             """SELECT g.group_id,SUM(t.completed_at IS NOT NULL AND x.task_id IS NULL AND COALESCE(a.annual_cancellation,0)=0),
                 COUNT(*),SUM(x.task_id IS NOT NULL OR COALESCE(a.annual_cancellation,0)=1)
                 FROM task_work_groups g JOIN tasks t ON t.id=g.task_id

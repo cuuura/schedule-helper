@@ -70,7 +70,7 @@ QLabel#taskTitle { color: #172b43; font-size: 13px; font-weight: 700; }
 QLabel#taskMeta { color: #245c97; font-size: 11px; font-weight: 650; }
 QLabel#taskMeta[tone="late"] { color: #962e28; }
 QLabel#taskMeta[tone="soon"] { color: #794710; }
-QLabel#workflowStatus, QLabel#recommendedStart, QLabel#empty { color: #536478; font-size: 11px; }
+QLabel#workflowStatus, QLabel#recommendedStart, QLabel#recommendedFinish, QLabel#empty { color: #536478; font-size: 11px; }
 QLabel#priorityMark { color: #315477; background: #e8eff8; border-radius: 7px; padding: 1px 5px; font-size: 10px; font-weight: 700; }
 QLabel#priorityMark[tone="late"] { color: #962e28; background: #fae3df; }
 QWidget#overlayFooter { background: #e8eef6; border: 1px solid #d8e2ee; border-radius: 6px; }
@@ -246,7 +246,7 @@ class OverlayController(QObject):
         self._hovered = False
         self._showing_from = 0
         self._previous = (0, None)
-        self._snapshot: tuple[tuple[Any, str, str, str, int, str, str, str], ...] = ()
+        self._snapshot: tuple[tuple[Any, str, str, str, int, str, str, str, str, str], ...] = ()
         self._urgent_count = 0
         self._complete_buttons: list[QPushButton] = []
         self._alert: QWidget | None = None
@@ -666,7 +666,9 @@ class OverlayController(QObject):
         snapshot = tuple((task["id"], str(task["title"]), str(task.get("due") or ""), str(task.get("status") or ""),
                           -1 if task.get("importance") == 3 else int(task.get("importance", task.get("priority")) or 0),
                           str(task.get("recommended_start") or ""),
-                          recheck_text(task.get("recheck_date"), task.get("recheck_time")), str(task.get("estimated_due") or "")) for task in active)
+                          recheck_text(task.get("recheck_date"), task.get("recheck_time")), str(task.get("estimated_due") or ""),
+                          str(task.get("recommended_finish") or "") if not task.get("due") else "",
+                          f"{task['period_start']} ~ {task['period_end']}" if task.get("period_start") else "") for task in active)
         urgent = sum(bool(task.get("urgent_alert")) for task in active)
         if urgent != self._urgent_count:
             self._urgent_count = urgent
@@ -700,9 +702,9 @@ class OverlayController(QObject):
                 item.widget().hide()
                 item.widget().deleteLater()
         shown = select_tasks(self._snapshot, self._preferences.content, self._group, self._preferences.preparation_limit)
-        groups: list[list[tuple[Any, str, str, str, int, str, str, str]]] = [[] for _ in _GROUPS]
+        groups = [[] for _ in _GROUPS]
         for task in shown:
-            groups[self._group(task[2], task[3], task[5])].append(task)
+            groups[self._group(task[2], task[3], task[5] or task[8])].append(task)
         self._waiting.setText(f"대기 {sum('대기' in task[3] or '기다리는' in task[3] for task in self._snapshot)}")
         if not shown:
             self._card_layout.addWidget(_text("표시할 업무가 없습니다." if self._snapshot else "미완료 업무가 없습니다.", "empty"))
@@ -720,9 +722,9 @@ class OverlayController(QObject):
             heading.addWidget(_text(str(len(items)), "groupCount"))
             heading.addStretch()
             self._card_layout.addWidget(heading_row)
-            for identifier, title, due, status, priority, recommended_start, recheck, estimate in items:
+            for identifier, title, due, status, priority, recommended_start, recheck, estimate, finish, period in items:
                 self._card_layout.addWidget(self._task_card(identifier, title, due, status, tone, priority,
-                                                            recommended_start, recheck, estimate))
+                                                            recommended_start, recheck, estimate, finish, period))
         self._card_layout.addStretch()
         self._card_layout.activate()
         if selected is not None:
@@ -732,7 +734,7 @@ class OverlayController(QObject):
                     break
 
     def _task_card(self, identifier: Any, title: str, due: str, status: str, tone: str, priority: int,
-                   recommended_start: str, recheck: str, estimate: str) -> QFrame:
+                   recommended_start: str, recheck: str, estimate: str, finish: str, period: str) -> QFrame:
         card = QFrame()
         card.setObjectName("taskCard")
         card.setProperty("tone", tone)
@@ -771,8 +773,12 @@ class OverlayController(QObject):
             labels.addLayout(meta_row)
         if estimate:
             labels.addWidget(_text(f"추정 기한 · {estimate}", "estimatedDeadline", wrap=True))
+        if period:
+            labels.addWidget(_text(f"기간 · {period}", "recommendedStart", wrap=True))
         if recommended_start:
             labels.addWidget(_text(f"권장 착수 · {recommended_start}", "recommendedStart", wrap=True))
+        if finish:
+            labels.addWidget(_text(f"권장 완료 · {finish}", "recommendedFinish", wrap=True))
         if recheck:
             labels.addWidget(_text(f"재확인 · {recheck}", "recommendedStart", wrap=True))
         row.addLayout(labels, 1)

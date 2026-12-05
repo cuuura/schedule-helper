@@ -59,14 +59,16 @@ def _backup_history(default: Path) -> bool:
             or any(default.with_name(default.name + suffix).exists() for suffix in ("-wal", "-journal", "-shm")))
 
 
-def _validate_selected(candidate: Path) -> None:
+def validate_existing_workspace(candidate: Path) -> None:
     if not candidate.is_file():
-        raise FileNotFoundError("복원 파일을 찾을 수 없습니다.")
+        raise FileNotFoundError(f"업무 DB를 찾을 수 없습니다. {candidate}")
+    if candidate.stat().st_size == 0:
+        raise ValueError(f"업무 DB에 저장 구조가 없습니다. {candidate}")
     try:
         with closing(sqlite3.connect(candidate.as_uri() + "?mode=ro", uri=True, timeout=5)) as database:
             validate_workspace_snapshot(database)
     except sqlite3.Error as error:
-        raise ValueError("복원 파일을 올바른 SQLite 데이터베이스로 읽을 수 없습니다.") from error
+        raise ValueError(f"업무 DB를 올바른 SQLite 파일로 읽을 수 없습니다. {candidate}") from error
 
 
 def _validate_schedule_settings(database: sqlite3.Connection) -> None:
@@ -103,6 +105,9 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
         raise ValueError("스케쥴 헬퍼 업무 데이터베이스를 선택하세요.")
     attachments.validate(database)
     try:
+        from .task_recommendations import validate_task_schedules
+
+        validate_task_schedules(database)
         validate_workspace_metadata(database)
         validate_recurrences(database, objects)
         if "sample_settings" in objects or "workspace_settings" in objects:
@@ -118,6 +123,7 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
         for table, fields in {
             "task_deadlines": ("due_date",), "task_plan": ("internal_due",), "task_deadline_data": ("estimated_due",),
             "task_board": ("recheck_date",), "academic_events": ("day",),
+            "academic_impact_reviews": ("old_day", "new_day", "prior_due"),
             "annual_observations": ("observed",),
             "annual_preparations": ("preparation_date",),
             "annual_source_conversions": ("preparation_date",),
@@ -275,7 +281,7 @@ def _finish_interrupted_migration(target: Path) -> None:
     with database_lock(target), target.open("rb") as raw:
         if hashlib.file_digest(raw, "sha256").hexdigest() != state.get("sha256"):
             raise ValueError("이전을 재개하기 전에 새 DB와 검증한 사본이 일치하는지 확인하세요.")
-        _validate_selected(target)
+        validate_existing_workspace(target)
         _write_profile_state(target.parent / _MIGRATION_FILE, dict(state, state="published"))
 
 
@@ -321,7 +327,7 @@ def working_database(default: Path, explicit: Path | None = None, *, legacy: Pat
                 if candidate == path:
                     raise ValueError("현재 업무 DB와 다른 복원 파일을 선택하세요.")
                 with database_lock(candidate):
-                    _validate_selected(candidate)
+                    validate_existing_workspace(candidate)
                     _write_choice(pointer, candidate)
 
             yield WorkingDatabase(path, adopt_restored, create=unselected and not path.exists(),

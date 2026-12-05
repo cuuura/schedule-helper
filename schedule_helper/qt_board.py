@@ -20,10 +20,13 @@ _EVENT_STYLES = {
     "내부 취합": ("#E5F1F7", "#205972", "취합"),
     "재확인": ("#F8EFDB", "#694C1B", "재확인"),
     "권장 착수": ("#E3F3EA", "#1B6248", "착수"),
+    "권장 완료": ("#E3F3EA", "#1B6248", "처리"),
     "습관 착수": ("#E3F3EA", "#1B6248", "습관"),
     "학사": ("#EDEFF3", "#475668", ""),
     "예상": ("#FFFFFF", "#495D73", "예상"),
     "추정 기한": ("#F2EFFB", "#544273", "추정"),
+    "기간 시작": ("#F2EFFB", "#544273", "기간 시작"),
+    "기간 끝": ("#F2EFFB", "#544273", "기간 끝"),
     "반복 예정": ("#F1EBFC", "#543376", "반복"),
 }
 _LANE_COLORS = ("#91623A", "#237861", "#94701C", "#677B72")
@@ -228,7 +231,12 @@ def _task_caption(task, state, current, zone, overdue):
     due = date.fromisoformat(task["due"]) if task["due"] else None
     accent = task.get("category_color") or _LANE_COLORS[("할 일", "하는 중", "기다리는 중", "끝남").index(state)]
     progress = task.get("group_progress")
-    group = f"묶음 {progress[0]}/{progress[1]}" if progress and progress[1] else ""
+    group = ""
+    if progress:
+        done, total, cancelled = progress
+        group = f"묶음 {done}/{total}" if total else "묶음 취소"
+        if cancelled:
+            group += f" · 취소 {cancelled}건"
     if state == "끝남":
         done = datetime.fromisoformat(task["completed_utc"]).astimezone(zone).date()
         return " · ".join(filter(None, (f"{done.month}/{done.day} 완료", group))), accent
@@ -252,6 +260,9 @@ def _task_caption(task, state, current, zone, overdue):
             details.append(origin)
     if task.get("estimated_due") and task["estimated_due"] != task["due"]:
         details.append("추정 " + task["estimated_due"])
+    from .task_recommendations import schedule_labels
+
+    details.extend(schedule_labels(task))
     if importance := task.get("importance"):
         details.append(IMPORTANCE_LABELS[importance])
     if task.get("category"):
