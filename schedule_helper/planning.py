@@ -18,10 +18,12 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from .desktop_store import DesktopStore, _date, _title, _utc_now
+from .working_database import validate_workspace_snapshot
 
 KST = timezone(timedelta(hours=9))
 _ACTIVE = "NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)"
 _HEADERS = {True: ("일정명", "날짜"), False: ("업무명", "관측일", "구분", "기준 학사일정")}
+_YEAR_MONTH_KEYS = {"academic": "학사_start_month", "fiscal": "회계_start_month"}
 
 
 def today() -> date:
@@ -148,6 +150,38 @@ class PlanningStore:
                            "evidence_years": len({_day(item["observed"]).year for item in observations}),
                            "state": decision.get("state", "확인 대기"), "task_id": decision.get("task_id")})
         return sorted(result, key=lambda item: (item["preparation"], item["title"]))
+
+    def annual_start_month(self, basis: str) -> int:
+        if basis == "calendar":
+            return 1
+        if basis not in _YEAR_MONTH_KEYS:
+            raise ValueError("연도 기준을 선택하세요.")
+        try:
+            value = int(self.store.get_setting(_YEAR_MONTH_KEYS[basis], "3"))
+        except (ValueError, TypeError):
+            value = 3
+        return value if 1 <= value <= 12 else 3
+
+    def set_annual_start_month(self, basis: str, month: int) -> None:
+        if basis not in _YEAR_MONTH_KEYS or type(month) is not int or not 1 <= month <= 12:
+            raise ValueError("학사 또는 회계 연도의 시작월을 선택하세요.")
+        self.store.set_setting(_YEAR_MONTH_KEYS[basis], str(month))
+
+    def annual_period(self, year: int, basis: str) -> tuple[date, date]:
+        if not 1 <= year <= 9998:
+            raise ValueError("계획 연도를 확인하세요.")
+        start = self.annual_start_month(basis)
+        return date(year, start, 1), date(year + 1, start, 1)
+
+    def annual_period_candidates(self, year: int, basis: str) -> list[dict]:
+        start, end = self.annual_period(year, basis)
+        results = self.annual_candidates(year)
+        if start.month != 1:
+            results.extend(self.annual_candidates(year + 1))
+        return sorted(
+            (item for item in results if start.isoformat() <= item["preparation"] < end.isoformat()),
+            key=lambda item: (item["preparation"], item["title"]),
+        )
 
     def decide_annual(self, candidate: dict, choice: str) -> int | None:
         if choice not in ("올해도 진행", "아직 모름", "올해 해당 없음", "다시 올 수 있음"):
@@ -607,14 +641,7 @@ class PlanningStore:
                 with closing(sqlite3.connect(temporary, timeout=5)) as backup:
                     original.backup(backup)
                     backup.execute("PRAGMA journal_mode=DELETE")
-                    if backup.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                        raise ValueError("SQLite 무결성 검사에 실패했습니다.")
-                    if backup.execute("PRAGMA foreign_key_check").fetchone():
-                        raise ValueError("SQLite의 연결된 업무 정보가 올바르지 않습니다.")
-                    required = {"id", "title", "created_at", "reminder_at", "completed_at"}
-                    columns = {row[1] for row in backup.execute("PRAGMA table_info(tasks)")}
-                    if not required <= columns:
-                        raise ValueError("스케쥴 헬퍼 업무 데이터베이스를 선택하세요.")
+                    validate_workspace_snapshot(backup, full=True)
             # SQLite has closed the fully checked snapshot. Publish it in one step.
             # On Windows rename rejects existing destinations; on POSIX use a hard link.
             if os.name == "nt":

@@ -13,17 +13,20 @@ if __name__ == "__main__":
     import os
 
     diagnostic = os.environ.get("SCHEDULEHELPER_SNAPSHOT_LOG")
-    if diagnostic and "--snapshot" in sys.argv[1:]:
+    if diagnostic and "--local-pdf-worker" not in sys.argv[1:]:
         import faulthandler
-        from contextlib import redirect_stderr, redirect_stdout
+        from contextlib import ExitStack, redirect_stderr, redirect_stdout
 
         with open(diagnostic, "w", encoding="utf-8", buffering=1) as log:
-            with redirect_stderr(log), redirect_stdout(log):
+            with ExitStack() as streams:
+                if "--snapshot" in sys.argv[1:]:
+                    streams.enter_context(redirect_stderr(log))
+                    streams.enter_context(redirect_stdout(log))
                 faulthandler.enable(file=log)
                 try:
-                    print("Starting packaged GUI snapshot", flush=True)
+                    print("Starting packaged GUI", file=log, flush=True)
                     code = run()
-                    print(f"GUI snapshot finished with status {code}", flush=True)
+                    print(f"GUI finished with status {code}", file=log, flush=True)
                 except Exception:
                     import traceback
                     traceback.print_exc(file=log)

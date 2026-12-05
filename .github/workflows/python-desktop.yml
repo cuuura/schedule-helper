@@ -8,6 +8,8 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
     defaults:
       run:
         shell: pwsh
@@ -45,7 +47,14 @@ jobs:
       - name: Build and verify the optional self-signed WinRT voice kit
         run: ./windows_python/voice-kit.ps1 -ReleaseDirectory release
       - name: Verify clean installer and portable startup with the packaged PDF worker
-        run: python -m windows_python.package_smoke release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $previous = Join-Path $env:RUNNER_TEMP 'ScheduleHelper-previous-0.8.0.exe'
+          gh release download python-v0.8.0-preview --repo $env:GITHUB_REPOSITORY --pattern 'ScheduleHelper-Python-Setup.exe' --output $previous
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $previous).Hash -ne '1aef35939183b955b9e8ad426640d64519fed9368d50bb68d98b81dd5ce56001') { throw 'Previous installer checksum mismatch' }
+          python -m windows_python.package_smoke release $previous
       - name: Capture the actual packaged application
         run: |
           $app = (Resolve-Path 'dist/ScheduleHelper/ScheduleHelper.exe').Path

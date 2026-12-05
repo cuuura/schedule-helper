@@ -1,6 +1,7 @@
 """Native capture, local source recovery, and reviewed task registration."""
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
@@ -11,6 +12,8 @@ from PySide6.QtWidgets import (
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
     QScrollArea, QTextBrowser, QVBoxLayout, QWidget,
 )
+
+from .claude import disable_ai_for_session, session_block_reason
 
 
 def button(label, action, primary=False):
@@ -105,6 +108,12 @@ class QuickInput(QDialog):
         self.preview = QHBoxLayout()
         self.preview.setAlignment(Qt.AlignLeft)
         layout.addLayout(self.preview)
+        self.typed = QLineEdit()
+        self.typed.setMaxLength(12000)
+        self.typed.setPlaceholderText("업무 내용을 직접 입력한 뒤 Enter")
+        self.typed.returnPressed.connect(self.commit_typed)
+        self.typed.textChanged.connect(self.typed_changed)
+        layout.addWidget(self.typed)
         self.memo = QLineEdit()
         self.memo.setPlaceholderText("이 자료에 덧붙일 메모")
         layout.addWidget(self.memo)
@@ -139,6 +148,17 @@ class QuickInput(QDialog):
         self.memo.editingFinished.connect(self.save_memo)
         self.reload()
 
+    def typed_changed(self):
+        self.analyze_button.setEnabled(not self.cancel and session_block_reason() is None
+                                       and bool(self.source_id or self.typed.text().strip()))
+
+    def commit_typed(self):
+        text = self.typed.text().strip()
+        if text and self.add(text=text):
+            self.typed.clear()
+            return True
+        return not text
+
     def dock_chat(self, view):
         if self.workspace.indexOf(view) == -1:
             self.workspace.addWidget(view)
@@ -154,6 +174,8 @@ class QuickInput(QDialog):
         pending = not record or record["state"] == "pending"
         can_undo = bool(record and self.store._connection.execute("""SELECT 1 FROM ai_registration_auto_tasks a JOIN ai_registration_policy p
             ON a.request_id=p.request_id WHERE a.request_id=? AND a.task_id IS NOT NULL AND p.undone_utc IS NULL""",(self.source_id,)).fetchone())
+        self.typed.setVisible(pending)
+        self.typed.setReadOnly(bool(self.cancel))
         self.undo_button.setVisible(can_undo)
         preview_key = (self.source_id,record["revision"],len(record["images"])) if record else None
         if preview_key != self.last_preview:
@@ -195,11 +217,12 @@ class QuickInput(QDialog):
             item.setCheckState(Qt.CheckState.Unchecked)
             self.results.addItem(item)
         self.analyze_button.setVisible(pending)
-        self.analyze_button.setEnabled(record is not None and self.cancel is None)
+        self.analyze_button.setEnabled((record is not None or bool(self.typed.text().strip()))
+                                       and self.cancel is None and session_block_reason() is None)
         self.approve_button.setVisible(ready and self.results.count() > 0)
         self.check_date.setVisible(ready and self.results.count() > 0)
         self.message.setText(record["no_action_required"] if ready and record["no_action_required"] else "날짜 근거를 확인하고 등록할 업무를 선택하세요." if ready else
-                             "분석하면 선택한 원본과 메모가 공식 Claude Code 구독 CLI로 전송됩니다.")
+                             session_block_reason() or "분석하면 선택한 원본과 메모가 공식 Claude Code 구독 CLI로 전송됩니다.")
 
     def save_memo(self):
         if self.source_id and not self.memo.isReadOnly() and not self.cancel:
@@ -227,12 +250,15 @@ class QuickInput(QDialog):
                 self.source_id = self.store.create_source(text, images, self.memo.text(), documents=documents)
             self.reload()
             self.updated.emit()
+            return True
         except (OSError, ValueError, RuntimeError) as exc:
             self.message.setText(str(exc))
 
     def paste(self):
         mime = QApplication.clipboard().mimeData()
-        if self.memo.hasFocus() and mime.hasText() and not mime.hasImage():
+        if self.typed.hasFocus() and mime.hasText() and not mime.hasImage():
+            self.typed.insert(mime.text())
+        elif self.memo.hasFocus() and mime.hasText() and not mime.hasImage():
             self.memo.insert(mime.text())
         elif mime.hasImage():
             data = QByteArray()
@@ -336,25 +362,36 @@ class QuickInput(QDialog):
         dialog.exec()
 
     def start(self):
-        if not self.source_id or self.cancel:
+        if self.cancel or not self.commit_typed() or not self.source_id:
             return
         self.save_memo()
         record = self.store.source(self.source_id)
-        if record and record["has_receipt"] and self.store.replay_receipt(self.source_id) == "applied":
-            from .operations import apply_auto
-            apply_auto(self.store, self.source_id)
-            self.reload()
-            self.updated.emit()
-            return
+        if record and record["has_receipt"]:
+            replay = self.store.replay_receipt(self.source_id)
+            if replay == "applied":
+                if session_block_reason() is None:
+                    from .operations import apply_auto
+                    apply_auto(self.store, self.source_id)
+                self.reload()
+                self.updated.emit()
+                return
+            if replay == "rejected":
+                disable_ai_for_session("invalid_response")
+                self.reload()
+                return
         if not record or record["state"] != "pending":
+            return
+        if session_block_reason():
+            self.reload()
             return
         if self.store.get_setting("ai_engine", "claude").lower() == "codex":
             self.message.setText("Codex 도구 차단 검증이 필요합니다. 직접 등록하거나 설정에서 Claude를 선택하세요.")
             return
-        body = "\n".join([record["input"], *(d["extracted_text"] for d in record["documents"]), record["memo"]]).strip()
-        if not body and not record["images"]:
+        materials = [value for value in (record["input"], *(d["extracted_text"] for d in record["documents"])) if value.strip()]
+        if not materials and not record["images"] and not record["memo"].strip():
             self.message.setText("읽을 수 있는 본문이 없습니다. 필요한 부분을 캡처해 추가하세요.")
             return
+        body = json.dumps({"user_instruction":record["memo"], "materials":materials}, ensure_ascii=False, separators=(",",":"))
         self.review_mode = int(self.store.get_setting("ai_review_mode", "0"))
         self.attempt = (self.source_id, record["revision"])
         self.cancel = cancel = threading.Event()
@@ -382,10 +419,14 @@ class QuickInput(QDialog):
                 self.message.setText(error)
                 return
             source, revision = self.attempt
-            if not self.store.save_receipt(source, raw, expected_revision=revision, review_mode=self.review_mode):
+            review_mode = self.review_mode if session_block_reason() is None else 0
+            if not self.store.save_receipt(source, raw, expected_revision=revision, review_mode=review_mode):
                 raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
-            if self.store.replay_receipt(source) != "applied":
-                raise ValueError("AI 응답 형식을 확인하지 못했습니다. 원본은 자료함에 있습니다.")
+            replay = self.store.replay_receipt(source)
+            if replay != "applied":
+                if replay == "rejected":
+                    disable_ai_for_session("invalid_response")
+                raise ValueError(session_block_reason() or "원본이 변경되어 응답을 적용할 수 없습니다.")
             from .operations import apply_auto
             added = apply_auto(self.store, source)
             self.reload()
@@ -441,7 +482,7 @@ class QuickInput(QDialog):
             self.accept()
 
     def manual_task(self):
-        if self.cancel:
+        if self.cancel or not self.commit_typed():
             return
         item = self.results.currentItem()
         pos = item.data(Qt.ItemDataRole.UserRole)[0] if item else None
@@ -469,5 +510,6 @@ class QuickInput(QDialog):
             self.cancel.set()
             self.message.setText("분석을 취소하고 있습니다.")
             return
-        self.save_memo()
-        super().reject()
+        if self.commit_typed():
+            self.save_memo()
+            super().reject()

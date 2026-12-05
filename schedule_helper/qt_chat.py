@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .claude import ClaudeError, propose_task_update
+from .claude import ClaudeError, disable_ai_for_session, propose_task_update, session_block_reason
 
 
 class TaskChat(QWidget):
@@ -115,7 +115,7 @@ class TaskChat(QWidget):
     def _enable(self, *_):
         if not hasattr(self, "send_button"):
             return
-        active = self.task_id is not None and getattr(self, "available", False)
+        active = self.task_id is not None and getattr(self, "available", False) and session_block_reason() is None
         self.question.setEnabled(active and self.job is None)
         self.send_button.setEnabled(active and self.job is None and bool(self.question.text().strip()))
         self.new_button.setEnabled(self.task_id is not None and self.job is None)
@@ -151,6 +151,8 @@ class TaskChat(QWidget):
         self.applied = self.store.last_task_chat_update(self.task_id) if target else None
         self.undo_button.setVisible(self.applied is not None)
         self._enable()
+        if not self.notice.text() and session_block_reason():
+            self.notice.setText(session_block_reason())
 
     @staticmethod
     def _change_text(row):
@@ -163,6 +165,10 @@ class TaskChat(QWidget):
     def send(self):
         question = self.question.text().strip()
         if not self.available or self.job is not None or not question:
+            return
+        if session_block_reason():
+            self.notice.setText(session_block_reason())
+            self._enable()
             return
         try:
             if self.store.get_setting("ai_engine", "claude-code").lower() == "codex":
@@ -220,7 +226,8 @@ class TaskChat(QWidget):
                     saved = self.store.save_task_chat(request_id, proposal)
                     message = "" if saved else "대화 대상이 변경되었습니다."
                 except ValueError:
-                    message = "Claude Code 응답 형식이 올바르지 않습니다."
+                    disable_ai_for_session("invalid_response")
+                    message = session_block_reason()
                     self.store.finish_task_chat_without_response(request_id, message)
         except (OSError, sqlite3.Error):
             message = "대화 응답을 저장하지 못했습니다."

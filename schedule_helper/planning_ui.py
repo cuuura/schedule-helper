@@ -72,11 +72,12 @@ def _selected(table):
 
 
 class PlanningPanel(QWidget):
-    def __init__(self, store, changed, parent=None):
+    def __init__(self, store, changed, parent=None, *, adopt_restored=None):
         super().__init__(parent)
         self.store = store
         self.planning = PlanningStore(store)
         self.changed = changed
+        self.adopt_restored = adopt_restored
         base = QVBoxLayout(self)
         base.setContentsMargins(0, 0, 0, 0)
         self.tabs = QTabWidget()
@@ -108,8 +109,23 @@ class PlanningPanel(QWidget):
         self.year.setValue(today().year)
         self.year.setAccessibleName("계획 연도")
         self.year.valueChanged.connect(self.refresh)
-        layout.addLayout(_row(QLabel("계획 연도"), self.year,
-                              _button("업무일지 가져오기", lambda: self._import(False)),
+        self.year_basis = QComboBox()
+        self.year_basis.setAccessibleName("연도 기준")
+        for label, basis in (("달력 연도", "calendar"), ("학사 연도", "academic"), ("회계 연도", "fiscal")):
+            self.year_basis.addItem(label, basis)
+        self.year_basis.setCurrentIndex(max(0, self.year_basis.findData(self.store.get_setting("annual_year_basis"))))
+        self.year_start = QSpinBox()
+        self.year_start.setRange(1, 12)
+        self.year_start.setSuffix("월")
+        self.year_start.setAccessibleName("연도 시작월")
+        self.year_period = QLabel()
+        self.year_period.setObjectName("muted")
+        self._load_year_start()
+        self.year_basis.currentIndexChanged.connect(self._change_year_basis)
+        self.year_start.valueChanged.connect(self._change_start_month)
+        layout.addLayout(_row(QLabel("계획 연도"), self.year, self.year_basis, QLabel("시작월"),
+                              self.year_start, self.year_period))
+        layout.addLayout(_row(_button("업무일지 가져오기", lambda: self._import(False)),
                               _button("학사일정 가져오기", lambda: self._import(True)),
                               _button("TSV 양식 저장", self._annual_template),
                               _button("문서에서 일지 검토…", self._import_mixed),
@@ -201,7 +217,10 @@ class PlanningPanel(QWidget):
         try:
             mode = self.tabs.currentIndex()
             if mode == 0:
-                annual = self.planning.annual_candidates(self.year.value())
+                basis = self.year_basis.currentData()
+                start, end = self.planning.annual_period(self.year.value(), basis)
+                self.year_period.setText(f"{start:%Y-%m-%d} – {end - timedelta(days=1):%Y-%m-%d}")
+                annual = self.planning.annual_period_candidates(self.year.value(), basis)
                 _fill(self.annual, annual, ("title", "category", lambda r: f"{r['observed']} · {r['evidence_years']}년",
                                            "preparation", "state"))
                 _fill(self.cancellations, self.planning.annual_cancellations(), ("title", "year", "requested_utc"))
@@ -330,6 +349,21 @@ class PlanningPanel(QWidget):
                 return
             self._run(lambda: self.planning.decide_annual(item, action))
 
+    def _load_year_start(self):
+        from PySide6.QtCore import QSignalBlocker
+
+        basis = self.year_basis.currentData()
+        with QSignalBlocker(self.year_start):
+            self.year_start.setEnabled(basis != "calendar")
+            self.year_start.setValue(self.planning.annual_start_month(basis))
+
+    def _change_year_basis(self, *_):
+        self._load_year_start()
+        self._run(lambda: self.store.set_setting("annual_year_basis", self.year_basis.currentData()))
+
+    def _change_start_month(self, *_):
+        self._run(lambda: self.planning.set_annual_start_month(self.year_basis.currentData(), self.year_start.value()))
+
     def _cancel_annual(self):
         item = _selected(self.annual)
         if item and item["task_id"] is not None and self._confirm("전환한 업무 취소", f"{item['title']}을 취소할까요?"):
@@ -450,7 +484,7 @@ class PlanningPanel(QWidget):
             self.feedback.setText("연결된 원본이 없습니다.")
             return
         message = (f"{item['title']}의 원본 {removable}건을 삭제하고 공유 원본 {shared}건의 연결을 해제할까요?\n"
-                   "이미 저장한 백업 사본에는 원본이 남아 있을 수 있습니다.")
+                   "자동 백업에는 최대 30일 동안 남습니다. 별도로 저장한 수동 백업은 직접 관리해야 합니다.")
         if self._confirm("원본 영구 삭제", message):
             self._run(lambda: self.planning.delete_archive_sources(item["id"], counts), "선택한 원본을 정리했습니다.")
 
@@ -464,8 +498,32 @@ class PlanningPanel(QWidget):
         if not path:
             return
         destination, _ = QFileDialog.getSaveFileName(self, "새 복원 파일 선택", "schedule-restored.sqlite3", "SQLite (*.sqlite3)")
-        if destination:
-            self._run(lambda: self.planning.copy_database(path, destination), f"복원 파일을 저장했습니다. {destination}")
+        if not destination:
+            return
+        if not Path(destination).suffix:
+            destination += ".sqlite3"
+        try:
+            restored = self.planning.copy_database(path, destination)
+        except (ValueError, OSError, DatabaseError) as error:
+            self.feedback.setText(str(error))
+            return
+        if self.adopt_restored is None:
+            self.feedback.setText(f"복원 파일을 저장했습니다. {restored}")
+            return
+        adopt = self._confirm(
+            "다음에 사용할 업무 DB 선택",
+            "검증을 마친 복원 파일로 다음 일반 실행부터 업무를 열까요?\n"
+            "지금 화면에서는 현재 업무를 계속 사용할 수 있습니다.\n\n"
+            f"{restored}",
+        )
+        if not adopt:
+            self.feedback.setText(f"복원 사본을 저장했습니다. {restored}")
+            return
+        try:
+            self.adopt_restored(restored)
+            self.feedback.setText(f"다음 일반 실행부터 복원 파일을 사용합니다. {restored}")
+        except (ValueError, OSError, DatabaseError) as error:
+            self.feedback.setText(f"복원 사본을 저장했습니다. 업무 DB 선택을 저장하지 못했습니다. {error}")
 
     def _refresh_records(self):
         kind = self.record_kind.currentText()

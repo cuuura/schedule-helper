@@ -41,9 +41,10 @@ def wait_for_intro(process):
     raise RuntimeError(f"First-run notice missing. Exit={process.poll()}, windows={seen!r}")
 
 
-def verify(executable, profile, pdf):
-    profile.mkdir()
-    env = dict(os.environ, LOCALAPPDATA=str(profile))
+def verify(executable, profile, pdf, expected_tasks=()):
+    profile.mkdir(exist_ok=True)
+    log = profile / "startup.log"
+    env = dict(os.environ, LOCALAPPDATA=str(profile), SCHEDULEHELPER_SNAPSHOT_LOG=str(log))
     result = subprocess.run([executable, "--local-pdf-worker"], input=pdf, capture_output=True,
                             env=env, cwd=profile, check=True, timeout=45)
     assert json.loads(result.stdout) == {"text": "Packaged 2028-05-12", "partial": False}, result.stdout
@@ -53,15 +54,38 @@ def verify(executable, profile, pdf):
         db = profile / "ScheduleHelperSample" / "tasks.sqlite3"
         with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as connection:
             assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
-            assert connection.execute("SELECT COUNT(*) FROM tasks").fetchone() == (0,)
+            assert connection.execute("SELECT id,title FROM tasks ORDER BY id").fetchall() == list(expected_tasks)
     finally:
         if child.poll() is None:
             child.terminate()
         child.wait(timeout=15)
+        if log.exists():
+            print(log.read_text(encoding="utf-8"), flush=True)
     print(f"Clean start, first-run notice, fresh database and packaged PDF worker passed: {executable}", flush=True)
 
 
-def main(release):
+def check_installed_upgrade(previous, current, install, profile, expected, pdf, silent):
+    import winreg
+    registration = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{65966A63-A51F-479C-80A3-FE004E6D025F}_is1"
+
+    def registered_version():
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registration, 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            return winreg.QueryValueEx(key, "DisplayVersion")[0]
+
+    subprocess.run([previous, *silent, "/SP-", f"/DIR={install}"], check=True, timeout=180)
+    try:
+        assert registered_version() == "0.8.0"
+        # Inno should recover the previous installation path from the shared AppId.
+        subprocess.run([current, *silent, "/SP-"], check=True, timeout=180)
+        assert registered_version() != "0.8.0"
+        verify(install / "ScheduleHelper.exe", profile, pdf, expected_tasks=expected)
+        print("Existing installation upgraded in place and legacy task preserved", flush=True)
+    finally:
+        subprocess.run([install / "unins000.exe", *silent], check=True, timeout=120)
+
+
+def main(release, previous):
     root = Path(tempfile.mkdtemp(prefix="ScheduleHelper 패키지 "))
     builder = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/test_documents.py"))["pdf"]
     pdf = builder(b"BT /F1 14 Tf 45 155 Td (Packaged 2028-05-12) Tj ET")
@@ -73,6 +97,14 @@ def main(release):
         verify(install / "ScheduleHelper.exe", root / "설치 사용자", pdf)
     finally:
         subprocess.run([install / "unins000.exe", *silent], check=True, timeout=120)
+    profile = root / "이전 사용자"
+    legacy = profile / "ScheduleHelperSample" / "tasks.sqlite3"
+    legacy.parent.mkdir(parents=True)
+    from schedule_helper.store import TaskStore
+    with TaskStore(legacy) as previous_store:
+        item = previous_store.add("기존 업무 보존")
+    check_installed_upgrade(previous, release / "ScheduleHelper-Python-Setup.exe", root / "이전 설치 폴더",
+                            profile, [(item.id, item.title)], pdf, silent)
     portable = root / "압축 해제"
     with zipfile.ZipFile(release / "ScheduleHelper-Python-Portable.zip") as archive:
         archive.extractall(portable)
@@ -80,4 +112,4 @@ def main(release):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    main(*(Path(arg).resolve() for arg in sys.argv[1:]))

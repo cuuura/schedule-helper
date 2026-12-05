@@ -9,12 +9,15 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import stat
 import sys
 from tempfile import TemporaryDirectory
+from threading import Lock
 import unicodedata
 
 from ._claude_process import CliProcess, Deadline, MAX_LINE, ProcessInterrupted, open_executable
+from ._windows_signer import verify_publisher
 
 OFFICIAL_VERSION = "2.1.332"
 MAX_RECEIPT_BYTES = 64 * 1024
@@ -49,7 +52,7 @@ a short reason in the source language. An unclear original is insufficient for n
 Respond with JSON only. For the isolation preflight, return exactly {"tasks":[]}."""
 MESSAGES = {
     "unavailable": "공식 Claude Code CLI를 찾지 못했습니다.",
-    "unsupported_cli": f"검증된 공식 Claude Code {OFFICIAL_VERSION} 네이티브 설치본이 필요합니다.",
+    "unsupported_cli": "공식 Claude Code 네이티브 설치본의 서명 또는 무결성을 확인하지 못했습니다.",
     "isolation": "Claude Code의 도구와 설정이 격리된 분석 세션을 확인하지 못했습니다.",
     "auth": "Claude Code CLI에서 개인 Claude 구독으로 로그인한 뒤 다시 시도하세요.",
     "timeout": "Claude Code 응답 제한 시간이 지났습니다.",
@@ -63,9 +66,43 @@ MESSAGES = {
 class ClaudeError(ValueError):
     """A controlled failure with a stable code and a sanitized user message."""
 
-    def __init__(self, code):
+    def __init__(self, code, message=None):
         self.code = code
-        super().__init__(MESSAGES[code])
+        super().__init__(message or MESSAGES[code])
+
+
+class _SessionPolicy:
+    def __init__(self):
+        self._lock = Lock()
+        self._reason = None
+
+    def record_failure(self, code):
+        if code in ("isolation", "invalid_response"):
+            with self._lock:
+                if self._reason is None:
+                    self._reason = MESSAGES[code] + " 앱을 다시 열기까지 AI 분석은 중단되며 업무는 수동으로 처리할 수 있습니다."
+
+    def reason(self):
+        with self._lock:
+            return self._reason
+
+
+_SESSION = _SessionPolicy()
+
+
+def disable_ai_for_session(code):
+    """Stop AI requests after an active response or isolation check fails."""
+    _SESSION.record_failure(code)
+
+
+def session_block_reason():
+    return _SESSION.reason()
+
+
+def _require_ai_session():
+    reason = session_block_reason()
+    if reason:
+        raise ClaudeError("session_disabled", reason)
 
 
 def _unique_pairs(pairs):
@@ -226,13 +263,19 @@ def _verified_binary(deadline):
         with open_executable(path) as binary:
             descriptor = binary.fileno()
             file = os.fstat(descriptor)
-            if not stat.S_ISREG(file.st_mode) or file.st_size != info[0]:
+            if not stat.S_ISREG(file.st_mode):
                 raise ClaudeError("unsupported_cli")
-            digest = hashlib.sha256()
-            for block in iter(lambda: binary.read(1024 * 1024), b""):
-                deadline.check()
-                digest.update(block)
-            if digest.hexdigest() != info[1]:
+            verified = False
+            if file.st_size == info[0]:
+                digest = hashlib.sha256()
+                for block in iter(lambda: binary.read(1024 * 1024), b""):
+                    deadline.check()
+                    digest.update(block)
+                verified = digest.hexdigest() == info[1]
+            if not verified and os.name == "nt":
+                with TemporaryDirectory(prefix="schedule-claude-signature-") as work:
+                    verified = verify_publisher(path, "Anthropic, PBC", work, _private_environment(work), deadline)
+            if not verified:
                 raise ClaudeError("unsupported_cli")
             launch = str(path) if os.name == "nt" else f"/proc/self/fd/{descriptor}"
             yield [str(path)], launch, descriptor if os.name != "nt" else None
@@ -416,22 +459,26 @@ def _exchange(command, program, fd, work, text, images, deadline, *, instruction
         return receipt
 
 
-def _deadline(timeout, cancel):
+def _deadline(timeout, cancel, *, check_policy=False):
     if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("분석 제한 시간을 확인하세요.")
-    return Deadline(timeout, cancel)
+    return Deadline(timeout, cancel, gate=_require_ai_session if check_policy else None)
 
 
 def _run_request(text, images, timeout, cancel, instructions):
     text, images = _input(text, images)
-    deadline = _deadline(timeout, cancel)
+    deadline = _deadline(timeout, cancel, check_policy=True)
     try:
         deadline.check()
         _check_policy()
         with _verified_binary(deadline) as (command, program, fd), TemporaryDirectory(prefix="schedule-claude-") as work:
             return _exchange(command, program, fd, work, text, images, deadline, instructions=instructions)
     except ProcessInterrupted as error:
+        disable_ai_for_session(error.code)
         raise ClaudeError(error.code) from None
+    except ClaudeError as error:
+        disable_ai_for_session(error.code)
+        raise
     except OSError:
         raise ClaudeError("cli_error") from None
 
@@ -486,12 +533,22 @@ def propose_task_update(title, question, due_date=None, *, context=(), timeout=1
             break
     data = json.dumps(dict(selected_title=title, existing_due=due_date, user_question=question,
                            prior_conversation=prior), ensure_ascii=False)
-    return parse_task_update(_run_request(data, (), timeout, cancel, prompt))
+    raw = _run_request(data, (), timeout, cancel, prompt)
+    try:
+        return parse_task_update(raw)
+    except ClaudeError as error:
+        disable_ai_for_session(error.code)
+        raise
 
 
 def analyze(text, images=(), *, timeout=150.0, cancel=None):
     """Return validated proposal dictionaries for explicit user review."""
-    return parse_receipt(analyze_receipt(text, images, timeout=timeout, cancel=cancel))["tasks"]
+    raw = analyze_receipt(text, images, timeout=timeout, cancel=cancel)
+    try:
+        return parse_receipt(raw)["tasks"]
+    except ClaudeError as error:
+        disable_ai_for_session(error.code)
+        raise
 
 
 def check_subscription(*, timeout=15.0, cancel=None):
@@ -502,6 +559,12 @@ def check_subscription(*, timeout=15.0, cancel=None):
         _check_policy()
         with _verified_binary(deadline) as (command, program, fd), TemporaryDirectory(prefix="schedule-claude-") as work:
             _auth(command, program, fd, work, deadline)
+            with _launch(command, program, fd, ["--version"], work, deadline) as session:
+                session.send(None)
+                first = session.read()
+                status = first and session.read() is None and session.wait() == 0
+            version = re.fullmatch(rb"([0-9][A-Za-z0-9.+-]{0,39}) \(Claude Code\)", first.strip()) if status else None
+            return version[1].decode("ascii") if version else None
     except ProcessInterrupted as error:
         raise ClaudeError(error.code) from None
     except OSError:

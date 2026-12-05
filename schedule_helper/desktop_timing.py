@@ -17,6 +17,8 @@ MODES = ("quiet", "normal", "aggressive", "persistent")
 MODE_LABELS = ("조용하게", "일반적으로", "적극적으로", "확실하게")
 _CLOSED = {"완료", "끝남", "취소", "보관"}
 _QUEUE_KEY = "queued_notifications_v1"
+_RECOVERY_KEY = "reminder_recovery_counts_v1"
+_INACTIVE_KEY = "reminder_inactive_interval_v1"
 
 
 def _time(value: str | None) -> time | None:
@@ -178,8 +180,6 @@ class ReminderRuntime:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._previous: datetime | None = None
         self._recovering = True
-        self._rechecks = 0
-        self._occurrences = 0
         if hasattr(overlay, "set_resume_callback"):
             overlay.set_resume_callback(self.resume)
 
@@ -226,6 +226,17 @@ class ReminderRuntime:
             db.execute("DELETE FROM sample_settings WHERE key=?", (_QUEUE_KEY,))
 
     @staticmethod
+    def _recovery_counts(db) -> tuple[int, int, int, int]:
+        saved = db.execute("SELECT value FROM sample_settings WHERE key=?", (_RECOVERY_KEY,)).fetchone()
+        return tuple(json.loads(saved[0])) if saved is not None else (0, 0, 0, 0)
+
+    @staticmethod
+    def _save_recovery_counts(db, rechecks: int, occurrences: int, seen_rechecks: int, seen_occurrences: int) -> None:
+        value = json.dumps((rechecks, occurrences, seen_rechecks, seen_occurrences))
+        db.execute("INSERT INTO sample_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                   (_RECOVERY_KEY, value))
+
+    @staticmethod
     def _missed(db, signal: _Signal) -> int:
         if signal.detail == "대기 재확인":
             return 1
@@ -241,6 +252,7 @@ class ReminderRuntime:
         recovery = recovering or self._recovering or (self._previous is not None and now - self._previous > timedelta(minutes=2))
         deliveries: list[tuple[_Signal, int]] = []
         recovered_rechecks = 0
+        recovered_alerts = False
         open_tasks = {task["id"]: task for task in tasks if task.get("status") not in _CLOSED}
         quiet_now = options.quiet_at(now)
         if hasattr(self.overlay, "set_quiet_reminders"):
@@ -253,7 +265,8 @@ class ReminderRuntime:
                         if signal.mode != "persistent" and not signal.urgent and not signal.snoozed]
             batch_until = min(released, default=now + timedelta(minutes=5))
             if recovery:
-                db.execute("UPDATE notification_dispatch SET state='unknown' WHERE state='attempting'")
+                newly_unknown = db.execute("UPDATE notification_dispatch SET state='unknown' WHERE state='attempting'").rowcount
+                recovered_alerts = bool(newly_unknown or queued)
                 for signal, _ in queued.values():
                     recovered_rechecks += self._missed(db, signal)
                 queued.clear()
@@ -280,6 +293,7 @@ class ReminderRuntime:
                     if recovery:
                         for item in {event.at: event for event in ready if event.detail != "대기 재확인"}.values():
                             self._missed(db, item)
+                            recovered_alerts = True
                     elif ready and not quiet_now:
                         signal = max(ready, key=lambda item: (item.at, item.urgent))
                         release = now if signal.urgent or signal.snoozed or mode == "persistent" else batch_until
@@ -289,13 +303,17 @@ class ReminderRuntime:
             else:
                 self._claim_released(db, queued, deliveries, now)
             self._save_queue(db, queued)
+            if recovery and (recovered_rechecks or new_occurrences):
+                rechecks, occurrences, seen_rechecks, seen_occurrences = self._recovery_counts(db)
+                self._save_recovery_counts(db, rechecks + recovered_rechecks, occurrences + new_occurrences,
+                                           seen_rechecks, seen_occurrences)
+            if recovery and previous is not None and now > previous and (recovered_alerts or recovered_rechecks or new_occurrences):
+                interval = json.dumps((_stamp(previous), _stamp(now)))
+                db.execute("INSERT OR REPLACE INTO sample_settings(key,value) VALUES (?,?)", (_INACTIVE_KEY, interval))
             if previous is None or now > previous:
                 db.execute("INSERT OR REPLACE INTO reminder_checkpoint(id,through_utc) VALUES (1,?)", (_stamp(now),))
         self._previous = max(self._previous or now, now)
         self._recovering = False
-        if recovery:
-            self._rechecks += recovered_rechecks
-            self._occurrences += new_occurrences
         self._offer_recovery()
         self._display(deliveries)
         return decorate_tasks(tasks, calendar, now, options)
@@ -332,8 +350,11 @@ class ReminderRuntime:
             ids = [dispatch_id for _, dispatch_id in batch]
             postponements = [(signal.task_id, 60 if signal.mode == "normal" else 10) for signal, _ in batch]
             title = first.title if len(batch) == 1 else f"챙길 업무 {len(batch)}건"
-            detail = "\n".join(filter(None, (first.detail, first.completion_check))) if len(batch) == 1 else \
-                "\n".join(signal.title for signal, _ in batch[:5])
+            if len(batch) == 1:
+                detail = "\n".join(filter(None, (first.detail, first.completion_check)))
+            else:
+                detail = "\n".join(" · ".join(filter(None, (signal.title, signal.completion_check)))
+                                   for signal, _ in batch[:5])
 
             def finish(ids: list[int] = ids) -> None:
                 with self.store._write() as db:
@@ -359,14 +380,21 @@ class ReminderRuntime:
         db = self.store._connection
         missed = tuple(row[0] for row in db.execute("SELECT id FROM missed_reminders WHERE acknowledged=0 ORDER BY id"))
         unknown = tuple(row[0] for row in db.execute("SELECT id FROM notification_dispatch WHERE state='unknown' AND acknowledged=0 ORDER BY id"))
-        rechecks, occurrences = self._rechecks, self._occurrences
+        rechecks, occurrences, seen_rechecks, seen_occurrences = self._recovery_counts(db)
+        stored_interval = self.store.get_setting(_INACTIVE_KEY)
+        interval = tuple(_utc(bound) for bound in json.loads(stored_interval)) if stored_interval else None
 
         def acknowledge() -> None:
             with self.store._write() as transaction:
                 transaction.executemany("UPDATE missed_reminders SET acknowledged=1 WHERE id=?", ((row,) for row in missed))
                 transaction.executemany("UPDATE notification_dispatch SET acknowledged=1 WHERE id=? AND state='unknown'", ((row,) for row in unknown))
-            self._rechecks = max(0, self._rechecks - rechecks)
-            self._occurrences = max(0, self._occurrences - occurrences)
+                total_rechecks, total_occurrences, previous_rechecks, previous_occurrences = self._recovery_counts(transaction)
+                if rechecks > previous_rechecks or occurrences > previous_occurrences:
+                    self._save_recovery_counts(transaction, total_rechecks, total_occurrences,
+                                               max(previous_rechecks, rechecks), max(previous_occurrences, occurrences))
+                if stored_interval is not None:
+                    transaction.execute("DELETE FROM sample_settings WHERE key=? AND value=?", (_INACTIVE_KEY, stored_interval))
             self._offer_recovery()
 
-        self.overlay.show_recovery(len(missed), len(unknown), self._rechecks, self._occurrences, acknowledge=acknowledge)
+        self.overlay.show_recovery(len(missed), len(unknown), rechecks - seen_rechecks, occurrences - seen_occurrences,
+                                   acknowledge=acknowledge, inactive_interval=interval)

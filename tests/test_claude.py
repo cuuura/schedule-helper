@@ -17,6 +17,9 @@ class ClaudeTransportTests(unittest.TestCase):
     source = "한국어 합성 원문"
 
     def setUp(self):
+        patcher = patch.object(claude, "_SESSION", claude._SessionPolicy())
+        patcher.start()
+        self.addCleanup(patcher.stop)
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.marker = Path(directory.name) / "received"
@@ -51,9 +54,23 @@ class ClaudeTransportTests(unittest.TestCase):
 
     def test_auth_and_tool_fail_closed_before_source(self):
         for mode, code in (("auth", "auth"), ("tool_inventory", "isolation"), ("tool_block", "isolation")):
-            with self.subTest(mode=mode):
+            with self.subTest(mode=mode), patch.object(claude, "_SESSION", claude._SessionPolicy()):
                 self.assert_failure(mode, code)
                 self.assertFalse(self.marker.exists())
+
+    def test_tool_isolation_blocks_next_workflow_without_sending_source(self):
+        self.assert_failure("tool_inventory", "isolation")
+        self.assert_failure("ok", "session_disabled")
+        self.assertFalse(self.marker.exists())
+        self.assertIn("수동", claude.session_block_reason())
+
+    def test_active_schema_failure_blocks_later_workflow(self):
+        with patch.object(claude, "analyze_receipt", return_value="{malformed"):
+            with self.assertRaises(claude.ClaudeError) as error:
+                claude.analyze(self.source, self.images)
+            self.assertEqual(error.exception.code, "invalid_response")
+        self.assert_failure("ok", "session_disabled")
+        self.assertFalse(self.marker.exists())
 
     def test_limit_and_oversized_output(self):
         self.assert_failure("limit", "limit")

@@ -171,7 +171,8 @@ class OverlayController(QObject):
     """Own two top-level windows. complete_task receives the original task ID."""
 
     def __init__(self, open_dashboard: Callable[[], Any], open_quick: Callable[[], Any],
-                 complete_task: Callable[[Any], Any], *, settings: Any = None) -> None:
+                 complete_task: Callable[[Any], Any], *, settings: Any = None,
+                 open_review: Callable[[], Any] | None = None, open_pending: Callable[[], Any] | None = None) -> None:
         app = QApplication.instance()
         if app is None:
             raise RuntimeError("Create a QApplication before the overlay.")
@@ -209,6 +210,7 @@ class OverlayController(QObject):
         self._after_resume: Callable[[], Any] | None = None
         self._screen = None
         self._recovery: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._inactive_interval: tuple[datetime, datetime] | None = None
         self._acknowledge: Callable[[], Any] | None = None
 
         self.header = self._window("업무 비서 · 오버레이 헤더", "overlayHeader")
@@ -246,16 +248,28 @@ class OverlayController(QObject):
         layout.addWidget(scroll, 1)
         footer = QWidget()
         footer.setObjectName("overlayFooter")
-        footer_layout = QHBoxLayout(footer)
+        footer_layout = QVBoxLayout(footer)
         footer_layout.setContentsMargins(7, 5, 7, 5)
+        actions = QHBoxLayout()
         self._waiting = _text("대기 0")
-        footer_layout.addWidget(self._waiting)
-        footer_layout.addStretch()
+        actions.addWidget(self._waiting)
+        actions.addStretch()
         self._quick_button = _button("빠른 입력…", "footerAction", self._visit_quick)
-        footer_layout.addWidget(self._quick_button)
+        actions.addWidget(self._quick_button)
         self._recovery_button = _button("복구 요약…", "footerAction", self.open_recovery)
         self._recovery_button.hide()
-        footer_layout.addWidget(self._recovery_button)
+        actions.addWidget(self._recovery_button)
+        footer_layout.addLayout(actions)
+        queues = QHBoxLayout()
+        self._queue_buttons = {}
+        for name, action in (("확인함", open_review), ("미처리 자료함", open_pending)):
+            if action is not None:
+                control = _button(f"{name} 0", "footerAction", lambda _checked=False, callback=action: self._visit(callback))
+                control.setAccessibleName(name)
+                queues.addWidget(control)
+                self._queue_buttons[name] = control
+        if self._queue_buttons:
+            footer_layout.addLayout(queues)
         layout.addWidget(footer)
 
         escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.body)
@@ -559,12 +573,21 @@ class OverlayController(QObject):
         self._poll_pointer()
 
     def _visit_dashboard(self) -> None:
-        self._leave_edit(False)
-        self._open_dashboard()
+        self._visit(self._open_dashboard)
 
     def _visit_quick(self) -> None:
+        self._visit(self._open_quick)
+
+    def _visit(self, action: Callable[[], Any]) -> None:
         self._leave_edit(False)
-        self._open_quick()
+        action()
+
+    def set_queue_counts(self, review: int, pending: int) -> None:
+        for name, count in (("확인함", review), ("미처리 자료함", pending)):
+            control = self._queue_buttons.get(name)
+            if control is not None:
+                control.setText(f"{name} {count}")
+                control.setAccessibleDescription(f"{count}건")
 
     def update(self, tasks: Iterable[Mapping[str, Any]]) -> None:
         if self._settings_store is not None:
@@ -637,7 +660,7 @@ class OverlayController(QObject):
             try:
                 has_time = "T" in due or " " in due
                 parsed = datetime.fromisoformat(due)
-                due = f"{parsed.month}/{parsed.day}"
+                due = parsed.date().isoformat()
                 if has_time:
                     due += parsed.strftime(" %H:%M")
             except ValueError:
@@ -657,10 +680,12 @@ class OverlayController(QObject):
         return card
 
     def show_recovery(self, missed: int = 0, unknown: int = 0, rechecks: int = 0, occurrences: int = 0,
-                      *, acknowledge: Callable[[], Any] | None = None) -> None:
+                      *, acknowledge: Callable[[], Any] | None = None,
+                      inactive_interval: tuple[datetime, datetime] | None = None) -> None:
         """Offer the recovery summary without opening an activating dialog automatically."""
         self._recovery = missed, unknown, rechecks, occurrences
         self._acknowledge = acknowledge
+        self._inactive_interval = inactive_interval
         self._recovery_button.setVisible(any(self._recovery))
 
     def open_recovery(self) -> None:
@@ -668,8 +693,19 @@ class OverlayController(QObject):
         acknowledge = self._acknowledge
         summary = (f"놓친 알림 {missed}건 · 표시 여부 미상 {unknown}건\n"
                    f"대기 재확인 {rechecks}건 · 새 반복 회차 {occurrences}건")
+        title = "알림 복구 요약"
+        if self._inactive_interval is not None:
+            from .desktop_timing import KST
+
+            before, after = self._inactive_interval
+            minutes = int((after - before).total_seconds()) // 60
+            days, minute_of_day = divmod(minutes, 24 * 60)
+            hours, remaining = divmod(minute_of_day, 60)
+            elapsed = " ".join(f"{value}{unit}" for value, unit in ((days, "일"), (hours, "시간"), (remaining, "분")) if value) or "1분 미만"
+            title += f" · {elapsed} 중단"
+            summary = f"최근 중단 구간 {before.astimezone(KST):%Y-%m-%d %H:%M} ~ {after.astimezone(KST):%Y-%m-%d %H:%M}\n\n" + summary
         box = QMessageBox(self.body if self._editing else None)
-        box.setWindowTitle("알림 복구 요약")
+        box.setWindowTitle(title)
         box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText(summary)
         confirm = box.addButton("요약 확인", QMessageBox.ButtonRole.AcceptRole)

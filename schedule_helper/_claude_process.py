@@ -19,11 +19,14 @@ class ProcessInterrupted(Exception):
 
 
 class Deadline:
-    def __init__(self, duration, cancel):
+    def __init__(self, duration, cancel, *, gate=None):
         self.end = monotonic() + duration
         self.cancel = cancel
+        self.gate = gate
 
     def check(self):
+        if self.gate is not None:
+            self.gate()
         if self.cancel is not None and self.cancel.is_set():
             raise ProcessInterrupted("cancelled")
         left = self.end - monotonic()

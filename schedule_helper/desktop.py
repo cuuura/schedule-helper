@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QTextBrowser, QVBoxLayout, QWidget,
 )
 
-from .desktop_lock import database_lock
+from .working_database import working_database
 from .desktop_store import DesktopStore
 from .qt_input import QuickInput, button, heading
 
@@ -78,11 +78,13 @@ def reset(layout):
 
 
 class Workspace(QMainWindow):
-    def __init__(self, store):
+    def __init__(self, store, *, adopt_restored=None):
         super().__init__()
         self.store = store
         from .planning import PlanningStore
         self.planning = PlanningStore(store)
+        from .confirmations import install
+        install(store)
         self.runtime = self.chat = None
         self.habit_signature = None
         self.backup_day = None
@@ -178,7 +180,7 @@ class Workspace(QMainWindow):
         from .planning_ui import PlanningPanel
         from .qt_ai_settings import AiSettings
         from .qt_preferences import PreferencesPanel
-        self.plan_panel = PlanningPanel(store, self.refresh)
+        self.plan_panel = PlanningPanel(store, self.refresh, adopt_restored=adopt_restored)
         layout.addWidget(self.plan_panel, 1)
         self.settings_page = QScrollArea()
         self.settings_page.setWidgetResizable(True)
@@ -186,6 +188,7 @@ class Workspace(QMainWindow):
         settings_layout = QVBoxLayout(options)
         settings_layout.addWidget(AiSettings(store, self.refresh))
         settings_layout.addWidget(PreferencesPanel(store, self.refresh, overlay=lambda: self.overlay))
+        settings_layout.addWidget(button("버전·저장소 진단", self.diagnose))
         self.settings_page.setWidget(options)
         layout.addWidget(self.settings_page, 1)
         self.chat_layout = root
@@ -238,6 +241,22 @@ class Workspace(QMainWindow):
         self.view_month = date(month//12,month%12+1,1)
         self.refresh()
 
+    def diagnose(self):
+        from PySide6 import __version__ as qt_version
+        from . import __version__
+        path = self.planning.backup_directory
+        latest = max((p.name for p in path.glob("automatic-*.sqlite3")), default="아직 없음")
+        integrity = self.store._connection.execute("PRAGMA quick_check").fetchone()[0]
+        status = self.store.get_setting("ai_engine","claude-code")
+        details = [
+            f"ScheduleHelper {__version__} · PySide6 {qt_version}",
+            f"업무 저장소  {self.store.path}",
+            f"SQLite 검사  {integrity}", f"최근 자동 백업  {latest}",
+            f"AI 세션  {status}",
+            "업데이트는 Windows 설치 EXE를 다시 실행하면 적용됩니다. 포터블은 새 ZIP을 다른 폴더에 풉니다.",
+        ]
+        QMessageBox.information(self,"버전·저장소 진단","\n\n".join(details))
+
     def go_today(self):
         self.view_month = today().replace(day=1)
         self.selected_day = today()
@@ -274,13 +293,9 @@ class Workspace(QMainWindow):
                    (not self.category.currentData() or t["category"] == self.category.currentData())]
         from .operations import calendar_entries
         self.dates = calendar_entries(self.store,self.planning,self.view_month.year,visible,today())
-        review_groups = (
-            ("대기 재확인", 1, self.planning.waiting_reviews()),
-            ("연간 업무", 0, [r for r in self.planning.annual_candidates(today().year) if r["state"]=="확인 대기"]),
-            ("연간 취소", 0, self.planning.annual_cancellations()),
-            ("학습 제안", 2, [r for r in self.planning.list_habits() if r["state"]=="pending"]))
-        chat_reviews = self.store._connection.execute("SELECT id,title,task_id FROM workspace_chat WHERE state='review' ORDER BY id").fetchall()
-        review_count = sum(len(items) for _,_,items in review_groups) + len(chat_reviews) + sum(r["state"]=="ready" for r in sources)
+        from .confirmations import entries
+        self.review_items = entries(self.store)
+        review_count = len(self.review_items)
         pending_count = sum(r["state"]=="pending" for r in sources)
         self.links["확인함"].setText(f"확인함   {review_count}")
         self.links["미처리 자료함"].setText(f"미처리 자료함   {pending_count}")
@@ -329,13 +344,10 @@ class Workspace(QMainWindow):
                         self.add_row(self.entries,(task["due"] or "기한 미정")+"    "+task["title"]+"    "+task["status"],task["id"])
             else:
                 if self.section == "확인함":
-                    for caption, idx, items in review_groups:
-                        if items:
-                            self.add_row(self.entries, f"{caption}    {len(items)}건", f"tab/{idx}")
-                    for row in chat_reviews:
-                        self.add_row(self.entries,"대화 변경 승인 · "+row["title"],f"chat/{row['task_id']}")
+                    for idx, row in enumerate(self.review_items):
+                        self.add_row(self.entries,row["caption"]+"    "+row["title"][:120],f"review/{idx}")
                 for r in sources:
-                    if r["state"] == ("ready" if self.section == "확인함" else "pending"):
+                    if self.section == "미처리 자료함" and r["state"] == "pending":
                         caption = r["input"].splitlines()[0][:100] if r["input"] else f"첨부 자료 #{r['id']}"
                         detail = f"캡처 {r['image_count']}장 · 문서 {r['document_count']}개"
                         if r["failed"]:
@@ -344,6 +356,7 @@ class Workspace(QMainWindow):
                             detail += f" · 제안 {r['proposal_count']}건"
                         self.add_row(self.entries, caption+"\n"+detail, r["id"])
         if self.overlay:
+            self.overlay.set_queue_counts(review_count, pending_count)
             self.overlay.update(self.runtime.refresh(tasks, new_occurrences=sum(occurrences)) if self.runtime else tasks)
 
     @staticmethod
@@ -411,7 +424,32 @@ class Workspace(QMainWindow):
 
     def open_row(self,item):
         ident = item.data(Qt.UserRole)
-        if isinstance(ident,str) and ident.startswith("tab/"):
+        if isinstance(ident,str) and ident.startswith("review/"):
+            review = self.review_items[int(ident.split("/")[1])]
+            kind = review["kind"]
+            if kind == "source":
+                self.open_input(review["target"])
+                if self.dialog.source_id == review["target"]:
+                    for idx in range(self.dialog.results.count()):
+                        if self.dialog.results.item(idx).data(Qt.UserRole)[0] == review["position"]:
+                            self.dialog.results.setCurrentRow(idx)
+                            break
+            elif kind == "chat":
+                self.select_task(review["target"])
+                if not self.chat or not self.chat.isVisible():
+                    self.toggle_chat()
+            else:
+                tab, table = {"annual":(0,self.plan_panel.annual),"annual_cancel":(0,self.plan_panel.cancellations),
+                              "waiting":(1,self.plan_panel.waiting),"habit":(2,self.plan_panel.habits)}[kind]
+                self.navigate("연간 업무·기록")
+                self.plan_panel.tabs.setCurrentIndex(tab)
+                for idx in range(table.rowCount()):
+                    row = table.item(idx,0).data(Qt.UserRole)
+                    if ((kind=="annual" and row["title"]==review["title"] and row["category"]==review["category"])
+                            or (kind!="annual" and row["id"]==review["target"])):
+                        table.selectRow(idx)
+                        break
+        elif isinstance(ident,str) and ident.startswith("tab/"):
             self.navigate("연간 업무·기록")
             self.plan_panel.tabs.setCurrentIndex(int(ident.split("/")[1]))
         elif isinstance(ident,str) and ident.startswith("chat/"):
@@ -460,6 +498,10 @@ class Workspace(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def open_queue(self, section):
+        self.navigate(section)
+        self.open_dashboard()
+
 
 def default_path():
     return Path(os.environ.get("LOCALAPPDATA",Path.home()))/"ScheduleHelperSample"/"tasks.sqlite3"
@@ -467,29 +509,29 @@ def default_path():
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
-    parser.add_argument("--db",type=Path,default=default_path())
+    parser.add_argument("--db", type=Path)
     parser.add_argument("--dashboard",action="store_true")
     parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","planning","chat"))
     parser.add_argument("--output",type=Path)
     args = parser.parse_args(argv)
-    if args.snapshot and (not args.output or args.db == default_path()):
+    if args.snapshot and (not args.output or args.db is None or args.db.resolve() == default_path().resolve()):
         parser.error("--snapshot requires an explicit fixture --db and --output")
     app = QApplication(sys.argv[:1])
     app.setApplicationName("ScheduleHelper")
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
-    args.db.parent.mkdir(parents=True,exist_ok=True)
     from .qt_overlay import OverlayController
-    with database_lock(args.db), DesktopStore(args.db) as store:
+    with working_database(default_path(), args.db) as selected, DesktopStore(selected.path) as store:
         store.replay_pending_receipts()
         from .operations import apply_auto
         for record in store.sources():
             if record["state"] == "ready":
                 apply_auto(store, record["id"])
-        window = Workspace(store)
+        window = Workspace(store, adopt_restored=selected.adopt)
         from .qt_voice import VoiceInputController
         window.voice = VoiceInputController(window.open_input,window)
-        window.overlay = OverlayController(window.open_dashboard,window.open_input,window.complete, settings=store)
+        window.overlay = OverlayController(window.open_dashboard, window.open_input, window.complete, settings=store,
+            open_review=lambda: window.open_queue("확인함"), open_pending=lambda: window.open_queue("미처리 자료함"))
         from .desktop_timing import ReminderRuntime
         window.runtime = ReminderRuntime(store,window.overlay)
         window.overlay.set_resume_callback(window.runtime.resume)
@@ -544,7 +586,7 @@ def main(argv=None):
                     traceback.print_exc()
                     app.exit(2)
             QTimer.singleShot(700,capture)
-        if not args.snapshot and args.db == default_path() and not store.get_setting("first_run_notice"):
+        if not args.snapshot and args.db is None and not store.get_setting("first_run_notice"):
             def introduction():
                 QMessageBox.information(window,"첫 실행 · 자료 처리 안내","업무와 원본은 이 PC에 저장합니다. AI 분석을 선택하면 입력한 자료가 공식 구독 CLI를 통해 외부로 전송됩니다. 기관의 자료 반출 기준을 확인한 뒤 사용하세요.")
                 store.set_setting("first_run_notice","1")

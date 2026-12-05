@@ -59,3 +59,12 @@ class WorkspaceActions(TestCase):
         events = calendar_entries(self.store, PlanningStore(self.store), 2027, self.store.tasks(), date(2027,4,1))
         self.assertEqual(events["2027-04-12"][0][0], "권장 착수")
         self.assertEqual(events["2027-04-14"][0][0], "마감")
+
+    def test_confirmation_queue_items_disappear_when_resolved(self):
+        from schedule_helper.confirmations import entries, install
+        install(self.store)
+        source = self.candidate()
+        self.assertEqual([(r["kind"],r["target"],r["title"]) for r in entries(self.store)],
+                         [("source",source,"확인서 취합")])
+        self.store.approve(source,[0])
+        self.assertFalse(entries(self.store))

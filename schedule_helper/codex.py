@@ -8,19 +8,10 @@ import sys
 from tempfile import TemporaryDirectory
 
 from ._claude_process import CliProcess, Deadline, ProcessInterrupted, open_executable
+from ._windows_signer import verify_publisher
 
 ISOLATION_MESSAGE = "Codex에서 전체 도구와 설정이 격리된 분석 세션을 확인하지 못했습니다."
 _VERSION = re.compile(r"codex-cli ([0-9][a-zA-Z0-9.+-]{0,39})")
-_SIGNATURE_SCRIPT = """
-$ErrorActionPreference='Stop'
-$sig = Get-AuthenticodeSignature -LiteralPath $env:SCHEDULE_CODEX_STATUS_EXE
-if($sig.Status -eq 'Valid' -and $sig.SignerCertificate -and
-   $sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ceq 'OpenAI OpCo, LLC') {
-    Write-Output 'VERIFIED'
-} else { exit 3 }
-"""
-
-
 @dataclass(frozen=True)
 class CodexStatus:
     installed: bool
@@ -67,14 +58,7 @@ def _run(program, arguments, work, env, deadline):
 
 
 def _verified_publisher(path, work, deadline):
-    env = _environment(work)
-    root = env.get("SystemRoot")
-    if not root:
-        return False
-    shell = Path(root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    env["SCHEDULE_CODEX_STATUS_EXE"] = str(path)
-    status, lines = _run(shell, ["-NoProfile", "-NonInteractive", "-Command", _SIGNATURE_SCRIPT], work, env, deadline)
-    return status == 0 and [line.strip() for line in lines if line.strip()] == ["VERIFIED"]
+    return verify_publisher(path, "OpenAI OpCo, LLC", work, _environment(work), deadline)
 
 
 def _read_status(path, work, deadline):

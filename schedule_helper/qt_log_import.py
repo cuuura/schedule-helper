@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
-from .claude import ClaudeError
+from .claude import ClaudeError, session_block_reason
 from .historical_log import HEADER, draft_history
 from .planning import parse_annual_tsv
 
@@ -76,7 +76,9 @@ class HistoricalDraftDialog(QDialog):
 
     def _update_controls(self):
         busy = self.attempt is not None
-        self.analyze.setEnabled(not busy)
+        self.analyze.setEnabled(not busy and session_block_reason() is None)
+        if not busy and session_block_reason():
+            self.notice.setText(session_block_reason())
         self.editor.setReadOnly(busy)
         self.apply.setEnabled(not busy)
         self.save.setEnabled(not busy)
@@ -86,6 +88,9 @@ class HistoricalDraftDialog(QDialog):
     @Slot()
     def start_draft(self):
         if self.attempt is not None:
+            return
+        if session_block_reason():
+            self._update_controls()
             return
         if self.planning.store.get_setting("ai_engine", "claude-code").lower() == "codex":
             self.notice.setText("Codex 도구 차단 검증이 필요합니다. 초안을 직접 편집하거나 설정에서 Claude를 선택하세요.")

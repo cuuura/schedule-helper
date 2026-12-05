@@ -72,6 +72,7 @@ def _windows_api():
     prototypes = (
         (kernel.CreateNamedPipeW, wt.HANDLE, (wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, ctypes.POINTER(_SecurityAttributes))),
         (kernel.GetNamedPipeClientProcessId, wt.BOOL, (wt.HANDLE, dword_ptr)),
+        (kernel.GetCurrentProcess, wt.HANDLE, ()),
         (kernel.OpenProcess, wt.HANDLE, (wt.DWORD, wt.BOOL, wt.DWORD)),
         (kernel.GetPackageFullName, wt.LONG, (wt.HANDLE, dword_ptr, wt.LPWSTR)),
         (kernel.ConnectNamedPipe, wt.BOOL, (wt.HANDLE, ptr)),
@@ -83,6 +84,9 @@ def _windows_api():
         (kernel.QueryPerformanceCounter, wt.BOOL, (ctypes.POINTER(ctypes.c_int64),)),
         (kernel.QueryPerformanceFrequency, wt.BOOL, (ctypes.POINTER(ctypes.c_int64),)),
         (security.ConvertStringSecurityDescriptorToSecurityDescriptorW, wt.BOOL, (wt.LPCWSTR, wt.DWORD, ctypes.POINTER(ptr), dword_ptr)),
+        (security.OpenProcessToken, wt.BOOL, (wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE))),
+        (security.GetTokenInformation, wt.BOOL, (wt.HANDLE, ctypes.c_int, ptr, wt.DWORD, dword_ptr)),
+        (security.ConvertSidToStringSidW, wt.BOOL, (ptr, ctypes.POINTER(ptr))),
         (user.RegisterHotKey, wt.BOOL, (wt.HWND, ctypes.c_int, wt.UINT, wt.UINT)),
         (user.UnregisterHotKey, wt.BOOL, (wt.HWND, ctypes.c_int)),
         (user.GetAsyncKeyState, ctypes.c_short, (ctypes.c_int,)),
@@ -98,14 +102,40 @@ def _counter(kernel, *, frequency=False) -> int:
     return value.value if query(ctypes.byref(value)) else 0
 
 
+def _current_user_sid(kernel, security) -> str:
+    token = wt.HANDLE()
+    if not security.OpenProcessToken(kernel.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = wt.DWORD()
+        security.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))
+        if not 1 <= size.value <= 1024:
+            raise OSError("현재 Windows 사용자의 보안 식별자를 읽지 못했습니다.")
+        entry = ctypes.create_string_buffer(size.value)
+        if not security.GetTokenInformation(token, 1, entry, size.value, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # TOKEN_USER starts with the SID pointer in its SID_AND_ATTRIBUTES member.
+        sid = ctypes.cast(entry, ctypes.POINTER(ctypes.c_void_p))[0]
+        sid_string = ctypes.c_void_p()
+        if not security.ConvertSidToStringSidW(sid, ctypes.byref(sid_string)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.wstring_at(sid_string)
+        finally:
+            kernel.LocalFree(sid_string)
+    finally:
+        kernel.CloseHandle(token)
+
+
 class _Pipe:
     def __init__(self, kernel, security, session: str):
         self.kernel = kernel
         self.buffer = bytearray()
         acl = ctypes.c_void_p()
-        # Protected access for the owner only, with remote clients rejected separately.
+        # Protected access for the current Windows user, with remote clients rejected separately.
+        acl_rule = "D:P(A;;GA;;;" + _current_user_sid(kernel, security) + ")"
         if not security.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            "D:P(A;;GA;;;OW)", 1, ctypes.byref(acl), None,
+            acl_rule, 1, ctypes.byref(acl), None,
         ):
             raise ctypes.WinError(ctypes.get_last_error())
         try:
@@ -124,7 +154,8 @@ class _Pipe:
 
     def connect(self) -> bool:
         if self.kernel.ConnectNamedPipe(self.handle, None):
-            return True
+            pid = wt.DWORD()
+            return bool(self.kernel.GetNamedPipeClientProcessId(self.handle, ctypes.byref(pid)))
         error = ctypes.get_last_error()
         if error in (232, 535):
             return error == 535
