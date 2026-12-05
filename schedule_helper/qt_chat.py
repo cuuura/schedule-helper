@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from html import escape
 import sqlite3
 from threading import Event, Thread
 
@@ -27,6 +28,7 @@ class TaskChat(QWidget):
         self.pending = None
         self.limit = 20
         self.setObjectName("task-chat")
+        self.setAttribute(Qt.WA_StyledBackground, True)
         self.setMinimumWidth(290)
         self.setMaximumWidth(420)
 
@@ -43,13 +45,14 @@ class TaskChat(QWidget):
         self.selected.setAccessibleName("선택한 업무")
         layout.addWidget(self.selected)
         self.history = QTextBrowser()
+        self.history.setObjectName("chatHistory")
         self.history.setAccessibleName("선택 업무 대화 기록")
         self.history.setOpenLinks(False)
         self.history.setOpenExternalLinks(False)
         layout.addWidget(self.history, 1)
 
         self.review = QFrame()
-        self.review.setObjectName("surface")
+        self.review.setObjectName("chatReview")
         review_layout = QVBoxLayout(self.review)
         review_layout.setContentsMargins(11, 10, 11, 10)
         self.change = self._label("", "")
@@ -140,8 +143,13 @@ class TaskChat(QWidget):
                 answer += " · 변경 확인 대기"
             elif row["state"] == "undone":
                 answer += " · 사용자 변경 취소"
-            history.append("나  " + row["question"][:4000] + "\nClaude  " + answer[:1080])
-        self.history.setPlainText("\n\n".join(history))
+            for author, content, background in (("나", row["question"][:4000], "#e9f1fc"),
+                                                ("Claude", answer[:1080], "#f2f5f8")):
+                message = escape(content).replace("\n", "<br>")
+                history.append(f'<table width="100%" cellspacing="0" cellpadding="8"><tr>'
+                               f'<td bgcolor="{background}"><b>{author}</b><br>{message}</td>'
+                               '</tr></table><br>')
+        self.history.setHtml("".join(history))
         bar = self.history.verticalScrollBar()
         bar.setValue(bar.maximum())
         self.pending = next((row for row in rows if row["state"] == "review"), None)

@@ -87,4 +87,11 @@ def main(folder):
             images=[("image/png", (Path(__file__).resolve().parents[1]/"poc2_fixtures"/"table.png").read_bytes())])
     print("PASS Qt paste, local receipt, selected approval, durable linked task after restart")
 if __name__=="__main__":
+    errors = []
+    def report_exception(kind, value, traceback):
+        errors.append(kind.__name__)
+        sys.__excepthook__(kind, value, traceback)
+    sys.excepthook = report_exception
     main(Path(sys.argv[1]))
+    if errors:
+        raise RuntimeError(f"Unhandled Qt exceptions: {errors}")

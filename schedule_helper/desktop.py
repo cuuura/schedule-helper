@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import calendar
 import os
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -13,7 +12,7 @@ from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-    QPushButton, QScrollArea, QSizePolicy, QTabWidget, QStyle, QSystemTrayIcon,
+    QPushButton, QScrollArea, QTabWidget, QStyle, QSystemTrayIcon,
     QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -24,40 +23,45 @@ from .qt_input import QuickInput, button, heading
 KST = timezone(timedelta(hours=9))
 STATES = ("할 일", "하는 중", "기다리는 중", "끝남")
 STYLE = """
-* { font-family: 'Malgun Gothic','Noto Sans CJK KR',sans-serif; font-size: 10pt; color:#253d3b; }
-QMainWindow,QDialog,QWidget#page {background:#f4f6f2;}
-QFrame#rail {background:#183f3b;} QLabel#brand {color:white;font-size:19pt;font-weight:700;padding:0;}
-QPushButton {background:white;border:1px solid #d2ded6;border-radius:6px;padding:6px 12px;}
-QPushButton:hover {background:#e7f1ea;border-color:#6d9a87;} QPushButton:focus {border:2px solid #247259;}
-QPushButton:disabled {color:#899993;background:#edf0ec;}
-QPushButton[primary="true"] {background:#196c55;color:white;border:1px solid #196c55;font-weight:700;}
-QPushButton[primary="true"]:hover {background:#125641;} QPushButton[primary="true"]:disabled {background:#d4e1d9;color:#67776f;}
-QPushButton#nav {background:transparent;color:#36564a;border:0;border-radius:0;border-bottom:3px solid transparent;padding:9px 10px;font-weight:600;}
-QPushButton#nav:checked {border-bottom:3px solid #267c63;color:#124f3d;background:#edf5ef;} QPushButton#nav:hover {background:#e7f1ea;}
-QFrame#navigation {background:white;border-bottom:1px solid #d4e0d7;} QLabel#dateStamp {color:#c9e0d3;}
-QLabel#heading {font-size:21pt;font-weight:700;color:#163f36;}
-QLabel#subhead {font-size:13pt;font-weight:700;} QLabel#muted {color:#526e61;}
-QFrame#surface,QListWidget,QTextBrowser,QLineEdit,QComboBox {background:white;border:1px solid #d5dfd6;border-radius:6px;}
-QListWidget {padding:5px;} QListWidget::item {padding:7px;border-bottom:1px solid #e7eee8;}
-QListWidget::item:selected {background:#d8ecdf;color:#173f31;}
-QLineEdit,QComboBox {padding:6px;} QLabel#material {background:#e3efe7;padding:12px;border-radius:6px;}
-QPushButton#day {text-align:left;border:0;border-radius:0;background:white;padding:3px 5px;}
-QPushButton#day:hover {background:#e3f1e7;} QPushButton#day[today="true"] {background:#cbe6d6;color:#114730;}
-QPushButton#day[outside="true"] {background:#f5f6f3;color:#85928b;}
-QLabel#weekday {background:#eff4f0;}
-QLabel#laneHeader {font-size:11pt;font-weight:700;padding:4px 2px 8px;}
-QLabel#laneHeader[state="할 일"] {border-bottom:3px solid #bd764d;}
-QLabel#laneHeader[state="하는 중"] {border-bottom:3px solid #37856d;}
-QLabel#laneHeader[state="기다리는 중"] {border-bottom:3px solid #b49748;}
-QLabel#laneHeader[state="끝남"] {border-bottom:3px solid #91a49d;}
-QListWidget#boardRows::item {padding:9px 3px;}
-QTabWidget::pane,QGroupBox {border:1px solid #d1ded5;border-radius:6px;background:#fff;}
-QGroupBox {margin-top:14px;padding:14px 10px 8px;}
-QGroupBox::title {subcontrol-origin:margin;left:10px;padding:0 6px;font-weight:bold;}
-QTabBar::tab {padding:8px 12px;border-bottom:2px solid transparent;background:#edf2ee;}
-QTabBar::tab:selected {border-bottom:2px solid #22765b;color:#12573f;background:white;}
-QLabel#weekday {font-size:9pt;font-weight:700;color:#547263;padding:2px;}
-QFrame#lane {border:1px solid #d5dfd6;border-radius:7px;background:#fff;}
+* { font-family:'Malgun Gothic','Noto Sans CJK KR',sans-serif; font-size:10pt; color:#20334c; }
+QMainWindow,QDialog,QWidget#page {background:#f3f6fa;}
+QFrame#rail {background:#172c47;}
+QLabel#brand {color:#ffffff;font-size:15pt;font-weight:700;}
+QLabel#dateStamp {color:#d8e4f1;font-size:9pt;}
+QFrame#navigation {background:#ffffff;border-bottom:1px solid #d2dce8;}
+QPushButton {background:#ffffff;border:1px solid #bdcbd9;border-radius:6px;padding:6px 12px;}
+QPushButton:hover {background:#edf3fa;border-color:#7897b7;}
+QPushButton:focus {border-color:#316ba7;background:#eaf2fe;}
+QPushButton:disabled {color:#69798a;background:#edf1f5;border-color:#d8e0e8;}
+QPushButton[primary="true"] {background:#245c97;color:white;border:1px solid #245c97;font-weight:700;}
+QPushButton[primary="true"]:hover {background:#184a80;}
+QPushButton[primary="true"]:focus {border:2px solid #122f52;}
+QPushButton[primary="true"]:disabled {background:#dde5ef;color:#647488;border-color:#d4deea;}
+QPushButton#nav {background:white;color:#44596f;border:0;border-bottom:3px solid transparent;border-radius:0;padding:9px 10px;}
+QPushButton#nav:checked {color:#174e87;border-bottom:3px solid #245c97;font-weight:bold;}
+QPushButton#nav:hover,QPushButton#nav:focus {background:#eff4fa;}
+QLabel#heading {font-size:20pt;font-weight:700;color:#172b43;}
+QLabel#subhead {font-size:12pt;font-weight:700;color:#263f5b;}
+QLabel#muted {color:#54667b;font-size:9pt;}
+QFrame#surface,QListWidget,QTextBrowser,QTextEdit,QLineEdit,QComboBox {background:#ffffff;border:1px solid #d3dde8;border-radius:6px;}
+QListWidget {padding:4px;}
+QListWidget::item {padding:8px;border-bottom:1px solid #e3e9f0;}
+QListWidget::item:selected {background:#e1edfa;color:#173e69;}
+QLineEdit,QComboBox {padding:6px 9px;selection-background-color:#275f9c;selection-color:#ffffff;}
+QLineEdit:focus,QComboBox:focus,QTextEdit:focus {border:1px solid #386da4;}
+QLabel#material {background:#e8eff7;color:#254769;padding:10px 12px;border-radius:5px;}
+QPushButton#monthArrow {font-size:12pt;font-weight:700;padding:2px 4px;}
+QTabWidget::pane,QGroupBox {border:1px solid #d0dbe7;border-radius:6px;background:#fff;}
+QGroupBox {margin-top:15px;padding:15px 10px 8px;}
+QGroupBox::title {subcontrol-origin:margin;left:10px;padding:0 6px;font-weight:bold;color:#284967;}
+QTabBar::tab {padding:7px 13px;border-bottom:2px solid transparent;background:#eef2f7;color:#445c76;}
+QTabBar::tab:selected {border-bottom:2px solid #245c97;color:#1e4d7a;background:white;font-weight:700;}
+QWidget#task-chat {background:white;border-left:1px solid #c9d6e4;}
+QTableWidget {background:white;alternate-background-color:#f7f9fc;border:1px solid #d3dce6;border-radius:5px;selection-background-color:#dae8f8;selection-color:#193e65;}
+QTableWidget::item {padding:3px 6px;border-bottom:1px solid #e6ecf2;}
+QHeaderView::section {background:#eef3f8;color:#405872;border:0;border-bottom:1px solid #ccd8e5;padding:6px;font-weight:bold;}
+QFrame#chatReview {background:#fffaef;border:1px solid #dfc48b;border-radius:6px;}
+QTextBrowser#chatHistory {background:white;border:0;}
 """
 
 def today():
@@ -105,7 +109,10 @@ class Workspace(QMainWindow):
         mast = QFrame()
         mast.setObjectName("rail")
         masthead = QHBoxLayout(mast)
-        masthead.setContentsMargins(24,11,24,11)
+        masthead.setContentsMargins(21, 8, 21, 8)
+        mark = QLabel()
+        mark.setPixmap(QIcon(str(Path(__file__).parent / "assets" / "calendar.ico")).pixmap(24, 24))
+        masthead.addWidget(mark)
         masthead.addWidget(label("업무 비서", "brand"))
         masthead.addStretch()
         self.stamp = label("", "dateStamp")
@@ -132,29 +139,36 @@ class Workspace(QMainWindow):
         self.page.setObjectName("page")
         root.addWidget(self.page,1)
         layout = QVBoxLayout(self.page)
-        layout.setContentsMargins(24,18,24,20)
-        layout.setSpacing(12)
+        layout.setContentsMargins(20,14,20,16)
+        layout.setSpacing(8)
         bar = QHBoxLayout()
         self.title = heading(self.section)
         bar.addWidget(self.title)
-        bar.addStretch()
+        self.summary = label("", "muted")
+        bar.addSpacing(6)
+        bar.addWidget(self.summary, 1)
         bar.addWidget(button("AI 대화", self.toggle_chat))
         bar.addWidget(button("직접 등록", self.manual))
         bar.addWidget(button("＋  빠른 입력", lambda: self.open_input(), True))
         layout.addLayout(bar)
-        self.summary = label("", "muted")
-        layout.addWidget(self.summary)
+
         tools = QHBoxLayout()
         self.prev = button("‹", lambda: self.move(-1))
         self.month_title = label("", "subhead")
         self.nxt = button("›", lambda: self.move(1))
         self.current = button("오늘", self.go_today)
+        for control, accessible_name in ((self.prev, "이전 달"), (self.nxt, "다음 달")):
+            control.setObjectName("monthArrow")
+            control.setFixedWidth(30)
+            control.setAccessibleName(accessible_name)
+            control.setToolTip(accessible_name)
         for control in (self.month_title,self.prev,self.nxt,self.current):
             tools.addWidget(control)
         tools.addStretch()
         self.search = QLineEdit()
         self.search.setPlaceholderText("업무 검색")
-        self.search.setMaximumWidth(240)
+        self.search.setMaximumWidth(200)
+        self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.refresh)
         self.category = QComboBox()
         self.category.setAccessibleName("업무 구분")
@@ -175,8 +189,11 @@ class Workspace(QMainWindow):
         self.board_grid = QHBoxLayout(self.board)
         self.board_grid.setContentsMargins(0,0,0,0)
         layout.addWidget(self.board,2)
+        from .qt_work_list import WorkListDelegate
         self.entries = QListWidget()
-        self.entries.itemDoubleClicked.connect(self.open_row)
+        self.entries.setItemDelegate(WorkListDelegate(self.entries))
+        self.entries.setUniformItemSizes(True)
+        self.entries.itemActivated.connect(self.open_row)
         layout.addWidget(self.entries,1)
         from .planning_ui import PlanningPanel
         from .qt_ai_settings import AiSettings
@@ -316,7 +333,7 @@ class Workspace(QMainWindow):
         now = datetime.now(KST)
         self.stamp.setText(f"{now.year}년 {now.month}월 {now.day}일  {'월화수목금토일'[now.weekday()]}요일    {now:%H:%M}")
         self.title.setText(self.section)
-        self.summary.setText(f"{today():%Y.%m.%d}     ·     미완료 {len(active)}건     ·     확인할 항목 {review_count}건")
+        self.summary.setText(f"미완료 {len(active)}건  ·  확인할 항목 {review_count}건")
         if self.backup_failure:
             self.summary.setText(self.summary.text()+"    ·    "+self.backup_failure)
         self.month_title.setText(f"{self.view_month.year}년 {self.view_month.month}월")
@@ -346,18 +363,20 @@ class Workspace(QMainWindow):
                     self.title.setText(f"{self.selected_day:%m월 %d일} 업무")
                 if self.selected_day:
                     for kind, caption, ident in self.dates.get(self.selected_day.isoformat(), ()):
-                        self.add_row(self.entries, kind+"    "+caption, ident if ident is not None else "tab/0")
+                        self.add_row(self.entries, caption+"\n"+kind, ident if ident is not None else "tab/0")
                 else:
                     for task in visible:
-                        self.add_row(self.entries,task["title"]+"    "+(task["due"] or "기한 없음"),task["id"])
+                        self.add_row(self.entries,task["title"]+"\n"+(task["due"] or "기한 없음"),task["id"])
             elif self.section == "브리핑":
                 for task in sorted(active, key=lambda t: (t["due"] or "9999", t["id"])):
                     if term in task["title"].casefold():
-                        self.add_row(self.entries,(task["due"] or "기한 미정")+"    "+task["title"]+"    "+task["status"],task["id"])
+                        self.add_row(self.entries,task["title"]+"\n"+(task["due"] or "기한 미정")+"  ·  "+task["status"],task["id"])
             else:
                 if self.section == "확인함":
                     for idx, row in enumerate(self.review_items):
-                        self.add_row(self.entries,row["caption"]+"    "+row["title"][:120],f"review/{idx}")
+                        caption = "  ·  ".join(filter(None, (row["caption"], row["category"])))
+                        title = (row["title"] or row["caption"]).splitlines()[0]
+                        self.add_row(self.entries, title + "\n" + caption, f"review/{idx}")
                 for r in sources:
                     if self.section == "미처리 자료함" and r["state"] == "pending":
                         caption = r["input"].splitlines()[0][:100] if r["input"] else f"첨부 자료 #{r['id']}"
@@ -375,71 +394,49 @@ class Workspace(QMainWindow):
     @staticmethod
     def add_row(widget, title, identifier):
         item = QListWidgetItem(title)
+        item.setToolTip(title)
         item.setData(Qt.ItemDataRole.UserRole,identifier)
         widget.addItem(item)
 
     def draw_calendar(self,tasks):
+        from .qt_board import CalendarDay, fill_calendar
+
+        focused = QApplication.focusWidget()
+        focused_day = focused.day if isinstance(focused, CalendarDay) and focused.parent() is self.cal else None
         reset(self.grid)
-        for i, text in enumerate("월화수목금토일"):
-            self.grid.addWidget(label(text,"weekday"),0,i)
-        weeks = calendar.Calendar().monthdatescalendar(self.view_month.year,self.view_month.month)
-        for week, days in enumerate(weeks,1):
-            for col, day in enumerate(days):
-                events = [caption if kind=="마감" else kind+" · "+caption for kind,caption,_ in self.dates.get(day.isoformat(),())]
-                day_text = str(day.day) + ("  오늘" if day == today() else "")
-                cell = button(day_text+"\n"+(events[0][:10] if events else "")+
-                              (f" +{len(events)-1}" if len(events)>1 else ""),
-                              lambda _, d=day: self.day(d))
-                cell.setObjectName("day")
-                cell.setProperty("today",day == today())
-                cell.setProperty("outside",day.month != self.view_month.month)
-                cell.setToolTip("\n".join(events))
-                cell.setMinimumWidth(0)
-                cell.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Expanding)
-                self.grid.addWidget(cell,week,col)
-                self.grid.setColumnStretch(col,1)
+        cells = fill_calendar(self.grid, self.view_month, today(), self.selected_day, self.dates, tasks, self.day)
+        if focused_day in cells:
+            cells[focused_day].setFocus()
 
     def day(self,day):
         self.selected_day = day
         self.navigate("일자별 업무")
 
     def draw_board(self,tasks):
+        from .qt_board import make_lane
+
+        current = today()
+        earliest = current - timedelta(days=6)
+        previous = getattr(self, "_dashboard_board_rows", {})
+        positions = {state: (rows.verticalScrollBar().value(), rows.hasFocus()) for state, rows in previous.items()}
+        self._dashboard_board_rows = {}
         reset(self.board_grid)
         for state in STATES:
-            group = [t for t in tasks if ("끝남" if t["status"]=="완료" else t["status"]) == state]
-            pane = QFrame()
-            pane.setObjectName("lane")
-            box = QVBoxLayout(pane)
+            group = [task for task in tasks if ("끝남" if task["status"] == "완료" else task["status"]) == state]
             if state == "끝남":
-                earliest = today()-timedelta(days=6)
-                group = [t for t in group if t["completed_utc"] and
-                         datetime.fromisoformat(t["completed_utc"]).astimezone(KST).date() >= earliest]
-            cap = label(f"{state}   {len(group)}","laneHeader")
-            if state == "끝남":
-                cap.setToolTip("최근 7일간 완료한 업무")
-            cap.setProperty("state",state)
-            box.addWidget(cap)
-            rows = QListWidget()
-            rows.setObjectName("boardRows")
-            rows.setWordWrap(True)
-            rows.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            rows.setTextElideMode(Qt.ElideRight)
-            rows.setStyleSheet("QListWidget{border:0;padding:0;}")
-            for t in group:
-                deadline = t["due"] or "기한 미정"
-                if t["status"] != "끝남" and t["due"]:
-                    days = (date.fromisoformat(t["due"])-today()).days
-                    if days < 0:
-                        deadline += "  ·  기한 경과"
-                    elif days in (0,1):
-                        deadline += "  ·  "+("오늘" if not days else "내일")
-                self.add_row(rows,t["title"]+"\n"+deadline,t["id"])
-                if t["category"]:
-                    rows.item(rows.count()-1).setToolTip(t["category"])
-            rows.itemClicked.connect(lambda item: self.select_task(item.data(Qt.UserRole)))
-            rows.itemDoubleClicked.connect(lambda item: self.detail(item.data(Qt.UserRole)))
-            box.addWidget(rows)
-            self.board_grid.addWidget(pane,1)
+                group = [task for task in group if task["completed_utc"] and
+                         datetime.fromisoformat(task["completed_utc"]).astimezone(KST).date() >= earliest]
+            pane, rows = make_lane(state, group, current, KST, self.task_selection, self.select_task, self.detail)
+            self._dashboard_board_rows[state] = rows
+            self.board_grid.addWidget(pane, 1)
+        self.board_grid.activate()
+        for state, rows in self._dashboard_board_rows.items():
+            offset, had_focus = positions.get(state, (0, False))
+            if offset:
+                rows.doItemsLayout()
+                rows.verticalScrollBar().setValue(offset)
+            if had_focus:
+                rows.setFocus()
 
     def open_row(self,item):
         ident = item.data(Qt.UserRole)

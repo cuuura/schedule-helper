@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
+from html import escape
 from pathlib import Path
 from sqlite3 import DatabaseError
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt, Signal
-from PySide6.QtGui import QImage, QKeySequence, QShortcut, QPixmap
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut, QPixmap, QTextDocument, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
-    QScrollArea, QTextBrowser, QVBoxLayout, QWidget,
+    QFrame, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
+    QScrollArea, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from .claude import ClaudeError, build_source_prompt, disable_ai_for_session, session_block_reason
@@ -68,6 +69,90 @@ def heading(text):
     return label
 
 
+_REVIEW_ROLE = Qt.ItemDataRole.UserRole + 1
+_QUICK_INPUT_STYLE = """
+QDialog#quickInput {background:#f4f7fb;color:#172b43;}
+QFrame#quickSource {background:white;border:1px solid #d6e0eb;border-radius:12px;}
+QLabel#quickSourceTitle {color:#203b59;font-size:12pt;font-weight:700;}
+QLabel#quickSection {color:#243e59;font-size:11pt;font-weight:700;}
+QLabel#quickSourceMeta, QLabel#quickEvidence {color:#475e76;}
+QLabel#quickDuplicate {color:#684707;}
+QLabel#quickNotice {color:#435971;padding:3px 0;}
+QTextBrowser#quickOriginal {background:#f7f9fc;border:1px solid #dce5ef;border-radius:8px;padding:5px;}
+QListWidget#quickResults {background:transparent;border:0;padding:0;}
+QListWidget#quickResults::item {background:transparent;border:0;padding-left:8px;}
+QListWidget#quickResults::indicator {width:16px;height:16px;}
+QScrollArea#quickImages {background:transparent;border:0;}
+QWidget#quickImageStrip {background:white;}
+QLabel#quickThumb {background:#eff4fa;border:1px solid #d3dfec;border-radius:6px;}
+"""
+
+
+class _ReviewCards(QStyledItemDelegate):
+    """Paint richer rows while leaving activation and checking to Qt's list view."""
+
+    def _document(self, index, font, width):
+        document = QTextDocument()
+        document.setDefaultFont(font)
+        document.setDocumentMargin(0)
+        wrap = QTextOption()
+        wrap.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        document.setDefaultTextOption(wrap)
+        title, date_state, cautious, details = index.data(_REVIEW_ROLE)
+        status_color = "#72500f" if cautious else "#254a75"
+        lines = [
+            f'<p style="margin:0 0 5px;color:#162e47;font-size:12pt;font-weight:700">{escape(title)}</p>',
+            f'<p style="margin:0;color:{status_color};font-weight:700">{escape(date_state)}</p>',
+        ]
+        for value, evidence in details:
+            color = "#52667c" if evidence else "#273e57"
+            top = 2 if evidence else 6
+            lines.append(f'<p style="margin:{top}px 0 0;color:{color}">{escape(value)}</p>')
+        document.setHtml("".join(lines))
+        document.setTextWidth(width)
+        return document
+
+    def _content_inset(self, option, style):
+        indicator = style.subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, option, option.widget)
+        return max(30, indicator.right() - option.rect.left() + 16)
+
+    def sizeHint(self, option, index):
+        view = self.parent()
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        width = max(1, view.viewport().width() - self._content_inset(opt, view.style()) - 15)
+        body = self._document(index, opt.font, width)
+        return QSize(0, max(62, int(body.size().height() + 26)))
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        style = opt.widget.style() if opt.widget else QApplication.style()
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        focused = bool(opt.state & QStyle.StateFlag.State_HasFocus)
+        checked = opt.checkState == Qt.CheckState.Checked
+        inset = self._content_inset(opt, style)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#2e6199" if focused else "#a8c5e3" if checked else "#d6e0eb")))
+        painter.setBrush(QColor("#eaf3ff" if selected or checked else "#ffffff"))
+        painter.drawRoundedRect(opt.rect.adjusted(0, 0, -1, -1), 9, 9)
+        indicator = style.subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, opt.widget)
+        painter.setPen(QPen(QColor("#245991" if checked else "#778fa9")))
+        painter.setBrush(QColor("#245991" if checked else "#ffffff"))
+        painter.drawRoundedRect(indicator.adjusted(0, 0, -1, -1), 3, 3)
+        if checked:
+            x, y = indicator.left(), indicator.top()
+            check_pen = QPen(QColor("#ffffff"), 2)
+            check_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(check_pen)
+            painter.drawLine(x + 4, y + 8, x + 7, y + 11)
+            painter.drawLine(x + 7, y + 11, x + 12, y + 5)
+        painter.translate(opt.rect.left() + inset, opt.rect.top() + 11)
+        self._document(index, opt.font, max(1, opt.rect.width() - inset - 15)).drawContents(painter)
+        painter.restore()
+
+
 @dataclass(frozen=True)
 class _AnalysisAttempt:
     source_id: int
@@ -89,63 +174,120 @@ class QuickInput(QDialog):
         self.last_preview = None
         self.attempt = None
         self.setWindowTitle("빠른 입력 · 업무 비서")
-        self.resize(760, 565)
+        self.setObjectName("quickInput")
+        self.setStyleSheet(_QUICK_INPUT_STYLE)
+        self.resize(760, 640)
         self.workspace = QHBoxLayout(self)
         self.workspace.setContentsMargins(0, 0, 0, 0)
         content = QWidget()
+        content.setMinimumWidth(540)
         self.workspace.addWidget(content, 1)
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(24, 20, 24, 20)
-        layout.setSpacing(12)
-        layout.addWidget(heading("빠른 입력"))
-        row = QHBoxLayout()
-        row.addWidget(button("붙여넣기", self.paste))
-        row.addWidget(button("파일 추가", self.attach))
-        self.inspect_button = button("원본·공문 정보", self.inspect)
-        row.addWidget(self.inspect_button)
-        self.dismiss_button = button("처리 제외", self.dismiss)
-        row.addWidget(self.dismiss_button)
-        row.addStretch()
+        layout.setContentsMargins(24, 21, 24, 20)
+        layout.setSpacing(13)
+        header = QHBoxLayout()
+        self.title_label = heading("빠른 입력")
+        header.addWidget(self.title_label, 1)
         if open_chat is not None:
-            row.addWidget(button("업무 대화", open_chat))
-        layout.addLayout(row)
+            header.addWidget(button("업무 대화", open_chat))
+        layout.addLayout(header)
+
+        source_card = QFrame()
+        source_card.setObjectName("quickSource")
+        source = self.source_layout = QVBoxLayout(source_card)
+        source.setContentsMargins(15, 12, 15, 13)
+        source.setSpacing(8)
+        toolbar = self.source_toolbar = QHBoxLayout()
+        self.paste_button = button("붙여넣기", self.paste)
+        self.attach_button = button("파일 추가", self.attach)
+        toolbar.addWidget(self.paste_button)
+        toolbar.addWidget(self.attach_button)
+        toolbar.addStretch()
+        self.inspect_button = button("원본·공문 정보", self.inspect)
+        self.dismiss_button = button("처리 제외", self.dismiss)
+        toolbar.addWidget(self.inspect_button)
+        toolbar.addWidget(self.dismiss_button)
+        source.addLayout(toolbar)
         self.sources = QLabel()
         self.sources.setTextFormat(Qt.PlainText)
         self.sources.setWordWrap(True)
-        self.sources.setObjectName("material")
-        layout.addWidget(self.sources)
+        self.sources.setObjectName("quickSourceTitle")
+        source.addWidget(self.sources)
+        self.source_metadata = self._source_label(source, "quickSourceMeta")
+        self.source_identity = self._source_label(source, "quickSourceMeta")
+        self.source_evidence = self._source_label(source, "quickEvidence")
+
+        self.previews = QScrollArea()
+        self.previews.setObjectName("quickImages")
+        self.previews.setAccessibleName("원본 캡처 목록")
+        self.previews.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.previews.setWidgetResizable(True)
+        self.previews.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.previews.setFixedHeight(84)
+        thumbnails = QWidget()
+        thumbnails.setObjectName("quickImageStrip")
+        self.preview = QHBoxLayout(thumbnails)
+        self.preview.setContentsMargins(0, 0, 0, 0)
+        self.preview.setSpacing(8)
+        self.preview.setAlignment(Qt.AlignLeft)
+        self.previews.setWidget(thumbnails)
+        source.addWidget(self.previews)
+        self.typed = QLineEdit()
+        self.typed.setMaxLength(12000)
+        self.typed.setPlaceholderText("업무 내용을 직접 입력한 뒤 Enter")
+        self.typed.setAccessibleName("직접 입력할 원문")
+        self.typed.returnPressed.connect(self.commit_typed)
+        self.typed.textChanged.connect(self.typed_changed)
+        source.addWidget(self.typed)
+        self.memo = QLineEdit()
+        self.memo.setPlaceholderText("이 자료에 덧붙일 메모")
+        self.memo.setAccessibleName("자료 메모")
+        source.addWidget(self.memo)
+        self.voice_controls = voice.controls(self.receive_voice, self.can_capture_voice, self) if voice is not None else None
+        if self.voice_controls is not None:
+            source.addWidget(self.voice_controls)
+        layout.addWidget(source_card)
+
         duplicate_row = QHBoxLayout()
         self.duplicate_notice = QLabel()
+        self.duplicate_notice.setObjectName("quickDuplicate")
         self.duplicate_notice.setTextFormat(Qt.PlainText)
         self.duplicate_notice.setWordWrap(True)
         self.duplicate_link = button("기존 업무에 연결…", self.inspect)
         duplicate_row.addWidget(self.duplicate_notice, 1)
         duplicate_row.addWidget(self.duplicate_link)
         layout.addLayout(duplicate_row)
-        self.preview = QHBoxLayout()
-        self.preview.setAlignment(Qt.AlignLeft)
-        layout.addLayout(self.preview)
-        self.typed = QLineEdit()
-        self.typed.setMaxLength(12000)
-        self.typed.setPlaceholderText("업무 내용을 직접 입력한 뒤 Enter")
-        self.typed.returnPressed.connect(self.commit_typed)
-        self.typed.textChanged.connect(self.typed_changed)
-        layout.addWidget(self.typed)
-        self.memo = QLineEdit()
-        self.memo.setPlaceholderText("이 자료에 덧붙일 메모")
-        layout.addWidget(self.memo)
-        if voice is not None:
-            layout.addWidget(voice.controls(self.receive_voice, self.can_capture_voice, self))
         self.undo_button = button("방금 자동 등록 취소", self.undo_registration)
-        layout.addWidget(self.undo_button)
+        layout.addWidget(self.undo_button, alignment=Qt.AlignLeft)
+        self.content_label = QLabel()
+        self.content_label.setObjectName("quickSection")
+        layout.addWidget(self.content_label)
         self.original = QTextBrowser()
+        self.original.setObjectName("quickOriginal")
         self.original.setAccessibleName("분석할 원문")
         self.original.setOpenExternalLinks(False)
-        layout.addWidget(self.original,1)
+        self.original.setMinimumHeight(96)
+        layout.addWidget(self.original, 1)
         self.results = QListWidget()
+        self.results.setObjectName("quickResults")
+        self.results.setAccessibleName("등록할 업무 제안")
+        self.results.setAccessibleDescription("화살표로 이동하고 스페이스로 등록할 업무를 선택합니다.")
+        self.results.setResizeMode(QListView.ResizeMode.Adjust)
+        self.results.setSpacing(4)
+        self.results.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+        self.results.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.results.setItemDelegate(_ReviewCards(self.results))
         self.results.itemDoubleClicked.connect(self.edit_date)
-        layout.addWidget(self.results, 1)
+        self.result_area = QWidget()
+        result_layout = QVBoxLayout(self.result_area)
+        result_layout.setContentsMargins(0, 0, 0, 0)
+        result_layout.addWidget(self.results)
+        self.reference_notice = self._source_label(result_layout, "quickSourceMeta")
+        result_layout.addStretch()
+        result_layout.setStretch(0, 1)
+        layout.addWidget(self.result_area, 1)
         self.message = QLabel()
+        self.message.setObjectName("quickNotice")
         self.message.setTextFormat(Qt.PlainText)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
@@ -156,7 +298,9 @@ class QuickInput(QDialog):
         self.cancel_button = button("분석 취소", self.cancel_analysis)
         self.cancel_button.setAccessibleName("진행 중인 분석 취소")
         self.approve_button = button("선택 업무 등록", self.approve, True)
-        for control in (self.manual, self.check_date, self.analyze_button, self.cancel_button, self.approve_button):
+        actions.addWidget(self.manual)
+        actions.addStretch()
+        for control in (self.cancel_button, self.check_date, self.analyze_button, self.approve_button):
             actions.addWidget(control)
         layout.addLayout(actions)
         self.confirmed = {}
@@ -166,6 +310,15 @@ class QuickInput(QDialog):
         self.paste_key.activated.connect(self.paste)
         self.memo.editingFinished.connect(self.save_memo)
         self.reload()
+
+    @staticmethod
+    def _source_label(layout, name):
+        label = QLabel()
+        label.setObjectName(name)
+        label.setTextFormat(Qt.PlainText)
+        label.setWordWrap(True)
+        layout.addWidget(label)
+        return label
 
     def typed_changed(self):
         self.analyze_button.setEnabled(not self.cancel and session_block_reason() is None
@@ -193,6 +346,17 @@ class QuickInput(QDialog):
         pending = not record or record["state"] == "pending"
         can_undo = bool(record and self.store._connection.execute("""SELECT 1 FROM ai_registration_auto_tasks a JOIN ai_registration_policy p
             ON a.request_id=p.request_id WHERE a.request_id=? AND a.task_id IS NOT NULL AND p.undone_utc IS NULL""",(self.source_id,)).fetchone())
+        self.title_label.setText("업무 등록 검토" if ready else "빠른 입력")
+        self.paste_button.setVisible(pending)
+        self.attach_button.setVisible(pending)
+        if pending and self.source_toolbar.indexOf(self.sources) >= 0:
+            self.source_toolbar.removeWidget(self.sources)
+            self.source_layout.insertWidget(1, self.sources)
+        elif not pending and self.source_layout.indexOf(self.sources) >= 0:
+            self.source_layout.removeWidget(self.sources)
+            self.source_toolbar.insertWidget(0, self.sources, 1)
+        if self.voice_controls is not None:
+            self.voice_controls.setVisible(pending)
         self.typed.setVisible(pending)
         self.typed.setReadOnly(bool(self.cancel))
         self.undo_button.setVisible(can_undo)
@@ -203,11 +367,16 @@ class QuickInput(QDialog):
                 self.preview.takeAt(0).widget().deleteLater()
             for idx, (_,data) in enumerate(record["images"] if record else (),1):
                 thumb = QLabel()
+                thumb.setObjectName("quickThumb")
+                thumb.setFixedSize(110, 66)
+                thumb.setAlignment(Qt.AlignCenter)
                 pixmap = QPixmap()
                 if pixmap.loadFromData(data):
-                    thumb.setPixmap(pixmap.scaled(120,76,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+                    thumb.setPixmap(pixmap.scaled(104, 60, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                thumb.setAccessibleName(f"원본 캡처 {idx}")
                 thumb.setToolTip(f"캡처 {idx} · 원본·공문 정보에서 확대")
                 self.preview.addWidget(thumb)
+        self.previews.setVisible(self.preview.count() > 0)
         self.inspect_button.setEnabled(bool(record))
         self.dismiss_button.setEnabled(bool(record) and record["state"] in ("pending","ready") and self.cancel is None)
         self.original.setVisible(pending)
@@ -215,13 +384,12 @@ class QuickInput(QDialog):
             contents = [record["input"], *(d["file_name"]+"\n"+(d["extracted_text"] or d["detail"]) for d in record["documents"])] if record else []
             self.original.setPlainText("\n\n".join(value for value in contents if value))
             self.original.setPlaceholderText("Win + Shift + S로 캡처한 뒤 Ctrl + V로 붙여넣거나 공문 파일을 추가하세요.")
-        self.results.setVisible(not pending)
+        self.result_area.setVisible(not pending)
         self.results.clear()
         self.memo.setText(record.get("memo", "") if record else "")
         self.memo.setReadOnly(ready or self.cancel is not None)
-        self.sources.setText((record["input"].splitlines()[0][:70] if record["input"] else '첨부 자료') +
-                             f"   ·   캡처 {len(record['images'])}장   ·   문서 {len(record['documents'])}개" if record else
-                             "공문 텍스트나 캡처를 붙여넣으세요. 원본은 이 PC에 먼저 저장됩니다.")
+        self.memo.setVisible(pending or bool(self.memo.text()))
+        self._show_source(record)
         duplicates = self._duplicates() if ready else []
         self.duplicate_notice.setText(f"공문번호·발신처·시행일이 일치하는 기존 업무 {len(duplicates)}건")
         self.duplicate_notice.setVisible(bool(duplicates))
@@ -234,21 +402,35 @@ class QuickInput(QDialog):
             due = proposal["due_date"]
             if pos in self.confirmed:
                 due, status = self.confirmed[pos], "사용자 확인"
-            detail_lines = [proposal["title"], f"{due or '—'}  ·  {status}    {proposal['date_evidence'] or ''}"]
+            deadline = f"마감 {due} · {status}" if due else status
+            details = []
+            if proposal["date_evidence"]:
+                details.append(("날짜 근거 · " + proposal["date_evidence"], True))
             if proposal.get("due_time"):
-                detail_lines.append("마감 시각 "+proposal["due_time"]+" · "+(proposal.get("due_time_evidence") or "원본 확인 필요"))
+                details.append(("마감 시각 · " + proposal["due_time"], False))
+                details.append(("시각 근거 · " + (proposal.get("due_time_evidence") or "원본 확인 필요"), True))
             if proposal.get("condition"):
-                detail_lines.append("조건 · "+proposal["condition"])
+                state = "본문 일치" if proposal["condition_grounded"] else "캡처 원본 확인 필요"
+                details.append((f"조건 · {proposal['condition']} · {state}", False))
             if proposal.get("category"):
                 state = "본문 일치" if proposal.get("category_grounded") else "캡처 원본 확인 필요"
-                detail_lines.append(f"분류 제안 · {proposal['category']} · {state}\n{proposal['category_evidence']}")
+                details.append((f"분류 제안 · {proposal['category']} · {state}", False))
+                details.append(("분류 근거 · " + proposal["category_evidence"], True))
             if proposal.get("details_need_review") and not (proposal.get("due_time") or proposal.get("condition")):
-                detail_lines.append("본문에서 시각·조건을 확인할 수 없어 제외했습니다.")
-            item = QListWidgetItem("\n".join(detail_lines))
+                details.append(("본문에서 시각·조건을 확인할 수 없어 제외했습니다.", True))
+            item = QListWidgetItem("\n".join([proposal["title"], deadline, *(line for line, _ in details)]))
             item.setData(Qt.ItemDataRole.UserRole, (pos, proposal["date_status"], due))
+            item.setData(_REVIEW_ROLE, (proposal["title"], deadline, status in ("추정", "판독 불가"), details))
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
             self.results.addItem(item)
+        count = self.results.count()
+        reference = (record["no_action_required"] or "") if ready else ""
+        self.content_label.setText("원문 미리보기" if pending else f"업무 제안 {count}건" if count else "참고 자료" if reference else "")
+        self.content_label.setVisible(bool(self.content_label.text()))
+        self.results.setVisible(count > 0)
+        self.reference_notice.setText(reference)
+        self.reference_notice.setVisible(bool(reference))
         self.analyze_button.setVisible(pending)
         self.analyze_button.setEnabled((record is not None or bool(self.typed.text().strip()))
                                        and self.cancel is None and session_block_reason() is None)
@@ -258,11 +440,47 @@ class QuickInput(QDialog):
         self.approve_button.setVisible(ready and self.results.count() > 0)
         self.check_date.setVisible(ready and self.results.count() > 0)
         if ready:
-            self.message.setText(record["no_action_required"] or "날짜와 분류 근거를 확인하고 등록할 업무를 선택하세요.")
+            self.message.setText("등록할 업무를 선택하고 날짜와 근거를 확인하세요." if count else
+                                 "원본은 자료함에 보관됩니다." if reference else "")
         else:
             categories = ", 기존 분류 이름" if self.store.ai_categories() else ""
             self.message.setText(session_block_reason() or
                                  f"공식 Claude Code 구독 CLI로 선택한 원본, 메모{categories}를 전송합니다.")
+
+    def _show_source(self, record):
+        title = "원본 자료"
+        summary = "공문 텍스트나 캡처를 추가하면 이 PC에 먼저 저장됩니다."
+        identity = evidence = ""
+        if record:
+            lines = [line.strip() for line in record["input"].splitlines() if line.strip()]
+            documents = record["documents"]
+            title = next((line for line in lines if not line.startswith(("공문번호:", "발신처:", "시행일:"))),
+                         lines[0] if lines else "")[:70]
+            title = title or (documents[0]["file_name"] if documents else "캡처 자료" if record["images"] else "원본 자료")
+            amounts = []
+            if record["images"]:
+                amounts.append(f"캡처 {len(record['images'])}장")
+            if documents:
+                amounts.append(f"문서 {len(documents)}개")
+            summary = " · ".join(["원본 보관됨", *amounts])
+            key = self.store._connection.execute(
+                "SELECT number,sender,issued FROM source_document_keys WHERE request_id=?", (self.source_id,)
+            ).fetchone()
+            if key or record.get("suggested_evidence"):
+                if key:
+                    number, sender, issued = key
+                    state = "공문 확인됨"
+                else:
+                    number, sender, issued = (record["suggested_" + name] for name in ("number", "sender", "issued"))
+                    state = "공문 정보 제안"
+                    evidence = "공문 근거 · " + record["suggested_evidence"]
+                identity = " · ".join(value for value in (state, number, sender, issued) if value)
+        self.sources.setText(title)
+        self.source_metadata.setText(summary)
+        self.source_identity.setText(identity)
+        self.source_identity.setVisible(bool(identity))
+        self.source_evidence.setText(evidence)
+        self.source_evidence.setVisible(bool(evidence))
 
     def save_memo(self):
         if self.source_id and not self.memo.isReadOnly() and not self.cancel:

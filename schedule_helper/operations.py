@@ -222,7 +222,7 @@ def apply_auto(store,source):
             ON r.id=p.request_id WHERE r.id=? AND r.state='ready' AND p.applied_utc IS NULL""",(source,)).fetchone()
         if not row: return 0
         db.execute("UPDATE ai_registration_policy SET applied_utc=? WHERE request_id=?",(_utc_now(),source))
-        if matches(store,source) or db.execute("SELECT 1 FROM ai_document_suggestions WHERE request_id=?",(source,)).fetchone():
+        if db.execute("SELECT 1 FROM ai_document_suggestions WHERE request_id=?",(source,)).fetchone() or matches(store,source):
             return 0
         text=row["input"]+"\n"+"\n".join(r[0] for r in db.execute(
             "SELECT extracted_text FROM ai_registration_documents WHERE request_id=? AND status='extracted'",(source,)))

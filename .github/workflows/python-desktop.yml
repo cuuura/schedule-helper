@@ -52,10 +52,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $previous = Join-Path $env:RUNNER_TEMP 'ScheduleHelper-previous-0.8.2.exe'
-          gh release download python-v0.8.2 --repo $env:GITHUB_REPOSITORY --pattern 'ScheduleHelper-Python-Setup.exe' --output $previous
+          $previous = Join-Path $env:RUNNER_TEMP 'ScheduleHelper-previous-0.8.3.exe'
+          gh release download python-v0.8.3 --repo $env:GITHUB_REPOSITORY --pattern 'ScheduleHelper-Python-Setup.exe' --output $previous
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash $previous).Hash -ne '4bda4e9858c94765ab8c758978ab65f10a56de0e97f859eb3f245129daee0e67') { throw 'Previous installer checksum mismatch' }
+          if ((Get-FileHash $previous).Hash -ne 'ef195768c6bbb5371f14dbf0859795ed0e2de8078ecaa6f65ab81d06da9628d5') { throw 'Previous installer checksum mismatch' }
           python -m windows_python.package_smoke release $previous
       - name: Capture the actual packaged application
         run: |

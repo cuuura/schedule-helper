@@ -44,6 +44,9 @@ def _table(headers, name):
     list_view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     list_view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     list_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    list_view.setShowGrid(False)
+    list_view.verticalHeader().setDefaultSectionSize(max(32, list_view.fontMetrics().height() + 14))
+    list_view.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     list_view.verticalHeader().hide()
     list_view.horizontalHeader().setStretchLastSection(True)
     list_view.setAlternatingRowColors(True)
@@ -58,6 +61,7 @@ def _fill(table, rows, columns):
             value = label(row) if callable(label) else row.get(label)
             text = "" if value is None else str(value)
             item = QTableWidgetItem(text)
+            item.setToolTip(text)
             if column == 0:
                 item.setData(Qt.ItemDataRole.UserRole, row)
             table.setItem(index, column, item)

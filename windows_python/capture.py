@@ -24,7 +24,10 @@ def main(executable: Path, database: Path, destination: Path) -> None:
                                  timeout=45, check=False)
         finally:
             if log.is_file():
-                print(log.read_text(encoding="utf-8", errors="replace"), flush=True)
+                diagnostic = log.read_text(encoding="utf-8", errors="replace")
+                print(diagnostic, flush=True)
+                if "Traceback (most recent call last):" in diagnostic:
+                    raise RuntimeError(f"{screen}: unhandled exception while rendering the packaged GUI")
         if run.returncode:
             raise RuntimeError(f"{screen}: packaged GUI exited {run.returncode} (0x{run.returncode & 0xffffffff:08x})")
         with png.open("rb") as image:

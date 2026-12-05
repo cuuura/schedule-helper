@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -30,7 +31,6 @@ from PySide6.QtWidgets import (
 from .overlay_placement import (DEFAULT_HOTKEY, OverlaySettings, WindowsAppBar,
                                 hotkey_native, hotkey_text, select_tasks)
 
-_TEAL = "#14685D"
 _PANEL_WIDTH = 352
 _PANEL_HEIGHT = 420
 _HEADER_HEIGHT = 48
@@ -38,28 +38,55 @@ _GROUPS = ("마감 초과", "알림 도달", "24시간 이내", "미리 챙길 �
 _TOOL_FLAGS = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
 
 _STYLE = """
-QWidget#overlayHeader { background: #14685d; color: white; border-radius: 8px; }
-QWidget#overlayBody, QWidget#overlayAlert { background: #f8fbf9; border: 1px solid #c9dfd8; border-radius: 8px; }
-QLabel#countChip { background: #25796d; color: white; border-radius: 9px; padding: 3px 8px; }
-QWidget#overlayHeader[urgent="true"], QWidget#overlayBody[urgent="true"] { border: 2px solid #e8a744; }
-QLabel#countChip[urgent="true"] { background: #ffe5b2; color: #663805; }
-QPushButton#headerAction { background: transparent; color: white; border: none; padding: 5px 4px; text-align: left; font-weight: 700; }
-QPushButton#dashboard { background: #25796d; color: white; border: none; border-radius: 5px; padding: 5px 8px; }
-QPushButton#dashboard:hover, QPushButton#headerAction:hover { background: #307f73; }
+QWidget#overlayHeader { background: #172b43; color: #ffffff; border: 1px solid #172b43;
+    border-top-left-radius: 9px; border-top-right-radius: 9px; }
+QWidget#overlayHeader[editing="true"] { background: #245c97; border-color: #245c97; }
+QWidget#overlayBody { background: #f3f6fa; border: 1px solid #cbd7e4;
+    border-bottom-left-radius: 9px; border-bottom-right-radius: 9px; }
+QWidget#overlayBody[editing="true"] { border: 2px solid #245c97; }
+QWidget#overlayHeader[urgent="true"], QWidget#overlayBody[urgent="true"] { border: 2px solid #c57a23; }
+QLabel#countChip { background: #314b67; color: #ffffff; border-radius: 9px; padding: 4px 8px; font-size: 11px; font-weight: 700; }
+QLabel#countChip[urgent="true"] { background: #ffdfab; color: #59320b; }
+QPushButton#headerAction { background: transparent; color: #ffffff; border: none; border-radius: 4px;
+    padding: 4px 6px; text-align: left; font-size: 14px; font-weight: 700; }
+QPushButton#dashboard { background: #314b67; color: #ffffff; border: 1px solid #486382; border-radius: 5px; font-size: 15px; }
+QPushButton#dashboard:hover, QPushButton#headerAction:hover { background: #3c5c7e; }
 QWidget#taskList, QScrollArea#taskScroll { background: transparent; border: none; }
-QLabel#groupTitle { color: #37534d; font-weight: 700; padding: 7px 1px 2px 1px; }
-QFrame#taskCard { background: white; border: 1px solid #dce9e4; border-radius: 6px; }
-QFrame#taskCard[tone="late"] { background: #fff0ed; border-color: #efcbc3; border-left: 3px solid #a74432; }
-QFrame#taskCard[tone="soon"] { background: #fff7e7; border-color: #f1dfb8; border-left: 3px solid #9c601b; }
-QLabel#taskTitle { color: #1a2d27; font-weight: 650; }
-QLabel#taskMeta, QLabel#empty { color: #48655d; }
-QLabel#taskMeta[tone="late"] { color: #912f23; }
-QLabel#taskMeta[tone="soon"] { color: #865217; }
-QLabel#recommendedStart { color: #626c67; }
-QWidget#overlayFooter { background: #e6f2ed; border-radius: 6px; }
-QPushButton#footerAction, QPushButton#completeAction { color: #145d51; background: white; border: 1px solid #c3dcd3; border-radius: 5px; padding: 4px 8px; }
-QPushButton#footerAction:hover, QPushButton#completeAction:hover { background: #edf8f3; }
-QPushButton#footerAction:focus, QPushButton#completeAction:focus { border-color: #14685d; }
+QScrollArea#taskScroll QScrollBar:vertical { width: 7px; background: #e9eff6; border: none; border-radius: 3px; }
+QScrollArea#taskScroll QScrollBar::handle:vertical { background: #a9bad0; min-height: 24px; border-radius: 3px; }
+QScrollArea#taskScroll QScrollBar::add-line:vertical, QScrollArea#taskScroll QScrollBar::sub-line:vertical { height: 0; }
+QScrollArea#taskScroll QScrollBar::add-page:vertical, QScrollArea#taskScroll QScrollBar::sub-page:vertical { background: transparent; }
+QLabel#groupTitle { color: #374c65; font-size: 11px; font-weight: 700; padding: 1px 0; }
+QLabel#groupTitle[tone="late"] { color: #962e28; }
+QLabel#groupTitle[tone="soon"] { color: #794710; }
+QLabel#groupCount { color: #425670; background: #e4ebf4; border-radius: 7px; padding: 1px 6px; font-size: 11px; }
+QFrame#taskCard { background: #ffffff; border: 1px solid #dce4ee; border-left: 3px solid #76a1ca; border-radius: 6px; }
+QFrame#taskCard[tone="late"] { background: #fff6f4; border-color: #ecd0ce; border-left: 3px solid #ad3c33; }
+QFrame#taskCard[tone="soon"] { background: #fffbf1; border-color: #eddfc1; border-left: 3px solid #b87122; }
+QFrame#taskCard[tone="waiting"] { border-left-color: #899caf; }
+QLabel#taskTitle { color: #172b43; font-size: 13px; font-weight: 700; }
+QLabel#taskMeta { color: #245c97; font-size: 11px; font-weight: 650; }
+QLabel#taskMeta[tone="late"] { color: #962e28; }
+QLabel#taskMeta[tone="soon"] { color: #794710; }
+QLabel#workflowStatus, QLabel#recommendedStart, QLabel#empty { color: #536478; font-size: 11px; }
+QLabel#priorityMark { color: #315477; background: #e8eff8; border-radius: 7px; padding: 1px 5px; font-size: 10px; font-weight: 700; }
+QLabel#priorityMark[tone="late"] { color: #962e28; background: #fae3df; }
+QWidget#overlayFooter { background: #e8eef6; border: 1px solid #d8e2ee; border-radius: 6px; }
+QLabel#waitingChip { color: #334c66; font-size: 11px; font-weight: 700; }
+QPushButton#footerAction, QPushButton#completeAction { color: #203f61; background: #ffffff; border: 1px solid #cbd7e4;
+    border-radius: 5px; padding: 4px 8px; font-size: 11px; font-weight: 650; }
+QPushButton#footerAction:hover, QPushButton#completeAction:hover { background: #e9f0fa; }
+QPushButton#footerAction:disabled { background: #edf2f8; border-color: #d7e1ec; color: #52657c; }
+QPushButton#footerAction:focus, QPushButton#completeAction:focus { border-color: #245c97; }
+QWidget#overlayAlert { background: #ffffff; border: 1px solid #cbd7e4; border-radius: 9px; }
+QWidget#overlayAlert[tone="persistent"] { border: 2px solid #ad3c33; }
+QLabel#alertBand { color: #25486b; background: #e8eff8; border-radius: 5px; font-size: 11px; font-weight: 700; padding: 5px 8px; }
+QLabel#alertBand[tone="persistent"] { background: #ad3c33; color: white; }
+QLabel#alertTitle { color: #172b43; font-size: 16px; font-weight: 700; }
+QLabel#alertDeadline { color: #794710; background: #fff4df; border-radius: 4px; font-size: 11px; font-weight: 700; padding: 4px 7px; }
+QLabel#alertDetail { color: #425670; font-size: 12px; }
+QWidget#overlayAlert QPushButton#completeAction { background: #245c97; color: #ffffff; border-color: #245c97; }
+QWidget#overlayAlert QPushButton#completeAction:hover { background: #174878; }
 """
 
 
@@ -76,6 +103,13 @@ def _button(text: str, name: str, action: Callable[[], Any]) -> QPushButton:
     button.setObjectName(name)
     button.clicked.connect(action)
     return button
+
+
+def _visual_state(widget: QWidget, name: str, value: bool) -> None:
+    widget.setProperty(name, value)
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+    widget.update()
 
 
 class _WindowsInput:
@@ -223,7 +257,7 @@ class OverlayController(QObject):
         self.header = self._window("업무 비서 · 오버레이 헤더", "overlayHeader")
         self.header.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus, True)
         head = QHBoxLayout(self.header)
-        head.setContentsMargins(11, 5, 9, 5)
+        head.setContentsMargins(9, 5, 9, 5)
         head.setSpacing(8)
         self._heading = _button("업무 비서", "headerAction", self._toggle_edit)
         self._heading.setAccessibleDescription("패널 조작 모드 전환")
@@ -234,13 +268,15 @@ class OverlayController(QObject):
         head.addWidget(self._count)
         dashboard = _button("≡", "dashboard", self._visit_dashboard)
         dashboard.setAccessibleName("대시보드 열기")
+        dashboard.setToolTip("대시보드 열기")
         dashboard.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        dashboard.setFixedSize(29, 27)
         head.addWidget(dashboard)
 
         self.body = self._window("업무 비서 · 오버레이 본문", "overlayBody")
         layout = QVBoxLayout(self.body)
-        layout.setContentsMargins(11, 8, 11, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(11, 10, 11, 10)
+        layout.setSpacing(9)
         scroll = QScrollArea()
         scroll.setAccessibleName("오버레이 업무")
         scroll.setObjectName("taskScroll")
@@ -251,14 +287,17 @@ class OverlayController(QObject):
         self._card_layout = QVBoxLayout(self._cards)
         self._card_layout.setContentsMargins(0, 0, 2, 1)
         self._card_layout.setSpacing(5)
+        self._card_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         scroll.setWidget(self._cards)
         layout.addWidget(scroll, 1)
         footer = QWidget()
         footer.setObjectName("overlayFooter")
         footer_layout = QVBoxLayout(footer)
-        footer_layout.setContentsMargins(7, 5, 7, 5)
+        footer_layout.setContentsMargins(7, 6, 7, 6)
+        footer_layout.setSpacing(5)
         actions = QHBoxLayout()
-        self._waiting = _text("대기 0")
+        actions.setSpacing(5)
+        self._waiting = _text("대기 0", "waitingChip")
         actions.addWidget(self._waiting)
         actions.addStretch()
         self._quick_button = _button("빠른 입력…", "footerAction", self._visit_quick)
@@ -268,12 +307,13 @@ class OverlayController(QObject):
         actions.addWidget(self._recovery_button)
         footer_layout.addLayout(actions)
         queues = QHBoxLayout()
+        queues.setSpacing(5)
         self._queue_buttons = {}
         for name, action in (("확인함", open_review), ("미처리 자료함", open_pending)):
             if action is not None:
                 control = _button(f"{name} 0", "footerAction", lambda _checked=False, callback=action: self._visit(callback))
                 control.setAccessibleName(name)
-                queues.addWidget(control)
+                queues.addWidget(control, 1)
                 self._queue_buttons[name] = control
         if self._queue_buttons:
             footer_layout.addLayout(queues)
@@ -506,6 +546,8 @@ class OverlayController(QObject):
             self._windows.restore(prior)
 
     def _set_input(self, editing: bool) -> None:
+        for widget in (self.header, self.body):
+            _visual_state(widget, "editing", editing)
         self.body.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not editing)
         self.body.setWindowOpacity(0.99 if self._windows else 1.0)
         self._hovered = False
@@ -611,10 +653,7 @@ class OverlayController(QObject):
         if urgent != self._urgent_count:
             self._urgent_count = urgent
             for widget in (self.header, self.body, self._count):
-                widget.setProperty("urgent", urgent > 0)
-                widget.style().unpolish(widget)
-                widget.style().polish(widget)
-                widget.update()
+                _visual_state(widget, "urgent", urgent > 0)
         if snapshot != self._snapshot:
             self._snapshot = snapshot
             self._draw_tasks()
@@ -652,26 +691,45 @@ class OverlayController(QObject):
         for number, items in enumerate(groups):
             if not items:
                 continue
-            self._card_layout.addWidget(_text(f"{_GROUPS[number]} {len(items)}", "groupTitle"))
-            tone = "late" if number == 0 else "soon" if number <= 2 else "normal"
-            for identifier, title, due, status, _, recommended_start in items:
-                self._card_layout.addWidget(self._task_card(identifier, title, due, status, tone, recommended_start))
+            tone = "late" if number == 0 else "soon" if number <= 2 else "waiting" if number == 4 else "normal"
+            heading_row = QWidget()
+            heading = QHBoxLayout(heading_row)
+            heading.setContentsMargins(2, 3, 1, 0)
+            heading.setSpacing(5)
+            group = _text(_GROUPS[number], "groupTitle")
+            group.setProperty("tone", tone)
+            heading.addWidget(group)
+            heading.addWidget(_text(str(len(items)), "groupCount"))
+            heading.addStretch()
+            self._card_layout.addWidget(heading_row)
+            for identifier, title, due, status, priority, recommended_start in items:
+                self._card_layout.addWidget(self._task_card(identifier, title, due, status, tone, priority, recommended_start))
         self._card_layout.addStretch()
+        self._card_layout.activate()
         if selected is not None:
             for button in self._complete_buttons:
                 if button.property("taskId") == selected:
                     button.setFocus()
                     break
 
-    def _task_card(self, identifier: Any, title: str, due: str, status: str, tone: str, recommended_start: str) -> QFrame:
+    def _task_card(self, identifier: Any, title: str, due: str, status: str, tone: str, priority: int,
+                   recommended_start: str) -> QFrame:
         card = QFrame()
         card.setObjectName("taskCard")
         card.setProperty("tone", tone)
+        card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         row = QHBoxLayout(card)
-        row.setContentsMargins(9, 6, 8, 6)
+        row.setContentsMargins(10, 7, 9, 7)
         labels = QVBoxLayout()
-        labels.setSpacing(2)
-        labels.addWidget(_text(title, "taskTitle", wrap=True))
+        labels.setSpacing(3)
+        headline = QHBoxLayout()
+        headline.setSpacing(5)
+        headline.addWidget(_text(title, "taskTitle", wrap=True), 1)
+        if priority > 0:
+            marker = _text("긴급" if priority > 1 else "중요", "priorityMark")
+            marker.setProperty("tone", "late" if priority > 1 else "normal")
+            headline.addWidget(marker, alignment=Qt.AlignmentFlag.AlignTop)
+        labels.addLayout(headline)
         if due:
             try:
                 has_time = "T" in due or " " in due
@@ -681,11 +739,17 @@ class OverlayController(QObject):
                     due += parsed.strftime(" %H:%M")
             except ValueError:
                 pass
-        description = " · ".join(part for part in (due, status) if part)
-        if description:
-            meta = _text(description, "taskMeta", wrap=True)
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(7)
+        if due:
+            meta = _text(f"마감 {due}", "taskMeta", wrap=True)
             meta.setProperty("tone", tone)
-            labels.addWidget(meta)
+            meta_row.addWidget(meta)
+        if status and status not in {"할 일", "마감 초과", "알림 도달", "24시간 이내", "기다리는 중"}:
+            meta_row.addWidget(_text(status, "workflowStatus", wrap=True))
+        if meta_row.count():
+            meta_row.addStretch()
+            labels.addLayout(meta_row)
         if recommended_start:
             labels.addWidget(_text(f"권장 착수 · {recommended_start}", "recommendedStart", wrap=True))
         row.addLayout(labels, 1)
@@ -807,12 +871,27 @@ class OverlayController(QObject):
             self._alert.deleteLater()
         self._alert_hwnd = 0
         alert = self._alert = self._window("업무 알림", "overlayAlert")
+        persistent = mode == "persistent"
+        alert.setProperty("tone", "persistent" if persistent else "normal")
         layout = QVBoxLayout(alert)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.addWidget(_text(title, "taskTitle", wrap=True))
-        if detail:
-            layout.addWidget(_text(detail, "taskMeta", wrap=True))
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(7)
+        first_line, _, remaining = detail.partition("\n")
+        cue, _, inline = first_line.partition(" · ")
+        if cue.startswith(("마감 ", "오늘 마감", "알림 시각", "대기 재확인", "다시 확인할")):
+            caption = cue
+            detail = "\n".join(line for line in (inline, remaining) if line)
+        else:
+            caption = "확인이 필요한 알림" if persistent else "업무 알림"
+        band = _text(caption, "alertBand", wrap=True)
+        band.setProperty("tone", "persistent" if persistent else "normal")
+        layout.addWidget(band)
+        layout.addWidget(_text(title, "alertTitle", wrap=True))
+        for line in detail.splitlines():
+            if line:
+                layout.addWidget(_text(line, "alertDeadline" if line.startswith("기한 ") else "alertDetail", wrap=True))
         actions = QHBoxLayout()
+        actions.setSpacing(5)
         if task_id is not None:
             def complete() -> None:
                 alert.hide()
@@ -830,7 +909,7 @@ class OverlayController(QObject):
             actions.addWidget(_button("60분 연기" if mode == "normal" else "10분 연기", "footerAction", defer))
         actions.addWidget(_button("확인", "footerAction", alert.hide))
         layout.addLayout(actions)
-        alert.resize(_PANEL_WIDTH, max(115, alert.sizeHint().height()))
+        alert.resize(_PANEL_WIDTH, max(115, layout.totalHeightForWidth(_PANEL_WIDTH)))
         screen = self._app.screenAt(QCursor.pos()) or self._app.primaryScreen()
         area = screen.availableGeometry()
         alert.move(max(area.left(), area.right() - alert.width() - 15), max(area.top(), area.bottom() - alert.height() - 15))

@@ -1,9 +1,10 @@
 import os
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PySide6.QtWidgets import QApplication, QLabel
+    from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton
 except ModuleNotFoundError:
     QApplication = None
 else:
@@ -36,3 +37,36 @@ class OverlayNotificationTests(unittest.TestCase):
         self.assertFalse(overlay.header.property("urgent"))
         self.assertFalse(overlay.body.property("urgent"))
         self.assertEqual(overlay._count.text(), "미완료 1")
+
+    def test_editing_keeps_actions_at_natural_height_inside_scrollable_card_list(self):
+        with patch("schedule_helper.qt_overlay._WindowsInput", return_value=None):
+            overlay = OverlayController(lambda: None, lambda: None, lambda _: None,
+                                        open_task=lambda _: None, wait_task=lambda _: None)
+        self.addCleanup(overlay.close)
+        overlay.update([{"id": index, "title": f"확인서 제출 {index}", "due": "2026-12-09T18:00", "status": "24시간 이내"}
+                        for index in range(5)])
+        overlay.show()
+        overlay._toggle_edit()
+        self.app.processEvents()
+        self.assertEqual(overlay.header.width(), 352)
+        self.assertEqual(overlay.body.width(), 352)
+        self.assertTrue(overlay.header.property("editing"))
+        self.assertGreater(overlay._cards.height(), overlay.body.height() - 80)
+        for card in overlay._cards.findChildren(QFrame, "taskCard"):
+            if card.isVisible():
+                self.assertGreaterEqual(card.height(), card.minimumSizeHint().height())
+                self.assertEqual(len(card.findChildren(QPushButton)), 3)
+
+    def test_persistent_card_exposes_deadline_and_detail_at_fixed_width(self):
+        opened = []
+        with patch("schedule_helper.qt_overlay._WindowsInput", return_value=None):
+            overlay = OverlayController(lambda: None, lambda: None, lambda _: None, open_task=opened.append)
+        self.addCleanup(overlay.close)
+        self.assertTrue(overlay.show_reminder("확인서 제출", "마감 10분 전\n기한 2026-12-09 18:00\n제출 서류를 확인해 주세요.",
+                                              mode="persistent", task_id=7, snooze=lambda: None))
+        alert = overlay._alert
+        self.assertEqual(alert.width(), 352)
+        self.assertEqual(alert.findChild(QLabel, "alertBand").text(), "마감 10분 전")
+        self.assertEqual(alert.findChild(QLabel, "alertDeadline").text(), "기한 2026-12-09 18:00")
+        next(button for button in alert.findChildren(QPushButton) if button.text() == "상세").click()
+        self.assertEqual(opened, [7])
