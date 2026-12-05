@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Iterable, Iterator, Mapping
 
 from ._desktop_schema import COLUMNS, SCHEMA
+from .task_chat import TaskChatStore
 
 MAX_IMAGES = 5
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -100,7 +101,7 @@ def _images(values: Iterable[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
     return results
 
 
-class DesktopStore:
+class DesktopStore(TaskChatStore):
     """Open a native desktop database without changing the legacy verification CLI."""
 
     def __init__(self, path: str | Path, *, read_only: bool = False):
@@ -242,6 +243,19 @@ class DesktopStore:
             ORDER BY t.id
             """
         )]
+
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        row = self._connection.execute("SELECT value FROM sample_settings WHERE key=?", (key,)).fetchone()
+        return row[0] if row is not None else default
+
+    def set_setting(self, key: str, value: str | None) -> None:
+        if value is None:
+            self._connection.execute("DELETE FROM sample_settings WHERE key=?", (key,))
+        else:
+            self._connection.execute(
+                "INSERT INTO sample_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
 
     @staticmethod
     def _insert_task(connection: sqlite3.Connection, title: str, due: str | None) -> int:

@@ -68,6 +68,10 @@ class Workspace(QMainWindow):
     def __init__(self, store):
         super().__init__()
         self.store = store
+        from .planning import PlanningStore
+        self.planning = PlanningStore(store)
+        self.runtime = self.chat = None
+        self.task_selection = None
         self.view_month = today().replace(day=1)
         self.section = "통합 현황"
         self.selected_day = None
@@ -86,7 +90,7 @@ class Workspace(QMainWindow):
         nav.setContentsMargins(12,22,12,18)
         nav.addWidget(label("업무 비서", "brand"))
         self.links = {}
-        for section in ("통합 현황","달력","업무 진행판","일자별 업무","확인함","미처리 자료함"):
+        for section in ("통합 현황","달력","업무 진행판","일자별 업무","확인함","미처리 자료함","연간 업무·기록","설정","브리핑"):
             link = button(section, lambda _, name=section: self.navigate(name))
             link.setObjectName("nav")
             link.setCheckable(True)
@@ -104,6 +108,7 @@ class Workspace(QMainWindow):
         self.title = heading(self.section)
         bar.addWidget(self.title)
         bar.addStretch()
+        bar.addWidget(button("AI 대화", self.toggle_chat))
         bar.addWidget(button("직접 등록", self.manual))
         bar.addWidget(button("＋  빠른 입력", lambda: self.open_input(), True))
         layout.addLayout(bar)
@@ -136,10 +141,42 @@ class Workspace(QMainWindow):
         self.entries = QListWidget()
         self.entries.itemDoubleClicked.connect(self.open_row)
         layout.addWidget(self.entries,1)
+        from .planning_ui import PlanningPanel
+        from .qt_ai_settings import AiSettings
+        from .qt_preferences import PreferencesPanel
+        self.plan_panel = PlanningPanel(store, self.refresh)
+        layout.addWidget(self.plan_panel, 1)
+        self.settings_page = QScrollArea()
+        self.settings_page.setWidgetResizable(True)
+        options = QWidget()
+        settings_layout = QVBoxLayout(options)
+        settings_layout.addWidget(AiSettings(store, self.refresh))
+        settings_layout.addWidget(PreferencesPanel(store, self.refresh))
+        self.settings_page.setWidget(options)
+        layout.addWidget(self.settings_page, 1)
+        self.chat_layout = root
+        self.entries.itemClicked.connect(lambda item: self.select_task(item.data(Qt.UserRole)) if self.section in ("일자별 업무","브리핑") else None)
         self.refresh()
         self.clock = QTimer(self, interval=30000)
         self.clock.timeout.connect(self.refresh)
         self.clock.start()
+
+    def select_task(self, ident):
+        self.task_selection = ident
+        if self.chat:
+            self.chat.set_task(ident)
+
+    def toggle_chat(self):
+        if self.chat is None:
+            from .qt_chat import TaskChat
+            self.chat = TaskChat(self.store, self)
+            self.chat.setFixedWidth(315)
+            self.chat.updated.connect(self.refresh)
+            self.chat_layout.addWidget(self.chat)
+            self.chat.set_task(self.task_selection)
+            self.chat.show()
+        else:
+            self.chat.setVisible(not self.chat.isVisible())
 
     def navigate(self, section):
         self.section = section
@@ -156,6 +193,7 @@ class Workspace(QMainWindow):
         self.refresh()
 
     def refresh(self, *_):
+        occurrences = self.planning.refresh_today() if self.runtime else (0, 0)
         tasks = self.store.tasks()
         sources = self.store.sources()
         active = [t for t in tasks if t["status"] not in ("완료","끝남")]
@@ -170,7 +208,13 @@ class Workspace(QMainWindow):
         show_board = self.section in ("업무 진행판","통합 현황")
         self.cal.setVisible(show_cal)
         self.board.setVisible(show_board)
-        self.entries.setVisible(not show_cal and not show_board)
+        show_plan = self.section == "연간 업무·기록"
+        self.plan_panel.setVisible(show_plan)
+        self.settings_page.setVisible(self.section == "설정")
+        self.search.setVisible(self.section in ("일자별 업무","업무 진행판","통합 현황","달력","브리핑"))
+        if show_plan:
+            self.plan_panel.refresh()
+        self.entries.setVisible(self.section in ("일자별 업무","브리핑","확인함","미처리 자료함"))
         for w in (self.prev,self.month_title,self.nxt,self.current):
             w.setVisible(show_cal)
         if show_cal:
@@ -185,12 +229,27 @@ class Workspace(QMainWindow):
                 for task in visible:
                     if not self.selected_day or task["due"] == self.selected_day.isoformat():
                         self.add_row(self.entries,task["title"]+"    "+(task["due"] or "기한 없음"),task["id"])
+            elif self.section == "브리핑":
+                for task in sorted(active, key=lambda t: (t["due"] or "9999", t["id"])):
+                    if term in task["title"].casefold():
+                        self.add_row(self.entries,(task["due"] or "기한 미정")+"    "+task["title"]+"    "+task["status"],task["id"])
             else:
+                if self.section == "확인함":
+                    for caption, idx, items in (
+                            ("대기 재확인",1,self.planning.waiting_reviews()),
+                            ("연간 업무",0,[r for r in self.planning.annual_candidates(today().year) if r["state"]=="확인 대기"]),
+                            ("연간 취소",0,self.planning.annual_cancellations()),
+                            ("학습 제안",2,[r for r in self.planning.list_habits() if r["state"] in ("pending","제안")])):
+                        if items:
+                            self.add_row(self.entries, f"{caption}    {len(items)}건", f"tab/{idx}")
+                    for row in self.store.task_chat_rows():
+                        if row["state"] == "review":
+                            self.add_row(self.entries,"대화 변경 승인 · "+row["title"],f"chat/{row['task_id']}")
                 for r in sources:
                     if r["state"] == ("ready" if self.section == "확인함" else "pending"):
                         self.add_row(self.entries, r["input"][:120] or f"캡처 자료 #{r['id']}", r["id"])
         if self.overlay:
-            self.overlay.update(tasks)
+            self.overlay.update(self.runtime.refresh(tasks, new_occurrences=sum(occurrences)) if self.runtime else tasks)
 
     @staticmethod
     def add_row(widget, title, identifier):
@@ -203,9 +262,13 @@ class Workspace(QMainWindow):
         for i, text in enumerate("월화수목금토일"):
             self.grid.addWidget(label(text,"weekday"),0,i)
         weeks = calendar.Calendar().monthdatescalendar(self.view_month.year,self.view_month.month)
+        academic = self.store._connection.execute("SELECT name,day FROM academic_events").fetchall()
+        predicted = self.planning.annual_candidates(self.view_month.year)
         for week, days in enumerate(weeks,1):
             for col, day in enumerate(days):
                 events = [t["title"] for t in tasks if t["due"] == day.isoformat()]
+                events.extend("학사 · "+name for name, value in academic if value == day.isoformat())
+                events.extend("예상 · "+r["title"] for r in predicted if r["preparation"] == day.isoformat() and r["state"] == "확인 대기")
                 day_text = str(day.day) + ("  오늘" if day == today() else "")
                 cell = button(day_text+"\n"+(events[0][:10] if events else "")+
                               (f" +{len(events)-1}" if len(events)>1 else ""),
@@ -235,13 +298,21 @@ class Workspace(QMainWindow):
             rows.setStyleSheet("QListWidget{border:0;padding:0;}")
             for t in group:
                 self.add_row(rows,t["title"]+"\n"+(t["due"] or "기한 미정"),t["id"])
+            rows.itemClicked.connect(lambda item: self.select_task(item.data(Qt.UserRole)))
             rows.itemDoubleClicked.connect(lambda item: self.detail(item.data(Qt.UserRole)))
             box.addWidget(rows)
             self.board_grid.addWidget(pane,1)
 
     def open_row(self,item):
         ident = item.data(Qt.UserRole)
-        if self.section == "일자별 업무":
+        if isinstance(ident,str) and ident.startswith("tab/"):
+            self.navigate("연간 업무·기록")
+            self.plan_panel.tabs.setCurrentIndex(int(ident.split("/")[1]))
+        elif isinstance(ident,str) and ident.startswith("chat/"):
+            self.select_task(int(ident.split("/")[1]))
+            if not self.chat or not self.chat.isVisible():
+                self.toggle_chat()
+        elif self.section in ("일자별 업무","브리핑"):
             self.detail(ident)
         else:
             self.open_input(ident)
@@ -257,28 +328,8 @@ class Workspace(QMainWindow):
         task = next((t for t in self.store.tasks() if t["id"]==ident), None)
         if not task:
             return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("업무 상세")
-        dialog.resize(620,450)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(heading(task["title"]))
-        layout.addWidget(QLabel("실제 마감    " + (task["due"] or "기한 없음")))
-        choice = QComboBox()
-        choice.addItems(STATES)
-        choice.setCurrentText("끝남" if task["status"]=="완료" else task["status"])
-        layout.addWidget(choice)
-        layout.addWidget(label("연결 원본과 근거","subhead"))
-        sources = QTextBrowser()
-        paragraphs = []
-        for ref in self.store.linked_sources(ident):
-            src = self.store.source(ref["id"])
-            if src:
-                paragraphs.extend([src["input"],src["memo"]]+[p["date_evidence"] or "" for p in src["proposals"]])
-        sources.setPlainText("\n\n".join(s for s in paragraphs if s) or "연결된 원문 텍스트가 없습니다.")
-        layout.addWidget(sources)
-        layout.addWidget(button("상태 변경 확인",dialog.accept,True))
-        if dialog.exec() and choice.currentText()!=task["status"]:
-            self.store.set_status(ident,choice.currentText())
+        from .qt_details import show_task
+        if show_task(self,self.store,task):
             self.refresh()
 
     def open_input(self, ident=None):
@@ -323,9 +374,16 @@ def main(argv=None):
     from .qt_overlay import OverlayController
     with database_lock(args.db), DesktopStore(args.db) as store:
         store.replay_pending_receipts()
+        from .operations import apply_auto
+        for record in store.sources():
+            if record["state"] == "ready":
+                apply_auto(store, record["id"])
         window = Workspace(store)
         window.overlay = OverlayController(window.open_dashboard,window.open_input,window.complete)
-        window.overlay.update(store.tasks())
+        from .desktop_timing import ReminderRuntime
+        window.runtime = ReminderRuntime(store,window.overlay)
+        window.overlay.set_resume_callback(window.runtime.resume)
+        window.refresh()
         window.overlay.show()
         tray = QSystemTrayIcon(app.style().standardIcon(QStyle.SP_FileDialogListView),window)
         menu = QMenu()
@@ -366,8 +424,15 @@ def main(argv=None):
                         image = target.grab()
                     app.exit(0 if image.save(str(args.output)) else 2)
                 except Exception:
+                    import traceback
+                    traceback.print_exc()
                     app.exit(2)
             QTimer.singleShot(700,capture)
+        if not args.snapshot and args.db == default_path() and not store.get_setting("first_run_notice"):
+            def introduction():
+                QMessageBox.information(window,"첫 실행 · 자료 처리 안내","업무와 원본은 이 PC에 저장합니다. AI 분석을 선택하면 입력한 자료가 공식 구독 CLI를 통해 외부로 전송됩니다. 기관의 자료 반출 기준을 확인한 뒤 사용하세요.")
+                store.set_setting("first_run_notice","1")
+            QTimer.singleShot(0,introduction)
         result = app.exec()
         window.overlay.close()
         tray.hide()

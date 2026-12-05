@@ -1,0 +1,249 @@
+"""Native assistant sidebar with explicit user review of task changes."""
+
+from __future__ import annotations
+
+from threading import Event, Thread
+
+from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtWidgets import (
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QTextBrowser,
+    QVBoxLayout, QWidget,
+)
+
+from .claude import ClaudeError, propose_task_update
+
+
+class TaskChat(QWidget):
+    updated = Signal()
+    finished = Signal(int, object, object)
+
+    def __init__(self, store, parent=None, *, engine=None):
+        super().__init__(parent)
+        self.store = store
+        self.engine = engine or propose_task_update
+        self.task_id = None
+        self.job = None
+        self.pending = None
+        self.limit = 20
+        self.setObjectName("task-chat")
+        self.setMinimumWidth(290)
+        self.setMaximumWidth(420)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(15, 17, 15, 17)
+        layout.setSpacing(10)
+        title = self._label("업무 대화", "subhead")
+        layout.addWidget(title)
+        self.selected = self._label("", "material")
+        self.selected.setAccessibleName("선택한 업무")
+        layout.addWidget(self.selected)
+        self.history = QTextBrowser()
+        self.history.setAccessibleName("선택 업무 대화 기록")
+        self.history.setOpenLinks(False)
+        self.history.setOpenExternalLinks(False)
+        layout.addWidget(self.history, 1)
+
+        self.review = QFrame()
+        self.review.setObjectName("surface")
+        review_layout = QVBoxLayout(self.review)
+        review_layout.setContentsMargins(11, 10, 11, 10)
+        self.change = self._label("", "")
+        review_layout.addWidget(self.change)
+        review_actions = QHBoxLayout()
+        self.apply = self._button("변경 확인…", self.confirm, primary=True)
+        self.dismiss = self._button("제안 제외", self.discard)
+        review_actions.addWidget(self.apply)
+        review_actions.addWidget(self.dismiss)
+        review_layout.addLayout(review_actions)
+        layout.addWidget(self.review)
+
+        self.question = QLineEdit()
+        self.question.setMaxLength(4000)
+        self.question.setAccessibleName("업무 대화 입력")
+        self.question.setPlaceholderText("마감 변경 또는 완료 요청")
+        self.question.returnPressed.connect(self.send)
+        self.question.textChanged.connect(self._enable)
+        layout.addWidget(self.question)
+        actions = QHBoxLayout()
+        self.send_button = self._button("Claude에 보내기", self.send, primary=True)
+        self.cancel_button = self._button("대화 취소", self.cancel)
+        actions.addWidget(self.send_button)
+        actions.addWidget(self.cancel_button)
+        layout.addLayout(actions)
+        layout.addWidget(self._label("선택한 업무명, 마감일과 메시지가 Claude Code로 전송됩니다.", "muted"))
+        self.notice = self._label("", "muted")
+        self.notice.setAccessibleName("업무 대화 상태")
+        layout.addWidget(self.notice)
+
+        self.finished.connect(self.receive, Qt.ConnectionType.QueuedConnection)
+        self._refresh()
+
+    @staticmethod
+    def _label(text, style):
+        widget = QLabel(text)
+        widget.setObjectName(style)
+        widget.setTextFormat(Qt.TextFormat.PlainText)
+        widget.setWordWrap(True)
+        return widget
+
+    @staticmethod
+    def _button(text, action, *, primary=False):
+        widget = QPushButton(text)
+        widget.setProperty("primary", primary)
+        widget.clicked.connect(action)
+        return widget
+
+    def set_task(self, task_id):
+        if task_id != self.task_id:
+            self.task_id = task_id
+            self.question.clear()
+            self.notice.clear()
+        self._refresh()
+
+    def _target(self):
+        if self.task_id is None:
+            return None
+        return next((task for task in self.store.tasks() if task["id"] == self.task_id), None)
+
+    def _enable(self, *_):
+        if not hasattr(self, "send_button"):
+            return
+        active = self.task_id is not None and getattr(self, "available", False)
+        self.question.setEnabled(active and self.job is None)
+        self.send_button.setEnabled(active and self.job is None and bool(self.question.text().strip()))
+        self.cancel_button.setVisible(self.job is not None)
+        self.cancel_button.setEnabled(self.job is not None and not self.job[1].is_set())
+
+    def _refresh(self):
+        target = self._target()
+        self.available = bool(target and not target["completed_utc"])
+        if target:
+            badge = target["title"] + "\n" + (f"마감 {target['due']}" if target["due"] else "마감일 없음")
+        else:
+            badge = "대화할 업무를 선택하세요."
+        self.selected.setText(badge)
+        rows = self.store.task_chat_rows(self.task_id, limit=self.limit) if target else []
+        history = []
+        for row in reversed(rows):
+            answer = row["answer"] or ("응답 대기" if self.job and self.job[0] == row["id"] else "응답이 저장되지 않았습니다.")
+            if row["state"] == "applied":
+                answer += " · 사용자 확인으로 적용"
+            elif row["state"] == "review":
+                answer += " · 변경 확인 대기"
+            history.append("나  " + row["question"][:4000] + "\nClaude  " + answer[:1080])
+        self.history.setPlainText("\n\n".join(history))
+        bar = self.history.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        self.pending = next((row for row in rows if row["state"] == "review"), None)
+        self.review.setVisible(self.pending is not None)
+        if self.pending is not None:
+            self.change.setText(self._change_text(self.pending))
+        self._enable()
+
+    @staticmethod
+    def _change_text(row):
+        action = "완료 처리" if row["action"] == "COMPLETE" else (
+            f"마감일 변경: {row['original_due'] or '없음'} → {row['new_due']}"
+        )
+        return row["title"] + "\n" + action
+
+    @Slot()
+    def send(self):
+        question = self.question.text().strip()
+        if not self.available or self.job is not None or not question:
+            return
+        try:
+            request = self.store.start_task_chat(self.task_id, question)
+        except (ValueError, OSError) as error:
+            self.notice.setText(str(error))
+            return
+
+        event = Event()
+        self.job = (request["id"], event)
+        self.question.clear()
+        self.notice.setText("Claude Code의 구독과 도구 격리를 확인하고 있습니다.")
+        self._refresh()
+
+        def run():
+            try:
+                proposal = self.engine(request["title"], request["question"], request["due_date"], cancel=event)
+                error = None if not event.is_set() else "대화를 취소했습니다."
+            except ClaudeError as failure:
+                proposal, error = None, str(failure)
+            except Exception:
+                proposal, error = None, "대화에 실패했습니다. 업무는 직접 수정할 수 있습니다."
+            try:
+                self.finished.emit(request["id"], proposal, error)
+            except RuntimeError:
+                pass  # The application has closed its widget tree.
+
+        Thread(target=run, name="ScheduleHelper task chat", daemon=True).start()
+
+    @Slot()
+    def cancel(self):
+        if self.job:
+            self.job[1].set()
+            self.notice.setText("대화를 취소하고 있습니다.")
+            self._enable()
+
+    @Slot(int, object, object)
+    def receive(self, request_id, proposal, error):
+        if not self.job or self.job[0] != request_id:
+            return
+        if self.job[1].is_set():
+            error = "대화를 취소했습니다."
+        self.job = None
+        try:
+            if error:
+                self.store.finish_task_chat_without_response(request_id, error)
+                self.notice.setText(error)
+            else:
+                saved = self.store.save_task_chat(request_id, proposal)
+                self.notice.setText("" if saved else "대화 대상이 변경되었습니다.")
+        except ValueError:
+            message = "Claude Code 응답 형식이 올바르지 않습니다."
+            self.store.finish_task_chat_without_response(request_id, message)
+            self.notice.setText(message)
+        self._refresh()
+
+    @Slot()
+    def confirm(self):
+        if self.pending is None:
+            return
+        row = self.pending
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("업무 변경 확인")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(self._change_text(row))
+        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.button(QMessageBox.StandardButton.Yes).setText("이 변경 적용")
+        dialog.button(QMessageBox.StandardButton.No).setText("취소")
+        if dialog.exec() != QMessageBox.StandardButton.Yes:
+            return
+        self._resolve(row, approve=True)
+
+    @Slot()
+    def discard(self):
+        if self.pending is not None:
+            self._resolve(self.pending, approve=False)
+
+    def _resolve(self, row, *, approve):
+        try:
+            changed = self.store.review_task_chat(row["id"], approve=approve,
+                                                expected_action=row["action"], expected_date=row["new_due"])
+        except (ValueError, OSError) as error:
+            self.notice.setText(str(error))
+            return
+        if changed:
+            self.notice.setText("업무에 반영했습니다." if approve else "선택한 제안을 제외했습니다.")
+        else:
+            self.notice.setText("이미 처리한 제안입니다.")
+        self._refresh()
+        if changed and approve:
+            self.updated.emit()
+
+    def closeEvent(self, event):
+        self.cancel()
+        super().closeEvent(event)

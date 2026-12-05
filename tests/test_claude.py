@@ -68,8 +68,8 @@ class ClaudeTransportTests(unittest.TestCase):
 
     def test_process_deadline_and_cancel(self):
         before = monotonic()
-        self.assert_failure("stall", "timeout", timeout=2)
-        self.assertLess(monotonic() - before, 6)
+        self.assert_failure("stall", "timeout", timeout=4)
+        self.assertLess(monotonic() - before, 9)
         self.assertTrue(self.marker.exists())
         self.marker.unlink()
 

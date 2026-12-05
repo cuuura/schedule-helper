@@ -1,0 +1,602 @@
+"""Planning and records on the shared native desktop SQLite schema."""
+
+from __future__ import annotations
+
+import calendar
+import csv
+import io
+import os
+import sqlite3
+import tempfile
+import unicodedata
+import zipfile
+from collections import Counter, defaultdict
+from contextlib import closing
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from .desktop_store import DesktopStore, _date, _title, _utc_now
+
+KST = timezone(timedelta(hours=9))
+_ACTIVE = "NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)"
+_HEADERS = {True: ("일정명", "날짜"), False: ("업무명", "관측일", "구분", "기준 학사일정")}
+
+
+def today() -> date:
+    return datetime.now(KST).date()
+
+
+def _day(value: str) -> date:
+    return date.fromisoformat(_date(value))
+
+
+def _event(connection, task_id: int, event: str) -> None:
+    connection.execute(
+        "INSERT INTO task_history(task_id,title,event,at_utc) SELECT id,title,?,? FROM tasks WHERE id=?",
+        (event, _utc_now(), task_id),
+    )
+
+
+def parse_annual_tsv(text: str, academic: bool = False) -> list[tuple[str, ...]]:
+    if len(text.encode("utf-8")) > 4 * 1024 * 1024 or "\0" in text:
+        raise ValueError("탭 구분 파일은 최대 4MB입니다.")
+    header = _HEADERS[academic]
+    rows = []
+    with io.StringIO(text.removeprefix("\ufeff"), newline="") as source:
+        try:
+            for fields in csv.reader(source, delimiter="\t", strict=True):
+                if not any(item.strip() for item in fields):
+                    continue
+                if not rows and tuple(fields) == header:
+                    continue
+                if len(fields) != len(header):
+                    raise ValueError(f"표준 양식의 {len(header)}개 열을 확인하세요.")
+                data = tuple(item.strip() for item in fields)
+                if not data[0] or any(len(item.encode("utf-16-le")) // 2 > 300 for item in data):
+                    raise ValueError("업무 또는 일정 이름과 항목 길이를 확인하세요.")
+                _day(data[1])
+                rows.append(data)
+        except csv.Error as exc:
+            raise ValueError("탭 구분 파일의 따옴표와 줄바꿈을 확인하세요.") from exc
+    return rows
+
+
+class PlanningStore:
+    def __init__(self, store: DesktopStore):
+        self.store = store
+
+    def rows(self, sql, values=()):
+        return [dict(row) for row in self.store._connection.execute(sql, values)]
+
+    def import_annual(self, text: str, academic: bool = False) -> int:
+        rows = parse_annual_tsv(text, academic)
+        with self.store._write() as db:
+            statement = (
+                "INSERT OR IGNORE INTO academic_events(name,day) VALUES (?,?)" if academic
+                else "INSERT OR REPLACE INTO annual_observations(title,observed,category,anchor) VALUES (?,?,?,?)"
+            )
+            db.executemany(statement, rows)
+        return len(rows)
+
+    def annual_candidates(self, year: int) -> list[dict]:
+        if not 1 <= year <= 9999:
+            raise ValueError("계획 연도를 확인하세요.")
+        events = defaultdict(list)
+        for row in self.rows("SELECT name,day FROM academic_events"):
+            events[row["name"]].append(_day(row["day"]))
+        decisions = {(r["title"], r["category"]): r for r in self.rows(
+            "SELECT * FROM annual_decisions WHERE year=?", (year,)
+        )}
+        grouped = defaultdict(list)
+        for row in self.rows(
+            "SELECT * FROM annual_observations WHERE observed<? ORDER BY observed DESC", (f"{year:04d}-01-01",)
+        ):
+            grouped[row["title"], row["category"]].append(row)
+        result = []
+        for key, observations in grouped.items():
+            latest = observations[0]
+            observed = _day(latest["observed"])
+            preparation = date(year, observed.month, min(observed.day, calendar.monthrange(year, observed.month)[1]))
+            previous = [item for item in events[latest["anchor"]] if item.year == observed.year]
+            next_events = [item for item in events[latest["anchor"]] if item.year == year]
+            used_anchor = bool(previous and next_events)
+            if used_anchor:
+                old_event = min(previous, key=lambda item: abs(item - observed))
+                target = min(next_events, key=lambda item: abs(item - preparation))
+                try:
+                    preparation = target + (observed - old_event)
+                except OverflowError:
+                    used_anchor = False
+            decision = decisions.get(key, {})
+            result.append({"title": key[0], "category": key[1], "year": year, "observed": observed.isoformat(),
+                           "anchor": latest["anchor"] if used_anchor else "", "preparation": preparation.isoformat(),
+                           "evidence_years": len({_day(item["observed"]).year for item in observations}),
+                           "state": decision.get("state", "확인 대기"), "task_id": decision.get("task_id")})
+        return sorted(result, key=lambda item: (item["preparation"], item["title"]))
+
+    def decide_annual(self, candidate: dict, choice: str) -> int | None:
+        if choice not in ("올해도 진행", "아직 모름", "올해 해당 없음", "다시 올 수 있음"):
+            raise ValueError("연간 업무 결정을 선택하세요.")
+        key = candidate["title"], candidate["category"], candidate["year"]
+        with self.store._write() as db:
+            current = db.execute(
+                "SELECT state,task_id FROM annual_decisions WHERE title=? AND category=? AND year=?", key
+            ).fetchone()
+            if current is not None and current["task_id"] is not None:
+                raise ValueError("이미 업무로 전환했습니다.")
+            actual = next((item for item in self.annual_candidates(key[2])
+                           if (item["title"], item["category"]) == key[:2]), None)
+            if actual is None or any(actual[field] != candidate[field]
+                                     for field in ("observed", "preparation", "state", "task_id")):
+                raise ValueError("연간 업무 상태가 변경되었습니다.")
+            task_id = None
+            if choice == "올해도 진행":
+                task_id = self.store._insert_task(db, key[0], None)
+                db.execute("INSERT INTO task_board(task_id,state,category) VALUES (?,'할 일',?)", (task_id, key[1]))
+            db.execute(
+                "INSERT OR REPLACE INTO annual_decisions(title,category,year,state,task_id) VALUES (?,?,?,?,?)",
+                (*key, choice, task_id),
+            )
+            return task_id
+
+    def archive_task(self, task_id: int, *, cancel: bool = False) -> bool:
+        with self.store._write() as db:
+            annual = cancel and db.execute(
+                "SELECT 1 FROM annual_decisions WHERE task_id=? AND state='올해도 진행'", (task_id,)
+            ).fetchone() is not None
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO task_archive(task_id,archived_utc,annual_cancellation) "
+                "SELECT id,?,? FROM tasks WHERE id=?",
+                (_utc_now(), int(annual), task_id),
+            ).rowcount == 1
+            if not inserted:
+                return False
+            if annual:
+                db.execute("INSERT INTO annual_cancellation_checks(task_id,requested_utc) VALUES (?,?)", (task_id, _utc_now()))
+            elif cancel:
+                db.execute("INSERT INTO workspace_cancelled(task_id,at_utc) VALUES (?,?)", (task_id, _utc_now()))
+            db.execute("UPDATE missed_reminders SET acknowledged=1 WHERE task_id=? AND acknowledged=0", (task_id,))
+            _event(db, task_id, "연간 전환 업무 취소" if annual else "업무 취소" if cancel else "보관")
+            return True
+
+    def archived(self) -> list[dict]:
+        return self.rows("SELECT a.task_id AS id,t.title,a.archived_utc,a.annual_cancellation "
+                         "FROM task_archive a JOIN tasks t ON t.id=a.task_id ORDER BY a.archived_utc DESC")
+
+    def restore_task(self, task_id: int) -> bool:
+        with self.store._write() as db:
+            if not db.execute("DELETE FROM task_archive WHERE task_id=? AND annual_cancellation=0", (task_id,)).rowcount:
+                return False
+            db.execute("DELETE FROM workspace_cancelled WHERE task_id=?", (task_id,))
+            _event(db, task_id, "보관 해제")
+            return True
+
+    def _archive_source_entries(self, task_id: int) -> list[dict]:
+        return self.rows(
+            """
+            SELECT r.id, r.state IN ('pending','ready') OR EXISTS (
+                SELECT 1 FROM ai_task_sources other WHERE other.request_id=r.id AND other.task_id<>a.task_id
+            ) AS shared
+            FROM task_archive a JOIN ai_task_sources s ON s.task_id=a.task_id
+            JOIN ai_registration_requests r ON r.id=s.request_id WHERE a.task_id=? ORDER BY r.id
+            """, (task_id,)
+        )
+
+    def archive_source_counts(self, task_id: int) -> tuple[int, int]:
+        entries = self._archive_source_entries(task_id)
+        shared = sum(row["shared"] for row in entries)
+        return len(entries) - shared, shared
+
+    def delete_archive_sources(self, task_id: int, expected: tuple[int, int]) -> tuple[int, int]:
+        with self.store._write() as db:
+            entries = self._archive_source_entries(task_id)
+            shared = sum(row["shared"] for row in entries)
+            counts = len(entries) - shared, shared
+            if counts != expected or not db.execute(
+                "SELECT 1 FROM task_archive WHERE task_id=?", (task_id,)
+            ).fetchone():
+                raise ValueError("원본 연결이 바뀌었습니다. 보관함에서 다시 확인하세요.")
+            for item in entries:
+                if item["shared"]:
+                    continue
+                source_id = item["id"]
+                db.execute("DELETE FROM ai_registration_images WHERE request_id=?", (source_id,))
+                db.execute("DELETE FROM ai_registration_documents WHERE request_id=?", (source_id,))
+                db.execute("UPDATE ai_registration_requests SET input='',memo='' WHERE id=?", (source_id,))
+                db.execute("INSERT INTO ai_deleted_sources(request_id,deleted_utc) VALUES (?,?)", (source_id, _utc_now()))
+            if entries:
+                db.execute("DELETE FROM ai_task_sources WHERE task_id=?", (task_id,))
+                _event(db, task_id, "원본 삭제 또는 연결 해제")
+            return counts
+
+    def annual_cancellations(self) -> list[dict]:
+        return self.rows(
+            "SELECT c.task_id AS id,t.title,d.year,c.requested_utc FROM annual_cancellation_checks c "
+            "JOIN tasks t ON t.id=c.task_id JOIN annual_decisions d ON d.task_id=c.task_id "
+            "WHERE c.answer IS NULL ORDER BY c.requested_utc"
+        )
+
+    def resolve_annual_cancellation(self, task_id: int, can_return: bool) -> bool:
+        outcome = "다시 올 수 있음" if can_return else "올해 해당 없음"
+        with self.store._write() as db:
+            if not db.execute("UPDATE annual_cancellation_checks SET answer=?,answered_utc=? "
+                              "WHERE task_id=? AND answer IS NULL", (outcome, _utc_now(), task_id)).rowcount:
+                return False
+            if db.execute("UPDATE annual_decisions SET state=?,task_id=NULL WHERE task_id=? AND state='올해도 진행'",
+                          (outcome, task_id)).rowcount != 1:
+                raise ValueError("연간 업무 연결이 변경되었습니다.")
+            _event(db, task_id, outcome)
+            return True
+
+    def set_waiting(self, task_id: int, recheck: date) -> bool:
+        with self.store._write() as db:
+            row = db.execute(
+                "SELECT b.state,b.waiting_prior_state FROM tasks t LEFT JOIN task_board b ON b.task_id=t.id "
+                "WHERE t.id=? AND t.completed_at IS NULL AND " + _ACTIVE, (task_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            prior = row["waiting_prior_state"] if row["state"] == "기다리는 중" else row["state"]
+            db.execute(
+                """
+                INSERT INTO task_board(task_id,state,recheck_date,waiting_prior_state,waiting_revision)
+                VALUES (?,'기다리는 중',?,?,hex(randomblob(16)))
+                ON CONFLICT(task_id) DO UPDATE SET state=excluded.state,recheck_date=excluded.recheck_date,
+                    waiting_prior_state=excluded.waiting_prior_state,waiting_revision=excluded.waiting_revision
+                """, (task_id, recheck.isoformat(), prior or "할 일")
+            )
+            _event(db, task_id, "대기 재확인 설정 · " + recheck.isoformat())
+            return True
+
+    def waiting_reviews(self, as_of: date | None = None) -> list[dict]:
+        return self.rows(
+            "SELECT t.id,t.title,b.recheck_date,b.waiting_prior_state,b.waiting_revision,i.instance "
+            "FROM tasks t JOIN task_board b ON b.task_id=t.id JOIN task_instances i ON i.task_id=t.id "
+            "WHERE t.completed_at IS NULL AND b.state='기다리는 중' AND b.recheck_date<=? AND "
+            + _ACTIVE + " ORDER BY b.recheck_date,t.id", ((as_of or today()).isoformat(),)
+        )
+
+    def resolve_waiting(self, expected: dict, action: str, next_day: date | None = None,
+                        as_of: date | None = None) -> bool:
+        as_of = as_of or today()
+        if action not in ("계속 대기", "이전 상태 복귀", "완료"):
+            raise ValueError("대기 업무의 처리 방식을 확인하세요.")
+        if action == "계속 대기" and (next_day is None or next_day <= as_of):
+            raise ValueError("다음 재확인 날짜는 오늘 이후여야 합니다.")
+        with self.store._write() as db:
+            if expected not in self.waiting_reviews(as_of):
+                return False
+            task_id = expected["id"]
+            if action == "계속 대기":
+                db.execute("UPDATE task_board SET recheck_date=?,waiting_revision=hex(randomblob(16)) WHERE task_id=?",
+                           (next_day.isoformat(), task_id))
+            else:
+                db.execute("UPDATE task_board SET state=?,recheck_date=NULL,waiting_prior_state=NULL,"
+                           "waiting_revision=NULL WHERE task_id=?", (expected["waiting_prior_state"], task_id))
+                if action == "완료":
+                    db.execute("UPDATE tasks SET completed_at=? WHERE id=?", (_utc_now(), task_id))
+            if action != "완료":
+                _event(db, task_id, "대기 재확인 연기 · " + next_day.isoformat() if next_day else "대기에서 복귀")
+            return True
+
+    def recurrences(self) -> list[dict]:
+        return self.rows("SELECT * FROM recurrence_rules ORDER BY is_active DESC,id DESC")
+
+    def add_recurrence(self, title: str, first: date, interval_days: int) -> int:
+        if interval_days not in (1, 7):
+            raise ValueError("매일 또는 매주 반복을 선택하세요.")
+        with self.store._write() as db:
+            rule_id = db.execute("INSERT INTO recurrence_rules(title,first_date,interval_days,is_active) VALUES (?,?,?,1)",
+                                 (_title(title), first.isoformat(), interval_days)).lastrowid
+            self._materialize_recurrences(db, today())
+            return rule_id
+
+    def _materialize_recurrences(self, db, through: date, only_rule: int | None = None) -> int:
+        added = 0
+        rules = db.execute(
+            "SELECT r.*,MAX(o.occurrence_date) AS last FROM recurrence_rules r "
+            "LEFT JOIN recurrence_occurrences o ON o.rule_id=r.id WHERE r.is_active=1 AND (? IS NULL OR r.id=?) "
+            "GROUP BY r.id", (only_rule, only_rule)
+        ).fetchall()
+        for rule in rules:
+            offset = timedelta(days=rule["interval_days"])
+            next_day = _day(rule["first_date"])
+            if rule["last"]:
+                last = _day(rule["last"])
+                if (through - last).days < rule["interval_days"]:
+                    continue
+                next_day = last + offset
+            while next_day <= through:
+                stamp = next_day.isoformat()
+                task = self.store._insert_task(db, rule["title"], stamp)
+                db.execute("INSERT INTO recurrence_occurrences(rule_id,occurrence_date,task_id) VALUES (?,?,?)",
+                           (rule["id"], stamp, task))
+                added += 1
+                if (through - next_day).days < rule["interval_days"]:
+                    break
+                next_day += offset
+        return added
+
+    def stop_recurrence(self, rule_id: int, through: date | None = None) -> bool:
+        with self.store._write() as db:
+            self._materialize_recurrences(db, through or today(), rule_id)
+            return db.execute("UPDATE recurrence_rules SET is_active=0 WHERE id=? AND is_active=1", (rule_id,)).rowcount == 1
+
+    def list_habits(self) -> list[dict]:
+        evidence = defaultdict(list)
+        for row in self.rows("SELECT proposal_id,completed_utc FROM habit_evidence ORDER BY completed_utc DESC"):
+            evidence[row["proposal_id"]].append(datetime.fromisoformat(row["completed_utc"]).astimezone(KST).date().isoformat())
+        habits = self.rows("SELECT * FROM habit_proposals ORDER BY state<>'pending',id DESC")
+        for item in habits:
+            item["evidence"] = evidence[item["id"]]
+        return habits
+
+    def refresh_habits(self) -> int:
+        with self.store._write() as db:
+            return self._learn_habits(db)
+
+    def _learn_habits(self, db) -> int:
+        grouped = defaultdict(dict)
+        db.execute(
+            "DELETE FROM habit_evidence WHERE proposal_id IN (SELECT h.id FROM habit_proposals h WHERE h.state='pending' "
+            "AND EXISTS (SELECT 1 FROM habit_evidence e JOIN tasks t ON t.id=e.task_id "
+            "WHERE e.proposal_id=h.id AND t.completed_at IS NOT e.completed_utc))"
+        )
+        db.execute("DELETE FROM habit_proposals WHERE state='pending' "
+                   "AND NOT EXISTS (SELECT 1 FROM habit_evidence h WHERE h.proposal_id=habit_proposals.id)")
+        for row in db.execute(
+            """
+            SELECT t.id,t.title,t.completed_at,COALESCE(b.category,'') AS category FROM tasks t
+            LEFT JOIN task_board b ON b.task_id=t.id WHERE t.completed_at IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM recurrence_occurrences o WHERE o.task_id=t.id)
+            AND NOT EXISTS (SELECT 1 FROM habit_reminder_occurrences o WHERE o.task_id=t.id)
+            ORDER BY t.completed_at DESC
+            """
+        ):
+            completed = datetime.fromisoformat(row["completed_at"]).astimezone(KST).date()
+            grouped[row["title"], row["category"]].setdefault(completed, row)
+        added = 0
+        for key, completed in grouped.items():
+            days = sorted(completed, reverse=True)[:3]
+            if len(days) != 3:
+                continue
+            interval = (days[0] - days[1]).days
+            if interval not in (1, 7) or (days[1] - days[2]).days != interval:
+                continue
+            cursor = db.execute(
+                "INSERT OR IGNORE INTO habit_proposals(title,category,interval_days,state,proposed_utc) "
+                "VALUES (?,?,?,'pending',?)", (*key, interval, _utc_now())
+            )
+            if cursor.rowcount != 1:
+                continue
+            db.executemany("INSERT INTO habit_evidence(proposal_id,task_id,completed_utc) VALUES (?,?,?)",
+                           ((cursor.lastrowid, completed[day]["id"], completed[day]["completed_at"]) for day in days))
+            added += 1
+        return added
+
+    def resolve_habit(self, habit_id: int, first_local: datetime | None) -> bool:
+        now = datetime.now(KST).replace(tzinfo=None)
+        first = first_local.replace(tzinfo=None, second=0, microsecond=0) if first_local else None
+        if first is not None and first <= now:
+            raise ValueError("앞으로의 첫 준비 알림 시각을 선택하세요.")
+        with self.store._write() as db:
+            if first and db.execute(
+                "SELECT 1 FROM habit_evidence e JOIN tasks t ON t.id=e.task_id "
+                "WHERE e.proposal_id=? AND t.completed_at IS NOT e.completed_utc", (habit_id,)
+            ).fetchone():
+                raise ValueError("완료 기록이 바뀌었습니다. 제안을 다시 갱신하세요.")
+            changed = db.execute(
+                "UPDATE habit_proposals SET state=?,first_local=? WHERE id=? AND state='pending'",
+                ("active" if first else "dismissed", first.isoformat(timespec="minutes") if first else None, habit_id)
+            ).rowcount == 1
+            if changed and first:
+                self._materialize_habits(db, now)
+            return changed
+
+    def _materialize_habits(self, db, now: datetime) -> int:
+        added = 0
+        for row in db.execute(
+            "SELECT h.*,MAX(o.local_day) AS last FROM habit_proposals h LEFT JOIN habit_reminder_occurrences o "
+            "ON o.proposal_id=h.id WHERE h.state='active' GROUP BY h.id"
+        ).fetchall():
+            first = datetime.fromisoformat(row["first_local"])
+            interval = row["interval_days"]
+            elapsed = max(0, (now.date() - first.date()).days)
+            earliest = first + timedelta(days=(elapsed // interval) * interval)
+            if earliest < now:
+                if (date.max - earliest.date()).days < interval:
+                    continue
+                earliest += timedelta(days=interval)
+            local_day = earliest.date().isoformat()
+            if row["last"] and row["last"] >= local_day:
+                continue
+            utc = earliest.replace(tzinfo=KST).astimezone(timezone.utc).isoformat(timespec="microseconds")
+            task = db.execute("INSERT INTO tasks(title,created_at,reminder_at,scheduled_utc) VALUES (?,?,?,?)",
+                              ("준비 알림 · " + row["title"], _utc_now(), utc, _utc_now())).lastrowid
+            db.execute("INSERT INTO habit_reminder_occurrences(proposal_id,local_day,task_id) VALUES (?,?,?)",
+                       (row["id"], local_day, task))
+            added += 1
+        return added
+
+    def stop_habit(self, habit_id: int) -> bool:
+        with self.store._write() as db:
+            if not db.execute("UPDATE habit_proposals SET state='stopped' WHERE id=? AND state='active'", (habit_id,)).rowcount:
+                return False
+            db.execute("UPDATE tasks SET reminder_at=NULL,scheduled_utc=NULL WHERE completed_at IS NULL "
+                       "AND reminder_at>? AND id IN (SELECT task_id FROM habit_reminder_occurrences WHERE proposal_id=?)",
+                       (_utc_now(), habit_id))
+            return True
+
+    def refresh_today(self, local_now: datetime | None = None) -> tuple[int, int]:
+        now = local_now or datetime.now(KST)
+        local = now.astimezone(KST).replace(tzinfo=None) if now.tzinfo is not None else now
+        with self.store._write() as db:
+            return self._materialize_recurrences(db, local.date()), self._materialize_habits(db, local)
+
+    def history(self, query: str = "") -> list[dict]:
+        query = query.strip()
+        return self.rows(
+            """
+            SELECT at_utc,title,event,task_id FROM task_history
+            WHERE instr(lower(title),lower(?))>0 OR instr(lower(event),lower(?))>0 OR ?=''
+            ORDER BY id DESC LIMIT 600
+            """, (query, query, query)
+        )
+
+    def search(self, query: str) -> list[dict]:
+        term = query.strip()
+        if not term:
+            return []
+        if len(term) > 200 or "\0" in term:
+            raise ValueError("검색어를 200자 이내로 입력하세요.")
+        return self.rows(
+            """
+            SELECT * FROM (
+                SELECT '업무' AS kind,t.id,t.title,COALESCE(b.category,'') ||
+                    CASE WHEN a.task_id IS NULL THEN '' ELSE ' · 보관' END AS detail,t.created_at AS at
+                FROM tasks t LEFT JOIN task_board b ON b.task_id=t.id LEFT JOIN task_archive a ON a.task_id=t.id
+                WHERE instr(lower(t.title),lower(?1))>0 OR instr(lower(COALESCE(b.category,'')),lower(?1))>0
+                UNION ALL SELECT '기록',task_id,title,event,at_utc FROM task_history
+                    WHERE instr(lower(title),lower(?1))>0 OR instr(lower(event),lower(?1))>0
+                UNION ALL SELECT '원본',r.id,'자료 #'||r.id,substr(r.input,1,140),COALESCE(r.created_utc,'')
+                FROM ai_registration_requests r WHERE NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=r.id)
+                    AND (instr(lower(r.input),lower(?1))>0 OR instr(lower(r.memo),lower(?1))>0 OR EXISTS (
+                    SELECT 1 FROM ai_registration_documents d WHERE d.request_id=r.id AND
+                    (instr(lower(d.file_name),lower(?1))>0 OR instr(lower(d.extracted_text),lower(?1))>0)))
+            ) ORDER BY at DESC LIMIT 500
+            """, (term,)
+        )
+
+    def report(self, first: date, last: date) -> list[dict]:
+        groups = defaultdict(Counter)
+        for task in self._report_tasks(first, last):
+            category = task["category"] or "미분류"
+            for name, key in (("등록", "created_at"), ("완료", "completed_at"), ("보관", "archived_utc")):
+                if self._within(task[key], first, last):
+                    groups[category][name] += 1
+        return [{"분류": key, "등록": counts["등록"], "완료": counts["완료"], "보관": counts["보관"]}
+                for key, counts in sorted(groups.items())]
+
+    @staticmethod
+    def _within(timestamp: str | None, first: date, last: date) -> bool:
+        return bool(timestamp and first <= datetime.fromisoformat(timestamp).astimezone(KST).date() <= last)
+
+    def _report_tasks(self, first: date | None = None, last: date | None = None) -> list[dict]:
+        if (first is None) != (last is None) or (first is not None and first > last):
+            raise ValueError("기간의 시작일과 종료일을 확인하세요.")
+        items = self.rows(
+            """
+            SELECT t.id,t.title,t.created_at,t.reminder_at,t.completed_at,b.category,d.due_date,p.due_time,p.internal_due,
+                a.archived_utc,CASE WHEN c.task_id IS NOT NULL OR a.annual_cancellation=1 THEN '취소'
+                    WHEN a.task_id IS NOT NULL THEN '보관' WHEN t.completed_at IS NOT NULL THEN '끝남'
+                    ELSE COALESCE(b.state,'할 일') END AS status
+            FROM tasks t LEFT JOIN task_board b ON b.task_id=t.id LEFT JOIN task_deadlines d ON d.task_id=t.id
+            LEFT JOIN task_plan p ON p.task_id=t.id LEFT JOIN task_archive a ON a.task_id=t.id
+            LEFT JOIN workspace_cancelled c ON c.task_id=t.id ORDER BY t.id
+            """
+        )
+        if first is None:
+            return items
+        return [item for item in items if any(self._within(item[key], first, last)
+                                            for key in ("created_at", "completed_at", "archived_utc"))]
+
+    @staticmethod
+    def _display_timestamp(timestamp):
+        return datetime.fromisoformat(timestamp).astimezone(KST).strftime("%Y-%m-%d %H:%M:%S") if timestamp else ""
+
+    def export_tasks(self, destination: str | Path, first: date | None = None, last: date | None = None) -> Path:
+        destination = Path(destination)
+        rows = [("번호", "업무명", "분류", "상태", "등록 시각 (KST)", "마감일", "마감 시각", "내부 마감",
+                 "알림 (KST)", "완료 (KST)", "보관 (KST)")]
+        rows.extend((str(t["id"]), t["title"], t["category"] or "", t["status"],
+                     self._display_timestamp(t["created_at"]), t["due_date"] or "", t["due_time"] or "",
+                     t["internal_due"] or "", self._display_timestamp(t["reminder_at"]),
+                     self._display_timestamp(t["completed_at"]), self._display_timestamp(t["archived_utc"]))
+                    for t in self._report_tasks(first, last))
+        if destination.suffix.lower() == ".csv":
+            with destination.open("x", encoding="utf-8-sig", newline="") as stream:
+                csv.writer(stream).writerows(tuple(_spreadsheet_safe(cell) for cell in row) for row in rows)
+        elif destination.suffix.lower() == ".xlsx":
+            _write_xlsx(destination, rows)
+        else:
+            raise ValueError("CSV 또는 XLSX 파일을 선택하세요.")
+        return destination
+
+    def backup(self, destination: str | Path) -> Path:
+        return self.copy_database(self.store.path, destination)
+
+    @staticmethod
+    def copy_database(source: str | Path, destination: str | Path) -> Path:
+        source, destination = Path(source).resolve(), Path(destination).resolve()
+        if source == destination or destination.exists():
+            raise FileExistsError("새 백업/복원 파일 이름을 선택하세요.")
+        with tempfile.NamedTemporaryFile(prefix=".schedule-backup-", suffix=".sqlite3",
+                                         dir=destination.parent, delete=False) as scratch:
+            temporary = Path(scratch.name)
+        try:
+            with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=5)) as original:
+                with closing(sqlite3.connect(temporary, timeout=5)) as backup:
+                    original.backup(backup)
+                    backup.execute("PRAGMA journal_mode=DELETE")
+                    if backup.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                        raise ValueError("SQLite 무결성 검사에 실패했습니다.")
+                    if backup.execute("PRAGMA foreign_key_check").fetchone():
+                        raise ValueError("SQLite의 연결된 업무 정보가 올바르지 않습니다.")
+                    required = {"id", "title", "created_at", "reminder_at", "completed_at"}
+                    columns = {row[1] for row in backup.execute("PRAGMA table_info(tasks)")}
+                    if not required <= columns:
+                        raise ValueError("스케쥴 헬퍼 업무 데이터베이스를 선택하세요.")
+            # SQLite has closed the fully checked snapshot. Publish it in one step.
+            # On Windows rename rejects existing destinations; on POSIX use a hard link.
+            if os.name == "nt":
+                temporary.rename(destination)
+            else:
+                os.link(temporary, destination)
+            return destination
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _spreadsheet_safe(value: str) -> str:
+    index = 0
+    while index < len(value) and (value[index].isspace() or unicodedata.category(value[index]) in ("Cc", "Cf")):
+        index += 1
+    tail = value[index:]
+    return "'" + value if (value.startswith(("\t", "\r", "\n")) or tail.startswith(
+        ("=", "+", "-", "@", "＝", "＋", "－", "＠")
+    )) else value
+
+
+def _write_xlsx(destination: Path, rows: list[tuple[str, ...]]) -> None:
+    spreadsheet = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    docrels = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    rels = "http://schemas.openxmlformats.org/package/2006/relationships"
+    types = "http://schemas.openxmlformats.org/package/2006/content-types"
+    family = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+    if len(rows) > 1_048_576 or any(len(cell) > 32_767 for row in rows for cell in row):
+        raise ValueError("Excel 행 또는 셀의 크기 한도를 넘었습니다. CSV를 사용하세요.")
+
+    ET.register_namespace("", spreadsheet)
+    sheet = ET.Element(f"{{{spreadsheet}}}worksheet")
+    sheet_data = ET.SubElement(sheet, f"{{{spreadsheet}}}sheetData")
+    for index, row in enumerate(rows, 1):
+        item = ET.SubElement(sheet_data, f"{{{spreadsheet}}}row", {"r": str(index)})
+        for column, value in enumerate(row):
+            cell = ET.SubElement(item, f"{{{spreadsheet}}}c", {"r": f"{chr(65 + column)}{index}", "t": "inlineStr"})
+            inline = ET.SubElement(cell, f"{{{spreadsheet}}}is")
+            text = ET.SubElement(inline, f"{{{spreadsheet}}}t", {"{http://www.w3.org/XML/1998/namespace}space": "preserve"})
+            text.text = "".join(char if ord(char) >= 32 or char in "\t\r\n" else f"_x{ord(char):04X}_" for char in value)
+    with zipfile.ZipFile(destination, "x", compression=zipfile.ZIP_DEFLATED) as book:
+        book.writestr("[Content_Types].xml", f'<Types xmlns="{types}">'
+                      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                      '<Default Extension="xml" ContentType="application/xml"/>'
+                      f'<Override PartName="/xl/workbook.xml" ContentType="{family}sheet.main+xml"/>'
+                      f'<Override PartName="/xl/worksheets/sheet1.xml" ContentType="{family}worksheet+xml"/></Types>')
+        book.writestr("_rels/.rels", f'<Relationships xmlns="{rels}"><Relationship Id="rId1" '
+                      f'Type="{docrels}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+        book.writestr("xl/workbook.xml", f'<workbook xmlns="{spreadsheet}" xmlns:r="{docrels}"><sheets>'
+                      '<sheet name="업무" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        book.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{rels}"><Relationship Id="rId1" '
+                      f'Type="{docrels}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+        book.writestr("xl/worksheets/sheet1.xml", ET.tostring(sheet, encoding="utf-8", xml_declaration=True))

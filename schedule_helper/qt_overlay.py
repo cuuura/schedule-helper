@@ -144,6 +144,10 @@ class _WindowsEvents(QAbstractNativeEventFilter):
             if callback is not None:
                 QTimer.singleShot(0, callback)
                 return True, 0
+        if event.message == 0x0218 and event.hWnd == self.controller._hotkey_window and event.wParam == 0x0012:
+            callback = self.controller._after_resume
+            if callback is not None:
+                QTimer.singleShot(0, callback)
         hwnd = int(event.hWnd or 0)
         if hwnd and self.controller._passive_window(hwnd):
             if event.message == 0x0021:
@@ -182,6 +186,8 @@ class OverlayController(QObject):
         self._complete_buttons: list[QPushButton] = []
         self._alert: QWidget | None = None
         self._tray: QSystemTrayIcon | None = None
+        self._tray_delivery: Callable[[], Any] | None = None
+        self._after_resume: Callable[[], Any] | None = None
         self._screen = None
         self._recovery: tuple[int, int, int, int] = (0, 0, 0, 0)
         self._acknowledge: Callable[[], Any] | None = None
@@ -327,6 +333,9 @@ class OverlayController(QObject):
     def _toggle_visible(self) -> None:
         self.hide() if self._visible else self.show()
 
+    def set_resume_callback(self, callback: Callable[[], Any]) -> None:
+        self._after_resume = callback
+
     def _place(self) -> None:
         area = self._screen.availableGeometry()
         width = min(_PANEL_WIDTH, area.width())
@@ -380,7 +389,7 @@ class OverlayController(QObject):
             return
         if self._windows:
             prior = self._windows.foreground()
-            if not self._passive_window(prior):
+            if prior and not self._passive_window(prior):
                 self._previous = prior, self._windows.identity(prior)
         self._editing = True
         self._heading.setText("조작 중 · Esc로 닫기")
@@ -414,7 +423,7 @@ class OverlayController(QObject):
 
     def update(self, tasks: Iterable[Mapping[str, Any]]) -> None:
         snapshot = tuple((task["id"], str(task["title"]), str(task.get("due") or ""), str(task.get("status") or ""))
-                         for task in tasks if task.get("status") not in {"완료", "취소", "보관"})
+                         for task in tasks if task.get("status") not in {"완료", "끝남", "취소", "보관"})
         if snapshot != self._snapshot:
             self._snapshot = snapshot
             self._draw_tasks()
@@ -502,6 +511,7 @@ class OverlayController(QObject):
 
     def open_recovery(self) -> None:
         missed, unknown, rechecks, occurrences = self._recovery
+        acknowledge = self._acknowledge
         summary = (f"놓친 알림 {missed}건 · 표시 여부 미상 {unknown}건\n"
                    f"대기 재확인 {rechecks}건 · 새 반복 회차 {occurrences}건")
         box = QMessageBox(self.body if self._editing else None)
@@ -513,12 +523,14 @@ class OverlayController(QObject):
         box.setDefaultButton(close)
         box.exec()
         if box.clickedButton() == confirm:
-            if self._acknowledge is not None:
-                self._acknowledge()
-            self.show_recovery()
+            if acknowledge is not None:
+                acknowledge()
+            else:
+                self.show_recovery()
 
-    def show_reminder(self, title: str, detail: str = "", *, mode: str = "normal", task_id: Any = None) -> bool:
-        """Display one alert, returning whether a visible notification path was available."""
+    def show_reminder(self, title: str, detail: str = "", *, mode: str = "normal", task_id: Any = None,
+                      snooze: Callable[[], Any] | None = None, delivered: Callable[[], Any] | None = None) -> bool:
+        """Offer an alert; a tray display is confirmed only when the user opens it."""
         if mode == "quiet":
             return False
         if mode in {"normal", "aggressive"} and QSystemTrayIcon.isSystemTrayAvailable():
@@ -528,8 +540,9 @@ class OverlayController(QObject):
                     icon = self._app.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation)
                 self._tray = QSystemTrayIcon(QIcon(icon), self)
                 self._tray.setToolTip("업무 비서 · 알림")
-                self._tray.messageClicked.connect(self._visit_dashboard)
+                self._tray.messageClicked.connect(self._open_tray_message)
                 self._tray.show()
+            self._tray_delivery = delivered
             self._tray.showMessage(title, detail or "알림 시각에 도달했습니다.", QSystemTrayIcon.MessageIcon.Information)
             return True
         if self._alert is not None:
@@ -544,6 +557,11 @@ class OverlayController(QObject):
         actions = QHBoxLayout()
         if task_id is not None:
             actions.addWidget(_button("완료…", "completeAction", lambda: self._complete_task(task_id)))
+        if snooze is not None:
+            def defer() -> None:
+                snooze()
+                alert.hide()
+            actions.addWidget(_button("나중에", "footerAction", defer))
         actions.addWidget(_button("확인", "footerAction", alert.hide))
         layout.addLayout(actions)
         alert.resize(_PANEL_WIDTH, max(115, alert.sizeHint().height()))
@@ -553,11 +571,26 @@ class OverlayController(QObject):
         prior = self._windows.foreground() if self._windows else 0
         if self._windows:
             self._windows.style(int(alert.winId()), passive=True)
-        alert.show()
-        self._restore_if_taken(prior)
+        self._showing_from = prior
+        try:
+            alert.show()
+            if self._windows:
+                self._windows.style(int(alert.winId()), passive=True)
+                self._windows.win.ShowWindow(int(alert.winId()), 4)
+            self._restore_if_taken(prior)
+        finally:
+            self._showing_from = 0
+        if alert.isVisible() and delivered is not None:
+            delivered()
         if mode != "persistent":
             QTimer.singleShot(8000, alert, alert.hide)
         return True
+
+    def _open_tray_message(self) -> None:
+        delivery, self._tray_delivery = self._tray_delivery, None
+        if delivery is not None:
+            delivery()
+        self._visit_dashboard()
 
 
 def _snapshot(path: Path) -> None:

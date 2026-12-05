@@ -41,12 +41,8 @@ jobs:
         run: |
           $app = (Resolve-Path 'dist/ScheduleHelper/ScheduleHelper.exe').Path
           $db = "$env:RUNNER_TEMP\schedule-test\sample.sqlite3"
-          foreach ($screen in @('dashboard','review','capture','overlay')) {
-            $out = (Join-Path (Resolve-Path release) "ScheduleHelper-$screen.png")
-            $p = Start-Process $app -ArgumentList @('--db', ('"'+$db+'"'), '--snapshot', $screen, '--output', ('"'+$out+'"')) -PassThru
-            if (!$p.WaitForExit(35000)) { $p.Kill(); throw "Timed out capturing $screen" }
-            if ($p.ExitCode -ne 0 -or !(Test-Path $out)) { throw "Failed capturing $screen" }
-          }
+          python -m windows_python.capture $app $db release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-ChildItem release -File | ForEach-Object {
             "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
           } | Set-Content -Encoding ascii release/SHA256SUMS.txt

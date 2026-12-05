@@ -113,7 +113,7 @@ if os.name == "nt":
             _close(snapshot)
 
     class _WindowsJob:
-        def __init__(self):
+        def __init__(self, memory_limit=None):
             self.handle = _create_job(None, None)
             if not self.handle:
                 raise ctypes.WinError(ctypes.get_last_error())
@@ -121,6 +121,9 @@ if os.name == "nt":
             # No breakaway, keep exactly one active process, and kill it if the app exits.
             limits.basic.flags = 0x00000008 | 0x00002000
             limits.basic.active_processes = 1
+            if memory_limit:
+                limits.basic.flags |= 0x00000100
+                limits.process_memory = memory_limit
             if not _set_job(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
                 error = ctypes.WinError(ctypes.get_last_error())
                 self.close()
@@ -172,16 +175,17 @@ else:
 
 
 class CliProcess:
-    def __init__(self, command, executable, cwd, env, deadline, executable_fd=None):
+    def __init__(self, command, executable, cwd, env, deadline, executable_fd=None, *, memory_limit=None):
         self.deadline = deadline
         self.stop = Event()
         self.lines = Queue(maxsize=12)
         self.process = None
         self.job = None
+        self.reader = self.writer = None
         try:
             options = {}
             if os.name == "nt":
-                self.job = _WindowsJob()
+                self.job = _WindowsJob(memory_limit)
                 options["creationflags"] = subprocess.CREATE_NO_WINDOW | 0x00000004  # CREATE_SUSPENDED
             else:
                 options["start_new_session"] = True
@@ -193,7 +197,7 @@ class CliProcess:
             )
             if self.job is not None:
                 self.job.attach_and_resume(self.process.pid)
-            self.reader = Thread(target=self._read, name="Claude stdout", daemon=True)
+            self.reader = Thread(target=self._read, name="CLI stdout", daemon=True)
             self.reader.start()
         except BaseException:
             self.close()
@@ -246,7 +250,8 @@ class CliProcess:
             except (OSError, ValueError):
                 completed.put(ProcessInterrupted("cli_error"))
 
-        Thread(target=write, name="Claude stdin", daemon=True).start()
+        self.writer = Thread(target=write, name="CLI stdin", daemon=True)
+        self.writer.start()
         result = self.deadline.receive(completed)
         if result is not None:
             raise result
@@ -276,6 +281,9 @@ class CliProcess:
             self.process.wait(timeout=2)
         except subprocess.TimeoutExpired:
             return
-        # Private redirected streams release any pending readers/writers after termination.
-        self.process.stdin.close()
-        self.process.stdout.close()
+        # Never acquire a buffered stream's lock while its worker is blocked.
+        for worker, pipe in ((self.writer, self.process.stdin), (self.reader, self.process.stdout)):
+            if worker is not None:
+                worker.join(timeout=0.2)
+            if worker is None or not worker.is_alive():
+                pipe.close()

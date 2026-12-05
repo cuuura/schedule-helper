@@ -46,9 +46,14 @@ class QuickInput(QDialog):
         row = QHBoxLayout()
         row.addWidget(button("붙여넣기", self.paste))
         row.addWidget(button("파일 추가", self.attach))
+        self.inspect_button = button("원본·공문 정보", self.inspect)
+        row.addWidget(self.inspect_button)
+        self.dismiss_button = button("처리 제외", self.dismiss)
+        row.addWidget(self.dismiss_button)
         row.addStretch()
         layout.addLayout(row)
         self.sources = QLabel()
+        self.sources.setTextFormat(Qt.PlainText)
         self.sources.setWordWrap(True)
         self.sources.setObjectName("material")
         layout.addWidget(self.sources)
@@ -59,6 +64,7 @@ class QuickInput(QDialog):
         self.results.itemDoubleClicked.connect(self.edit_date)
         layout.addWidget(self.results, 1)
         self.message = QLabel()
+        self.message.setTextFormat(Qt.PlainText)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
         actions = QHBoxLayout()
@@ -80,11 +86,13 @@ class QuickInput(QDialog):
     def reload(self):
         record = self.store.source(self.source_id) if self.source_id else None
         ready = bool(record and record["state"] == "ready")
+        self.inspect_button.setEnabled(bool(record))
+        self.dismiss_button.setEnabled(bool(record) and self.cancel is None)
         self.results.clear()
         self.memo.setText(record.get("memo", "") if record else "")
         self.memo.setReadOnly(ready)
-        self.sources.setText((record["input"][:500] or "이미지 자료") +
-                             f"   ·   캡처 {len(record['images'])}장" if record else
+        self.sources.setText((record["input"][:500] or '첨부 자료') +
+                             f"   ·   캡처 {len(record['images'])}장   ·   문서 {len(record['documents'])}개" if record else
                              "공문 텍스트나 캡처를 붙여넣으세요. 원본은 이 PC에 먼저 저장됩니다.")
         for i, proposal in enumerate(record["proposals"] if record else []):
             if proposal.get("approved"):
@@ -103,7 +111,7 @@ class QuickInput(QDialog):
         self.analyze_button.setEnabled(record is not None and self.cancel is None)
         self.approve_button.setVisible(ready and self.results.count() > 0)
         self.check_date.setVisible(ready and self.results.count() > 0)
-        self.message.setText("날짜 근거를 확인하고 등록할 업무를 선택하세요." if ready else
+        self.message.setText(record["no_action_required"] if ready and record["no_action_required"] else "날짜 근거를 확인하고 등록할 업무를 선택하세요." if ready else
                              "분석하면 선택한 원본과 메모가 공식 Claude Code 구독 CLI로 전송됩니다.")
 
     def save_memo(self):
@@ -112,7 +120,7 @@ class QuickInput(QDialog):
             if record and record["memo"] != self.memo.text():
                 self.store.set_source_memo(self.source_id, self.memo.text())
 
-    def add(self, text="", images=()):
+    def add(self, text="", images=(), documents=()):
         if self.cancel:
             return
         try:
@@ -120,10 +128,10 @@ class QuickInput(QDialog):
             if record and record["state"] != "pending":
                 raise ValueError("현재 자료 검토를 마친 뒤 새 빠른 입력에서 추가하세요.")
             if self.source_id:
-                if not self.store.append_source(self.source_id, text, images):
+                if not self.store.append_source(self.source_id, text, images, documents=documents):
                     raise ValueError("자료가 변경되었습니다. 다시 여세요.")
             else:
-                self.source_id = self.store.create_source(text, images, self.memo.text())
+                self.source_id = self.store.create_source(text, images, self.memo.text(), documents=documents)
             self.reload()
             self.updated.emit()
         except (OSError, ValueError, RuntimeError) as exc:
@@ -143,9 +151,15 @@ class QuickInput(QDialog):
             self.add(text=mime.text())
 
     def attach(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "원본 선택", "", "이미지와 텍스트 (*.png *.jpg *.jpeg *.txt *.tsv)")
+        paths, _ = QFileDialog.getOpenFileNames(self, "원본 선택", "", "공문과 캡처 (*.pdf *.hwpx *.hwp *.docx *.xlsx *.txt *.tsv *.png *.jpg *.jpeg)")
         for path in map(Path, paths):
             try:
+                if path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+                    from .documents import read_document
+                    document = read_document(path)
+                    self.add(documents=[document])
+                    self.message.setText(document["detail"])
+                    continue
                 if path.stat().st_size > 5 * 1024 * 1024:
                     raise ValueError("파일당 5 MiB까지 추가할 수 있습니다.")
                 data = path.read_bytes()
@@ -159,11 +173,80 @@ class QuickInput(QDialog):
                 self.message.setText(str(exc))
                 break
 
+    def dismiss(self):
+        if self.source_id and not self.cancel and QMessageBox.question(self, "처리 제외", "이 자료를 처리 대기열에서 제외할까요?") == QMessageBox.Yes:
+            self.store.dismiss_source(self.source_id)
+            self.updated.emit()
+            self.accept()
+
+    def inspect(self):
+        from .qt_details import source_view
+        from .operations import confirm_key, matches, link_source
+        from PySide6.QtWidgets import QComboBox
+        record = self.store.source(self.source_id)
+        if not record:
+            return
+        dialog = QDialog(self)
+        dialog.resize(630, 600)
+        dialog.setWindowTitle("원본·공문 정보")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(source_view(record), 1)
+        key = self.store._connection.execute("SELECT number,sender,issued FROM source_document_keys WHERE request_id=?", (self.source_id,)).fetchone()
+        fields = QFormLayout()
+        inputs = []
+        for idx, (title, name) in enumerate((("공문번호","number"),("발신처","sender"),("시행일","issued"))):
+            field = QLineEdit(key[idx] if key else record.get("suggested_" + name) or "")
+            fields.addRow(title, field)
+            inputs.append(field)
+        layout.addLayout(fields)
+        choices = QComboBox()
+        def refresh_matches():
+            choices.clear()
+            linked = {r["id"] for r in matches(self.store, self.source_id)}
+            for task in sorted(self.store.tasks(), key=lambda t: t["id"] not in linked):
+                choices.addItem(("공문 일치 · " if task["id"] in linked else "") + task["title"], task["id"])
+        def save_key():
+            try:
+                confirm_key(self.store, self.source_id, *(field.text() for field in inputs))
+                refresh_matches()
+            except ValueError as exc:
+                QMessageBox.information(dialog, "공문 정보", str(exc))
+        layout.addWidget(button("공문 정보 확인", save_key))
+        refresh_matches()
+        layout.addWidget(choices)
+        def link():
+            task = choices.currentData()
+            if task is None or QMessageBox.question(dialog, "원본 연결", choices.currentText()+" 업무에 이 원본을 연결할까요?") != QMessageBox.Yes:
+                return
+            item = self.results.currentItem()
+            try:
+                link_source(self.store, self.source_id, task, item.data(Qt.UserRole)[0] if item else None)
+            except ValueError as exc:
+                QMessageBox.information(dialog,"원본 연결",str(exc))
+                return
+            self.updated.emit()
+            dialog.accept()
+            self.reload()
+            if self.store.source(self.source_id)["state"] == "approved":
+                self.accept()
+        layout.addWidget(button("선택 업무에 원본 연결", link))
+        dialog.exec()
+
     def start(self):
         if not self.source_id or self.cancel:
             return
         self.save_memo()
         record = self.store.source(self.source_id)
+        if not record or record["state"] != "pending":
+            return
+        if self.store.get_setting("ai_engine", "claude").lower() == "codex":
+            self.message.setText("Codex 도구 차단 검증이 필요합니다. 직접 등록하거나 설정에서 Claude를 선택하세요.")
+            return
+        body = "\n".join([record["input"], *(d["extracted_text"] for d in record["documents"]), record["memo"]]).strip()
+        if not body and not record["images"]:
+            self.message.setText("읽을 수 있는 본문이 없습니다. 필요한 부분을 캡처해 추가하세요.")
+            return
+        self.review_mode = int(self.store.get_setting("ai_review_mode", "0"))
         self.attempt = (self.source_id, record["revision"])
         self.cancel = cancel = threading.Event()
         self.analyze_button.setEnabled(False)
@@ -172,7 +255,7 @@ class QuickInput(QDialog):
         def run():
             try:
                 from .claude import analyze_receipt
-                raw = (self.engine or analyze_receipt)(record["input"] + "\n" + record["memo"],
+                raw = (self.engine or analyze_receipt)(body,
                                                         record["images"], cancel=cancel)
                 self.finished_analysis.emit(raw, None)
             except Exception as error:
@@ -180,18 +263,25 @@ class QuickInput(QDialog):
         threading.Thread(target=run, daemon=True).start()
 
     def receive(self, raw, error):
+        cancelled = self.cancel.is_set() if self.cancel else False
         self.cancel = None
         try:
             if error:
+                if not cancelled:
+                    self.store.mark_analysis_failed(*self.attempt)
                 self.reload()
                 self.message.setText(error)
                 return
             source, revision = self.attempt
-            if not self.store.save_receipt(source, raw, expected_revision=revision):
+            if not self.store.save_receipt(source, raw, expected_revision=revision, review_mode=self.review_mode):
                 raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
             if self.store.replay_receipt(source) != "applied":
                 raise ValueError("AI 응답 형식을 확인하지 못했습니다. 원본은 자료함에 있습니다.")
+            from .operations import apply_auto
+            added = apply_auto(self.store, source)
             self.reload()
+            if added:
+                self.message.setText(f"자동 등록 {added}건 · 설정에서 취소할 수 있습니다.")
             self.updated.emit()
         except (ValueError, RuntimeError) as exc:
             self.reload()

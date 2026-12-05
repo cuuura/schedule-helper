@@ -1,0 +1,245 @@
+"""Embeddable workday, notification and Windows startup settings panel."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QDate, QTime, Qt
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
+    QTimeEdit, QVBoxLayout, QWidget,
+)
+
+from .desktop_timing import KST, MODE_LABELS
+from .korean_holidays import KOREAN_HOLIDAYS
+
+
+_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_RUN_NAME = "ScheduleHelperSample"
+
+
+def _launch_command() -> str:
+    executable = Path(sys.executable).resolve()
+    command = [str(executable)]
+    if not getattr(sys, "frozen", False):
+        pythonw = executable.with_name("pythonw.exe")
+        if pythonw.is_file():
+            command[0] = str(pythonw)
+        package = str(Path(__file__).resolve().parent.parent)
+        command.extend(("-c", f"import sys;sys.path.insert(0,{package!r});from schedule_helper.desktop import main;main()"))
+    result = subprocess.list2cmdline(command)
+    if len(result) >= 260:
+        raise ValueError("Windows 로그인에 등록하기에는 실행 경로가 너무 깁니다.")
+    return result
+
+
+def _read_login() -> str | None:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, _RUN_NAME)
+            return value if isinstance(value, str) else None
+    except FileNotFoundError:
+        return None
+
+
+def _set_login(enabled: bool) -> None:
+    import winreg
+
+    command = _launch_command()
+    if enabled:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
+            winreg.SetValueEx(key, _RUN_NAME, 0, winreg.REG_SZ, command)
+    elif (_read_login() or "").casefold() == command.casefold():
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, _RUN_NAME)
+
+
+def _button(title: str, callback: Callable[[], Any]) -> QPushButton:
+    button = QPushButton(title)
+    button.clicked.connect(callback)
+    return button
+
+
+def _line(*widgets: QWidget) -> QWidget:
+    holder = QWidget()
+    layout = QHBoxLayout(holder)
+    layout.setContentsMargins(0, 0, 0, 0)
+    for widget in widgets:
+        layout.addWidget(widget)
+    layout.addStretch()
+    return holder
+
+
+def _clock(value: str, default: str) -> QTimeEdit:
+    selected = QTime.fromString(value or default, "HH:mm")
+    clock = QTimeEdit(selected if selected.isValid() else QTime.fromString(default, "HH:mm"))
+    clock.setDisplayFormat("HH:mm")
+    return clock
+
+
+class PreferencesPanel(QWidget):
+    """Persistent settings only change when the user invokes a control."""
+
+    def __init__(self, store: Any, changed: Callable[[], Any], parent: QWidget | None = None):
+        super().__init__(parent)
+        self.store = store
+        self.changed = changed
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        self._notice = QLabel()
+        self._notice.setWordWrap(True)
+
+        work = QGroupBox("근무일과 마감")
+        form = QFormLayout(work)
+        default_end = store.get_setting("work_end") or ""
+        end_enabled = QCheckBox("설정")
+        end_enabled.setChecked(bool(default_end))
+        end = _clock(default_end, "18:00")
+        end.setAccessibleName("근무 종료 시각")
+        end.setEnabled(end_enabled.isChecked())
+        end_enabled.toggled.connect(end.setEnabled)
+        form.addRow("일반 근무 종료", _line(end_enabled, end, _button("저장", lambda: self._save(
+            "work_end", end.time().toString("HH:mm") if end_enabled.isChecked() else None))))
+        from datetime import datetime
+        today = datetime.now(KST).date()
+        day = QDateEdit(QDate(today.year, today.month, today.day))
+        day.setCalendarPopup(True)
+        day.setDisplayFormat("yyyy-MM-dd")
+        day.setAccessibleName("근무 예외 날짜")
+        kind = QComboBox()
+        kind.addItems(("기본 달력", "휴무일", "일반 근무일", "단축 근무일"))
+        special_end = _clock("", "16:30")
+        special_end.setAccessibleName("단축 근무 종료 시각")
+        holiday_label = QLabel()
+
+        def resolve_day() -> str:
+            return day.date().toString("yyyy-MM-dd")
+
+        def load_day() -> None:
+            value = store.get_setting("workday_override:" + resolve_day()) or ""
+            kind.setCurrentIndex(3 if value.startswith("short:") else {"holiday": 1, "workday": 2}.get(value, 0))
+            if value.startswith("short:"):
+                special_end.setTime(QTime.fromString(value[6:], "HH:mm"))
+            special_end.setEnabled(kind.currentIndex() == 3)
+            holiday_label.setText(KOREAN_HOLIDAYS.get(resolve_day(), "토·일과 2025–2030년 한국 공휴일이 기본 휴무일입니다."))
+
+        def save_day() -> None:
+            value = (None, "holiday", "workday", "short:" + special_end.time().toString("HH:mm"))[kind.currentIndex()]
+            self._save("workday_override:" + resolve_day(), value)
+
+        day.dateChanged.connect(load_day)
+        kind.currentIndexChanged.connect(lambda index: special_end.setEnabled(index == 3))
+        form.addRow("날짜별 예외", _line(day, kind, special_end, _button("저장", save_day)))
+        form.addRow("", holiday_label)
+        load_day()
+        root.addWidget(work)
+
+        alerts = QGroupBox("알림")
+        alert_form = QFormLayout(alerts)
+        mode = QComboBox()
+        mode.addItems(MODE_LABELS)
+        current = store.get_setting("notification_mode", "1")
+        mode.setCurrentIndex(int(current) if current in {"0", "1", "2", "3"} else 1)
+        mode.currentIndexChanged.connect(lambda index: self._save("notification_mode", str(index)))
+        alert_form.addRow("기본 알림 강도", mode)
+        quiet = (store.get_setting("notification_quiet_hours") or "").split("/")
+        quiet_enabled = QCheckBox("사용")
+        quiet_enabled.setChecked(len(quiet) == 2)
+        start = _clock(quiet[0] if len(quiet) == 2 else "", "22:00")
+        finish = _clock(quiet[1] if len(quiet) == 2 else "", "07:00")
+        start.setAccessibleName("조용한 시간 시작")
+        finish.setAccessibleName("조용한 시간 종료")
+        for ctrl in (start, finish):
+            ctrl.setEnabled(quiet_enabled.isChecked())
+            quiet_enabled.toggled.connect(ctrl.setEnabled)
+
+        def save_quiet() -> None:
+            if quiet_enabled.isChecked() and start.time() == finish.time():
+                self._notice.setText("시작과 종료 시각을 다르게 설정하세요.")
+                return
+            rule = f"{start.time().toString('HH:mm')}/{finish.time().toString('HH:mm')}" if quiet_enabled.isChecked() else None
+            self._save("notification_quiet_hours", rule)
+
+        alert_form.addRow("조용한 시간", _line(quiet_enabled, start, finish, _button("저장", save_quiet)))
+        tasks = [task for task in store.tasks() if task.get("status") not in {"끝남", "완료", "취소", "보관"}]
+        self._add_override(alert_form, "분류별", "notification_category:",
+                           [(name or "미분류", name) for name in sorted({task.get("category") or "" for task in tasks} | {""})])
+        self._add_override(alert_form, "업무별", "notification_task:", [(task["title"], str(task["id"])) for task in tasks])
+        root.addWidget(alerts)
+
+        system = QGroupBox("시작 프로그램")
+        system_form = QFormLayout(system)
+        startup = QCheckBox("Windows 로그인 시 실행")
+        startup.setEnabled(sys.platform == "win32" and self._is_default_database(store))
+        startup.toggled.connect(lambda enabled: self._save_login(startup, enabled))
+        if startup.isEnabled():
+            try:
+                current_command = _read_login() or ""
+                startup.blockSignals(True)
+                startup.setChecked(current_command.casefold() == _launch_command().casefold())
+                startup.blockSignals(False)
+                if current_command and not startup.isChecked():
+                    self._notice.setText("다른 위치의 업무 비서가 등록되어 있습니다. 선택하면 이 위치로 바꿉니다.")
+            except (OSError, ValueError) as error:
+                self._notice.setText(str(error))
+                startup.setEnabled(False)
+        system_form.addRow(startup)
+        root.addWidget(system)
+        root.addWidget(self._notice)
+        root.addStretch()
+
+    def _add_override(self, form: QFormLayout, label: str, prefix: str, records: list[tuple[str, str]]) -> None:
+        target, mode = QComboBox(), QComboBox()
+        target.setAccessibleName(f"{label} 알림 대상")
+        mode.setAccessibleName(f"{label} 알림 강도")
+        mode.addItems(("상속",) + MODE_LABELS)
+        for title, identifier in records:
+            target.addItem(title, identifier)
+
+        def key() -> str:
+            return prefix + str(target.currentData())
+
+        def load() -> None:
+            value = self.store.get_setting(key())
+            mode.setCurrentIndex(int(value) + 1 if value in {"0", "1", "2", "3"} else 0)
+
+        target.currentIndexChanged.connect(load)
+        save = _button("저장", lambda: self._save(key(), str(mode.currentIndex() - 1) if mode.currentIndex() else None))
+        if records:
+            load()
+        else:
+            save.setEnabled(False)
+            mode.setEnabled(False)
+        form.addRow(label, _line(target, mode, save))
+
+    @staticmethod
+    def _is_default_database(store: Any) -> bool:
+        root = Path(os.environ.get("LOCALAPPDATA", Path.home()))
+        target = root / "ScheduleHelperSample" / "tasks.sqlite3"
+        return Path(store.path).resolve() == target.resolve()
+
+    def _save(self, key: str, value: str | None) -> None:
+        try:
+            self.store.set_setting(key, value)
+            self._notice.setText("설정을 저장했습니다.")
+            self.changed()
+        except (OSError, ValueError) as error:
+            self._notice.setText(str(error))
+
+    def _save_login(self, checkbox: QCheckBox, enabled: bool) -> None:
+        try:
+            _set_login(enabled)
+            self._notice.setText("로그인 시 실행 설정을 저장했습니다.")
+            self.changed()
+        except (OSError, ValueError) as error:
+            checkbox.blockSignals(True)
+            checkbox.setChecked(not enabled)
+            checkbox.blockSignals(False)
+            self._notice.setText(str(error))
