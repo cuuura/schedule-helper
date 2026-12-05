@@ -239,7 +239,8 @@ namespace ScheduleHelperSample
         }
 
         internal void Update(IReadOnlyList<SampleTask> tasks, IReadOnlyDictionary<long, DateTime> deadlines,
-            IReadOnlyDictionary<long, string> boardStates, TimeSpan? workEnd, DateTime nowUtc, int confirmationCount, int inboxCount)
+            IReadOnlyDictionary<long, string> boardStates, TimeSpan? workEnd, DateTime nowUtc, int confirmationCount, int inboxCount,
+            WorkdayCalendar calendar = null)
         {
             DateTime localNow = nowUtc.ToLocalTime();
             var entries = new List<OverlayTask>();
@@ -255,7 +256,8 @@ namespace ScheduleHelperSample
                     waiting++;
                 DateTime deadline;
                 bool hasDate = deadlines.TryGetValue(task.Id, out deadline);
-                DeadlineStatus status = hasDate ? TaskStore.ClassifyDeadline(localNow, deadline, workEnd) : DeadlineStatus.Pending;
+                TimeSpan? deadlineEnd = hasDate && calendar != null ? calendar.EndOn(deadline) : workEnd;
+                DeadlineStatus status = hasDate ? TaskStore.ClassifyDeadline(localNow, deadline, deadlineEnd) : DeadlineStatus.Pending;
                 int group = 4;
                 string detail = hasDate ? FormatDate(deadline) : "";
                 if (status == DeadlineStatus.Overdue)
@@ -268,8 +270,8 @@ namespace ScheduleHelperSample
                     group = 1;
                     detail = hasDate ? detail + " · 알림 도달" : "알림 도달";
                 }
-                else if (status == DeadlineStatus.AdvanceWarning || (hasDate && workEnd.HasValue
-                    && deadline.Date.Add(workEnd.Value) - localNow <= TimeSpan.FromHours(24)))
+                else if (status == DeadlineStatus.AdvanceWarning || (hasDate && deadlineEnd.HasValue
+                    && deadline.Date.Add(deadlineEnd.Value) - localNow <= TimeSpan.FromHours(24)))
                 {
                     group = 2;
                     detail += status == DeadlineStatus.AdvanceWarning ? " · 사전 경고" : " · 마감";

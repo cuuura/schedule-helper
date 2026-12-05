@@ -42,6 +42,9 @@ namespace ScheduleHelperSample
                 if(!overlay.SetPlacement((NativeOverlayPlacement)index))throw new InvalidOperationException("작업 영역을 확보하지 못했습니다.");
                 store.SetWorkspaceSetting("overlay_placement",index.ToString());});
             dashboard.AddSetting("근무 종료 시각",delegate { EditWorkEnd(this,EventArgs.Empty); });
+            dashboard.AddSetting("근무일 달력…",delegate { SchedulePreferenceDialogs.ShowWorkdays(this,store); UpdateReminders(); });
+            dashboard.AddSetting("알림 세부 설정…",delegate { SchedulePreferenceDialogs.ShowNotifications(this,store); UpdateReminders(); });
+            dashboard.AddSetting("복구 요약…",delegate { ShowMissedReminders(this,EventArgs.Empty); });
             dashboard.AddSetting("AI 엔진 선택…", delegate
             {
                 using (var engineSettings = new AiEngineSettings(store, panelFont))
@@ -77,10 +80,10 @@ namespace ScheduleHelperSample
             var tasks=store.List();
             int completed=tasks.Count(t=>t.CompletedUtc.HasValue);
             if(completed!=lastHabitCount){store.RefreshHabitProposals();lastHabitCount=completed;}
-            var dates=store.ListDeadlineDates();var workEnd=store.ReadWorkEnd();
+            var dates=store.ListDeadlineDates();var calendar=store.ReadWorkdayCalendar();
             var pending=store.ListPendingAiRequests();
-            overlay.Update(tasks,dates,store.ListBoardStates(),workEnd,now,TotalConfirmations(now.ToLocalTime().Date),pending.Count(p=>!p.IsReady));
-            notifications.Update(tasks,dates,workEnd,now,recovering);
+            overlay.Update(tasks,dates,store.ListBoardStates(),null,now,TotalConfirmations(now.ToLocalTime().Date),pending.Count(p=>!p.IsReady),calendar);
+            notifications.Update(tasks,dates,null,now,recovering,calendar,store.ReadNotificationPreferences(),store.ListScheduledRechecks());
             if(Visible)dashboard.RefreshViews();
             if(workspaceDb!=null && !backingUp && backupDate!=DateTime.Today && now>=retryBackupAfter)StartBackup();
         }

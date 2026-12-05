@@ -83,6 +83,7 @@ internal static class OverlaySmoke
                 notifications.Mode = NativeNotificationMode.Quiet;
                 notifications.Update(tasks, new Dictionary<long, DateTime>(), null, baseline, true);
                 notifications.Mode = NativeNotificationMode.Persistent;
+                IntPtr beforeAlert = GetForegroundWindow();
                 notifications.Update(tasks, new Dictionary<long, DateTime>(), null, reminder, false);
                 Form card = null;
                 WaitFor(delegate
@@ -90,7 +91,10 @@ internal static class OverlaySmoke
                     card = Application.OpenForms.Cast<Form>().FirstOrDefault(item => item.Text == "알림 시각 도달");
                     return card != null && card.Visible;
                 }, "persistent alert was not shown");
-                Require(GetForegroundWindow() == host.Handle, "persistent alert stole focus");
+                IntPtr afterAlert = GetForegroundWindow();
+                Console.WriteLine("Persistent alert foreground before=0x{0:x} after=0x{1:x} host=0x{2:x} card=0x{3:x}",
+                    beforeAlert.ToInt64(), afterAlert.ToInt64(), host.Handle.ToInt64(), card.Handle.ToInt64());
+                Require(beforeAlert == host.Handle && afterAlert == beforeAlert, "persistent alert stole focus");
                 store.RecoverPendingNotificationDispatches();
                 Require(!store.BeginNotificationDispatch(tasks[0].Id, reminder).HasValue && store.CountUnknownNotificationDispatches() == 0,
                     "displayed notification was not durably recorded");

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace ScheduleHelperSample
@@ -340,7 +341,7 @@ namespace ScheduleHelperSample
                 snoozes[item.TaskId] = DateTime.UtcNow.AddMinutes(next.SnoozeMinutes);
                 next.Close();
             };
-            try { next.Show(); }
+            try { next.ShowPassive(); }
             catch
             {
                 if (dispatch.HasValue && !displayed)
@@ -395,6 +396,7 @@ namespace ScheduleHelperSample
             internal readonly Button Complete = new Button { AutoSize = true, Text = "완료…" };
             internal readonly Button Snooze = new Button { AutoSize = true };
             internal readonly int SnoozeMinutes;
+            private IntPtr showingFrom;
 
             internal NotificationCard(string label, string title, bool persistent, int snoozeMinutes)
             {
@@ -403,6 +405,7 @@ namespace ScheduleHelperSample
                 Text = label;
                 FormBorderStyle = persistent ? FormBorderStyle.None : FormBorderStyle.FixedToolWindow;
                 TopMost = true;
+                ShowInTaskbar = false;
                 StartPosition = FormStartPosition.Manual;
                 AutoScaleMode = AutoScaleMode.Dpi;
                 ClientSize = new Size(395, 155);
@@ -422,6 +425,50 @@ namespace ScheduleHelperSample
                 layout.Controls.Add(buttons, 0, 2);
                 Controls.Add(layout);
             }
+
+            internal void ShowPassive()
+            {
+                IntPtr before = GetForegroundWindow();
+                showingFrom = before;
+                try
+                {
+                    int style = GetWindowLong(Handle, -20);
+                    SetWindowLong(Handle, -20, (style | 0x08000080) & ~0x40000);
+                    SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0037);
+                    Show();
+                    PreserveForeground(before);
+                }
+                finally
+                {
+                    showingFrom = IntPtr.Zero;
+                }
+            }
+
+            private void PreserveForeground(IntPtr previous)
+            {
+                if (previous != IntPtr.Zero && previous != Handle && GetForegroundWindow() == Handle && IsWindowVisible(previous))
+                    SetForegroundWindow(previous);
+            }
+
+            protected override void WndProc(ref Message message)
+            {
+                if (message.Msg == 0x0021)
+                {
+                    message.Result = new IntPtr(3);
+                    return;
+                }
+                base.WndProc(ref message);
+                if (message.Msg == 0x0006 && (message.WParam.ToInt32() & 0xffff) != 0)
+                    PreserveForeground(message.LParam == IntPtr.Zero ? showingFrom : message.LParam);
+            }
+
+            [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+            [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+            [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);
+            [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] private static extern int SetWindowLong(IntPtr window, int index, int value);
+            [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr order,
+                int x, int y, int width, int height, uint flags);
 
             protected override bool ShowWithoutActivation { get { return true; } }
 

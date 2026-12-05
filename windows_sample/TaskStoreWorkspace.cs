@@ -19,6 +19,7 @@ namespace ScheduleHelperSample
         private void EnsureWorkspaceSchema()
         {
             EnsureChatSchema();
+            EnsureTaskPlanSchema();
             Execute("CREATE TABLE IF NOT EXISTS task_board(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,state TEXT NOT NULL,category TEXT NOT NULL DEFAULT '',recheck_date TEXT)");
             Execute("CREATE TABLE IF NOT EXISTS task_history(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL,title TEXT NOT NULL,event TEXT NOT NULL,at_utc TEXT NOT NULL)");
             Execute("CREATE TRIGGER IF NOT EXISTS workspace_add AFTER INSERT ON tasks BEGIN INSERT INTO task_history(task_id,title,event,at_utc) VALUES(NEW.id,NEW.title,'등록',strftime('%Y-%m-%dT%H:%M:%fZ','now')); END");

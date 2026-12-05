@@ -154,6 +154,10 @@ namespace ScheduleHelperSample
         private bool running;
         private bool suspended;
         private TimeSpan? recoveryInterval;
+        private int recoveredRechecks;
+        private int recoveredRecurrences;
+        private int pendingRecoveredRecurrences;
+        private bool recurrenceRecoveryRetry;
         private DateTime? materializedDate;
         private WindowsQuickInput aiWindow;
         private VoiceInputController voiceInput;
@@ -1038,24 +1042,40 @@ namespace ScheduleHelperSample
                 return;
 
             DateTime now = DateTime.UtcNow;
-            string recurrenceError = TryMaterializeRecurrences(now.ToLocalTime().Date);
+            DateTime localNow = now.ToLocalTime();
+            int created;
+            string recurrenceError = TryMaterializeRecurrences(localNow.Date, out created);
+            if (recoveryPending)
+                pendingRecoveredRecurrences += created;
+            else if (recurrenceRecoveryRetry && recurrenceError == null)
+            {
+                recoveredRecurrences += created;
+                recurrenceRecoveryRetry = false;
+            }
             try
             {
                 RefreshWorkspace(now, recoveryPending);
                 if (recoveryPending)
                 {
+                    var scheduledRechecks = store.ListScheduledRechecks();
                     DateTime? previous;
                     missedReminders = store.RecoverMissedReminders(now, out previous);
                     recoveryPending = false;
                     recoveryInterval = previous.HasValue && now > previous.Value
                         ? now - previous.Value : previous.HasValue ? TimeSpan.Zero : (TimeSpan?)null;
-                    UpdateRecoveryButton();
+                    recoveredRechecks = previous.HasValue && now > previous.Value
+                        ? scheduledRechecks.Values.Count(date => date.Date > previous.Value.ToLocalTime() && date.Date <= localNow)
+                        : 0;
+                    recoveredRecurrences = pendingRecoveredRecurrences;
+                    pendingRecoveredRecurrences = 0;
+                    recurrenceRecoveryRetry = recurrenceError != null;
                     RefreshTasks(message, now);
                 }
                 else if (RefreshTasks(message, now))
                 {
                     store.AdvanceReminderCheckpoint(now);
                 }
+                UpdateRecoveryButton();
                 if (recurrenceError != null)
                     SetStatus(recurrenceError, true);
             }
@@ -1066,14 +1086,15 @@ namespace ScheduleHelperSample
             }
         }
 
-        private string TryMaterializeRecurrences(DateTime localDate)
+        private string TryMaterializeRecurrences(DateTime localDate, out int created)
         {
+            created = 0;
             if (materializedDate == localDate)
                 return null;
 
             try
             {
-                store.MaterializeRecurrences(localDate);
+                created = store.MaterializeRecurrences(localDate);
                 materializedDate = localDate;
                 return null;
             }
@@ -1085,16 +1106,21 @@ namespace ScheduleHelperSample
 
         private void UpdateRecoveryButton()
         {
+            int unknown = store.CountUnknownNotificationDispatches();
             recovery.Text = missedReminders.Count == 0 ? "복구 요약…" : string.Format("놓친 알림 {0}건…", missedReminders.Count);
-            recovery.Visible = recoveryInterval.HasValue || missedReminders.Count > 0;
+            recovery.Visible = recoveryInterval.HasValue || missedReminders.Count > 0 || unknown > 0 || recoveredRechecks > 0 || recoveredRecurrences > 0;
         }
 
         private void ShowMissedReminders(object sender, EventArgs args)
         {
             IReadOnlyList<MissedReminder> shownReports = missedReminders;
-            string heading = string.Format("확인하지 않은 놓친 알림 {0}건", shownReports.Count);
+            IReadOnlyList<long> shownUnknown = store.ListUnknownNotificationDispatches();
+            int shownRechecks = recoveredRechecks;
+            int shownRecurrences = recoveredRecurrences;
+            string heading = string.Format("놓친 알림 {0}건 · 표시 여부 미상 {1}건\n대기 재확인 도래 {2}건 · 새 반복 회차 {3}건",
+                shownReports.Count, shownUnknown.Count, shownRechecks, shownRecurrences);
             if (recoveryInterval.HasValue)
-                heading += " · 마지막 확인 이후 " + recoveryInterval.Value.ToString(@"d\일\ hh\시\ mm\분\ ss\초", CultureInfo.InvariantCulture);
+                heading += "\n마지막 확인 이후 " + recoveryInterval.Value.ToString(@"d\일\ hh\시\ mm\분\ ss\초", CultureInfo.InvariantCulture);
 
             using (var dialog = new Form
             {
@@ -1122,8 +1148,8 @@ namespace ScheduleHelperSample
                 };
                 var close = new Button { Text = "닫기", AutoSize = true, DialogResult = DialogResult.Cancel };
                 actions.Controls.Add(close);
-                if (shownReports.Count > 0)
-                    actions.Controls.Add(new Button { Text = "목록 모두 확인", AutoSize = true, DialogResult = DialogResult.Yes });
+                if (shownReports.Count > 0 || shownUnknown.Count > 0 || shownRechecks > 0 || shownRecurrences > 0)
+                    actions.Controls.Add(new Button { Text = "요약 확인", AutoSize = true, DialogResult = DialogResult.Yes });
                 dialog.CancelButton = close;
                 dialog.Controls.Add(details);
                 dialog.Controls.Add(new Label { Text = heading, Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8) });
@@ -1136,7 +1162,10 @@ namespace ScheduleHelperSample
             {
                 var acknowledgedIds = new HashSet<long>(shownReports.Select(report => report.Id));
                 store.AcknowledgeMissedReminders(acknowledgedIds);
+                store.AcknowledgeUnknownNotificationDispatches(shownUnknown);
                 missedReminders = missedReminders.Where(report => !acknowledgedIds.Contains(report.Id)).ToList();
+                recoveredRechecks = Math.Max(0, recoveredRechecks - shownRechecks);
+                recoveredRecurrences = Math.Max(0, recoveredRecurrences - shownRecurrences);
                 UpdateRecoveryButton();
             }
             catch (Exception error)
@@ -1197,12 +1226,12 @@ namespace ScheduleHelperSample
         {
             IReadOnlyList<SampleTask> tasks;
             IReadOnlyDictionary<long, DateTime> dates;
-            TimeSpan? workEndTime;
+            WorkdayCalendar calendar;
             try
             {
                 tasks = store.List();
                 dates = store.ListDeadlineDates();
-                workEndTime = store.ReadWorkEnd();
+                calendar = store.ReadWorkdayCalendar();
             }
             catch (Exception error)
             {
@@ -1245,13 +1274,14 @@ namespace ScheduleHelperSample
                         deadlineText = FormatDate(date);
                         if (!done)
                         {
-                            DeadlineStatus condition = TaskStore.ClassifyDeadline(localNow, date, workEndTime);
+                            DeadlineStatus condition = calendar.Classify(localNow, date);
                             if (condition == DeadlineStatus.Overdue)
                                 deadlineText += " · 초과";
                             else if (condition == DeadlineStatus.AdvanceWarning)
                                 deadlineText += " · 사전 경고";
                             else
-                                deadlineText += workEndTime.HasValue ? " · 예정" : " · 기준 미설정";
+                                deadlineText += calendar.EndOn(date).HasValue ? " · 예정"
+                                    : calendar.IsWorkingDay(date) ? " · 기준 미설정" : " · 휴무일";
                         }
                     }
                     int rowIndex = grid.Rows.Add(task.Title, reminder, deadlineText, done ? "완료" : due ? "알림 도달" : "진행 중");

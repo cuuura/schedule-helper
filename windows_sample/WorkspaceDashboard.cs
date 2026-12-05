@@ -193,7 +193,7 @@ namespace ScheduleHelperSample
         private void EditTask(SampleTask task)
         {
 
-            using(var dialog=new Form{Text=task.Title,Width=460,Height=290,StartPosition=FormStartPosition.CenterParent})
+            using(var dialog=new Form{Text=task.Title,Width=480,Height=410,StartPosition=FormStartPosition.CenterParent})
             {
                 var form=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,Padding=new Padding(8)};
                 var state=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=230};state.Items.AddRange(states);
@@ -201,14 +201,16 @@ namespace ScheduleHelperSample
                 var date=new DateTimePicker{ShowCheckBox=true,Checked=false,Format=DateTimePickerFormat.Short,AccessibleName="대기 재확인 날짜"};
                 var previous=store.WorkspaceRows("SELECT recheck_date FROM task_board WHERE task_id=?",1,task.Id.ToString()).FirstOrDefault();
                 if(previous!=null && previous[0]!=null){date.Value=TaskStore.ParseCalendar(previous[0]);date.Checked=true;}
+                Button(form,"업무 상세 · 내부 마감",delegate{TaskPlanEditor.Show(dialog,store,task);});
+                if(task.CompletedUtc.HasValue)Button(form,"업무 다시 열기",delegate{store.ReopenCompleted(task);dialog.DialogResult=DialogResult.Cancel;dialog.Close();RefreshViews();});
                 form.Controls.Add(state);form.Controls.Add(new Label{Text="대기 재확인 날짜",AutoSize=true});form.Controls.Add(date);
                 var archive=new Button{Text="보관하기",AutoSize=true,DialogResult=DialogResult.Ignore};
-                var cancelAnnual=new Button{Text="올해 전환한 업무 취소",AutoSize=true,DialogResult=DialogResult.Abort,Visible=store.CanCancelAnnualTask(task.Id)};
+                var cancelAnnual=new Button{Text="업무 취소…",AutoSize=true,DialogResult=DialogResult.Abort,Visible=!task.CompletedUtc.HasValue};
                 form.Controls.Add(archive);form.Controls.Add(cancelAnnual);
                 var ok=new Button{Enabled=!task.CompletedUtc.HasValue,Text="변경 확인",DialogResult=DialogResult.OK,AutoSize=true};form.Controls.Add(ok);dialog.Controls.Add(form);
                 var answer=dialog.ShowDialog(this);
                 if(answer==DialogResult.Ignore){store.ArchiveTask(task.Id);RefreshViews();return;}
-                if(answer==DialogResult.Abort){store.CancelAnnualTask(task.Id);RefreshViews();return;}
+                if(answer==DialogResult.Abort){if(MessageBox.Show(this,task.Title+" 업무를 취소할까요?","업무 취소",MessageBoxButtons.YesNo)==DialogResult.Yes)store.CancelOrdinaryTask(task.Id);RefreshViews();return;}
                 if(answer!=DialogResult.OK)return;
                 if(state.SelectedIndex==3)store.Complete(task.Id);
                 else store.SetBoardDetails(task.Id,(string)state.SelectedItem,null,date.Checked?date.Value.Date:(DateTime?)null);

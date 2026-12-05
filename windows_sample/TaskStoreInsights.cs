@@ -55,6 +55,11 @@ namespace ScheduleHelperSample
             int added = 0;
             WriteTransaction(delegate
             {
+                WorkspaceChange("DELETE FROM habit_evidence WHERE proposal_id IN (SELECT h.id FROM habit_proposals h " +
+                    "WHERE h.state='pending' AND EXISTS (SELECT 1 FROM habit_evidence e LEFT JOIN tasks t ON t.id=e.task_id " +
+                    "WHERE e.proposal_id=h.id AND t.completed_at IS NOT e.completed_utc))");
+                WorkspaceChange("DELETE FROM habit_proposals WHERE state='pending' AND NOT EXISTS (" +
+                    "SELECT 1 FROM habit_evidence e WHERE e.proposal_id=habit_proposals.id)");
                 var completed = WorkspaceRows("SELECT t.id,t.title,COALESCE(b.category,''),t.completed_at FROM tasks t " +
                     "LEFT JOIN task_board b ON b.task_id=t.id WHERE t.completed_at IS NOT NULL " +
                     "AND NOT EXISTS (SELECT 1 FROM recurrence_occurrences o WHERE o.task_id=t.id) " +
@@ -123,6 +128,9 @@ namespace ScheduleHelperSample
             bool saved = false;
             WriteTransaction(delegate
             {
+                if (start != null && WorkspaceRows("SELECT 1 FROM habit_evidence e LEFT JOIN tasks t ON t.id=e.task_id " +
+                    "WHERE e.proposal_id=? AND t.completed_at IS NOT e.completed_utc LIMIT 1", 1, ArchiveKey(id)).Count != 0)
+                    throw new InvalidOperationException("완료 기록이 변경되었습니다. 학습 제안을 다시 갱신하세요.");
                 WorkspaceChange("UPDATE habit_proposals SET state=?,first_local=? WHERE id=? AND state='pending'",
                     start == null ? "dismissed" : "active", start, ArchiveKey(id));
                 saved = Native.sqlite3_changes(database) == 1;

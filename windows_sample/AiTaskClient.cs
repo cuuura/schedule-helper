@@ -127,6 +127,7 @@ namespace ScheduleHelperSample
             if (input == null || input.Length > MaxInputLength || input.IndexOf('\0') >= 0)
                 throw new ArgumentException("분석할 텍스트 길이를 확인하세요.");
             var imageList = new List<AiAnalysisImage>();
+            int imageBytes=0;
             if (images != null)
             {
                 foreach (var image in images)
@@ -135,6 +136,8 @@ namespace ScheduleHelperSample
                         image.Data.Length == 0 || image.Data.Length > TaskStore.MaxAiImageBytes ||
                         (image.MediaType != "image/png" && image.MediaType != "image/jpeg"))
                         throw new ArgumentException("PNG 또는 JPEG 이미지 수와 크기를 확인하세요.");
+                    imageBytes+=image.Data.Length;
+                    if(imageBytes>20*1024*1024)throw new ArgumentException("한 번에 전송할 이미지 합계는 20 MiB입니다. 파일을 나누어 분석하세요.");
                     imageList.Add(image);
                 }
             }

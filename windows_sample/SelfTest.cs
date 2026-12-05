@@ -54,6 +54,7 @@ namespace ScheduleHelperSample
             VerifyAiRegistration(path);
             VerifyAiReviewPolicy(path);
             VerifyArchive(path);
+            VerifyInsights(path);
             VerifyBackup(path);
             Require(WindowsStartup.BuildCommand(@"C:\Program Files\ScheduleHelper\ScheduleHelperSample.exe") ==
                 "\"C:\\Program Files\\ScheduleHelper\\ScheduleHelperSample.exe\"", "startup path must be quoted");
@@ -64,6 +65,67 @@ namespace ScheduleHelperSample
         private const string AiCaptureMemo = "마감 근거를 따로 확인";
         private const string AiCapturePng =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNusAAAAASUVORK5CYII=";
+
+        private static void VerifyInsights(string path)
+        {
+            const string title = "정산 점검";
+            const string category = "예산";
+            DateTime today = DateTime.Today;
+            DateTime next = today.AddDays(2).AddHours(9);
+            long proposalId;
+            using (var store = new TaskStore(path))
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    store.Add(title, null);
+                    SampleTask task = store.List().Last(item => item.Title == title);
+                    store.SetBoardDetails(task.Id, "하는 중", category, null);
+                    DateTime completed = today.AddDays(-1 - i * 7).AddHours(15).ToUniversalTime();
+                    store.WorkspaceRows("UPDATE tasks SET completed_at=? WHERE id=?", 0,
+                        completed.ToString("o", System.Globalization.CultureInfo.InvariantCulture),
+                        task.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    if (i == 0)
+                        Require(store.ArchiveTask(task.Id), "archived completions remain pattern evidence");
+                    if (i < 2)
+                        Require(store.RefreshHabitProposals() == 0, "fewer than three completed days produce no suggestion");
+                }
+
+                Require(store.RefreshHabitProposals() == 1 && store.RefreshHabitProposals() == 0 &&
+                    store.CountHabitConfirmations() == 1 && store.MaterializeHabitReminders(today) == 0,
+                    "three completed weeks create one pending habit and no preapproval reminders");
+                HabitProposal proposal = store.ListHabitProposals().Single();
+                proposalId = proposal.Id;
+                Require(proposal.IntervalDays == 7 && proposal.Evidence.Count == 3 && proposal.Category == category,
+                    "weekly proposals retain three dated completion records and category");
+
+                long source = store.CreateAiRequest("정산 원본 근거 및 요건");
+                Require(store.SearchWorkspace("정산").Any(item => item.Kind == "원본" && item.Id == source) &&
+                    store.SearchWorkspace("정산").Any(item => item.Kind == "업무 기록") &&
+                    store.SearchWorkspace("예산").Any(item => item.Kind == "업무" && item.Detail.Contains("보관")) &&
+                    store.SearchWorkspace("%").Count == 0,
+                    "literal Korean search covers two-character terms, categories, archived tasks, logs and original material");
+                WorkspaceReportGroup report = store.GetWorkspaceReport(today.AddDays(-20), today).Single(r => r.Category == category);
+                Require(report.Created == 3 && report.Completed == 3 && report.Archived == 1,
+                    "period report counts registered, completed and archived categorized items");
+            }
+
+            using (var store = new TaskStore(path))
+            {
+                Require(store.ResolveHabitProposal(proposalId, next) && !store.ResolveHabitProposal(proposalId, next) &&
+                    store.CountHabitConfirmations() == 0 && store.MaterializeHabitReminders(next) == 0,
+                    "confirmation after restart schedules one timed prep reminder and cannot run twice");
+                var first = store.List().Single(item => item.Title == "준비 알림 · " + title);
+                Require(first.ReminderUtc == next.ToUniversalTime() && !store.ListDeadlineDates().ContainsKey(first.Id),
+                    "approved habit schedules a reminder without a task deadline");
+                Require(store.MaterializeHabitReminders(next.AddDays(7)) == 1 &&
+                    store.MaterializeHabitReminders(next.AddDays(-1)) == 0 && store.StopHabitReminder(proposalId) &&
+                    !store.StopHabitReminder(proposalId) && store.MaterializeHabitReminders(next.AddDays(14)) == 0,
+                    "habit reminders deduplicate after clock rollback and stop on user request");
+                Require(store.List().Where(item => item.Title == first.Title).All(item => item.ReminderUtc == null),
+                    "stopping the habit cancels future planned reminders");
+            }
+            Console.WriteLine("PASS insights · real completion evidence, consented reminders, archived search and period counts");
+        }
 
         private static void VerifyArchive(string path)
         {
@@ -545,6 +607,9 @@ namespace ScheduleHelperSample
                         restored.AnnualCandidates(2034).Single(item => item.Title == "취소할 연간 업무").State == "올해 해당 없음" &&
                         restored.WorkspaceRows("SELECT request_id FROM ai_deleted_sources", 1).Count == 1,
                         "restore preserves archive, permanent source deletion and annual cancellation decisions");
+                    Require(restored.ListHabitProposals().Single().State == "stopped" &&
+                        restored.ListHabitProposals().Single().Evidence.Count == 3,
+                        "restore preserves habit evidence and stopped preparation reminders");
                     Require(restored.MaterializeRecurrences(new DateTime(2029, 1, 3)) == 0 &&
                         restored.MaterializeRecurrences(new DateTime(2029, 1, 10)) == 2,
                         "restored rules must preserve identity and generate only new occurrences");

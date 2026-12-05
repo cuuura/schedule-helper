@@ -53,6 +53,13 @@ namespace ScheduleHelperSample
             return TaskStore.ClassifyDeadline(localNow, dueDate, EndOn(dueDate));
         }
 
+        internal DeadlineStatus Classify(DateTime localNow, DateTime dueDate, TimeSpan? explicitTime)
+        {
+            if (!explicitTime.HasValue)
+                return Classify(localNow, dueDate);
+            return localNow >= dueDate.Date.Add(explicitTime.Value) ? DeadlineStatus.Overdue : DeadlineStatus.Pending;
+        }
+
         internal DateTime SubtractWorkdays(DateTime date, int count)
         {
             if (count < 0)

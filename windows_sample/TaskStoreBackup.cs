@@ -198,6 +198,9 @@ namespace ScheduleHelperSample
                         ValidateAiReviewBackup(store);
                     if (hasArchive)
                         ValidateArchiveBackup(store);
+                    ValidateWorkspaceBackup(store);
+                    ValidateChatBackup(store);
+                    ValidateInsightsBackup(store);
                 }
                 catch (Exception error)
                 {
@@ -207,6 +210,127 @@ namespace ScheduleHelperSample
                 }
                 store.Execute("COMMIT");
             }
+        }
+
+        private static void ValidateWorkspaceBackup(TaskStore store)
+        {
+            IntPtr backup = store.database;
+            bool board = RequireSnapshotTable(backup, "task_board", true, "task_id", "state", "category", "recheck_date");
+            bool history = RequireSnapshotTable(backup, "task_history", true, "id", "task_id", "title", "event", "at_utc");
+            bool observations = RequireSnapshotTable(backup, "annual_observations", true, "title", "category", "observed", "anchor");
+            bool academic = RequireSnapshotTable(backup, "academic_events", true, "name", "day");
+            bool decisions = RequireSnapshotTable(backup, "annual_decisions", true, "title", "category", "year", "state", "task_id");
+            if (board != history || board != observations || board != academic || board != decisions)
+                throw new IOException("백업에 업무 진행판, 기록 및 연간 업무 정보가 함께 있어야 합니다.");
+            if (!board)
+                return;
+
+            RejectBackupRows(store, "SELECT 1 FROM task_board b LEFT JOIN tasks t ON t.id=b.task_id " +
+                "WHERE t.id IS NULL OR b.category IS NULL OR b.state IS NULL OR b.state NOT IN ('할 일','하는 중','기다리는 중') " +
+                "OR (b.recheck_date IS NOT NULL AND b.state<>'기다리는 중') " +
+                "UNION ALL SELECT 1 FROM task_history WHERE task_id IS NULL OR task_id<1 OR title IS NULL " +
+                "OR trim(title)='' OR event IS NULL OR trim(event)='' " +
+                "UNION ALL SELECT 1 FROM annual_observations WHERE title IS NULL OR trim(title)='' " +
+                "OR category IS NULL OR anchor IS NULL " +
+                "UNION ALL SELECT 1 FROM academic_events WHERE name IS NULL OR trim(name)='' " +
+                "UNION ALL SELECT 1 FROM annual_decisions d LEFT JOIN tasks t ON t.id=d.task_id WHERE d.title IS NULL " +
+                "OR trim(d.title)='' OR d.category IS NULL OR d.year IS NULL OR d.year NOT BETWEEN 1 AND 9999 " +
+                "OR d.state IS NULL OR d.state NOT IN ('올해도 진행','아직 모름','올해 해당 없음','다시 올 수 있음') " +
+                "OR (d.task_id IS NOT NULL AND (d.state<>'올해도 진행' OR t.id IS NULL)) " +
+                "OR (d.task_id IS NULL AND d.state='올해도 진행') LIMIT 1",
+                "백업에 올바르지 않은 업무 진행판, 기록 또는 연간 정보가 있습니다.");
+            ValidateTimestamps(backup, "SELECT at_utc FROM task_history");
+            ValidateCalendarDates(store, "SELECT recheck_date FROM task_board WHERE recheck_date IS NOT NULL " +
+                "UNION ALL SELECT observed FROM annual_observations UNION ALL SELECT day FROM academic_events");
+        }
+
+        private static void ValidateChatBackup(TaskStore store)
+        {
+            IntPtr backup = store.database;
+            bool chat = RequireSnapshotTable(backup, "workspace_chat", true, "id", "task_id", "title", "original_due",
+                "question", "answer", "action", "new_due", "state", "applied_at");
+            bool instances = RequireSnapshotTable(backup, "task_instances", true, "task_id", "instance");
+            bool imports = RequireSnapshotTable(backup, "history_import_drafts", true, "id", "original", "draft", "state");
+            if (instances)
+            {
+                if (!chat || !ReadSnapshotColumns(backup, "workspace_chat").Contains("instance"))
+                    throw new IOException("백업의 업무 인스턴스와 AI 대화 연결이 올바르지 않습니다.");
+                RejectBackupRows(store, "SELECT 1 FROM task_instances i LEFT JOIN tasks t ON t.id=i.task_id " +
+                    "WHERE t.id IS NULL OR i.instance IS NULL OR length(i.instance)<>32 OR i.instance GLOB '*[^0-9A-F]*' " +
+                    "UNION ALL SELECT 1 FROM tasks t LEFT JOIN task_instances i ON i.task_id=t.id WHERE i.task_id IS NULL " +
+                    "UNION ALL SELECT 1 FROM workspace_chat c LEFT JOIN task_instances i ON i.task_id=c.task_id " +
+                    "WHERE c.state IN ('pending','review','applied') AND (i.instance IS NULL OR i.instance IS NOT c.instance) LIMIT 1",
+                    "백업에 연결을 확인할 수 없는 AI 대화가 있습니다.");
+            }
+            if (chat)
+            {
+                RejectBackupRows(store, "SELECT 1 FROM workspace_chat WHERE task_id IS NULL OR task_id<1 OR title IS NULL " +
+                    "OR trim(title)='' OR question IS NULL OR trim(question)='' OR length(question)>4000 " +
+                    "OR instr(question,char(0))>0 OR state IS NULL " +
+                    "OR state NOT IN ('pending','review','answered','applied','dismissed','undone') " +
+                    "OR (state IN ('review','applied','undone') AND (action IS NULL OR action NOT IN ('COMPLETE','DEADLINE'))) " +
+                    "OR (state='answered' AND action IS NOT 'NONE') " +
+                    "OR (action='DEADLINE' AND new_due IS NULL) OR (action IS NOT 'DEADLINE' AND new_due IS NOT NULL) " +
+                    "OR (state IN ('applied','undone') AND applied_at IS NULL) LIMIT 1",
+                    "백업에 올바르지 않은 AI 대화 또는 적용 기록이 있습니다.");
+                ValidateCalendarDates(store, "SELECT original_due FROM workspace_chat WHERE original_due IS NOT NULL " +
+                    "UNION ALL SELECT new_due FROM workspace_chat WHERE new_due IS NOT NULL");
+                ValidateTimestamps(backup, "SELECT applied_at FROM workspace_chat WHERE applied_at IS NOT NULL");
+            }
+            if (imports)
+                RejectBackupRows(store, "SELECT 1 FROM history_import_drafts WHERE original IS NULL OR trim(original)='' " +
+                    "OR length(original)>8000 OR state IS NULL OR state NOT IN ('pending','ready','done') " +
+                    "OR (state IN ('ready','done') AND draft IS NULL) LIMIT 1",
+                    "백업에 올바르지 않은 업무일지 가져오기 초안이 있습니다.");
+        }
+
+        private static void ValidateInsightsBackup(TaskStore store)
+        {
+            IntPtr backup = store.database;
+            bool proposals = RequireSnapshotTable(backup, "habit_proposals", true, "id", "title", "category",
+                "interval_days", "state", "proposed_utc", "first_local");
+            bool evidence = RequireSnapshotTable(backup, "habit_evidence", true, "proposal_id", "task_id", "completed_utc");
+            bool occurrences = RequireSnapshotTable(backup, "habit_reminder_occurrences", true, "proposal_id", "local_day", "task_id");
+            if (proposals != evidence || proposals != occurrences)
+                throw new IOException("백업에 학습 제안, 완료 근거 및 알림 정보가 함께 있어야 합니다.");
+            if (!proposals)
+                return;
+
+            RejectBackupRows(store, "SELECT 1 FROM habit_proposals h WHERE h.title IS NULL OR trim(h.title)='' " +
+                "OR h.category IS NULL OR h.interval_days IS NULL OR h.interval_days NOT IN (1,7) OR h.state IS NULL " +
+                "OR h.state NOT IN ('pending','active','dismissed','stopped') " +
+                "OR (h.state IN ('active','stopped'))<>(h.first_local IS NOT NULL) " +
+                "OR (SELECT COUNT(*) FROM habit_evidence e WHERE e.proposal_id=h.id)<>3 " +
+                "UNION ALL SELECT 1 FROM habit_evidence e LEFT JOIN tasks t ON t.id=e.task_id " +
+                "LEFT JOIN habit_proposals h ON h.id=e.proposal_id WHERE t.id IS NULL OR h.id IS NULL " +
+                "UNION ALL SELECT 1 FROM habit_reminder_occurrences o LEFT JOIN tasks t ON t.id=o.task_id " +
+                "LEFT JOIN habit_proposals h ON h.id=o.proposal_id WHERE t.id IS NULL OR h.id IS NULL " +
+                "OR h.state NOT IN ('active','stopped') LIMIT 1", "백업에 올바르지 않은 학습 제안이 있습니다.");
+            ValidateTimestamps(backup, "SELECT proposed_utc FROM habit_proposals UNION ALL SELECT completed_utc FROM habit_evidence");
+            foreach (string[] row in store.WorkspaceRows("SELECT first_local FROM habit_proposals WHERE first_local IS NOT NULL", 1))
+                ParseHabitTime(row[0]);
+            foreach (string[] row in store.WorkspaceRows("SELECT h.first_local,h.interval_days,o.local_day " +
+                "FROM habit_reminder_occurrences o JOIN habit_proposals h ON h.id=o.proposal_id", 3))
+            {
+                DateTime start = ParseHabitTime(row[0]);
+                DateTime day = ParseCalendar(row[2]);
+                int interval = Int32.Parse(row[1], CultureInfo.InvariantCulture);
+                if (day < start.Date || (day - start.Date).Days % interval != 0)
+                    throw new IOException("백업의 준비 알림 날짜와 반복 간격이 일치하지 않습니다.");
+            }
+        }
+
+        private static void ValidateCalendarDates(TaskStore store, string sql)
+        {
+            foreach (string[] row in store.WorkspaceRows(sql, 1))
+                ParseCalendar(row[0]);
+        }
+
+        private static void RejectBackupRows(TaskStore store, string sql, string error)
+        {
+            using (var statement = store.Prepare(sql))
+                if (Native.sqlite3_step(statement.Handle) != Done)
+                    throw new IOException(error);
         }
 
         private static void ValidateAiReviewBackup(TaskStore store)
