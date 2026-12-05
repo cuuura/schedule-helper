@@ -93,6 +93,7 @@ internal class DashboardSmoke
                     form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
                     bitmap.Save(Path.Combine(args[0], "dashboard.png"), ImageFormat.Png);
                 }
+                VerifyWaitingDialog(store, dashboard);
             }
             DailyBackup.Run(db, ScheduleClock.Today);
             DailyBackup.Run(db, ScheduleClock.Today);
@@ -111,6 +112,46 @@ internal class DashboardSmoke
         Console.WriteLine("PASS dashboard tabs, waiting checks, annual conversion, anchor dates, transactional " +
                           "import, daily backup and restore");
         return 0;
+    }
+
+    private static void VerifyWaitingDialog(TaskStore store, WorkspaceDashboard dashboard)
+    {
+        const string title = "합성 대기 대화상자 시험";
+        store.Add(title, null);
+        long id = store.List().Single(task => task.Title == title).Id;
+        store.SetBoardState(id, "하는 중");
+        store.SetBoardDetails(id, TaskStore.WaitingState, null, ScheduleClock.Today);
+        TabPage page = dashboard.TabPages.Cast<TabPage>().Single(tab => tab.Text == "확인함");
+        dashboard.SelectedTab = page;
+        dashboard.RefreshViews();
+        ListView queue = page.Controls.OfType<ListView>().Single();
+        queue.Items.Cast<ListViewItem>().Single(row => row.SubItems[1].Text == title).Selected = true;
+        Button open = page.Controls.OfType<FlowLayoutPanel>().SelectMany(panel => panel.Controls.OfType<Button>())
+            .Single(button => button.Text == "선택 열기");
+        bool showedActions = false;
+        using (var timer = new Timer { Interval = 50 })
+        {
+            timer.Tick += delegate
+            {
+                Form dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(window => window.Text == "대기 재확인");
+                if (dialog == null)
+                    return;
+                timer.Stop();
+                Button[] actions = dialog.Controls.OfType<TableLayoutPanel>().Single().Controls
+                    .OfType<FlowLayoutPanel>().SelectMany(panel => panel.Controls.OfType<Button>()).ToArray();
+                Button resume = actions.SingleOrDefault(button => button.Text == "다시 내 차례");
+                showedActions = resume != null && actions.Any(button => button.Text == "계속 대기")
+                    && actions.Any(button => button.Text == "완료…");
+                if (showedActions)
+                    resume.PerformClick();
+                if (!dialog.IsDisposed && dialog.Visible)
+                    dialog.Close();
+            };
+            timer.Start();
+            open.PerformClick();
+        }
+        Require(showedActions && store.ListBoardStates()[id] == "하는 중" && !store.ListScheduledRechecks().ContainsKey(id),
+                "opening the native queue item did not expose and execute the waiting review controls");
     }
 
     private static void VerifyWaitingReviews(string directory)

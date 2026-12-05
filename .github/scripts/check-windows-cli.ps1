@@ -18,7 +18,7 @@ foreach ($flag in @('--tools', '--strict-mcp-config', '--setting-sources', '--no
 }
 $auth = (& $binary auth status --json) | ConvertFrom-Json
 if ($null -eq $auth -or $auth.loggedIn -ne $false) { throw 'Expected an unauthenticated runner' }
-$app = (Get-ChildItem -Path '.\release\*.exe' -File | Select-Object -First 1).FullName
+$app = (Get-ChildItem -Path '.\release\ScheduleHelperSample-v*.exe' -File | Select-Object -First 1).FullName
 $log = Join-Path $env:RUNNER_TEMP 'signed-out-error.txt'
 $probe = Start-Process $app -ArgumentList '--verify-ai-registration' -RedirectStandardError $log -Wait -PassThru
 if ($probe.ExitCode -ne 3) { throw "Unexpected signed-out application exit code $($probe.ExitCode)" }
