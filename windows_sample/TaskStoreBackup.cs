@@ -339,7 +339,12 @@ namespace ScheduleHelperSample
                     "LEFT JOIN task_archive a ON a.task_id=s.task_id WHERE t.id IS NULL OR t.completed_at IS NOT NULL " +
                     "OR a.task_id IS NOT NULL UNION ALL SELECT 1 FROM notification_snoozes " +
                     "GROUP BY task_id HAVING COUNT(*)<>1 LIMIT 1", "백업에 올바르지 않은 알림 연기 기록이 있습니다.");
-                ValidateTimestamps(db, "SELECT due_utc FROM notification_snoozes");
+                foreach (string[] row in store.WorkspaceRows("SELECT due_utc FROM notification_snoozes", 1))
+                {
+                    DateTime? due = ParseDate(row[0]);
+                    if (!due.HasValue || FormatDate(due.Value) != row[0])
+                        throw new IOException("백업의 연기된 알림 시각 형식이 올바르지 않습니다.");
+                }
             }
             if (!hasSettings)
                 return;

@@ -190,6 +190,19 @@ namespace ScheduleHelperSample
                 .Any(item => item.Snoozed && item.TaskId == taskId && item.At == dueUtc);
         }
 
+        private void RemoveQueuedSignals(long taskId)
+        {
+            batch.RemoveAll(item => item.TaskId == taskId);
+            var retained = persistent.Where(item => item.TaskId != taskId).ToArray();
+            persistent.Clear();
+            foreach (Signal item in retained)
+                persistent.Enqueue(item);
+            var groups = balloons.Select(group => group.Where(item => item.TaskId != taskId).ToArray()).ToArray();
+            balloons.Clear();
+            foreach (Signal[] group in groups.Where(group => group.Length > 0))
+                balloons.Enqueue(group);
+        }
+
         private static DateTime? ToUtc(DateTime local)
         {
             DateTime neutral = DateTime.SpecifyKind(local, DateTimeKind.Unspecified);
@@ -362,7 +375,10 @@ namespace ScheduleHelperSample
                 try
                 {
                     if (store.SnoozeNotification(item.TaskId, DateTime.UtcNow.AddMinutes(next.SnoozeMinutes)))
+                    {
+                        RemoveQueuedSignals(item.TaskId);
                         next.Close();
+                    }
                     else
                         MessageBox.Show(next, "이미 처리된 업무입니다.", "알림 연기", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }

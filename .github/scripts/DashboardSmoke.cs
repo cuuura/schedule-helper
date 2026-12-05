@@ -20,6 +20,7 @@ internal class DashboardSmoke
         Directory.CreateDirectory(dir);
         try
         {
+            VerifyWaitingReviews(dir);
             string db = Path.Combine(dir, "tasks.sqlite3");
             long id;
             using (var store = new TaskStore(db))
@@ -110,5 +111,92 @@ internal class DashboardSmoke
         Console.WriteLine("PASS dashboard tabs, waiting checks, annual conversion, anchor dates, transactional " +
                           "import, daily backup and restore");
         return 0;
+    }
+
+    private static void VerifyWaitingReviews(string directory)
+    {
+        string path = Path.Combine(directory, "waiting.sqlite3");
+        string backup = Path.Combine(directory, "waiting-backup.sqlite3");
+        string restored = Path.Combine(directory, "waiting-restored.sqlite3");
+        DateTime today = new DateTime(2026, 12, 7);
+        DateTime later = today.AddDays(2);
+        long id;
+        using (var store = new TaskStore(path))
+        {
+            store.Add("합성 대기 재확인", null);
+            id = store.List().Single().Id;
+            store.SetBoardDetails(id, "하는 중", "교무", null);
+            store.SetBoardDetails(id, TaskStore.WaitingState, null, today);
+            WaitingReviewItem old = store.ListWaitingReviews(today).Single();
+            store.SetBoardDetails(id, TaskStore.WaitingState, "행정", today);
+            Require(!store.ResolveWaitingReview(old, WaitingReviewAction.Complete, today),
+                    "a stale waiting edit could complete the task");
+            WaitingReviewItem current = store.ListWaitingReviews(today).Single();
+            Require(current.PreviousState == "하는 중", "entering waiting again replaced the prior state");
+            bool rejected = false;
+            try { store.ResolveWaitingReview(current, WaitingReviewAction.ContinueWaiting, today, today); }
+            catch (ArgumentException) { rejected = true; }
+            Require(rejected, "continue waiting accepted an already due date");
+            Require(store.ResolveWaitingReview(current, WaitingReviewAction.ContinueWaiting, today, later) &&
+                        !store.ListWaitingReviews(today).Any(), "continued waiting stayed in the due queue");
+            Require(!store.ResolveWaitingReview(current, WaitingReviewAction.ReturnToPrevious, later),
+                    "the old queue revision remained valid at the next recheck date");
+            store.BackupTo(backup);
+        }
+
+        TaskStore.RestoreTo(backup, restored);
+        using (var store = new TaskStore(restored))
+        {
+            WaitingReviewItem due = store.ListWaitingReviews(later).Single();
+            Require(due.PreviousState == "하는 중" && due.RecheckDate == later, "backup lost the waiting state snapshot");
+            Require(store.ArchiveTask(id) && store.RestoreArchivedTask(id) &&
+                        !store.ResolveWaitingReview(due, WaitingReviewAction.ReturnToPrevious, later),
+                    "archiving and restoring did not invalidate an old queue snapshot");
+            Require(store.ResolveWaitingReview(store.ListWaitingReviews(later).Single(), WaitingReviewAction.ReturnToPrevious, later)
+                        && store.ListBoardStates()[id] == "하는 중" && !store.ListScheduledRechecks().ContainsKey(id),
+                    "returning to my turn did not recover the previous board state");
+
+            store.SetBoardDetails(id, TaskStore.WaitingState, null, later);
+            WaitingReviewItem next = store.ListWaitingReviews(later).Single();
+            Require(store.ResolveWaitingReview(next, WaitingReviewAction.Complete, later) &&
+                        store.List().Single().CompletedUtc.HasValue && !store.ListWaitingReviews(later).Any() &&
+                        !store.ResolveWaitingReview(next, WaitingReviewAction.Complete, later),
+                    "explicit completion from the queue did not complete exactly once");
+            store.ReopenCompleted(store.List().Single());
+            Require(store.ListBoardStates()[id] == "하는 중" && !store.ListScheduledRechecks().ContainsKey(id),
+                    "reopening explicitly completed work restored an obsolete waiting date");
+        }
+
+        string legacy = Path.Combine(directory, "waiting-legacy.sqlite3");
+        string legacyBackup = Path.Combine(directory, "waiting-legacy-backup.sqlite3");
+        string legacyRestored = Path.Combine(directory, "waiting-legacy-restored.sqlite3");
+        using (var store = new TaskStore(legacy))
+        {
+            store.Add("합성 예전 대기 업무", null);
+            id = store.List().Single().Id;
+            store.SetBoardDetails(id, TaskStore.WaitingState, null, today);
+            foreach (string sql in new[]
+            {
+                "DROP TRIGGER waiting_completed_revision", "DROP TRIGGER waiting_archive_revision", "DROP TRIGGER waiting_restore_revision",
+                "ALTER TABLE task_board RENAME TO board_new",
+                "CREATE TABLE task_board(task_id INTEGER PRIMARY KEY,state TEXT NOT NULL,category TEXT NOT NULL,recheck_date TEXT)",
+                "INSERT INTO task_board SELECT task_id,state,category,recheck_date FROM board_new", "DROP TABLE board_new"
+            })
+                store.WorkspaceRows(sql, 0);
+            store.BackupTo(legacyBackup);
+            store.WorkspaceRows("ALTER TABLE task_board ADD COLUMN waiting_prior_state TEXT", 0);
+            bool rejected = false;
+            try { store.BackupTo(Path.Combine(directory, "waiting-partial-backup.sqlite3")); }
+            catch (IOException) { rejected = true; }
+            Require(rejected, "backup accepted a partial waiting schema");
+        }
+        TaskStore.RestoreTo(legacyBackup, legacyRestored);
+        using (var store = new TaskStore(legacyRestored))
+        {
+            WaitingReviewItem old = store.ListWaitingReviews(today).Single();
+            Require(old.PreviousState == "할 일" && store.ResolveWaitingReview(old, WaitingReviewAction.ReturnToPrevious, today)
+                        && store.ListBoardStates()[id] == "할 일", "legacy waiting data did not receive the deterministic fallback");
+        }
+        Console.WriteLine("PASS waiting review · previous state, stale guard, reschedule, completion and optional backup migration");
     }
 }

@@ -84,18 +84,27 @@ internal static class CliTransportSmoke
             const string source = "합성 입력 · 점검표 제출";
             string database = Path.Combine(folder, "test.sqlite3");
             string malformedExecutable = Path.Combine(folder, "MalformedReceipt.exe");
+            string referenceExecutable = Path.Combine(folder, "ReferenceReceipt.exe");
             File.Copy(executable, malformedExecutable);
+            File.Copy(executable, referenceExecutable);
             var timeout = TimeSpan.FromSeconds(20);
-            var raw = AiTaskClient.AnalyzeReceiptWithExecutableAsync(executable, source, new[] { image },
+            const string screenshotPrompt = "첨부한 이미지에서 업무를 추출해 주세요.";
+            var raw = AiTaskClient.AnalyzeReceiptWithExecutableAsync(executable, screenshotPrompt, new[] { image },
+                timeout, CancellationToken.None).GetAwaiter().GetResult();
+            var reference = AiTaskClient.AnalyzeReceiptWithExecutableAsync(referenceExecutable, screenshotPrompt, new[] { image },
                 timeout, CancellationToken.None).GetAwaiter().GetResult();
             var malformed = AiTaskClient.AnalyzeReceiptWithExecutableAsync(malformedExecutable, source, new[] { image },
                 timeout, CancellationToken.None).GetAwaiter().GetResult();
             Check(malformed == "{not valid JSON", "transport delivers bounded response before task validation");
+            RejectReceipt("{\"tasks\":[],\"document\":{\"number\":\"A1\",\"sender\":null,\"issued\":\"2029-02-29\",\"evidence\":\"fixture\"}}");
+            RejectReceipt(raw.Substring(0, raw.Length - 1) + ",\"no_action_required\":\"contradictory\"}");
 
-            long validId, malformedId, changedId, dismissedId;
+
+            long validId, malformedId, changedId, dismissedId, referenceId;
             using (var store = new TaskStore(database))
             {
-                validId = store.CreateAiRequest(source);
+                validId = store.CreateAiRequest("", new[] { image });
+                referenceId = store.CreateAiRequest("", new[] { image });
                 malformedId = store.CreateAiRequest(source + " · 잘못된 응답");
                 changedId = store.CreateAiRequest(source + " · 수정 예정");
                 dismissedId = store.CreateAiRequest(source + " · 제외 예정");
@@ -103,6 +112,7 @@ internal static class CliTransportSmoke
                 Check(store.SaveAiReceipt(validId, 0, raw, mode) && !store.SaveAiReceipt(validId, 0, malformed, mode),
                     "first receipt for a revision wins");
                 Check(store.SaveAiReceipt(malformedId, 0, malformed, mode), "malformed receipt stored before validation");
+                Check(store.SaveAiReceipt(referenceId, 0, reference, AiReviewMode.Automatic), "reference receipt stored");
                 Check(store.SaveAiReceipt(changedId, 0, raw, mode) && store.SaveAiRequestMemo(changedId, "새 메모") &&
                     !store.SaveAiReceipt(changedId, 0, raw, mode), "source edit invalidates in-flight and saved responses");
                 Check(store.SaveAiReceipt(dismissedId, 0, raw, mode) && store.DismissAiRequest(dismissedId) &&
@@ -118,14 +128,39 @@ internal static class CliTransportSmoke
                 var invalid = store.ListPendingAiRequests().Single(item => item.Id == malformedId);
                 Check(valid.IsReady && valid.Proposals.Single().DueDate == new DateTime(2029, 3, 14) &&
                     !invalid.IsReady && invalid.AnalysisFailed, "reopen applies valid receipt and marks invalid retryable");
+                AiDocumentSuggestion suggestion = store.ReadAiDocumentSuggestion(validId);
+                Check(suggestion.Number == "안전-33" && suggestion.Sender == "교육지원청" &&
+                    suggestion.Issued == new DateTime(2029, 3, 5) && suggestion.Evidence.Contains("문서 번호"),
+                    "screenshot-only response retains bounded untrusted identity and evidence");
+                var referenceSource = store.ListPendingAiRequests().Single(item => item.Id == referenceId);
+                Check(referenceSource.IsReady && referenceSource.Proposals.Count == 0 && !referenceSource.AnalysisFailed &&
+                    store.ReadAiReferenceReason(referenceId) == "연수 변경 없이 일정을 공유했습니다." &&
+                    store.ApplyAiReviewPolicy(referenceId) == 0, "reference notice saved as a successful result with zero work");
                 Check(store.ReplayAiReceipt(validId) == AiReceiptReplay.Missing &&
                     store.ReplayAiReceipt(malformedId) == AiReceiptReplay.Missing &&
                     store.ReplayAiReceipt(changedId) == AiReceiptReplay.Missing &&
                     store.ReplayAiReceipt(dismissedId) == AiReceiptReplay.Missing && store.List().Count == 0,
                     "replay consumes each receipt once and requires approval");
+                long seed = store.CreateAiRequest("기존 공문의 업무");
+                store.SetDocumentKey(seed, "안전-33", "교육지원청 본부", "2029-03-05");
+                Check(store.RegisterAiRequestManually(seed, "기존 업무", null), "confirmed matching task fixture");
+                Check(store.SourceKey(validId).All(value => value.Length == 0) &&
+                    store.SimilarDocumentTasks(validId).Count == 0, "unconfirmed AI identity does not match tasks");
+                store.SetDocumentKey(validId, suggestion.Number, "교육지원청 본부", "2029-03-05");
+                Check(store.SimilarDocumentTasks(validId).Count == 1 && store.List().Count == 1,
+                    "user-edited and confirmed identity finds matching task without creating any");
+                Check(store.DismissAiRequest(referenceId) && store.ReadAiReferenceReason(referenceId) == null &&
+                    store.List().Count == 1, "explicit reference dismissal retires the result without adding work");
             }
         }
         finally { Directory.Delete(folder, true); }
+    }
+
+    private static void RejectReceipt(string response)
+    {
+        try { AiTaskClient.ParseReceipt(response); }
+        catch (FormatException) { return; }
+        throw new Exception("Invalid creation response was accepted");
     }
 
     private static void Check(bool value, string message)
@@ -188,14 +223,26 @@ internal static class CliTransportSmoke
             mcp_servers = Empty, apiKeySource = "none", permissionMode = "dontAsk", cwd = Environment.CurrentDirectory });
         Result(Empty);
         var actual = Console.ReadLine();
-        if (actual == null || !actual.Contains("합성 입력") || !actual.Contains("image/png") || !actual.Contains("iVBORw0KGgo="))
+        bool screenshotOnly = actual != null && actual.Contains("첨부한 이미지");
+        if (actual == null || (!actual.Contains("합성 입력") && !screenshotOnly) || !actual.Contains("image/png") || !actual.Contains("iVBORw0KGgo="))
             throw new Exception("Incorrect multimodal payload");
         if (Path.GetFileNameWithoutExtension(typeof(CliTransportSmoke).Assembly.Location) == "MalformedReceipt")
         {
             SendResult("{not valid JSON");
             return 0;
         }
-        Result(new[] { new { title = "점검표 제출", due_date = "2029-03-14", date_status = "explicit", date_evidence = "2029년 3월 14일까지" } });
+        if (Path.GetFileNameWithoutExtension(typeof(CliTransportSmoke).Assembly.Location) == "ReferenceReceipt")
+        {
+            SendResult(Json.Serialize(new { tasks = Empty, no_action_required = "연수 변경 없이 일정을 공유했습니다." }));
+            return 0;
+        }
+        var taskProposals = new[] { new { title = "점검표 제출", due_date = "2029-03-14", date_status = "explicit",
+            date_evidence = "2029년 3월 14일까지" } };
+        if (screenshotOnly)
+            SendResult(Json.Serialize(new { tasks = taskProposals, document = new { number = "안전-33", sender = "교육지원청",
+                issued = "2029-03-05", evidence = "문서 번호 안전-33 / 교육지원청 / 시행일 2029-03-05" } }));
+        else
+            Result(taskProposals);
         return 0;
     }
 }

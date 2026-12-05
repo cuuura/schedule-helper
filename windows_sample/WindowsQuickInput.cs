@@ -192,6 +192,10 @@ namespace ScheduleHelperSample
             results.Controls.Add(new Label { Text = "분석 결과", AutoSize = true, Margin = new Padding(3, 6, 3, 7) }, 0, 0);
             results.Controls.Add(resultNotice, 0, 1);
             results.Controls.Add(referenceNotice, 0, 2);
+            results.SizeChanged += delegate
+            {
+                referenceNotice.MaximumSize = new Size(Math.Max(1, results.ClientSize.Width - results.Padding.Horizontal), 0);
+            };
             proposals.Columns.Add("업무 제안", 310);
             proposals.Columns.Add("날짜", 120);
             proposals.Columns.Add("근거", 235);

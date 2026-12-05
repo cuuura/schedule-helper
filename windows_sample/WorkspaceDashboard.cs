@@ -482,10 +482,14 @@ internal sealed partial class WorkspaceDashboard : TabControl
                          .Where(c => !c.TaskId.HasValue && c.State != "올해 해당 없음"))
                 Row(review, c, "예상 업무", c.Title, TaskStore.CalendarDate(c.Preparation));
             foreach (var r in store.ListPendingAiRequests().Where(r => r.IsReady))
+            {
+                if (r.Proposals.Count == 0)
+                    Row(review, r, "참고 자료 확인", store.ReadAiReferenceReason(r.Id) ?? "추출된 업무 없음", "");
                 foreach (var proposal in r.Proposals.Where(p => !p.IsApproved))
                     Row(review, r, proposal.DateStatus == AiDateStatus.Inferred ? "추정 날짜" : "등록 확인",
                         proposal.Title,
                         proposal.DueDate.HasValue ? TaskStore.CalendarDate(proposal.DueDate.Value) : "");
+            }
             if (selectedReview != null)
                 foreach (ListViewItem item in review.Items)
                     if (ReviewIdentity(item) == selectedReview) { item.Selected = true; break; }

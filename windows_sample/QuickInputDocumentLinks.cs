@@ -17,7 +17,9 @@ internal sealed partial class WindowsQuickInput
         using (var dialog = new Form { Text = "공문 식별 및 기존 업무 연결", Width = 570, Height = 340,
                                        StartPosition = FormStartPosition.CenterParent })
         {
-            var form = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(10), ColumnCount = 2 };
+            var form = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(10), ColumnCount = 2, AutoScroll = true };
+            form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42F));
+            form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58F));
             string[] source = store.SourceKey(id);
             AiDocumentSuggestion suggested = source[0].Length == 0 ? store.ReadAiDocumentSuggestion(id) : null;
             if (suggested != null)

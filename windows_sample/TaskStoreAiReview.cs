@@ -96,7 +96,8 @@ namespace ScheduleHelperSample
 
         internal int CountAiConfirmations()
         {
-            using (var statement = Prepare("SELECT COUNT(*) FROM ai_registration_items i " +
+            using (var statement = Prepare("SELECT (SELECT COUNT(*) FROM ai_registration_requests r WHERE r.state='ready' AND NOT EXISTS " +
+                "(SELECT 1 FROM ai_registration_items i WHERE i.request_id=r.id)) + COUNT(*) FROM ai_registration_items i " +
                 "JOIN ai_registration_requests r ON r.id=i.request_id WHERE r.state='ready' AND i.approved=0"))
             {
                 Check(Native.sqlite3_step(statement.Handle), Row);

@@ -43,6 +43,10 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
           Set-Content -Encoding Ascii (Join-Path $release.FullName "ScheduleHelperSample-v$version.sha256") "$hash  $file"
 
+      - name: Launch the packaged desktop application
+        shell: powershell
+        run: .\.github\scripts\check-packaged-window.ps1 -Executable (Get-ChildItem .\release\*.exe).FullName
+
       - name: Exercise the native quick input window
         shell: powershell
         timeout-minutes: 3
