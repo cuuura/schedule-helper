@@ -4,6 +4,10 @@ import sys
 def run():
     if sys.argv[1:] == ["--local-pdf-worker"]:
         from schedule_helper._pdf_worker import main
+    elif sys.argv[1:2] == ["--subscription-check"]:
+        from schedule_helper.subscription_probe import main
+
+        return main(sys.argv[2:])
     else:
         from schedule_helper.desktop import main
     return main()
@@ -13,7 +17,7 @@ if __name__ == "__main__":
     import os
 
     diagnostic = os.environ.get("SCHEDULEHELPER_SNAPSHOT_LOG")
-    if diagnostic and "--local-pdf-worker" not in sys.argv[1:]:
+    if diagnostic and sys.argv[1:2] not in (["--local-pdf-worker"], ["--subscription-check"]):
         import faulthandler
         from contextlib import ExitStack, redirect_stderr, redirect_stdout
 

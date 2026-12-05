@@ -537,7 +537,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path)
     parser.add_argument("--dashboard",action="store_true")
-    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","planning","chat","inbox","reminder","connection"))
+    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","planning","chat","inbox","reminder","connection","subscription"))
     parser.add_argument("--output",type=Path)
     args = parser.parse_args(argv)
     if args.snapshot and (not args.output or args.db is None or args.db.resolve() == default_path().resolve()):
@@ -549,11 +549,8 @@ def main(argv=None):
     app.setStyleSheet(STYLE)
     from .qt_overlay import OverlayController
     with working_database(default_path(), args.db) as selected, DesktopStore(selected.path) as store:
-        store.replay_pending_receipts()
-        from .operations import apply_auto
-        for record in store.sources():
-            if record["state"] == "ready":
-                apply_auto(store, record["id"])
+        from .operations import resume_analyses
+        resume_analyses(store)
         window = Workspace(store, adopt_restored=selected.adopt)
         from .qt_voice import VoiceInputController
         window.voice = VoiceInputController(window.open_input,window)
@@ -590,9 +587,12 @@ def main(argv=None):
                 target = window.dialog
             elif args.snapshot in ("settings", "planning"):
                 window.navigate("설정" if args.snapshot == "settings" else "연간 업무·기록")
-            elif args.snapshot == "connection":
+            elif args.snapshot in ("connection", "subscription"):
                 window.navigate("설정")
                 window.settings_page.setCurrentIndex(1)
+                if args.snapshot == "subscription":
+                    from .qt_ai_settings import AiSettings
+                    target = window.settings_page.findChild(AiSettings).open_subscription_probe()
             elif args.snapshot == "inbox":
                 window.navigate("확인함")
             elif args.snapshot == "reminder":

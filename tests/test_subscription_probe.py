@@ -1,0 +1,100 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event
+from types import ModuleType
+import unittest
+from unittest.mock import patch
+
+from schedule_helper import subscription_probe as probe
+from schedule_helper.claude import ClaudeError
+import schedule_helper_app
+
+
+class SubscriptionProbeTests(unittest.TestCase):
+    def test_offline_cli_dispatcher_without_console_writes_new_report(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "구독 확인 결과.json"
+            arguments = ["ScheduleHelper.exe", "--subscription-check", "--offline", "--report", str(output)]
+            with patch.object(sys, "argv", arguments), patch.object(sys, "stdout", None):
+                status = schedule_helper_app.run()
+            self.assertEqual(status, 0)
+            report = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(report["source_cases_attempted"], 0)
+            self.assertEqual(report["text"]["valid_receipts"], 20)
+            self.assertEqual(report["image"]["valid_receipts"], 5)
+            self.assertEqual(report["deadline_details"]["explicit_times"]["correct"], 9)
+            with self.assertRaises(FileExistsError):
+                probe.write_report(output, {"replace": True})
+            self.assertEqual(json.loads(output.read_text(encoding="utf-8")), report)
+            self.assertEqual(list(output.parent.glob("*.tmp")), [])
+
+    def test_auth_failure_report_sanitized_and_never_transmits_material(self):
+        with (
+            patch.object(probe, "check_subscription", side_effect=ClaudeError("auth", "synthetic secret")),
+            patch.object(probe, "analyze_receipt") as analyze,
+        ):
+            status, report = probe.run_probe("live")
+        self.assertEqual(status, 3)
+        self.assertEqual(report["subscription_check"], "auth")
+        self.assertEqual(report["source_cases_attempted"], 0)
+        self.assertNotIn("secret", json.dumps(report))
+        analyze.assert_not_called()
+
+    def test_windowed_status_request_still_writes_signed_out_report(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "signed-out.json"
+            with (
+                patch.object(sys, "stdout", None),
+                patch.object(probe, "check_subscription", side_effect=ClaudeError("auth")),
+            ):
+                result = probe.main(["--auth-only", "--report", str(path)])
+            self.assertEqual(result, 3)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["subscription_check"], "auth")
+
+    def test_external_cancellation_stops_later_cases_and_keeps_aggregate(self):
+        event = Event()
+        progress = []
+
+        def cancel_during_case(_text, _images, *, timeout, cancel):
+            self.assertIs(cancel, event)
+            cancel.set()
+            raise ClaudeError("cancelled")
+
+        with (
+            patch.object(probe, "check_subscription", return_value="2.1.332"),
+            patch.object(probe, "analyze_receipt", side_effect=cancel_during_case) as analyze,
+        ):
+            result, report = probe.run_probe("live", cancel=event, progress=lambda *value: progress.append(value))
+        self.assertEqual(result, 130)
+        self.assertTrue(report["cancelled"])
+        self.assertEqual(report["source_cases_attempted"], 1)
+        self.assertEqual(report["errors"], {"cancelled": 1})
+        self.assertEqual(progress, [("auth", 0, 1), ("auth", 1, 1), ("text", 1, 20)])
+        analyze.assert_called_once()
+
+    def test_registration_mode_uses_only_first_fixture_and_propagates_failure(self):
+        verifier = ModuleType("schedule_helper.registration_probe")
+        observed = []
+
+        def verify(case, *, timeout, cancel):
+            observed.append((case["id"], timeout, cancel.is_set()))
+            return {"source_cases_attempted": 1, "registration": {"verified": False, "status": "mismatch"}}
+
+        verifier.verify_registration = verify
+        with (
+            patch.dict(sys.modules, {verifier.__name__: verifier}),
+            patch.object(probe, "check_subscription", return_value=None),
+            contextlib.redirect_stdout(io.StringIO()) as console,
+        ):
+            result = probe.main(["--registration-only", "--timeout", "10"])
+        self.assertEqual(result, 1)
+        self.assertEqual(observed, [("KO-01", 10.0, False)])
+        self.assertEqual(json.loads(console.getvalue())["registration"]["status"], "mismatch")
+
+
+if __name__ == "__main__":
+    unittest.main()

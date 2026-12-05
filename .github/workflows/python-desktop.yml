@@ -33,7 +33,7 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\schedule-placement\placement-result.json"
       - name: Bundle the desktop executable with replaceable Qt libraries
         run: |
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name ScheduleHelper --icon schedule_helper/assets/calendar.ico --add-data "schedule_helper/assets/calendar.ico:schedule_helper/assets" --collect-data pypdf --copy-metadata PySide6-Essentials --copy-metadata shiboken6 schedule_helper_app.py
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name ScheduleHelper --icon schedule_helper/assets/calendar.ico --add-data "schedule_helper/assets/calendar.ico:schedule_helper/assets" --add-data "poc1_korean_notices.json:." --add-data "poc2_fixtures:poc2_fixtures" --collect-data pypdf --copy-metadata PySide6-Essentials --copy-metadata shiboken6 schedule_helper_app.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force release | Out-Null
           $licenses = 'dist/ScheduleHelper/licenses'
@@ -44,16 +44,18 @@ jobs:
           & $iscc windows_python/setup.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Compress-Archive -Path dist/ScheduleHelper -DestinationPath release/ScheduleHelper-Python-Portable.zip
+      - name: Verify packaged subscription diagnostics with official Windows CLI
+        run: python -m windows_python.subscription_smoke dist/ScheduleHelper/ScheduleHelper.exe
       - name: Build and verify the optional self-signed WinRT voice kit
         run: ./windows_python/voice-kit.ps1 -ReleaseDirectory release
       - name: Verify clean installer and portable startup with the packaged PDF worker
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $previous = Join-Path $env:RUNNER_TEMP 'ScheduleHelper-previous-0.8.0.exe'
-          gh release download python-v0.8.0-preview --repo $env:GITHUB_REPOSITORY --pattern 'ScheduleHelper-Python-Setup.exe' --output $previous
+          $previous = Join-Path $env:RUNNER_TEMP 'ScheduleHelper-previous-0.8.1.exe'
+          gh release download python-v0.8.1-preview --repo $env:GITHUB_REPOSITORY --pattern 'ScheduleHelper-Python-Setup.exe' --output $previous
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash $previous).Hash -ne '1aef35939183b955b9e8ad426640d64519fed9368d50bb68d98b81dd5ce56001') { throw 'Previous installer checksum mismatch' }
+          if ((Get-FileHash $previous).Hash -ne '6870dc58cdd128a03a3678daf3d2c8d8c195244d9c429fafbcbc7a9689e1ed76') { throw 'Previous installer checksum mismatch' }
           python -m windows_python.package_smoke release $previous
       - name: Capture the actual packaged application
         run: |

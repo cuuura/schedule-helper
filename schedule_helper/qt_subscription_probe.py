@@ -1,0 +1,311 @@
+"""Native controls for the fixed Claude subscription acceptance corpus."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import math
+from pathlib import Path
+from threading import Event, Thread
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
+    QPushButton, QPlainTextEdit, QVBoxLayout,
+)
+
+
+_CASES = 25
+_CASE_TIMEOUT = 150.0
+_AUTH_TIMEOUT = 15.0
+_FAILURES = {
+    "auth": "공식 Claude Code에서 구독 로그인이 필요합니다.",
+    "unavailable": "공식 Claude Code를 실행하지 못했습니다.",
+    "unsupported_cli": "이 Claude Code 버전의 실행 조건을 확인하지 못했습니다.",
+    "isolation": "도구 차단과 실행 격리를 확인하지 못했습니다.",
+    "limit": "구독 사용량 제한에 도달했습니다.",
+    "timeout": "응답 제한 시간을 초과했습니다.",
+    "cancelled": "검증을 중단했습니다.",
+    "session_disabled": "현재 실행에서 Claude 분석을 사용할 수 없습니다.",
+    "fixture_error": "고정 합성 자료의 무결성을 확인하지 못했습니다.",
+    "invalid_response": "Claude 응답이 검증 형식에 맞지 않았습니다.",
+    "cli_error": "Claude Code 호출 중 오류가 발생했습니다.",
+    "failed": "검증을 완료하지 못했습니다.",
+}
+_STATUS = {"complete", "partial", "verified", *_FAILURES}
+_REPORT_METADATA = {
+    "mode": {"offline", "offline-fixtures", "auth-only", "live"},
+    "status": _STATUS,
+    "subscription_check": _STATUS,
+}
+_TEXT_METRICS = {
+    "cases", "attempted", "valid_receipts", "exact_explicit_date_cases",
+    "unexpected_calendar_dates_when_none_expected", "readable_document_numbers",
+    "matched_document_numbers", "unexpected_document_numbers", "reference_only_valid",
+}
+_SCORE_METRICS = {
+    "cases", "attempted", "valid_receipts", "ambiguous_deadline_cases", "total", "correct",
+    "readable_total", "readable_correct", "readable_cases", "scored_cases", "false_deadlines",
+    "explicit_times", "grounded_condition_phrases", "unsupported_claims", "unexpected_grounded_times",
+    "document_number", "deadline", "unreadable", "median", "max", "matched", "eligible",
+    "false_values_when_absent",
+}
+
+
+def _numeric_fields(values, names):
+    if not isinstance(values, dict):
+        return {}
+    return {key: _numeric_fields(value, names) if isinstance(value, dict) else value for key, value in values.items()
+            if key in names and (isinstance(value, (int, dict)) or isinstance(value, float) and math.isfinite(value))}
+
+
+def _aggregate_report(report):
+    """Admit only probe dimensions and fixed status codes to GUI display or export."""
+    import re
+
+    cleaned = {key: report[key] for key, allowed in _REPORT_METADATA.items()
+               if isinstance(report.get(key), str) and report[key] in allowed}
+    for key in ("cli_version", "protocol_baseline"):
+        value = report.get(key)
+        if isinstance(value, str) and re.fullmatch(r"[0-9][A-Za-z0-9.+-]{0,39}", value):
+            cleaned[key] = value
+    for key in ("source_cases_attempted", "elapsed_seconds"):
+        cleaned.update(_numeric_fields(report, {key}))
+    recorded = report.get("utc")
+    if isinstance(recorded, str):
+        try:
+            cleaned["utc"] = datetime.fromisoformat(recorded).isoformat(timespec="seconds")
+        except ValueError:
+            pass
+    for key, fields in (("text", _TEXT_METRICS), ("image", _SCORE_METRICS), ("deadline_details", _SCORE_METRICS),
+                        ("valid_receipt_seconds", _SCORE_METRICS), ("errors", _FAILURES)):
+        if key in report:
+            cleaned[key] = _numeric_fields(report[key], fields)
+    return cleaned
+
+
+def _label(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    return label
+
+
+def _run_probe(*, mode, timeout, cancel, progress):
+    from .subscription_probe import run_probe
+
+    return run_probe(mode=mode, timeout=timeout, cancel=cancel, progress=progress)
+
+
+class SubscriptionProbeDialog(QDialog):
+    """Only explicit live confirmation starts quota-bearing synthetic analysis."""
+
+    _finished = Signal(object)
+    _progressed = Signal(str, int, int)
+
+    def __init__(self, parent=None, *, runner=None, writer=None):
+        super().__init__(parent)
+        self.setWindowTitle("Claude 구독 검증")
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.resize(660, 490)
+        self._runner = runner or _run_probe
+        self._writer = writer
+        self._event: Event | None = None
+        self._closing = False
+        self._report: dict | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 20)
+        layout.setSpacing(12)
+        heading = _label("Claude 구독 검증")
+        heading.setObjectName("heading")
+        layout.addWidget(heading)
+        layout.addWidget(_label("오프라인 검사는 저장된 합성 정답과 채점 절차를 확인합니다. "
+                                "로그인 확인은 공식 Claude Code와 구독 상태를 확인합니다."))
+        layout.addWidget(_label("실호출은 고정 합성 공문 20건과 이미지 5건을 Claude로 전송합니다. "
+                                "사전 검사와 분석을 포함해 최대 50회 호출하며 구독 사용량이 차감될 수 있습니다."))
+        controls = QHBoxLayout()
+        self.offline = QPushButton("오프라인 검사")
+        self.auth = QPushButton("로그인만 확인")
+        self.live = QPushButton("합성 자료 실호출…")
+        self.auth.setAccessibleName("Claude 로그인만 확인")
+        self.live.setAccessibleName("Claude 합성 자료 실호출")
+        self.offline.clicked.connect(lambda: self._start("offline"))
+        self.auth.clicked.connect(lambda: self._start("auth-only"))
+        self.live.clicked.connect(self._confirm_live)
+        controls.addWidget(self.offline)
+        controls.addWidget(self.auth)
+        controls.addWidget(self.live)
+        controls.addStretch()
+        layout.addLayout(controls)
+
+        self.status = _label("검증 방법을 선택하세요.")
+        layout.addWidget(self.status)
+        self.progress = QProgressBar()
+        self.progress.setAccessibleName("합성 자료 검증 진행률")
+        self.progress.hide()
+        layout.addWidget(self.progress)
+        self.summary = QPlainTextEdit()
+        self.summary.setAccessibleName("구독 검증 집계")
+        self.summary.setReadOnly(True)
+        self.summary.setPlaceholderText("실행 결과에서 시도 건수, 유효 응답, 기한·문서번호 비교를 확인할 수 있습니다.")
+        layout.addWidget(self.summary, 1)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        self.save = QPushButton("집계 저장…")
+        self.save.setAccessibleDescription("선택한 위치에 새 JSON 파일 저장")
+        self.save.setEnabled(False)
+        self.save.clicked.connect(self._save_report)
+        self.stop = QPushButton("실행 중단")
+        self.stop.hide()
+        self.stop.clicked.connect(self.cancel)
+        self.close_button = QPushButton("닫기")
+        self.close_button.clicked.connect(self.reject)
+        actions.addWidget(self.save)
+        actions.addWidget(self.stop)
+        actions.addWidget(self.close_button)
+        layout.addLayout(actions)
+        self._finished.connect(self._show_report, Qt.ConnectionType.QueuedConnection)
+        self._progressed.connect(self._update_progress, Qt.ConnectionType.QueuedConnection)
+
+    def _confirm_live(self) -> None:
+        if QMessageBox.question(
+            self, "합성 자료로 실호출", "고정 합성 자료 25건을 Claude에 전송합니다. 구독 사용량이 차감될 수 있습니다. 실행할까요?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes:
+            self._start("live")
+
+    def _start(self, mode: str) -> None:
+        if self._event is not None:
+            return
+        event = self._event = Event()
+        self._report = None
+        live = mode == "live"
+        self._set_modes_enabled(False)
+        self.save.setEnabled(False)
+        self.stop.setEnabled(True)
+        self.stop.show()
+        self.stop.setFocus()
+        self.progress.setRange(0, _CASES if live else 0)
+        self.progress.setValue(0)
+        self.progress.setVisible(True)
+        self.summary.clear()
+        self.status.setText("고정 합성 자료와 채점 절차를 검사하고 있습니다." if mode == "offline" else
+                            "공식 Claude Code와 구독 로그인 상태를 확인하고 있습니다.")
+
+        def complete():
+            try:
+                code, report = self._runner(mode=mode, timeout=_CASE_TIMEOUT if live else _AUTH_TIMEOUT,
+                                            cancel=event, progress=self._progressed.emit)
+                result = _aggregate_report(report)
+                if "status" not in result:
+                    result["status"] = "cancelled" if code == 130 else "complete" if code == 0 else "partial"
+            except (OSError, RuntimeError, ValueError, TypeError, ImportError):
+                result = {"mode": mode, "status": "cancelled" if event.is_set() else "failed"}
+            try:
+                self._finished.emit(result)
+            except RuntimeError:
+                return
+
+        Thread(target=complete, daemon=True).start()
+
+    def _update_progress(self, phase: str, attempted: int, total: int) -> None:
+        if self._event is not None and not self._event.is_set() and total > 0 and phase in {"text", "image"}:
+            self.progress.setRange(0, total)
+            self.progress.setValue(attempted)
+            section = "합성 공문" if phase == "text" else "합성 이미지"
+            self.status.setText(f"{section} 검증 중 · {attempted}/{total}건 시도")
+
+    def _set_modes_enabled(self, enabled: bool) -> None:
+        for control in (self.offline, self.auth, self.live):
+            control.setEnabled(enabled)
+
+    def cancel(self) -> None:
+        if self._event is not None:
+            self._event.set()
+            self.stop.setEnabled(False)
+            self.status.setText("현재 검증 호출을 종료하고 있습니다.")
+
+    def reject(self) -> None:
+        if self._event:
+            self._closing = True
+            self.cancel()
+            return
+        super().reject()
+
+    def closeEvent(self, event) -> None:
+        if self._event:
+            self._closing = True
+            self.cancel()
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+    def _show_report(self, result: dict) -> None:
+        self._event = None
+        if self._closing:
+            self._closing = False
+            super().reject()
+            return
+        self._report = result
+        self._set_modes_enabled(True)
+        self.stop.hide()
+        self.progress.hide()
+        self.save.setEnabled(True)
+        auth_status = result.get("subscription_check")
+        outcome = result.get("status")
+        if outcome in _FAILURES:
+            self.status.setText(_FAILURES[outcome])
+        elif auth_status in _FAILURES:
+            self.status.setText(_FAILURES[auth_status])
+        elif result.get("mode") == "auth-only" and auth_status == "verified":
+            self.status.setText("공식 Claude Code · 구독 로그인 확인")
+        elif result.get("mode") in {"offline", "offline-fixtures"}:
+            self.status.setText("오프라인 검사 · 합성 정답으로 채점 절차 확인" if outcome == "complete" else "오프라인 검사 · 채점 절차 확인 필요")
+        else:
+            self.status.setText("합성 자료 검증 집계" if outcome == "complete" else "합성 자료 검증 중간 집계")
+        self.summary.setPlainText(self._summary_text(result))
+        self.close_button.setFocus()
+
+    @staticmethod
+    def _summary_text(result: dict) -> str:
+        lines = []
+        if result.get("cli_version"):
+            lines.append(f"Claude Code {result['cli_version']}")
+        lines.append(f"전송을 시도한 합성 자료 {result.get('source_cases_attempted', 0)}건")
+        text, images = result.get("text", {}), result.get("image", {})
+        for name, values in (("공문", text), ("이미지", images)):
+            if values:
+                lines.append(f"{name} 유효 응답 {values.get('valid_receipts', 0)}/{values.get('cases', 0)}건")
+        if text:
+            lines.append(f"명시 마감 일치 {text.get('exact_explicit_date_cases', 0)}/{text.get('cases', 0)}건")
+            lines.append(f"문서번호 일치 {text.get('matched_document_numbers', 0)}/{text.get('readable_document_numbers', 0)}건")
+        for key, title in (("document_number", "이미지 문서번호"), ("deadline", "이미지 기한")):
+            values = images.get(key, {})
+            if "total" in values:
+                lines.append(f"{title} 일치 {values.get('correct', 0)}/{values['total']}건")
+        for code, count in result.get("errors", {}).items():
+            if code in _FAILURES and count:
+                lines.append(f"{count}건 · {_FAILURES[code]}")
+        timing = result.get("valid_receipt_seconds", {})
+        if "median" in timing and "max" in timing:
+            lines.append(f"유효 응답 시간 · 중앙값 {timing['median']}초 · 최대 {timing['max']}초")
+        return "\n".join(lines)
+
+    def _save_report(self) -> None:
+        if self._report is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "합성 검증 집계 저장", "claude-subscription-report.json", "JSON (*.json)",
+                                             options=QFileDialog.Option.DontConfirmOverwrite)
+        if path:
+            try:
+                writer = self._writer
+                if writer is None:
+                    from .subscription_probe import write_report
+
+                    writer = write_report
+                writer(Path(path), self._report)
+                self.status.setText(f"검증 집계 저장 완료 · {Path(path).name}")
+            except FileExistsError:
+                self.status.setText("이미 있는 파일입니다. 새 파일 이름을 선택하세요.")
+            except (OSError, ValueError, ImportError):
+                self.status.setText("검증 집계를 저장하지 못했습니다.")

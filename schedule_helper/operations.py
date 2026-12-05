@@ -146,6 +146,15 @@ def apply_auto(store,source):
         return added
 
 
+def resume_analyses(store):
+    """Replay committed local responses before opening the desktop."""
+    replayed = store.replay_pending_receipts()
+    for record in store.sources():
+        if record["state"] == "ready":
+            apply_auto(store, record["id"])
+    return replayed
+
+
 def undo_auto(store, source):
     with store._write() as db:
         rows=list(db.execute("""SELECT a.task_id,a.position FROM ai_registration_auto_tasks a JOIN ai_registration_policy p

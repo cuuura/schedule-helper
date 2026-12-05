@@ -52,6 +52,7 @@ class AiSettings(QGroupBox):
         self.connection_checked.connect(display)
         check = button("연결 확인", diagnose)
         form.addRow(check, status)
+        form.addRow(button("Claude 구독 검증…", self.open_subscription_probe))
         def undo():
             from PySide6.QtWidgets import QInputDialog
             rows = store._connection.execute("""SELECT a.request_id,group_concat(t.title, ' · ') FROM ai_registration_auto_tasks a
@@ -69,3 +70,14 @@ class AiSettings(QGroupBox):
                 except ValueError as error:
                     QMessageBox.information(self,"자동 등록 취소",str(error))
         form.addRow(button("자동 등록 취소", undo))
+
+    def open_subscription_probe(self):
+        from .qt_subscription_probe import SubscriptionProbeDialog
+
+        dialog = getattr(self, "_subscription_probe", None)
+        if dialog is None:
+            dialog = self._subscription_probe = SubscriptionProbeDialog(self.window())
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
