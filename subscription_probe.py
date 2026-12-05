@@ -13,6 +13,7 @@ from time import monotonic
 
 from cli_contract_probe import FIXTURE as NOTICE_FIXTURE
 from schedule_helper.claude import ClaudeError, OFFICIAL_VERSION, analyze_receipt, check_subscription, parse_receipt
+from schedule_helper.deadline_evidence import ground_details, normalize_details
 from score_image_poc import ANSWERS as IMAGE_FIXTURE, score
 
 FIXTURE_SHA256 = {
@@ -26,6 +27,17 @@ FIXTURE_SHA256 = {
     "unreadable.png": "5ccb242b2032fd64c4b0783b15dc345f5da00a0f6ab90886af2f3af99decfd74",
 }
 IMAGE_PROMPT = "첨부한 합성 공문 이미지에서 업무를 읽어 주세요."
+TIMED_QUOTES = {
+    ("KO-02", "2026-12-09"): "2026년 12월 9일 15:30까지",
+    ("KO-06", "2026-12-17"): "2026. 12. 17. 18:00 도착분까지",
+    ("KO-09", "2026-12-14"): "2026. 12. 14. 12:00까지",
+    ("KO-09", "2026-12-18"): "2026. 12. 18. 17:00까지",
+    ("KO-11", "2026-12-18"): "기초반 | 2026. 12. 18. 16:00",
+    ("KO-11", "2026-12-23"): "심화반 | 2026. 12. 23. 12:00",
+    ("KO-17", "2026-12-17"): "2026. 12. 17. 14:00까지",
+    ("KO-18", "2026-12-22"): "2026. 12. 22. 17:00까지",
+    ("KO-20", "2027-03-05"): "참여 신청서 제출 기한: 2027. 3. 5. 16:00",
+}
 
 
 def _verified_fixture(path):
@@ -77,6 +89,19 @@ def _fixture_reply(case, *, image=False):
         number = case["expected"]["document_number"]
         pairs = [(item["date"], item["applies_to"]) for item in case["expected"]["explicit_deadlines"] or ()]
     reply = {"tasks": [dict(title=title, due_date=due, date_status="explicit", date_evidence=due) for due, title in pairs]}
+    if not image:
+        for item, entry in zip(reply["tasks"], case["expected"]["explicit_deadlines"] or ()):
+            if entry["time"] is not None:
+                item["due_time"] = entry["time"]
+                item["due_time_evidence"] = TIMED_QUOTES[(case["id"], entry["date"])]
+        phrases = case["expected"]["condition_phrases"]
+        if phrases:
+            if not reply["tasks"]:
+                reply["tasks"].append(dict(title="합성 조건부 업무", due_date=None, date_status="none", date_evidence=None))
+            original = case["document"]
+            start = min(original.index(phrase) for phrase in phrases)
+            end = max(original.index(phrase) + len(phrase) for phrase in phrases)
+            reply["tasks"][0]["condition"] = original[start:end]
     if number is not None:
         reply["document"] = dict(number=number, sender=None, issued=None, evidence=number)
     if case["id"] == "KO-04":
@@ -115,6 +140,7 @@ def measure(text_cases, image_cases, *, live=False, timeout=150.0):
                 break
 
     verified_text = [(case, valid_text[case["id"]]) for case in text_cases if case["id"] in valid_text]
+    details = _deadline_detail_score(text_cases, verified_text)
     observed_image = {}
     ambiguous = 0
     for case, _ in image_cases:
@@ -142,7 +168,7 @@ def measure(text_cases, image_cases, *, live=False, timeout=150.0):
                                                 and _number(parsed) is not None for case, parsed in verified_text),
             "reference_only_valid": "no_action_required" in valid_text.get("KO-04", {}),
         },
-        "image": image_scores, "errors": dict(sorted(errors.items())),
+        "deadline_details": details, "image": image_scores, "errors": dict(sorted(errors.items())),
         "source_cases_attempted": tried_text + tried_image if live else 0,
     }
     if elapsed:
@@ -150,6 +176,40 @@ def measure(text_cases, image_cases, *, live=False, timeout=150.0):
             "median": round(median(elapsed), 3), "max": round(max(elapsed), 3),
         }
     return metrics
+
+
+def _deadline_detail_score(all_cases, successful):
+    def expected_times(case):
+        return {(item["date"], item["time"]) for item in case["expected"]["explicit_deadlines"] or ()
+                if item["time"] is not None}
+
+    timings = {"correct": 0, "total": sum(len(expected_times(case)) for case in all_cases),
+               "unsupported_claims": 0, "unexpected_grounded_times": 0}
+    conditions = {"correct": 0, "total": sum(len(case["expected"]["condition_phrases"]) for case in all_cases),
+                  "unsupported_claims": 0}
+    for case, parsed in successful:
+        times, phrases = set(), []
+        for item in parsed["tasks"]:
+            details = normalize_details(item)
+            if not details:
+                continue
+            validated = ground_details(details, item["due_date"], [case["document"]], False)
+            if validated["time_grounded"]:
+                times.add((item["due_date"], validated["due_time"]))
+            elif details["due_time"]:
+                timings["unsupported_claims"] += 1
+            if validated["condition_grounded"]:
+                phrases.append(validated["condition"])
+            elif details["condition"]:
+                conditions["unsupported_claims"] += 1
+        expected = expected_times(case)
+        timings["correct"] += len(times & expected)
+        timings["unexpected_grounded_times"] += len(times - expected)
+        conditions["correct"] += sum(
+            any(" ".join(phrase.split()) in proposed for proposed in phrases)
+            for phrase in case["expected"]["condition_phrases"]
+        )
+    return {"explicit_times": timings, "grounded_condition_phrases": conditions}
 
 
 def _timed_cancel(case, timeout, seconds):

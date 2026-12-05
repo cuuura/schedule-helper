@@ -10,7 +10,11 @@ _CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 _CLOCK_QUOTE = re.compile(
     r"(?<![0-9:+-])(?:(오전|오후)\s*)?([0-9]{1,2})\s*(?::\s*([0-9]{2})(?![0-9:])|시(?:\s*([0-9]{1,2})\s*분)?)"
 )
-_ZONE = re.compile(r"(?:\b(?:UTC|GMT)\s*(?:[+-][0-9]{1,2}(?::?[0-9]{2})?)?|(?<![\w-])[+-][0-9]{2}:?[0-9]{2}|\b(?:PST|PDT|EST|EDT|CET|CEST|JST|CST)\b)", re.I)
+_ZONE = re.compile(
+    r"\b(?:UTC|GMT)\s*(?:[+-][0-9]{1,2}(?::?[0-9]{2})?)?|"
+    r"(?<![\w-])[+-][0-9]{2}:?[0-9]{2}|(?<=[0-9]:[0-9]{2})[+-][0-9]{2}:?[0-9]{2}|"
+    r"\b(?:PST|PDT|EST|EDT|CET|CEST|JST|CST)\b", re.I,
+)
 _DEADLINE = re.compile(r"제출|기한|마감|까지|접수|회신|도착|소인|deadline|\bdue\b|\bsubmit|\breceiv|\bby\b", re.I)
 
 
@@ -42,7 +46,7 @@ def _quote(value):
 
 
 def _time_supported(due, due_time, evidence):
-    if not evidence or set(_mentioned_dates(evidence)) != {due} or not _DEADLINE.search(evidence):
+    if not evidence or set(_mentioned_dates(evidence)) != {due} or not (_DEADLINE.search(evidence) or "|" in evidence):
         return False
     for zone in _ZONE.finditer(evidence):
         label = re.sub(r"\s+", "", zone[0].upper())
@@ -51,6 +55,8 @@ def _time_supported(due, due_time, evidence):
     times = set()
     for item in _CLOCK_QUOTE.finditer(evidence):
         marker, hour, colon_min, korean_min = item.groups()
+        if re.match(r"\s*(부터|이후|시작|개시)", evidence[item.end():]):
+            return False
         hour = int(hour)
         minute = int(colon_min or korean_min or 0)
         if minute >= 60 or hour >= 24 or (marker and not 1 <= hour <= 12):
@@ -61,6 +67,24 @@ def _time_supported(due, due_time, evidence):
     return times == {due_time}
 
 
+def _table_time_grounded(source, due, evidence):
+    lines = source.splitlines()
+    for index, line in enumerate(lines):
+        if evidence not in " ".join(line.split()):
+            continue
+        cells = line.split("|")
+        due_columns = [column for column, cell in enumerate(cells) if due in _mentioned_dates(cell)]
+        if len(cells) < 2 or len(due_columns) != 1:
+            continue
+        for previous in reversed(lines[max(0, index - 10):index]):
+            headings = previous.split("|")
+            if len(headings) != len(cells):
+                break
+            if _DEADLINE.search(headings[due_columns[0]]) and not list(_mentioned_dates(headings[due_columns[0]])):
+                return True
+    return False
+
+
 def ground_details(details, due, originals, has_images):
     """Retain supported facts, or explicitly unverified image quotes for review."""
     due_time = details["due_time"]
@@ -68,7 +92,10 @@ def ground_details(details, due, originals, has_images):
     condition = details["condition"]
     normalized_sources = [" ".join(text.split()) for text in originals if text]
     time_plausible = due_time is not None and _time_supported(due, due_time, evidence)
-    time_grounded = time_plausible and any(evidence in source for source in normalized_sources)
+    time_grounded = time_plausible and (
+        any(evidence in source for source in normalized_sources) if _DEADLINE.search(evidence)
+        else any(_table_time_grounded(source, due, evidence) for source in originals)
+    )
     condition_grounded = condition is not None and any(condition in source for source in normalized_sources)
     if not (time_grounded or (has_images and time_plausible)):
         due_time = evidence = None

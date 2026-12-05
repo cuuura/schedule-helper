@@ -5,8 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialogButtonBox, QMessageBox
 from schedule_helper.desktop import Workspace, STYLE, today
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.qt_input import QuickInput
@@ -20,10 +20,11 @@ def main(folder):
         with DesktopStore(db) as store:
             ui = QuickInput(store)
             ui.show()
-            QApplication.clipboard().setText("교무처 공문 · 성적 입력 점검표를 2027-03-15까지 제출")
+            quote = "성적 입력 점검표를 2027-03-15 17:00까지 제출 · 도착분만 인정"
+            QApplication.clipboard().setText("교무처 공문 · "+quote)
             ui.paste()
             payload = {"tasks":[{"title":"성적 입력 점검표 제출","due_date":"2027-03-15","date_status":"explicit",
-                                 "date_evidence":"2027-03-15까지 제출"}]}
+                                 "date_evidence":quote, "due_time":"17:00", "due_time_evidence":quote, "condition":"도착분만 인정"}]}
             ui.engine = lambda *a,**kw: json.dumps(payload, ensure_ascii=False)
             ui.start()
             from time import monotonic, sleep
@@ -33,11 +34,23 @@ def main(folder):
                 sleep(.01)
             assert ui.results.count()==1, ui.message.text()
             ui.results.item(0).setCheckState(Qt.Checked)
+            def confirm_time_and_condition():
+                dialog = app.activeModalWidget()
+                if dialog is None or dialog.windowTitle() != "마감 시각·조건 확인":
+                    app.exit(2)
+                    return
+                for box in dialog.findChildren(QCheckBox):
+                    box.setChecked(True)
+                dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Save).click()
             with patch.object(QMessageBox,"question",return_value=QMessageBox.Yes):
+                QTimer.singleShot(30,confirm_time_and_condition)
                 ui.approve()
         with DesktopStore(db) as store:
             assert len(store.tasks())==1 and store.tasks()[0]["due"]=="2027-03-15"
             assert store.linked_sources(store.tasks()[0]["id"])
+            from schedule_helper.operations import task_plan
+            details = task_plan(store,store.tasks()[0]["id"])
+            assert details["due_time"]=="17:00" and details["condition"]=="도착분만 인정"
             assert store.approve(ui.source_id,[0])==0
     with DesktopStore(folder/"sample.sqlite3") as store:
         from schedule_helper.planning import PlanningStore

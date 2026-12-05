@@ -445,6 +445,11 @@ class DesktopStore(TaskChatStore):
             ):
                 data = dict(details)
                 position = data.pop("position")
+                if type(position) is not int or position < 0 or position >= len(proposals) or proposals[position]["position"] != position:
+                    raise ValueError("마감 시각과 조건이 연결된 업무 제안을 확인하세요.")
+                if data["time_grounded"] not in (0, 1) or data["condition_grounded"] not in (0, 1):
+                    raise ValueError("마감 시각과 조건의 근거 상태를 확인하세요.")
+                normalize_details({**proposals[position], **data})
                 data.update(time_grounded=bool(data["time_grounded"]),
                             condition_grounded=bool(data["condition_grounded"]), details_need_review=True)
                 proposals[position].update(data)
