@@ -23,7 +23,8 @@ except ImportError:
 class LocalCaptureTests(TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        arguments = ["test"] if sys.platform == "win32" else ["test", "-platform", "offscreen"]
+        cls.app = QApplication.instance() or QApplication(arguments)
 
     def make_capture(self, *, marker=False):
         image = QImage(1150, 320, QImage.Format_RGB32)
@@ -65,6 +66,10 @@ class LocalCaptureTests(TestCase):
         with patch("schedule_helper.capture_ocr.recognize", return_value=()):
             with self.assertRaises(TransmissionError):
                 prepare("confirm", "본문", [original], confirm=lambda *_: self.fail("Unverified capture"))
+        with patch("schedule_helper.capture_ocr.recognize", return_value=lines):
+            with patch("PySide6.QtGui.QTextLayout.glyphRuns", return_value=[]):
+                with self.assertRaises(TransmissionError):
+                    prepare("mask", "본문", [original])
 
     def test_contact_tokens_split_across_ocr_lines_are_removed(self):
         lines = (OcrLine("Mail person@", (20, 20, 250, 20)),

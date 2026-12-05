@@ -227,7 +227,7 @@ def _redact_lines(lines, redact):
 
 def _rebuild(image, lines, text):
     from PySide6.QtCore import QBuffer, QIODevice
-    from PySide6.QtGui import QFont, QFontMetrics, QGuiApplication, QImage, QPainter
+    from PySide6.QtGui import QFontDatabase, QFontMetrics, QGuiApplication, QImage, QPainter, QTextLayout
 
     # Allow wrapped identifiers to collapse into a single marker without retaining their positions.
     if QGuiApplication.instance() is None:
@@ -239,13 +239,26 @@ def _rebuild(image, lines, text):
     painter = QPainter(output)
     try:
         for line, contents in zip(lines, text):
+            if not contents.strip():
+                continue
             x, y, _, h = line.rect
-            font = QFont()
+            font = QFontDatabase.systemFont(QFontDatabase.GeneralFont)
             font.setPixelSize(h)
             metrics = QFontMetrics(font)
             available = output.width() - x
             if metrics.horizontalAdvance(contents) > available:
                 font.setPixelSize(max(1, int(h * available / metrics.horizontalAdvance(contents))))
+            # Qt's fallback fonts may supply missing characters. Validate the shaped glyphs
+            # before drawing so an unavailable script never becomes empty boxes in the payload.
+            layout = QTextLayout(contents, font)
+            layout.beginLayout()
+            shaped = layout.createLine()
+            shaped.setLineWidth(available + 1)
+            layout.endLayout()
+            runs = layout.glyphRuns()
+            if (not runs or shaped.textLength() != len(contents.encode("utf-16-le")) // 2
+                    or any(not run.rawFont().isValid() or 0 in run.glyphIndexes() for run in runs)):
+                raise LocalOcrError("Local OCR could not draw readable text with the installed fonts.")
             painter.setFont(font)
             painter.drawText(x, y + h, contents)
     finally:
