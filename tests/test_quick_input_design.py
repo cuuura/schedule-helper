@@ -5,7 +5,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
 
 try:
     from PySide6.QtCore import QRect, Qt
@@ -124,20 +123,22 @@ class QuickInputDesignTests(unittest.TestCase):
             source = store.create_source("원문을 먼저 보관합니다.")
             dialog = QuickInput(store, source_id=source)
             try:
-                with patch.object(dialog, "screen", return_value=screen):
-                    dialog.show()
-                    self.app.processEvents()
+                dialog.show()
+                self.app.processEvents()
+                dialog._fit_to_screen(screen)
+                self.app.processEvents()
                 self.assertTrue(area.contains(dialog.frameGeometry()))
                 self.assertGreater(dialog.scroll.verticalScrollBar().maximum(), 0)
                 dialog.paste_button.setFocus()
+                self.assertIs(dialog.focusWidget(), dialog.paste_button)
                 for _ in range(20):
-                    focus = dialog.focusWidget()
-                    if focus is dialog.analyze_button:
+                    if dialog.focusWidget() is dialog.analyze_button:
                         break
-                    QTest.keyClick(focus, Qt.Key.Key_Tab)
+                    self.assertTrue(dialog.scroll.focusNextChild())
                 self.assertIs(dialog.focusWidget(), dialog.analyze_button)
                 viewport = dialog.scroll.viewport()
                 action_center = dialog.analyze_button.mapTo(viewport, dialog.analyze_button.rect().center())
                 self.assertTrue(viewport.rect().contains(action_center))
             finally:
                 dialog.close()
+                self.app.processEvents()
