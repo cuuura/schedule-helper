@@ -1,7 +1,6 @@
 """Native capture, local source recovery, and reviewed task registration."""
 from __future__ import annotations
 
-import json
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +14,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QTextBrowser, QVBoxLayout, QWidget,
 )
 
-from .claude import ClaudeError, disable_ai_for_session, session_block_reason
+from .claude import ClaudeError, build_source_prompt, disable_ai_for_session, session_block_reason
 
 
 def button(label, action, primary=False):
@@ -115,6 +114,14 @@ class QuickInput(QDialog):
         self.sources.setWordWrap(True)
         self.sources.setObjectName("material")
         layout.addWidget(self.sources)
+        duplicate_row = QHBoxLayout()
+        self.duplicate_notice = QLabel()
+        self.duplicate_notice.setTextFormat(Qt.PlainText)
+        self.duplicate_notice.setWordWrap(True)
+        self.duplicate_link = button("기존 업무에 연결…", self.inspect)
+        duplicate_row.addWidget(self.duplicate_notice, 1)
+        duplicate_row.addWidget(self.duplicate_link)
+        layout.addLayout(duplicate_row)
         self.preview = QHBoxLayout()
         self.preview.setAlignment(Qt.AlignLeft)
         layout.addLayout(self.preview)
@@ -215,6 +222,10 @@ class QuickInput(QDialog):
         self.sources.setText((record["input"].splitlines()[0][:70] if record["input"] else '첨부 자료') +
                              f"   ·   캡처 {len(record['images'])}장   ·   문서 {len(record['documents'])}개" if record else
                              "공문 텍스트나 캡처를 붙여넣으세요. 원본은 이 PC에 먼저 저장됩니다.")
+        duplicates = self._duplicates() if ready else []
+        self.duplicate_notice.setText(f"공문번호·발신처·시행일이 일치하는 기존 업무 {len(duplicates)}건")
+        self.duplicate_notice.setVisible(bool(duplicates))
+        self.duplicate_link.setVisible(bool(duplicates))
         for i, proposal in enumerate(record["proposals"] if record else []):
             if proposal.get("approved"):
                 continue
@@ -228,6 +239,9 @@ class QuickInput(QDialog):
                 detail_lines.append("마감 시각 "+proposal["due_time"]+" · "+(proposal.get("due_time_evidence") or "원본 확인 필요"))
             if proposal.get("condition"):
                 detail_lines.append("조건 · "+proposal["condition"])
+            if proposal.get("category"):
+                state = "본문 일치" if proposal.get("category_grounded") else "캡처 원본 확인 필요"
+                detail_lines.append(f"분류 제안 · {proposal['category']} · {state}\n{proposal['category_evidence']}")
             if proposal.get("details_need_review") and not (proposal.get("due_time") or proposal.get("condition")):
                 detail_lines.append("본문에서 시각·조건을 확인할 수 없어 제외했습니다.")
             item = QListWidgetItem("\n".join(detail_lines))
@@ -243,8 +257,12 @@ class QuickInput(QDialog):
         self.manual.setEnabled(self.cancel is None)
         self.approve_button.setVisible(ready and self.results.count() > 0)
         self.check_date.setVisible(ready and self.results.count() > 0)
-        self.message.setText(record["no_action_required"] if ready and record["no_action_required"] else "날짜 근거를 확인하고 등록할 업무를 선택하세요." if ready else
-                             session_block_reason() or "분석하면 선택한 원본과 메모가 공식 Claude Code 구독 CLI로 전송됩니다.")
+        if ready:
+            self.message.setText(record["no_action_required"] or "날짜와 분류 근거를 확인하고 등록할 업무를 선택하세요.")
+        else:
+            categories = ", 기존 분류 이름" if self.store.ai_categories() else ""
+            self.message.setText(session_block_reason() or
+                                 f"공식 Claude Code 구독 CLI로 선택한 원본, 메모{categories}를 전송합니다.")
 
     def save_memo(self):
         if self.source_id and not self.memo.isReadOnly() and not self.cancel:
@@ -330,7 +348,7 @@ class QuickInput(QDialog):
             self.updated.emit()
             self.accept()
 
-    def inspect(self):
+    def inspect(self, *, selected_positions=None):
         from .qt_details import source_view
         from .operations import confirm_key, matches, link_source
         from PySide6.QtWidgets import QComboBox
@@ -353,9 +371,11 @@ class QuickInput(QDialog):
         choices = QComboBox()
         def refresh_matches():
             choices.clear()
-            linked = {r["id"] for r in matches(self.store, self.source_id)}
+            linked = {r["id"]: r for r in matches(self.store, self.source_id)}
             for task in sorted(self.store.tasks(), key=lambda t: t["id"] not in linked):
                 choices.addItem(("공문 일치 · " if task["id"] in linked else "") + task["title"], task["id"])
+                if match := linked.get(task["id"]):
+                    choices.setItemData(choices.count() - 1, f"{match['reason']} · 연결된 원본 #{match['source_id']}", Qt.ToolTipRole)
         def save_key():
             try:
                 confirm_key(self.store, self.source_id, *(field.text() for field in inputs))
@@ -364,14 +384,30 @@ class QuickInput(QDialog):
                 QMessageBox.information(dialog, "공문 정보", str(exc))
         layout.addWidget(button("공문 정보 확인", save_key))
         refresh_matches()
+        choices.setAccessibleName("연결할 기존 업무")
         layout.addWidget(choices)
+        proposal_choice = QComboBox()
+        proposal_choice.setAccessibleName("연결할 제안")
+        proposals = [proposal for proposal in record["proposals"] if not proposal["approved"] and
+                     (selected_positions is None or proposal["position"] in selected_positions)]
+        if len(proposals) > 1:
+            proposal_choice.addItem("연결할 제안을 선택하세요", None)
+        for proposal in proposals:
+            proposal_choice.addItem(proposal["title"], proposal["position"])
+        if record["proposals"]:
+            layout.addWidget(proposal_choice)
+
         def link():
             task = choices.currentData()
-            if task is None or QMessageBox.question(dialog, "원본 연결", choices.currentText()+" 업무에 이 원본을 연결할까요?") != QMessageBox.Yes:
+            position = proposal_choice.currentData()
+            if task is None or (record["proposals"] and position is None):
                 return
-            item = self.results.currentItem()
+            prompt = (f"‘{proposal_choice.currentText()}’ 제안의 원본을 ‘{choices.currentText()}’ 업무에 연결할까요?"
+                      if position is not None else f"‘{choices.currentText()}’ 업무에 이 원본을 연결할까요?")
+            if QMessageBox.question(dialog, "원본 연결", prompt, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
             try:
-                link_source(self.store, self.source_id, task, item.data(Qt.UserRole)[0] if item else None)
+                link_source(self.store, self.source_id, task, position)
             except ValueError as exc:
                 QMessageBox.information(dialog,"원본 연결",str(exc))
                 return
@@ -380,7 +416,16 @@ class QuickInput(QDialog):
             self.reload()
             if self.store.source(self.source_id)["state"] == "approved":
                 self.accept()
-        layout.addWidget(button("선택 업무에 원본 연결", link))
+        connect_source = button("선택 업무에 원본 연결", link)
+
+        def sync_link():
+            connect_source.setEnabled(record["state"] in ("ready", "pending") and choices.currentData() is not None and
+                                      (not record["proposals"] or proposal_choice.currentData() is not None))
+
+        choices.currentIndexChanged.connect(sync_link)
+        proposal_choice.currentIndexChanged.connect(sync_link)
+        sync_link()
+        layout.addWidget(connect_source)
         dialog.exec()
 
     def start(self):
@@ -413,7 +458,7 @@ class QuickInput(QDialog):
         if not materials and not record["images"] and not record["memo"].strip():
             self.message.setText("읽을 수 있는 본문이 없습니다. 필요한 부분을 캡처해 추가하세요.")
             return
-        body = json.dumps({"user_instruction":record["memo"], "materials":materials}, ensure_ascii=False, separators=(",",":"))
+        body = build_source_prompt(record["memo"], materials, self.store.ai_categories())
         self.cancel = threading.Event()
         attempt = self.attempt = _AnalysisAttempt(self.source_id, record["revision"],
                                                   int(self.store.get_setting("ai_review_mode", "0")), self.cancel)
@@ -516,20 +561,25 @@ class QuickInput(QDialog):
             indices.append(pos)
         if not indices:
             return
-        if QMessageBox.question(self, "선택 업무 등록", "\n\n".join(i.text() for i in checked),
-                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        if not self._confirm_registration("\n\n".join(i.text() for i in checked), selected_positions=tuple(indices)):
             return
         details = {}
+        categories = {}
         proposals = self.store.source(self.source_id)["proposals"]
         for pos in indices:
             proposal = proposals[pos]
-            if proposal.get("due_time") or proposal.get("condition"):
+            if proposal.get("due_time") or proposal.get("condition") or proposal.get("category"):
                 accepted = self.review_details(proposal, self.confirmed.get(pos,proposal["due_date"]))
                 if accepted is None:
                     return
-                details[pos] = accepted
+                due_time, condition, category = accepted
+                if proposal.get("due_time") or proposal.get("condition"):
+                    details[pos] = (due_time, condition)
+                if proposal.get("category"):
+                    categories[pos] = category
         try:
-            count = self.store.approve(self.source_id, indices, self.confirmed, confirmed_details=details)
+            count = self.store.approve(self.source_id, indices, self.confirmed,
+                                       confirmed_details=details, confirmed_categories=categories)
         except ValueError as error:
             self.message.setText(str(error))
             return
@@ -539,10 +589,40 @@ class QuickInput(QDialog):
         if self.store.source(self.source_id)["state"] != "ready":
             self.accept()
 
+    def _duplicates(self):
+        from .operations import matches
+
+        return matches(self.store, self.source_id) if self.source_id else []
+
+    def _confirm_registration(self, text, *, selected_positions, ordinary_confirmation=True):
+        duplicates = self._duplicates()
+        if not duplicates:
+            return not ordinary_confirmation or QMessageBox.question(
+                self, "선택 업무 등록", text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) == QMessageBox.Yes
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("공문 중복 후보 확인")
+        dialog.setTextFormat(Qt.PlainText)
+        shown = "\n".join(f"• {candidate['title']}" for candidate in duplicates[:5])
+        dialog.setText(f"공문번호·발신처·시행일이 일치하는 기존 업무 {len(duplicates)}건\n{shown}")
+        dialog.setInformativeText(text)
+        link = dialog.addButton("기존 업무에 연결…", QMessageBox.ActionRole)
+        create = dialog.addButton("새 업무로 등록", QMessageBox.AcceptRole)
+        back = dialog.addButton("돌아가기", QMessageBox.RejectRole)
+        dialog.setDefaultButton(back)
+        dialog.exec()
+        if dialog.clickedButton() is link:
+            self.inspect(selected_positions=selected_positions)
+        return dialog.clickedButton() is create
+
     def review_details(self, proposal, reviewed_day):
         from PySide6.QtWidgets import QDialogButtonBox
         dialog = QDialog(self)
-        dialog.setWindowTitle("마감 시각·조건 확인")
+        if proposal.get("category"):
+            dialog.setWindowTitle("마감 시각·조건·분류 확인" if proposal.get("due_time") or proposal.get("condition")
+                                  else "업무 분류 확인")
+        else:
+            dialog.setWindowTitle("마감 시각·조건 확인")
         layout = QVBoxLayout(dialog)
         layout.addWidget(heading("등록할 근거 선택"))
         title = QLabel()
@@ -551,6 +631,7 @@ class QuickInput(QDialog):
         layout.addWidget(title)
         clock = QCheckBox()
         condition = QCheckBox()
+        category = QCheckBox()
         if proposal.get("due_time"):
             clock.setText("시각 "+proposal["due_time"]+" 사용")
             clock.setEnabled(reviewed_day is not None and reviewed_day == proposal["due_date"])
@@ -570,6 +651,17 @@ class QuickInput(QDialog):
             quote.setWordWrap(True)
             quote.setText(proposal["condition"]+"  ·  "+("본문 일치" if proposal["condition_grounded"] else "캡처 원본 확인 필요"))
             layout.addWidget(quote)
+        if proposal.get("category"):
+            category.setText(f"분류 {proposal['category']} 사용")
+            category.setEnabled(proposal["category"] in self.store.ai_categories())
+            layout.addWidget(category)
+            quote = QLabel()
+            quote.setTextFormat(Qt.PlainText)
+            quote.setWordWrap(True)
+            state = "본문 일치" if proposal.get("category_grounded") else "캡처 원본 확인 필요"
+            quote.setText(f"{proposal['category_evidence']}  ·  {state}" if category.isEnabled()
+                          else "기존 분류 목록이 바뀌어 이 분류는 제외됩니다.")
+            layout.addWidget(quote)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText("선택한 정보로 등록")
         buttons.button(QDialogButtonBox.Cancel).setText("돌아가기")
@@ -578,7 +670,8 @@ class QuickInput(QDialog):
         layout.addWidget(buttons)
         if dialog.exec()==QDialog.Accepted:
             return (proposal.get("due_time") if clock.isChecked() else None,
-                    proposal.get("condition") if condition.isChecked() else None)
+                    proposal.get("condition") if condition.isChecked() else None,
+                    proposal.get("category") if category.isChecked() else None)
         return None
 
     def manual_task(self):
@@ -592,6 +685,10 @@ class QuickInput(QDialog):
         if fields:
             title, due = fields
             if self.source_id:
+                if not self._confirm_registration("\n".join(filter(None, (title, due))),
+                                                  selected_positions=(pos,) if pos is not None else (),
+                                                  ordinary_confirmation=False):
+                    return
                 try:
                     added = self.store.register_source_manually(self.source_id, title, due, position=pos)
                 except ValueError as exc:

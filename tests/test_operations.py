@@ -29,6 +29,15 @@ class WorkspaceActions(TestCase):
         self.assertEqual(self.store.replay_receipt(source), "applied")
         return source
 
+    def document(self, original, *, evidence="문서번호: 교육-123", number="교육-123", sender="교무처", memo="",
+                 images=(), documents=()):
+        source = self.store.create_source(original, images, memo, documents=documents)
+        payload = dict(tasks=[dict(title="신청서 확인", due_date=None, date_status="none", date_evidence=None)],
+                       document=dict(number=number, sender=sender, issued="2027-04-01", evidence=evidence))
+        self.assertTrue(self.store.save_receipt(source, json.dumps(payload, ensure_ascii=False), review_mode=2))
+        self.assertEqual(self.store.replay_receipt(source), "applied")
+        return source
+
     def test_auto_undo_and_invalidation(self):
         source = self.candidate()
         self.assertEqual(apply_auto(self.store, source), 1)
@@ -53,6 +62,52 @@ class WorkspaceActions(TestCase):
         link_source(self.store, second, task, 0)
         self.assertEqual(len(self.store.tasks()),1)
         self.assertEqual(len(self.store.linked_sources(task)),2)
+
+    def test_grounded_suggestion_matches_an_earlier_unconfirmed_approved_source(self):
+        first = self.document("발신: 교무처\n문서번호: 교육-123\n시행일: 2027. 4. 1.\n신청서 확인")
+        self.store.approve(first, [0])
+        self.assertIsNone(self.store.source(first)["suggested_number"])
+        second = self.document("발신처： 교 무 처\n공문번호： 교육－１２３\n시행일자： 2027년 4월 1일\n신청서 확인",
+                               evidence="공문번호： 교육－１２３")
+        task = self.store.tasks()[0]
+        candidates = matches(self.store, second)
+        self.assertEqual([(entry["id"], entry["source_id"]) for entry in candidates], [(task["id"], first)])
+        self.assertIn("공문번호·발신처·시행일", candidates[0]["reason"])
+        self.assertEqual(apply_auto(self.store, second), 0)
+        self.assertEqual(self.store.source(second)["state"], "ready")
+        self.assertEqual(len(self.store.linked_sources(task["id"])), 1)
+
+    def test_document_grounding_ignores_copied_evidence_in_memo_and_conflicting_headers(self):
+        header = "발신: 교무처\n문서번호: 교육-123\n시행일: 2027. 4. 1."
+        first = self.document(header)
+        confirm_key(self.store, first, "교육-123", "교무처", "2027-04-01")
+        self.store.approve(first, [0])
+        wrong_role = self.document(header.replace("발신", "수신"), memo=header)
+        wrong_quote = self.document(header, evidence="문서번호: 새로 만든 문구 교육-123")
+        mixed = self.document(header + "\n\n" + header.replace("교육-123", "교육-124"))
+        image = Path(__file__).resolve().parent.parent / "poc2_fixtures" / "cropped.png"
+        image_only = self.document("", images=[("image/png", image.read_bytes())])
+        for source in (wrong_role, wrong_quote, mixed, image_only):
+            self.assertEqual(matches(self.store, source), [])
+
+    def test_manual_key_priority_and_retention_match_rules(self):
+        original = "발신: 교무처\n문서번호: 교육-123\n시행일: 2027. 4. 1."
+        first = self.document(original)
+        confirm_key(self.store, first, "교육-123", "교무처", "2027-04-01")
+        self.store.approve(first, [0])
+        later = self.document(original)
+        confirm_key(self.store, later, "교육-123", "학생처", "2027-04-01")
+        self.assertEqual(matches(self.store, later), [])
+        self.store.approve(later, [0])
+        current = self.document(original)
+        self.assertEqual([row["source_id"] for row in matches(self.store, current)], [first])
+        self.store.set_setting("source_retention", "extracted")
+        self.store.approve(current, [0])
+        after_retention = self.document(original)
+        self.assertEqual([row["source_id"] for row in matches(self.store, after_retention)], [first])
+        task = matches(self.store, after_retention)[0]["id"]
+        self.assertTrue(PlanningStore(self.store).archive_task(task))
+        self.assertEqual(matches(self.store, after_retention), [])
 
     def test_undo_rejects_edit_and_revert_after_clock_rollback_without_partial_deletion(self):
         source = self.candidate("확인서 취합", "점검표 제출")

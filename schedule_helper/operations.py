@@ -6,6 +6,14 @@ import unicodedata
 from .desktop_store import _utc_now
 
 DATE_TOKEN = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?(?!\d)")
+_DOCUMENT_HEADER_LENGTH = 2048
+_HEADER_FIELD = re.compile(
+    r"(?:^|\|)[ \t]*(문서\s*번호|공문\s*번호|발신(?:\s*처)?|보낸\s*곳|시행\s*일(?:자)?)"
+    r"[ \t]*[:：][ \t]*([^\n\r|]+)", re.MULTILINE,
+)
+_HEADER_ROLES = {"문서번호": "number", "공문번호": "number", "발신": "sender", "발신처": "sender",
+                 "보낸곳": "sender", "시행일": "issued", "시행일자": "issued"}
+_DOCUMENT_FIELDS = ("number", "sender", "issued")
 
 
 def task_plan(store, task_id):
@@ -66,10 +74,12 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
                    (task_id,title,event,_utc_now()))
 
 
+def _identity_value(text: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", text).upper().split())
+
+
 def confirm_key(store, source, number, sender, issued):
-    def normalize(text):
-        return "".join(unicodedata.normalize("NFKC",text).upper().split())
-    number,sender=normalize(number),normalize(sender)
+    number, sender = _identity_value(number), _identity_value(sender)
     if not number or not sender or max(len(number),len(sender))>160 or not issued:
         raise ValueError("공문번호, 발신처, 시행일을 모두 확인하세요.")
     with store._write() as db:
@@ -78,11 +88,94 @@ def confirm_key(store, source, number, sender, issued):
         db.execute("INSERT OR REPLACE INTO source_document_keys VALUES(?,?,?,?)",(source,number,sender,iso_day(issued)))
 
 
-def matches(store,source):
-    return [dict(r) for r in store._connection.execute("""SELECT DISTINCT t.id,t.title FROM source_document_keys a
-        JOIN source_document_keys b USING(number,sender,issued) JOIN ai_task_sources s ON s.request_id=b.request_id
-        JOIN tasks t ON t.id=s.task_id WHERE a.request_id=? AND b.request_id<>a.request_id
-        AND NOT EXISTS(SELECT 1 FROM task_archive x WHERE x.task_id=t.id)""",(source,))]
+def _issued_heading(value: str) -> str | None:
+    token = DATE_TOKEN.fullmatch(value.strip().rstrip("."))
+    if token:
+        try:
+            return date(*map(int, token.groups())).isoformat()
+        except ValueError:
+            pass
+    return None
+
+
+def _same_document_headings(materials, expected, evidence=None):
+    """Use one complete header, with no conflicting identity in the same source."""
+    grounded = False
+    for original in materials:
+        heading = unicodedata.normalize("NFKC", original)
+        fields = {role: set() for role in _DOCUMENT_FIELDS}
+        for label, value in _HEADER_FIELD.findall(heading):
+            role = _HEADER_ROLES[_identity_value(label)]
+            fields[role].add(_issued_heading(value) if role == "issued" else _identity_value(value))
+        if any(fields[role] - {value} for role, value in zip(_DOCUMENT_FIELDS, expected)):
+            return False
+        if all(fields.values()) and (evidence is None or evidence in _identity_value(heading)):
+            grounded = True
+    return grounded
+
+
+def _document_headers(db, source_ids):
+    source_ids = list(source_ids)
+    headers = {source: [] for source in source_ids}
+    for start in range(0, len(source_ids), 100):
+        group = source_ids[start:start + 100]
+        markers = ",".join("?" for _ in group)
+        for source, text in db.execute(f"""SELECT id,substr(input,1,?) FROM ai_registration_requests WHERE id IN ({markers})
+            UNION ALL SELECT request_id,substr(extracted_text,1,?) FROM ai_registration_documents
+            WHERE request_id IN ({markers}) AND status IN ('extracted','partial')""",
+            (_DOCUMENT_HEADER_LENGTH, *group, _DOCUMENT_HEADER_LENGTH, *group)):
+            headers[source].append(text)
+    return headers
+
+
+def matches(store, source):
+    """Find linked tasks by confirmed keys or independently grounded source headers."""
+    db = store._connection
+    owns_snapshot = not db.in_transaction
+    if owns_snapshot:
+        db.execute("BEGIN")
+    try:
+        record = db.execute("""SELECT k.number,k.sender,k.issued,s.number,s.sender,s.issued,s.evidence
+            FROM ai_registration_requests r LEFT JOIN source_document_keys k ON k.request_id=r.id
+            LEFT JOIN ai_document_suggestions s ON s.request_id=r.id
+            WHERE r.id=? AND NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=r.id)""", (source,)).fetchone()
+        if record is None:
+            return []
+        identity = tuple(record[:3])
+        if identity[0] is None:
+            if not all(record[3:]):
+                return []
+            identity = (_identity_value(record[3]), _identity_value(record[4]), record[5])
+            evidence = _identity_value(record[6])
+            if not (identity[0] in evidence or identity[1] in evidence or identity[2] in
+                    {_issued_heading(token.group()) for token in DATE_TOKEN.finditer(unicodedata.normalize("NFKC", record[6]))}):
+                return []
+            if not _same_document_headings(_document_headers(db, (source,))[source], identity, evidence):
+                return []
+
+        candidates = list(db.execute("""SELECT t.id,t.title,s.request_id,k.request_id IS NOT NULL AS confirmed
+            FROM ai_task_sources s JOIN tasks t ON t.id=s.task_id
+            LEFT JOIN source_document_keys k ON k.request_id=s.request_id
+            WHERE s.request_id<>? AND (k.request_id IS NULL OR (k.number,k.sender,k.issued)=(?,?,?))
+              AND NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=s.request_id)
+              AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)
+            ORDER BY t.id,s.request_id""", (source, *identity)))
+        unconfirmed = {row["request_id"] for row in candidates if not row["confirmed"]}
+        # Reviewed suggestions are discarded when a source leaves the ready queue. For older sources
+        # without an explicit key, the retained original can still establish the same identity.
+        matched = {identifier for identifier, headers in _document_headers(db, unconfirmed).items()
+                   if _same_document_headings(headers, identity)}
+        unique = {}
+        for row in candidates:
+            if row["confirmed"] or row["request_id"] in matched:
+                previous = unique.get(row["id"])
+                if previous is None or row["confirmed"] and not previous["confirmed"]:
+                    unique[row["id"]] = {"id": row["id"], "title": row["title"], "source_id": row["request_id"],
+                                         "confirmed": bool(row["confirmed"]), "reason": "공문번호·발신처·시행일 일치"}
+        return list(unique.values())
+    finally:
+        if owns_snapshot:
+            db.rollback()
 
 
 def link_source(store, source, task, position):
@@ -135,7 +228,9 @@ def apply_auto(store,source):
             "SELECT extracted_text FROM ai_registration_documents WHERE request_id=? AND status='extracted'",(source,)))
         added=0
         for p in store._proposals(db,source):
-            if p["approved"] or p.get("details_need_review") or p.get("category") or not grounded(text,p,row["mode"]): continue
+            if (p["approved"] or p.get("details_need_review") or p.get("due_time") or p.get("condition")
+                    or p.get("category") or not grounded(text,p,row["mode"])):
+                continue
             task=store._insert_task(db,p["title"],p["due_date"])
             db.execute("INSERT INTO ai_task_sources(task_id,request_id) VALUES(?,?)",(task,source))
             db.execute("""INSERT INTO ai_registration_auto_tasks(request_id,position,task_id,created_utc)
