@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-    QPushButton, QScrollArea, QSizePolicy, QTabWidget, QStyle, QSystemTrayIcon,
+    QPushButton, QScrollArea, QSizePolicy, QTabWidget, QStyle, QSystemTrayIcon, QToolBar,
     QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -28,7 +28,7 @@ QMainWindow,QDialog,QWidget#page {background:#f3f6fa;}
 QFrame#rail {background:#172c47;}
 QLabel#brand {color:#ffffff;font-size:15pt;font-weight:700;}
 QLabel#dateStamp {color:#d8e4f1;font-size:9pt;}
-QFrame#navigation {background:#ffffff;border-bottom:1px solid #d2dce8;}
+QToolBar#navigation {spacing:1px;padding:0 10px;border:0;background:#ffffff;border-bottom:1px solid #d2dce8;}
 QPushButton {background:#ffffff;border:1px solid #bdcbd9;border-radius:6px;padding:6px 12px;}
 QPushButton:hover {background:#edf3fa;border-color:#7897b7;}
 QPushButton:focus {border-color:#316ba7;background:#eaf2fe;}
@@ -37,9 +37,9 @@ QPushButton[primary="true"] {background:#245c97;color:white;border:1px solid #24
 QPushButton[primary="true"]:hover {background:#184a80;}
 QPushButton[primary="true"]:focus {border:2px solid #122f52;}
 QPushButton[primary="true"]:disabled {background:#dde5ef;color:#647488;border-color:#d4deea;}
-QPushButton#nav {background:white;color:#44596f;border:0;border-bottom:3px solid transparent;border-radius:0;padding:9px 10px;}
-QPushButton#nav:checked {color:#174e87;border-bottom:3px solid #245c97;font-weight:bold;}
-QPushButton#nav:hover,QPushButton#nav:focus {background:#eff4fa;}
+QToolBar#navigation QToolButton {background:white;color:#44596f;border:0;border-bottom:3px solid transparent;border-radius:0;padding:9px 10px;}
+QToolBar#navigation QToolButton:checked {color:#174e87;border-bottom:3px solid #245c97;font-weight:bold;}
+QToolBar#navigation QToolButton:hover,QToolBar#navigation QToolButton:focus {background:#eff4fa;}
 QLabel#heading {font-size:20pt;font-weight:700;color:#172b43;}
 QLabel#subhead {font-size:12pt;font-weight:700;color:#263f5b;}
 QLabel#muted {color:#54667b;font-size:9pt;}
@@ -118,19 +118,17 @@ class Workspace(QMainWindow):
         self.stamp = label("", "dateStamp")
         masthead.addWidget(self.stamp)
         shell.addWidget(mast)
-        navigation = QFrame()
+        navigation = QToolBar("화면 이동", self)
         navigation.setObjectName("navigation")
-        nav = QHBoxLayout(navigation)
-        nav.setContentsMargins(16,0,16,0)
-        nav.setSpacing(1)
+        navigation.setAccessibleName("화면 이동")
+        navigation.setMovable(False)
+        navigation.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.links = {}
         for section in ("통합 현황","달력","업무 진행판","일자별 업무","브리핑","연간 업무·기록","확인함","미처리 자료함","설정"):
-            link = button(section, lambda _, name=section: self.navigate(name))
-            link.setObjectName("nav")
-            link.setCheckable(True)
-            nav.addWidget(link)
-            self.links[section] = link
-        nav.addStretch()
+            action = navigation.addAction(section)
+            action.setCheckable(True)
+            action.triggered.connect(lambda _, name=section: self.navigate(name))
+            self.links[section] = action
         shell.addWidget(navigation)
         root = QHBoxLayout()
         root.setSpacing(0)
@@ -151,9 +149,10 @@ class Workspace(QMainWindow):
         self.summary.setSizePolicy(summary_size)
         bar.addSpacing(6)
         bar.addWidget(self.summary, 1)
-        bar.addWidget(button("AI 대화", self.toggle_chat))
-        bar.addWidget(button("직접 등록", self.manual))
-        bar.addWidget(button("＋  빠른 입력", lambda: self.open_input(), True))
+        masthead.addSpacing(12)
+        masthead.addWidget(button("AI 대화", self.toggle_chat))
+        masthead.addWidget(button("직접 등록", self.manual))
+        masthead.addWidget(button("＋  빠른 입력", lambda: self.open_input(), True))
         layout.addLayout(bar)
 
         tools = QHBoxLayout()

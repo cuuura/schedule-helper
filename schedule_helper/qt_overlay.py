@@ -258,8 +258,8 @@ class OverlayController(QObject):
         self.header = self._window("업무 비서 · 오버레이 헤더", "overlayHeader")
         self.header.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus, True)
         head = QHBoxLayout(self.header)
-        head.setContentsMargins(9, 5, 9, 5)
-        head.setSpacing(8)
+        head.setContentsMargins(8, 5, 8, 5)
+        head.setSpacing(5)
         self._heading = _button("업무 비서", "headerAction", self._toggle_edit)
         self._heading.setAccessibleDescription("패널 조작 모드 전환")
         self._heading.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -606,7 +606,7 @@ class OverlayController(QObject):
             if prior and not self._passive_window(prior):
                 self._previous = prior, self._windows.identity(prior)
         self._editing = True
-        self._heading.setText("조작 중 · Esc로 닫기")
+        self._heading.setText("조작 중 · Esc 종료")
         self._set_input(True)
         if not self.body.isVisible():
             self.body.show()
