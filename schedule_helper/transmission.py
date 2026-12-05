@@ -49,21 +49,72 @@ def _inspect(value):
     return value, 0
 
 
-def prepare(mode, payload, images=(), *, confirm=None):
+def _prepare(mode, payload, images, *, cancel=None):
     images = tuple(images)
     if mode == "plain":
-        return payload, images
+        return payload, images, 0, 0
     if mode == "blocked":
         raise TransmissionError("외부 AI 전송이 금지되어 있습니다. 직접 입력하거나 로컬 검색을 사용하세요.")
     if mode not in ("mask", "confirm", "mask_confirm"):
         raise TransmissionError("외부 AI 전송 설정을 확인해 주세요.")
     masking = mode in ("mask", "mask_confirm")
-    if masking and images:
-        raise TransmissionError("캡처에서 가릴 부분을 확인할 수 없어 전송을 중단했습니다. 본문을 텍스트로 추가하거나 직접 등록하세요.")
     redacted, count = _inspect(payload)
-    if mode in ("confirm", "mask_confirm") and (confirm is None or confirm(count, len(images)) is not True):
+    image_hits = 0
+    if images:
+        from .capture_ocr import LocalOcrError, examine
+
+        try:
+            images, image_hits = examine(images, masking=masking, redact=_inspect, cancel=cancel)
+        except LocalOcrError as error:
+            raise TransmissionError(
+                "로컬 OCR에서 캡처 글자를 충분히 확인할 수 없어 원본을 보내지 않았습니다. "
+                "Windows에서 해당 언어의 OCR을 설치하거나, 본문을 텍스트로 추가하거나 직접 등록하세요."
+            ) from error
+    return redacted if masking else payload, images, count, image_hits
+
+
+def prepare(mode, payload, images=(), *, confirm=None):
+    shown, images, hits, image_hits = _prepare(mode, payload, images)
+    if mode in ("confirm", "mask_confirm") and (confirm is None or confirm(hits + image_hits, len(images)) is not True):
         raise TransmissionError("외부 AI로 보내지 않았습니다.")
-    return redacted if masking else payload, images
+    return shown, images
+
+
+def _prepare_with_ocr_progress(parent, mode, payload, images):
+    from concurrent.futures import Future
+    from threading import Event, Thread
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QProgressBar, QVBoxLayout
+
+    cancel = Event()
+    result = Future()
+
+    def work():
+        try:
+            result.set_result(_prepare(mode, payload, images, cancel=cancel))
+        except Exception as error:
+            result.set_exception(error)
+
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("캡처 글자 확인")
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(QLabel("이 PC에서 캡처 글자와 민감정보를 확인하고 있습니다."))
+    progress = QProgressBar()
+    progress.setRange(0, 0)
+    layout.addWidget(progress)
+    button = QDialogButtonBox(QDialogButtonBox.Cancel)
+    button.button(QDialogButtonBox.Cancel).setText("취소")
+    button.rejected.connect(dialog.reject)
+    layout.addWidget(button)
+    timer = QTimer(dialog)
+    timer.timeout.connect(lambda: dialog.accept() if result.done() else None)
+    timer.start(35)
+    Thread(target=work, daemon=True).start()
+    if dialog.exec() != QDialog.Accepted:
+        cancel.set()
+        raise TransmissionError("외부 AI로 보내지 않았습니다.")
+    return result.result()
 
 
 def _policy_snapshot(store):
@@ -94,10 +145,11 @@ def authorize(store, parent, payload, images=(), *, confirm_plain=False, scope="
         raise TransmissionError(ISOLATION_MESSAGE)
     images = tuple(images)
 
-    def confirm(count, image_count):
+    def confirm(shown, images, count, image_hits):
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QPixmap
-        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QVBoxLayout
+        from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QLabel, QPlainTextEdit,
+                                       QScrollArea, QTabWidget, QVBoxLayout)
 
         engine_name = "Claude Code" if engine.lower() != "codex" else "Codex"
         dialog = QDialog(parent)
@@ -108,11 +160,20 @@ def authorize(store, parent, payload, images=(), *, confirm_plain=False, scope="
         if source_revision is not None:
             text += f" · 원본 버전 {source_revision}"
         if mode != "plain":
-            text += f"\n감지한 민감정보 {count}건"
+            text += f"\n감지한 민감정보 본문에서 {count}건"
+            if images:
+                text += f", 캡처에서 {image_hits}건"
+            text += "."
         if mode == "mask_confirm":
-            text += "을 가렸습니다."
-        if image_count:
-            text += f" · 캡처 {image_count}장. 캡처는 자동 검사하지 않았습니다."
+            text += " 감지한 항목을 가렸습니다."
+        if images:
+            text += f"\n캡처 {len(images)}장"
+            if mode == "plain":
+                text += " · 그대로 전송"
+            elif mode == "mask_confirm":
+                text += " · 로컬 OCR로 다시 만든 이미지"
+            else:
+                text += " · 로컬 OCR로 확인한 원본 이미지"
         notice = QLabel(text)
         notice.setTextFormat(Qt.PlainText)
         notice.setWordWrap(True)
@@ -120,20 +181,21 @@ def authorize(store, parent, payload, images=(), *, confirm_plain=False, scope="
         preview = QPlainTextEdit()
         preview.setAccessibleName("실제 전송할 텍스트")
         preview.setReadOnly(True)
-        shown = _inspect(payload)[0] if mode == "mask_confirm" else payload
         preview.setPlainText(shown if isinstance(shown, str) else json.dumps(shown, ensure_ascii=False, indent=2))
         layout.addWidget(preview, 1)
-        if image_count:
-            labels = []
+        if images:
+            tabs = QTabWidget()
             for index, (mime, data) in enumerate(images, 1):
-                labels.append(f"캡처 {index} · {mime} · {len(data):,}바이트")
                 pixmap = QPixmap()
-                if pixmap.loadFromData(data):
-                    image = QLabel()
-                    image.setAccessibleName(f"전송할 캡처 {index}")
-                    image.setPixmap(pixmap.scaled(100, 50, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-                    layout.addWidget(image)
-            layout.addWidget(QLabel("  /  ".join(labels)))
+                if not pixmap.loadFromData(data):
+                    return False
+                image = QLabel()
+                image.setAccessibleName(f"전송할 캡처 {index}")
+                image.setPixmap(pixmap)
+                scroll = QScrollArea()
+                scroll.setWidget(image)
+                tabs.addTab(scroll, f"캡처 {index} · {mime} · {len(data):,}바이트")
+            layout.addWidget(tabs, 2)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("이 자료 보내기")
         buttons.button(QDialogButtonBox.Ok).setAutoDefault(False)
@@ -143,9 +205,14 @@ def authorize(store, parent, payload, images=(), *, confirm_plain=False, scope="
         layout.addWidget(buttons)
         return dialog.exec() == QDialog.Accepted
 
-    if mode == "plain" and confirm_plain and not confirm(0, len(images)):
+    if images and mode in ("mask", "confirm", "mask_confirm"):
+        shown, ready_images, hits, image_hits = _prepare_with_ocr_progress(parent, mode, payload, images)
+    else:
+        shown, ready_images, hits, image_hits = _prepare(mode, payload, images)
+    if (mode in ("confirm", "mask_confirm") or (mode == "plain" and confirm_plain)) and not confirm(
+            shown, ready_images, hits, image_hits):
         raise TransmissionError("외부 AI로 보내지 않았습니다.")
-    prepared = prepare(mode, payload, images, confirm=confirm)
+    prepared = shown, ready_images
     if snapshot != _policy_snapshot(store) or (still_current is not None and not still_current()):
         raise TransmissionError("승인 중 원본이나 전송 설정이 바뀌었습니다. 다시 확인하세요.")
     if not include_guard:

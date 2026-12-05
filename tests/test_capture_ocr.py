@@ -65,11 +65,14 @@ class LocalCaptureTests(TestCase):
             for mode in ("confirm", "mask_confirm"):
                 with self.subTest(mode=mode):
                     set_policy(store, mode)
-                    shown = []
+                    shown = {}
 
                     def review():
                         dialog = self.app.activeModalWidget()
-                        shown.extend(label for label in dialog.findChildren(QLabel))
+                        labels = dialog.findChildren(QLabel)
+                        shown["notice"] = " ".join(label.text() for label in labels)
+                        preview = next(label for label in labels if label.accessibleName() == "전송할 캡처 1")
+                        shown["image"] = preview.pixmap().toImage().convertToFormat(QImage.Format_RGB32)
                         dialog.accept()
 
                     lines = (OcrLine("Call 010-1234-5678", (60, 148, 451, 39)),)
@@ -86,9 +89,8 @@ class LocalCaptureTests(TestCase):
                         timer.start()
                         _, images = authorize(store, None, "본문", [original])
                         timer.stop()
-                    self.assertTrue(any("캡처에서 1건" in label.text() for label in shown))
-                    preview = next(label for label in shown if label.accessibleName() == "전송할 캡처 1")
-                    self.assertEqual(preview.pixmap().toImage().convertToFormat(QImage.Format_RGB32),
+                    self.assertIn("캡처에서 1건", shown["notice"])
+                    self.assertEqual(shown["image"],
                                      QImage.fromData(images[0][1]).convertToFormat(QImage.Format_RGB32))
                     self.assertEqual(images == (original,), mode == "confirm")
 

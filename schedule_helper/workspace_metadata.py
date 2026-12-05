@@ -5,6 +5,7 @@ from datetime import datetime, time, timezone
 import re
 import unicodedata
 from .workspace_settings import settings_table
+from .habit_learning import HabitLearning, ensure_habit_learning, validate_habit_learning
 
 SEED_CATEGORIES = (
     ("학사/학생/교무", "#3B82F6"), ("사업/예산", "#16A34A"), ("시설/서무", "#D97706"),
@@ -92,6 +93,7 @@ def validate_workspace_metadata(db):
     objects = dict(db.execute("SELECT name,type FROM sqlite_master"))
     if not _TABLE_FIELDS.keys() & objects.keys():
         return
+    validate_habit_learning(db)
     for table, fields in _TABLE_FIELDS.items():
         if objects.get(table) != "table" or not set(fields.split()) <= {
             row[1] for row in db.execute(f'PRAGMA table_info("{table}")')
@@ -116,6 +118,7 @@ def validate_workspace_metadata(db):
 def ensure_workspace_metadata(db):
     """Create the additive metadata schema inside the caller's transaction."""
     if has_workspace_metadata(db):
+        ensure_habit_learning(db)
         return
     for ddl in _SCHEMA:
         db.execute(ddl)
@@ -148,6 +151,7 @@ def ensure_workspace_metadata(db):
     # already link to one task, keep them under the first deterministically.
     for task_id, source_id in db.execute("SELECT task_id,request_id FROM ai_task_sources ORDER BY task_id,request_id").fetchall():
         _attach(db, source_id, task_id, strict=False)
+    ensure_habit_learning(db)
 
 
 def _source_group_title(db, source_id):
@@ -437,7 +441,7 @@ def restore_habit_in_transaction(db, habit_id, snapshot, expected_revision):
                                     habit_id=habit_id, expected_revision=expected_revision)
 
 
-class WorkspaceMetadata:
+class WorkspaceMetadata(HabitLearning):
     def initialize_metadata(self):
         if not has_workspace_metadata(self._connection):
             if self._connection.in_transaction:
@@ -567,16 +571,3 @@ class WorkspaceMetadata:
             raise ValueError("돌아갈 이전 습관 기록이 없습니다.")
         return self.save_habit(row["kind"], row["match_text"], row["effect"], priority=row["priority"],
                                enabled=bool(row["enabled"]), habit_id=habit_id, expected_revision=expected_revision)
-
-    def habit_suggestions(self):
-        self.initialize_metadata()
-        return [dict(row) for row in self._connection.execute("""SELECT e.title,e.category_id,c.name,COUNT(*) AS count
-            FROM work_habit_edits e JOIN work_categories c ON c.id=e.category_id
-            JOIN work_category_tasks k ON k.task_id=e.task_id AND k.category_id=e.category_id
-            WHERE c.archived=0 AND NOT EXISTS (SELECT 1 FROM work_habit_suggestion_decisions d
-                WHERE d.title=e.title AND d.category_id=e.category_id)
-            GROUP BY e.title,e.category_id HAVING COUNT(*)>=3 ORDER BY e.title""")]
-
-    def dismiss_habit_suggestion(self, title, category_id):
-        with self._write() as db:
-            db.execute("INSERT OR IGNORE INTO work_habit_suggestion_decisions VALUES (?,?)", (title, category_id))
