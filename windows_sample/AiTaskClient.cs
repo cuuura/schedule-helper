@@ -189,9 +189,7 @@ namespace ScheduleHelperSample
         {
             var info = new ProcessStartInfo(Path.GetFullPath(executable), String.Join(" ", Array.ConvertAll(arguments, QuoteArgument)))
             {
-                WorkingDirectory = work, UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                StandardOutputEncoding = Utf8, StandardErrorEncoding = Utf8
+                WorkingDirectory = work
             };
             info.EnvironmentVariables.Clear();
             foreach (string name in new[] { "SystemRoot", "SystemDrive", "WINDIR", "ProgramFiles", "ProgramW6432", "ProgramData",
@@ -513,7 +511,7 @@ namespace ScheduleHelperSample
 
         private static async Task<T> WithCancellation<T>(Task<T> task, CancellationToken token)
         {
-            var signal = new TaskCompletionSource<bool>();
+            var signal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             using (token.Register(() => signal.TrySetResult(true)))
             {
                 if (await Task.WhenAny(task, signal.Task).ConfigureAwait(false) != task)
@@ -619,7 +617,11 @@ namespace ScheduleHelperSample
                     startup.Info.Output = inherited[1];
                     startup.Info.Error = inherited[2];
                     startup.Attributes = attributes;
-                    const uint flags = 0x00000004 | 0x00000400 | 0x00080000 | 0x08000000;
+                    const uint createSuspended = 0x00000004;
+                    const uint unicodeEnvironment = 0x00000400;
+                    const uint extendedStartupInfo = 0x00080000;
+                    const uint noWindow = 0x08000000;
+                    const uint flags = createSuspended | unicodeEnvironment | extendedStartupInfo | noWindow;
                     var commandLine = new StringBuilder(QuoteArgument(info.FileName)).Append(' ').Append(info.Arguments);
                     if (!CreateProcess(info.FileName, commandLine, IntPtr.Zero, IntPtr.Zero, true, flags, environment,
                         info.WorkingDirectory, ref startup, out child)) throw new Win32Exception();
