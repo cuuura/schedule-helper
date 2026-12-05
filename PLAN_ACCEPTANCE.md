@@ -149,3 +149,9 @@ Python 후보 `572e82f`의 Windows 실행은 정상 종료했다. 설치형과 �
 
 
 Codex 공식 설정의 `features.shell_tool`은 명령 실행 도구를 제어한다. 앱 서버의 `mcpServerStatus/list` 범위는 MCP 서버와 도구이며, 읽기 전용 설정은 샌드박스 권한을 다룬다. 로컬 CLI가 생성한 앱 서버 스키마에서 내장·호스팅 도구 전체를 차단하고 그 결과를 검사하는 인터페이스를 확인하지 못했다. 자료 전송은 계속 비활성화했다. [Codex 설정](https://developers.openai.com/codex/config-reference) · [Codex 명령](https://developers.openai.com/codex/cli/reference) · [앱 서버 프로토콜](https://developers.openai.com/codex/app-server)
+
+### 0.8.3 취소와 알림 검증
+
+빠른 입력에서 취소 후 늦게 도착한 유효 응답을 자동 등록 모드로 재현했다. 취소된 자료에는 원본과 메모가 남고 업무가 생성되지 않으며, 재시도한 응답으로 등록할 수 있다. Windows에서는 제품 CLI의 프로세스 제한으로 합성 자식 프로세스가 차단되는지, 취소와 시간 초과 양쪽에서 부모의 커널 핸들이 종료를 나타내는지 검사한다. [빠른 입력 회귀 시험](tests/test_quick_input_cancel.py) · [Windows 프로세스 종료 시험](tests/test_windows_cli_cleanup.py)
+
+패널에 권장 착수와 실제 마감을 구분해 표시하고, 긴급 알림과 일반 5분 묶음을 따로 전달한다. 자동화는 합성 데이터로 실행했다. 기관 PC의 알림 표시 및 실제 로그인 계정의 응답은 현장 검증 범위에 남는다. [알림 시험](tests/test_desktop_timing.py)

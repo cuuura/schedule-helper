@@ -25,6 +25,7 @@ class AiSettings(QGroupBox):
         status = QLabel("연결 확인 전")
         status.setWordWrap(True)
         status.setTextFormat(Qt.PlainText)
+        engine.currentIndexChanged.connect(lambda _: status.setText("연결 확인 전"))
         def diagnose():
             choice = engine.currentData()
             check.setEnabled(False)

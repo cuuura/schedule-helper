@@ -299,7 +299,12 @@ class Workspace(QMainWindow):
         visible = [t for t in tasks if term in t["title"].casefold() and
                    (not self.category.currentData() or t["category"] == self.category.currentData())]
         from .operations import calendar_entries
-        self.dates = calendar_entries(self.store,self.planning,self.view_month.year,visible,today())
+        dates = calendar_entries(self.store, self.planning, self.view_month.year, tasks, today())
+        visible_ids = {task["id"] for task in visible}
+        self.dates = {day: [entry for entry in entries if entry[2] is None or entry[2] in visible_ids]
+                      for day, entries in dates.items()}
+        starts = {ident: day for day, entries in dates.items()
+                  for kind, _, ident in entries if kind == "권장 착수"}
         from .confirmations import entries
         self.review_items = entries(self.store)
         review_count = len(self.review_items)
@@ -364,7 +369,8 @@ class Workspace(QMainWindow):
                         self.add_row(self.entries, caption+"\n"+detail, r["id"])
         if self.overlay:
             self.overlay.set_queue_counts(review_count, pending_count)
-            self.overlay.update(self.runtime.refresh(tasks, new_occurrences=sum(occurrences)) if self.runtime else tasks)
+            panel_tasks = self.runtime.refresh(tasks, new_occurrences=sum(occurrences)) if self.runtime else tasks
+            self.overlay.update([dict(task, recommended_start=starts.get(task["id"])) for task in panel_tasks])
 
     @staticmethod
     def add_row(widget, title, identifier):

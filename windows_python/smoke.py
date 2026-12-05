@@ -64,6 +64,7 @@ def main(folder):
             task = store.add_manual(title,(today()+timedelta(days=offset)).isoformat())
             store.set_status(task,status)
             if status == "하는 중":
+                store._connection.execute("INSERT INTO task_plan(task_id,lead_days,condition,completion_check,priority) VALUES(?,?,'','',0)", (task, 2))
                 next_due = (today()+timedelta(days=4)).isoformat()
                 chat = store.start_task_chat(task, f"제출 기한을 {next_due}로 변경해 줘.")
                 store.save_task_chat(chat["id"], {"action":"DEADLINE","date":next_due,

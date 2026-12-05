@@ -104,15 +104,33 @@ class _Signal:
     urgent: bool = False
     snoozed: bool = False
     completion_check: str = ""
+    due_label: str = ""
+
+    @property
+    def batchable(self) -> bool:
+        return self.mode == "normal" and not self.urgent and not self.snoozed
+
+
+def _deadline_label(task: Mapping[str, Any], calendar: WorkdayCalendar) -> str:
+    if not task.get("due"):
+        return ""
+    day = date.fromisoformat(task["due"])
+    if exact := _time(task.get("due_time")):
+        return f"기한 {day:%Y-%m-%d} {exact:%H:%M}"
+    if end := calendar.end_on(day):
+        return f"기한 {day:%Y-%m-%d} 근무 종료 {end:%H:%M}"
+    return f"기한 {day:%Y-%m-%d}"
 
 
 def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar) -> Iterable[_Signal]:
     if task.get("status") in _CLOSED or mode == "quiet":
         return
 
+    due_label = _deadline_label(task, calendar)
+
     def signal(at: datetime, detail: str, urgent: bool = False) -> _Signal:
         return _Signal(task["id"], at.astimezone(UTC), task["title"], detail, mode, urgent,
-                       completion_check=task.get("completion_check") or "")
+                       completion_check=task.get("completion_check") or "", due_label=due_label)
 
     recheck = task.get("recheck_date")
     if recheck:
@@ -153,6 +171,9 @@ def decorate_tasks(tasks: Iterable[Mapping[str, Any]], calendar: WorkdayCalendar
         day = date.fromisoformat(task["due"]) if task.get("due") else None
         cutoff = calendar.cutoff(day, exact) if day else None
         reminder = _utc(task.get("reminder_utc"))
+        highlight = bool(cutoff and timedelta(0) < cutoff - moment <= timedelta(hours=1) and options
+                         and options.mode(task) == "aggressive" and not options.quiet_at(moment))
+        task["urgent_alert"] = highlight
         label = None
         if cutoff and moment >= cutoff:
             label = "마감 초과"
@@ -160,7 +181,7 @@ def decorate_tasks(tasks: Iterable[Mapping[str, Any]], calendar: WorkdayCalendar
             label = "알림 도달"
         elif cutoff and exact is None and datetime.combine(day, time(17), KST) <= moment:
             label = "사전 경고"
-        elif cutoff and cutoff - moment <= timedelta(hours=1) and options and options.mode(task) == "aggressive":
+        elif highlight:
             label = "1시간 이내"
         elif cutoff and cutoff - moment <= timedelta(hours=24):
             label = "24시간 이내"
@@ -211,8 +232,8 @@ class ReminderRuntime:
                 if not snoozed and not any(item.at == moment and item.detail == detail for item in _signals(task, mode, calendar)):
                     continue
                 signal = _Signal(task_id, moment, task["title"], detail, mode, urgent, snoozed,
-                                 task.get("completion_check") or "")
-                queued[task_id] = signal, _utc(release)
+                                 task.get("completion_check") or "", _deadline_label(task, calendar))
+                queued[task_id] = signal, _utc(release) if signal.batchable else moment
         return queued
 
     @staticmethod
@@ -261,9 +282,7 @@ class ReminderRuntime:
             checkpoint = db.execute("SELECT through_utc FROM reminder_checkpoint WHERE id=1").fetchone()
             previous = _utc(checkpoint[0]) if checkpoint is not None else None
             queued = self._load_queue(db, open_tasks, options, calendar)
-            released = [release for signal, release in queued.values()
-                        if signal.mode != "persistent" and not signal.urgent and not signal.snoozed]
-            batch_until = min(released, default=now + timedelta(minutes=5))
+            batch_ends = {release for signal, release in queued.values() if signal.batchable}
             if recovery:
                 newly_unknown = db.execute("UPDATE notification_dispatch SET state='unknown' WHERE state='attempting'").rowcount
                 recovered_alerts = bool(newly_unknown or queued)
@@ -285,7 +304,8 @@ class ReminderRuntime:
                         if snoozed and snoozed <= now:
                             db.execute("DELETE FROM notification_snoozes WHERE task_id=? AND due_utc=?", (task_id, encoded))
                             signals = [_Signal(task_id, snoozed, task["title"], "다시 확인할 업무", mode,
-                                               snoozed=True, completion_check=task.get("completion_check") or "")] if mode != "quiet" else []
+                                               snoozed=True, completion_check=task.get("completion_check") or "",
+                                               due_label=_deadline_label(task, calendar))] if mode != "quiet" else []
                         else:
                             signals = []
                     ready = [item for item in signals if previous < item.at <= now and (created is None or created <= item.at)
@@ -296,7 +316,11 @@ class ReminderRuntime:
                             recovered_alerts = True
                     elif ready and not quiet_now:
                         signal = max(ready, key=lambda item: (item.at, item.urgent))
-                        release = now if signal.urgent or signal.snoozed or mode == "persistent" else batch_until
+                        release = signal.at
+                        if signal.batchable:
+                            release = min((end for end in batch_ends if signal.at <= end),
+                                          default=signal.at + timedelta(minutes=5))
+                            batch_ends.add(release)
                         queued[task_id] = signal, release
             if quiet_now:
                 queued.clear()
@@ -321,37 +345,38 @@ class ReminderRuntime:
     def _claim_released(self, db, queued, deliveries, now):
         available = getattr(self.overlay, "can_show_reminder", lambda _: True)
         channel = getattr(self.overlay, "reminder_channel", lambda mode: "card" if mode == "persistent" else "tray")
-        card_batch = None
-        for task_id, (signal, release) in sorted(queued.items(), key=lambda item: (not item[1][0].urgent, item[1][1])):
-            persistent = signal.mode == "persistent"
-            card = channel(signal.mode) == "card"
-            if release > now or not available(signal.mode) or (card and card_batch is not None and (card_batch or persistent)):
+        claimed_channels = {}
+        ordered = sorted(queued.values(), key=lambda entry: (not entry[0].urgent, entry[0].batchable, entry[1], entry[0].at))
+        for signal, release in ordered:
+            surface = channel(signal.mode)
+            if release > now or not available(signal.mode):
+                continue
+            batch_key = release if signal.batchable else None
+            if surface in claimed_channels and (batch_key is None or claimed_channels[surface] != batch_key):
                 continue
             claim = db.execute(
                 """INSERT OR IGNORE INTO notification_dispatch(task_id,intended_utc,state)
                    SELECT id,?,'attempting' FROM tasks WHERE id=? AND completed_at IS NULL
                    AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=tasks.id)""",
-                (_stamp(signal.at), task_id),
+                (_stamp(signal.at), signal.task_id),
             )
-            del queued[task_id]
+            del queued[signal.task_id]
             if claim.rowcount:
-                if card:
-                    card_batch = persistent
+                claimed_channels[surface] = batch_key
                 deliveries.append((signal, claim.lastrowid))
 
     def _display(self, deliveries: list[tuple[_Signal, int]]) -> None:
         persistent = [item for item in deliveries if item[0].mode == "persistent"]
         regular = [item for item in deliveries if item[0].mode != "persistent"]
-        for batch in (regular, persistent):
-            if not batch:
-                continue
+        batches = [batch for batch in (regular, persistent) if batch]
+        for batch in sorted(batches, key=lambda items: not any(signal.urgent for signal, _ in items)):
             batch.sort(key=lambda pair: (not pair[0].urgent, pair[0].at))
             first = batch[0][0]
             ids = [dispatch_id for _, dispatch_id in batch]
             postponements = [(signal.task_id, 60 if signal.mode == "normal" else 10) for signal, _ in batch]
             title = first.title if len(batch) == 1 else f"챙길 업무 {len(batch)}건"
             if len(batch) == 1:
-                detail = "\n".join(filter(None, (first.detail, first.completion_check)))
+                detail = "\n".join(filter(None, (first.detail, first.due_label, first.completion_check)))
             else:
                 detail = "\n".join(" · ".join(filter(None, (signal.title, signal.completion_check)))
                                    for signal, _ in batch[:5])

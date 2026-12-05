@@ -11,6 +11,10 @@ class NotificationPresenter:
     def __init__(self):
         self.cards = []
         self.deliver = True
+        self.available = True
+
+    def can_show_reminder(self, mode):
+        return self.available
 
     def show_recovery(self, *counts, acknowledge, inactive_interval):
         self.counts, self.acknowledge = counts, acknowledge
@@ -92,6 +96,56 @@ class DesktopTimingTests(TestCase):
         self.presenter.acknowledge()
         self.assertEqual(self.presenter.counts, (0, 0, 0, 0))
         self.assertIsNone(self.presenter.inactive_interval)
+
+    def test_urgent_alert_is_presented_on_its_own_ahead_of_a_released_batch(self):
+        self.add_reminder("일반 알림 A", 1)
+        self.add_reminder("일반 알림 B", 2)
+        urgent = self.store.add_manual("긴급 마감", self.now.date().isoformat())
+        self.store._connection.execute("UPDATE tasks SET created_at=? WHERE id=?", (_stamp(self.now), urgent))
+        self.store._connection.execute(
+            "INSERT INTO task_plan(task_id,due_time,condition,completion_check,priority,lead_days) VALUES (?,?, '', '', 2, 0)",
+            (urgent, "16:36"),
+        )
+        self.tick()
+        for _ in range(6):
+            self.tick(1)
+        self.assertEqual([title for title, _, _ in self.presenter.cards], ["긴급 마감"])
+        self.assertEqual(self.presenter.cards[0][2]["task_id"], urgent)
+        self.assertIn("기한 2026-06-16 16:36", self.presenter.cards[0][1])
+        self.tick(1)
+        self.assertEqual([title for title, _, _ in self.presenter.cards], ["긴급 마감", "챙길 업무 2건"])
+
+    def test_occupied_tray_does_not_merge_distinct_five_minute_windows(self):
+        self.add_reminder("먼저 도착한 알림", 1)
+        self.add_reminder("나중에 도착한 알림", 8)
+        self.presenter.available = False
+        self.tick()
+        for _ in range(13):
+            self.tick(1)
+        self.assertFalse(self.presenter.cards)
+        self.presenter.available = True
+        self.tick(1)
+        self.assertEqual([title for title, _, _ in self.presenter.cards], ["먼저 도착한 알림"])
+        self.tick(1)
+        self.assertEqual([title for title, _, _ in self.presenter.cards], ["먼저 도착한 알림", "나중에 도착한 알림"])
+
+    def test_aggressive_stages_are_immediate_and_one_hour_marker_honors_quiet_hours(self):
+        task = self.store.add_manual("집중 알림", self.now.date().isoformat())
+        self.store._connection.execute("UPDATE tasks SET created_at=? WHERE id=?", (_stamp(self.now), task))
+        self.store.set_setting("notification_mode", "2")
+        self.store.set_setting("work_end", "19:31")
+        self.assertFalse(self.tick()[0]["urgent_alert"])
+        self.tick(1)
+        self.assertEqual(self.presenter.cards[0][1].splitlines()[0], "마감 3시간 전")
+        self.now = self.now.replace(hour=18, minute=30)
+        self.assertFalse(self.tick(recovering=True)[0]["urgent_alert"])
+        self.assertTrue(self.tick(1)[0]["urgent_alert"])
+        self.assertEqual(self.presenter.cards[1][1].splitlines()[0], "마감 1시간 전")
+        self.store.set_setting("notification_quiet_hours", "18:30/20:00")
+        self.assertFalse(self.tick()[0]["urgent_alert"])
+        self.store.set_setting("notification_quiet_hours", None)
+        self.now = self.now.replace(hour=19)
+        self.assertFalse(self.tick(recovering=True)[0]["urgent_alert"])
 
     def test_workday_warning_boundary_and_explicit_cancellation(self):
         self.store.set_setting("work_end", "18:00")

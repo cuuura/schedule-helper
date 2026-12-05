@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import threading
+from dataclasses import dataclass
 from pathlib import Path
+from sqlite3 import DatabaseError
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt, Signal
 from PySide6.QtGui import QImage, QKeySequence, QShortcut, QPixmap
@@ -13,7 +15,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QTextBrowser, QVBoxLayout, QWidget,
 )
 
-from .claude import disable_ai_for_session, session_block_reason
+from .claude import ClaudeError, disable_ai_for_session, session_block_reason
 
 
 def button(label, action, primary=False):
@@ -67,8 +69,16 @@ def heading(text):
     return label
 
 
+@dataclass(frozen=True)
+class _AnalysisAttempt:
+    source_id: int
+    revision: int
+    review_mode: int
+    cancel: threading.Event
+
+
 class QuickInput(QDialog):
-    finished_analysis = Signal(object, object)
+    finished_analysis = Signal(object, object, object)
     updated = Signal()
 
     def __init__(self, store, parent=None, source_id=None, analyze=None, voice=None, open_chat=None):
@@ -136,8 +146,10 @@ class QuickInput(QDialog):
         self.manual = button("직접 등록", self.manual_task)
         self.check_date = button("날짜 확인", self.edit_date)
         self.analyze_button = button("Claude로 분석", self.start, True)
+        self.cancel_button = button("분석 취소", self.cancel_analysis)
+        self.cancel_button.setAccessibleName("진행 중인 분석 취소")
         self.approve_button = button("선택 업무 등록", self.approve, True)
-        for control in (self.manual, self.check_date, self.analyze_button, self.approve_button):
+        for control in (self.manual, self.check_date, self.analyze_button, self.cancel_button, self.approve_button):
             actions.addWidget(control)
         layout.addLayout(actions)
         self.confirmed = {}
@@ -199,7 +211,7 @@ class QuickInput(QDialog):
         self.results.setVisible(not pending)
         self.results.clear()
         self.memo.setText(record.get("memo", "") if record else "")
-        self.memo.setReadOnly(ready)
+        self.memo.setReadOnly(ready or self.cancel is not None)
         self.sources.setText((record["input"].splitlines()[0][:70] if record["input"] else '첨부 자료') +
                              f"   ·   캡처 {len(record['images'])}장   ·   문서 {len(record['documents'])}개" if record else
                              "공문 텍스트나 캡처를 붙여넣으세요. 원본은 이 PC에 먼저 저장됩니다.")
@@ -226,6 +238,9 @@ class QuickInput(QDialog):
         self.analyze_button.setVisible(pending)
         self.analyze_button.setEnabled((record is not None or bool(self.typed.text().strip()))
                                        and self.cancel is None and session_block_reason() is None)
+        self.cancel_button.setVisible(self.cancel is not None)
+        self.cancel_button.setEnabled(self.cancel is not None and not self.cancel.is_set())
+        self.manual.setEnabled(self.cancel is None)
         self.approve_button.setVisible(ready and self.results.count() > 0)
         self.check_date.setVisible(ready and self.results.count() > 0)
         self.message.setText(record["no_action_required"] if ready and record["no_action_required"] else "날짜 근거를 확인하고 등록할 업무를 선택하세요." if ready else
@@ -399,35 +414,58 @@ class QuickInput(QDialog):
             self.message.setText("읽을 수 있는 본문이 없습니다. 필요한 부분을 캡처해 추가하세요.")
             return
         body = json.dumps({"user_instruction":record["memo"], "materials":materials}, ensure_ascii=False, separators=(",",":"))
-        self.review_mode = int(self.store.get_setting("ai_review_mode", "0"))
-        self.attempt = (self.source_id, record["revision"])
-        self.cancel = cancel = threading.Event()
+        self.cancel = threading.Event()
+        attempt = self.attempt = _AnalysisAttempt(self.source_id, record["revision"],
+                                                  int(self.store.get_setting("ai_review_mode", "0")), self.cancel)
         self.analyze_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        self.cancel_button.show()
+        self.manual.setEnabled(False)
+        self.dismiss_button.setEnabled(False)
+        self.typed.setReadOnly(True)
         self.memo.setReadOnly(True)
         self.message.setText("원본을 저장했습니다. 구독과 도구 차단 상태를 확인한 뒤 분석합니다.")
+
         def run():
             try:
                 from .claude import analyze_receipt
-                raw = (self.engine or analyze_receipt)(body,
-                                                        record["images"], cancel=cancel)
-                self.finished_analysis.emit(raw, None)
-            except Exception as error:
-                self.finished_analysis.emit(None, str(error))
+                raw = (self.engine or analyze_receipt)(body, record["images"], cancel=attempt.cancel)
+                message = None
+            except (ClaudeError, ValueError) as error:
+                raw, message = None, str(error)
+            except Exception:
+                raw, message = None, "분석을 완료하지 못했습니다. 원본은 자료함에 보관했습니다."
+            try:
+                self.finished_analysis.emit(attempt, raw, message)
+            except RuntimeError:
+                pass  # Closing the application can destroy the dialog before the worker returns.
+
         threading.Thread(target=run, daemon=True).start()
 
-    def receive(self, raw, error):
-        cancelled = self.cancel.is_set() if self.cancel else False
+    def cancel_analysis(self):
+        if self.cancel is not None:
+            self.cancel.set()
+            self.cancel_button.setEnabled(False)
+            self.message.setText("분석을 취소하고 있습니다.")
+
+    def receive(self, attempt, raw, error):
+        if self.attempt is not attempt:
+            return
+        self.attempt = None
         self.cancel = None
+        if attempt.cancel.is_set():
+            self.reload()
+            self.message.setText("분석을 취소했습니다. 원본은 미처리 자료함에 남아 있습니다.")
+            return
         try:
             if error:
-                if not cancelled:
-                    self.store.mark_analysis_failed(*self.attempt)
+                self.store.mark_analysis_failed(attempt.source_id, attempt.revision)
                 self.reload()
                 self.message.setText(error)
                 return
-            source, revision = self.attempt
-            review_mode = self.review_mode if session_block_reason() is None else 0
-            if not self.store.save_receipt(source, raw, expected_revision=revision, review_mode=review_mode):
+            source = attempt.source_id
+            review_mode = attempt.review_mode if session_block_reason() is None else 0
+            if not self.store.save_receipt(source, raw, expected_revision=attempt.revision, review_mode=review_mode):
                 raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
             replay = self.store.replay_receipt(source)
             if replay != "applied":
@@ -440,7 +478,7 @@ class QuickInput(QDialog):
             if added:
                 self.message.setText(f"자동 등록 {added}건 · 설정에서 취소할 수 있습니다.")
             self.updated.emit()
-        except (ValueError, RuntimeError) as exc:
+        except (ValueError, RuntimeError, DatabaseError) as exc:
             self.reload()
             self.message.setText(str(exc))
 
@@ -569,8 +607,7 @@ class QuickInput(QDialog):
 
     def reject(self):
         if self.cancel:
-            self.cancel.set()
-            self.message.setText("분석을 취소하고 있습니다.")
+            self.cancel_analysis()
             return
         if self.commit_typed():
             self.save_memo()

@@ -34,13 +34,15 @@ _TEAL = "#14685D"
 _PANEL_WIDTH = 352
 _PANEL_HEIGHT = 420
 _HEADER_HEIGHT = 48
-_GROUPS = ("마감 초과", "알림 도달", "24시간 이내", "예정 업무", "기다리는 중", "마감일 없음")
+_GROUPS = ("마감 초과", "알림 도달", "24시간 이내", "미리 챙길 일", "기다리는 중", "마감일 없음")
 _TOOL_FLAGS = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
 
 _STYLE = """
 QWidget#overlayHeader { background: #14685d; color: white; border-radius: 8px; }
 QWidget#overlayBody, QWidget#overlayAlert { background: #f8fbf9; border: 1px solid #c9dfd8; border-radius: 8px; }
 QLabel#countChip { background: #25796d; color: white; border-radius: 9px; padding: 3px 8px; }
+QWidget#overlayHeader[urgent="true"], QWidget#overlayBody[urgent="true"] { border: 2px solid #e8a744; }
+QLabel#countChip[urgent="true"] { background: #ffe5b2; color: #663805; }
 QPushButton#headerAction { background: transparent; color: white; border: none; padding: 5px 4px; text-align: left; font-weight: 700; }
 QPushButton#dashboard { background: #25796d; color: white; border: none; border-radius: 5px; padding: 5px 8px; }
 QPushButton#dashboard:hover, QPushButton#headerAction:hover { background: #307f73; }
@@ -53,6 +55,7 @@ QLabel#taskTitle { color: #1a2d27; font-weight: 650; }
 QLabel#taskMeta, QLabel#empty { color: #48655d; }
 QLabel#taskMeta[tone="late"] { color: #912f23; }
 QLabel#taskMeta[tone="soon"] { color: #865217; }
+QLabel#recommendedStart { color: #626c67; }
 QWidget#overlayFooter { background: #e6f2ed; border-radius: 6px; }
 QPushButton#footerAction, QPushButton#completeAction { color: #145d51; background: white; border: 1px solid #c3dcd3; border-radius: 5px; padding: 4px 8px; }
 QPushButton#footerAction:hover, QPushButton#completeAction:hover { background: #edf8f3; }
@@ -205,7 +208,8 @@ class OverlayController(QObject):
         self._hovered = False
         self._showing_from = 0
         self._previous = (0, None)
-        self._snapshot: tuple[tuple[Any, str, str, str, int], ...] = ()
+        self._snapshot: tuple[tuple[Any, str, str, str, int, str], ...] = ()
+        self._urgent_count = 0
         self._complete_buttons: list[QPushButton] = []
         self._alert: QWidget | None = None
         self._tray: QSystemTrayIcon | None = None
@@ -600,15 +604,25 @@ class OverlayController(QObject):
                     self.configure(current)
                 except ValueError as error:
                     self._heading.setAccessibleDescription(str(error))
+        active = [task for task in tasks if task.get("status") not in {"완료", "끝남", "취소", "보관"}]
         snapshot = tuple((task["id"], str(task["title"]), str(task.get("due") or ""), str(task.get("status") or ""),
-                          int(task.get("priority") or 0))
-                         for task in tasks if task.get("status") not in {"완료", "끝남", "취소", "보관"})
+                          int(task.get("priority") or 0), str(task.get("recommended_start") or "")) for task in active)
+        urgent = sum(bool(task.get("urgent_alert")) for task in active)
+        if urgent != self._urgent_count:
+            self._urgent_count = urgent
+            for widget in (self.header, self.body, self._count):
+                widget.setProperty("urgent", urgent > 0)
+                widget.style().unpolish(widget)
+                widget.style().polish(widget)
+                widget.update()
         if snapshot != self._snapshot:
             self._snapshot = snapshot
             self._draw_tasks()
+        count = f"미완료 {len(self._snapshot)}"
+        self._count.setText(f"{count} · 임박 {urgent}" if urgent else count)
 
     @staticmethod
-    def _group(due: str, status: str) -> int:
+    def _group(due: str, status: str, recommended_start: str = "") -> int:
         if "초과" in status:
             return 0
         if "알림 도달" in status:
@@ -617,7 +631,7 @@ class OverlayController(QObject):
             return 2
         if "대기" in status or "기다리는" in status:
             return 4
-        return 3 if due else 5
+        return 3 if due or recommended_start else 5
 
     def _draw_tasks(self) -> None:
         focused = QApplication.focusWidget()
@@ -629,10 +643,9 @@ class OverlayController(QObject):
                 item.widget().hide()
                 item.widget().deleteLater()
         shown = select_tasks(self._snapshot, self._preferences.content, self._group)
-        self._count.setText(f"미완료 {len(self._snapshot)}")
-        groups: list[list[tuple[Any, str, str, str, int]]] = [[] for _ in _GROUPS]
+        groups: list[list[tuple[Any, str, str, str, int, str]]] = [[] for _ in _GROUPS]
         for task in shown:
-            groups[self._group(task[2], task[3])].append(task)
+            groups[self._group(task[2], task[3], task[5])].append(task)
         self._waiting.setText(f"대기 {sum('대기' in task[3] or '기다리는' in task[3] for task in self._snapshot)}")
         if not shown:
             self._card_layout.addWidget(_text("표시할 업무가 없습니다." if self._snapshot else "미완료 업무가 없습니다.", "empty"))
@@ -641,8 +654,8 @@ class OverlayController(QObject):
                 continue
             self._card_layout.addWidget(_text(f"{_GROUPS[number]} {len(items)}", "groupTitle"))
             tone = "late" if number == 0 else "soon" if number <= 2 else "normal"
-            for identifier, title, due, status, _ in items:
-                self._card_layout.addWidget(self._task_card(identifier, title, due, status, tone))
+            for identifier, title, due, status, _, recommended_start in items:
+                self._card_layout.addWidget(self._task_card(identifier, title, due, status, tone, recommended_start))
         self._card_layout.addStretch()
         if selected is not None:
             for button in self._complete_buttons:
@@ -650,7 +663,7 @@ class OverlayController(QObject):
                     button.setFocus()
                     break
 
-    def _task_card(self, identifier: Any, title: str, due: str, status: str, tone: str) -> QFrame:
+    def _task_card(self, identifier: Any, title: str, due: str, status: str, tone: str, recommended_start: str) -> QFrame:
         card = QFrame()
         card.setObjectName("taskCard")
         card.setProperty("tone", tone)
@@ -673,6 +686,8 @@ class OverlayController(QObject):
             meta = _text(description, "taskMeta", wrap=True)
             meta.setProperty("tone", tone)
             labels.addWidget(meta)
+        if recommended_start:
+            labels.addWidget(_text(f"권장 착수 · {recommended_start}", "recommendedStart", wrap=True))
         row.addLayout(labels, 1)
         if self._editing:
             complete = _button("완료…", "completeAction", lambda: self._complete_task(identifier))
@@ -803,6 +818,11 @@ class OverlayController(QObject):
                 alert.hide()
                 self._complete_task(task_id)
             actions.addWidget(_button("완료…", "completeAction", complete))
+            if self._open_task is not None:
+                def inspect_task() -> None:
+                    alert.hide()
+                    self._open_task(task_id)
+                actions.addWidget(_button("상세", "footerAction", inspect_task))
         if snooze is not None:
             def defer() -> None:
                 snooze()
@@ -840,7 +860,8 @@ class OverlayController(QObject):
         box.setText(title)
         if detail:
             box.setInformativeText(detail)
-        dashboard = box.addButton("대시보드", QMessageBox.ButtonRole.ActionRole)
+        detail_available = task_id is not None and self._open_task is not None
+        dashboard = box.addButton("상세" if detail_available else "목록 보기", QMessageBox.ButtonRole.ActionRole)
         delay = box.addButton("알림 연기", QMessageBox.ButtonRole.ActionRole) if snooze else None
         complete = box.addButton("완료…", QMessageBox.ButtonRole.ActionRole) if task_id is not None else None
         close = box.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
@@ -848,7 +869,10 @@ class OverlayController(QObject):
         box.exec()
         chosen = box.clickedButton()
         if chosen is dashboard:
-            self._visit_dashboard()
+            if detail_available:
+                self._open_task(task_id)
+            else:
+                self._visit_dashboard()
         elif delay is not None and chosen is delay:
             snooze()
         elif complete is not None and chosen is complete:
