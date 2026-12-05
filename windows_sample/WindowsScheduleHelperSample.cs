@@ -548,6 +548,7 @@ namespace ScheduleHelperSample
                 if (aiWindow != null)
                     aiWindow.Dispose();
                 aiWindow = null;
+                Console.Error.WriteLine(error);
                 SetStatus("AI 등록 화면을 열지 못했습니다. " + error.Message, true);
             }
         }
