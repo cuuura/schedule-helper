@@ -2,7 +2,7 @@
 
 ## Windows 실행
 
-Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [Windows 릴리스와 실행 화면](https://github.com/cuuura/schedule-helper/releases?q=python-v)
+Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [0.8.1 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v0.8.1-preview/ScheduleHelper-Python-Setup.exe) · [포터블 ZIP과 실행 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v0.8.1-preview)
 
 ### 공문에서 업무 등록
 
@@ -10,6 +10,8 @@ Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `Schedul
 2. **Claude로 분석**을 누르면 공식 Claude Code CLI의 개인 구독 로그인과 도구 차단을 검사합니다. 선택한 본문·캡처와 메모가 구독 서비스에 전송됩니다. API 키 입력은 필요하지 않습니다. **설정 → AI 연결·등록 → 연결 확인**에서 로그인 상태를 볼 수 있습니다. [Claude Code 설치](https://code.claude.com/docs/en/setup) · [구독 로그인](https://code.claude.com/docs/en/authentication)
 3. 제안의 업무명, 날짜와 근거를 확인합니다. 추정되었거나 읽을 수 없는 날짜는 직접 정한 뒤 **선택 업무 등록**을 누릅니다. 등록된 업무를 두 번 클릭하면 마감 조건과 연결 원본을 볼 수 있습니다.
 4. 구독을 사용할 수 없을 때는 **직접 등록**으로 원본에 업무를 연결합니다. Codex 선택 시 설치와 로그인 상태를 진단할 수 있습니다. Codex 자료 분석은 도구 차단 검증이 남아 있습니다.
+
+마감 시각과 제출 조건을 제안하면 인용 근거를 함께 표시합니다. 본문 근거를 찾지 못하면 해당 값을 보류하고, 캡처에서 읽은 내용은 원본 화면에서 직접 확인할 수 있습니다. 확인한 시각과 조건만 업무 세부에 저장합니다.
 
 ### 데이터와 업데이트
 

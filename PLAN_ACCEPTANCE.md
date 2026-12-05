@@ -131,3 +131,9 @@ python subscription_probe.py --cancel-only --cancel-after 5 --report claude-canc
 설계 원본의 AT-01~32 시험 정의와 해당 업무 표본은 첨부에 없어 개별 AT 통과 판정은 보류한다. 목업 대조용 Windows 패키지에서 생성된 대시보드·입력·검토·오버레이·연간·설정·채팅 PNG 7개를 직접 열어 한글 글자와 컨트롤 표시를 확인했다. [Windows 패키지와 스크린샷](https://github.com/cuuura/schedule-helper/actions/runs/47517068692)
 
 Python 후보 `572e82f`의 Windows 실행은 정상 종료했다. 설치형과 포터블은 한글·공백 경로의 새 프로필에서 실제 첫 실행 안내 창과 빈 DB를 열었다. 고정된 0.8.0 설치본 위에 새 버전을 설치했을 때 기존 설치 위치, 레거시 업무 ID와 제목을 보존했다. 각 배포 실행 파일의 PDF 추출, 서명 음성 키트, 두 프로세스 간 네이티브 클릭·포커스·AppBar, 7개 패키지 화면 생성과 아티팩트 업로드를 확인했다. 실제 마이크 수음과 기관 PC 설치는 이 러너에서 검사하지 않았다. [Windows 통합 인수 결과](https://github.com/cuuura/schedule-helper/actions/runs/47518219412)
+
+## Python 0.8.1 Windows 배포 결과
+
+`e18845f`의 Windows x64 검사 64건이 모두 통과했다. 실제 Qt 입력·승인 창으로 마감 시각과 조건을 선택해 업무를 등록한 뒤 DB를 다시 열어 날짜·시각·조건·원본 연결을 확인했다. AI 응답은 합성 시험 응답을 사용했다. 설치형·포터블의 새 사용자 첫 실행, PDF 추출, 0.8.0에서 업데이트 후 업무 보존, 다른 프로세스로의 클릭 전달과 포커스 복귀, AppBar 작업 영역 반환을 확인했다.
+
+공개 사전 릴리스에는 설치 EXE, 포터블 ZIP, 선택 음성 키트, 패키지 EXE의 화면 10장과 SHA-256 목록이 있다. 내려받은 실행본·ZIP·PNG 13개 파일의 해시와 음성 키트 공개 인증서 지문을 대조했다. 화면에는 합성 자료를 사용했다. [Windows 인수 실행](https://github.com/cuuura/schedule-helper/actions/runs/47518757402) · [배포 파일과 실제 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v0.8.1-preview)
