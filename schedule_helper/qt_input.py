@@ -394,7 +394,7 @@ class QuickInput(QDialog):
             self.message.setText(blocked or f"{ISOLATION_MESSAGE} Claude Code로 전환하거나 직접 등록하세요.")
         else:
             categories = ", 기존 분류 이름" if self.store.ai_categories() else ""
-            self.message.setText(blocked or f"공식 Claude Code 구독 CLI로 선택한 원본, 메모{categories}를 전송합니다.")
+            self.message.setText(blocked or f"공식 Claude Code 구독 CLI로 선택한 원본, 메모, 접수 기준일{categories}를 전송합니다.")
 
     def use_claude(self):
         try:
@@ -900,8 +900,12 @@ class QuickInput(QDialog):
                     and not any(item["state"] in ("changed", "unavailable")
                                 for item in latest.get("attachment_files", ())))
         try:
-            safe_payload, safe_images, guard = authorize(self.store, self, json.loads(body), record["images"],
-                                                          scope=f"자료 #{original_id}의 본문·메모·캡처",
+            payload = json.loads(body)
+            scope = f"자료 #{original_id}의 본문·메모·캡처"
+            if "reference_day_kst" in payload:
+                scope += "·접수 기준일"
+            safe_payload, safe_images, guard = authorize(self.store, self, payload, record["images"],
+                                                          scope=scope,
                                                           source_id=original_id, source_revision=original_revision,
                                                           still_current=original_is_current, include_guard=True)
         except TransmissionError as error:

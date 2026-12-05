@@ -53,10 +53,12 @@ jobs:
           # Native Qt focus, clipboard and window handles belong to each suite's process.
           $modules = Get-ChildItem tests/test_*.py | Sort-Object Name
           if (-not $modules) { throw 'No test modules found' }
+          $failures = @()
           foreach ($module in $modules) {
             python -m unittest discover -s tests -p $module.Name -v
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE) { $failures += $module.Name }
           }
+          if ($failures.Count) { throw "Failed test modules: $($failures -join ', ')" }
           python -m windows_python.smoke "$env:RUNNER_TEMP\schedule-test"
       - name: Verify native Windows AppBar, click-through and foreground recovery
         run: |

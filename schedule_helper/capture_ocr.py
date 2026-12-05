@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import csv
 import io
+import math
 import os
 import re
 import sys
@@ -39,12 +40,12 @@ class OcrLine:
 
 def _checked(lines, width, height):
     if not 0 < len(lines) <= _MAX_LINES or sum(len(line.text) for line in lines) > _MAX_TEXT:
-        raise LocalOcrError()
+        raise LocalOcrError("Local OCR returned no text or exceeded the text limit.")
     for line in lines:
         left, top, w, h = line.rect
         if (not line.text.strip() or min(left, top) < 0 or min(w, h) <= 0
                 or left + w > width or top + h > height):
-            raise LocalOcrError()
+            raise LocalOcrError("Local OCR returned invalid text geometry.")
     return tuple(lines)
 
 
@@ -99,7 +100,7 @@ def installed_languages():
 
 def _tesseract_lines(executable, tessdata, languages, image, path, cancel):
     command = [str(executable), str(path), "stdout", "--tessdata-dir", str(tessdata),
-               "-l", "+".join(languages), "--psm", "6", "-c", "tessedit_create_tsv=1"]
+               "-l", "+".join(sorted(languages)), "--psm", "6", "-c", "tessedit_create_tsv=1"]
     env = {"LANG": "C.UTF-8", "OMP_THREAD_LIMIT": "1"}
     if sys.platform == "win32":
         env.update({key: os.environ[key] for key in ("SystemRoot", "WINDIR") if key in os.environ})
@@ -117,8 +118,10 @@ def _tesseract_lines(executable, tessdata, languages, image, path, cancel):
     for row in csv.DictReader(io.StringIO(output.decode("utf-8")), delimiter="\t", quoting=csv.QUOTE_NONE):
         if row["level"] != "5" or not row["text"].strip():
             continue
-        if not 75 <= float(row["conf"]) <= 100:
-            raise LocalOcrError()
+        confidence = float(row["conf"])
+        if not 75 <= confidence <= 100:
+            raster = "original" if path.name == "capture.png" else "second"
+            raise LocalOcrError(f"Local OCR confidence {confidence:.1f} outside 75–100 on the {raster} raster.")
         key = (row["block_num"], row["par_num"], row["line_num"])
         rect = tuple(int(row[key]) for key in ("left", "top", "width", "height"))
         words[key].append((row["text"], rect))
@@ -137,11 +140,18 @@ def _normalize(text):
 
 
 def recognize(image, *, cancel=None):
-    """Require matching text at two raster sizes and plausible bounding boxes."""
+    """Require matching text on two renders and plausible bounding boxes."""
     from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
 
-    check = image.scaled(int(image.width() * .92), int(image.height() * .92),
-                         Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    width, height = image.width(), image.height()
+    if min(width, height) <= 0:
+        raise LocalOcrError("Local OCR raster has no pixels.")
+    factor = min(1.12, _MAX_EDGE / max(width, height), math.sqrt(_MAX_PIXELS / (width * height)))
+    if factor > 1.01:
+        check = image.scaled(int(width * factor), int(height * factor), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    else:
+        check = image.convertToFormat(QImage.Format_Grayscale8)
     try:
         executable, tessdata, languages = _tesseract()
         with TemporaryDirectory(prefix="schedule-local-ocr-") as temporary:
@@ -156,11 +166,11 @@ def recognize(image, *, cancel=None):
         raise
     except ProcessInterrupted as error:
         raise LocalOcrError(f"Local OCR worker stopped ({error.code}).") from None
-    except (OSError, ValueError, KeyError, TypeError, OverflowError) as error:
-        raise LocalOcrError() from error
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        raise LocalOcrError("Local OCR could not process the capture.") from None
     original_text = [_normalize(line.text) for line in original_lines]
     if original_text != [_normalize(line.text) for line in checked_lines]:
-        raise LocalOcrError()
+        raise LocalOcrError("Local OCR text did not match on the second raster.")
     return tuple(OcrLine(text, line.rect) for text, line in zip(original_text, original_lines))
 
 

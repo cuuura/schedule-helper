@@ -15,10 +15,12 @@ except ImportError:
 class TransmissionTests(TestCase):
     def test_mask_all_text_fields_and_keep_date(self):
         source = {"memo": "연락처 010-1234-5678", "materials": ["제출기한 2028-02-29", "주민등록번호 900101-1234567"],
+                  "reference_day_kst": "2028-02-28",
                   "context": [{"answer": "계좌번호: 123-456-789012, 연락처 name@example.invalid"}]}
         payload, images = prepare("mask", source)
         self.assertEqual(images, ())
         self.assertEqual(payload["materials"][0], "제출기한 2028-02-29")
+        self.assertEqual(payload["reference_day_kst"], "2028-02-28")
         for value in ("010-1234-5678", "900101-1234567", "123-456-789012", "name@example.invalid"):
             self.assertNotIn(value, str(payload))
             self.assertIn(value, str(source))
@@ -76,9 +78,11 @@ class TransmissionTests(TestCase):
 
             QTimer.singleShot(0, inspect_and_edit)
             with self.assertRaises(TransmissionError):
-                authorize(store, None, "연락처 010-1234-5678", scope="합성 자료", source_id=ident, source_revision=0,
+                authorize(store, None, {"materials": ["연락처 010-1234-5678"], "reference_day_kst": "2028-02-28"},
+                          scope="합성 자료와 접수 기준일", source_id=ident, source_revision=0,
                           still_current=lambda: store.source(ident)["revision"] == 0, include_guard=True)
             self.assertIn("가림", observed["preview"])
             self.assertNotIn("010-1234-5678", observed["preview"])
-            self.assertIn("Claude Code · 합성 자료", observed["labels"])
+            self.assertIn("2028-02-28", observed["preview"])
+            self.assertIn("Claude Code · 합성 자료와 접수 기준일", observed["labels"])
             self.assertIn("원본 버전 0", observed["labels"])

@@ -154,3 +154,16 @@ class LocalCaptureTests(TestCase):
         self.assertNotIn("1234", output)
         self.assertNotIn("5678", output)
         self.assertNotIn("example", output)
+
+    def test_korean_ocr_reads_title_and_detects_sensitive_phone(self):
+        if "한국어" not in installed_languages():
+            if os.getenv("SCHEDULEHELPER_REQUIRE_TESSERACT") == "1":
+                self.fail("Korean OCR data missing from the configured Windows installation")
+            self.skipTest("No local Korean OCR data")
+        fixture = Path(__file__).parent / "fixtures" / "synthetic-sensitive-capture-ko.png"
+        original = "image/png", fixture.read_bytes()
+        title, *_ = recognize(QImage.fromData(original[1]))
+        self.assertEqual(title.text.replace(" ", ""), "안전점검보고서")
+        prepared, hits = examine([original], masking=True, redact=_inspect)
+        self.assertEqual(hits, 1)
+        self.assertNotEqual(prepared, (original,))

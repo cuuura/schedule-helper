@@ -58,9 +58,12 @@ class OverlayNotificationTests(unittest.TestCase):
     def test_estimate_and_low_importance_are_visible_without_an_actual_deadline(self):
         overlay = OverlayController(lambda: None, lambda: None, lambda _: None)
         self.addCleanup(overlay.close)
-        overlay.update([dict(id=7,title="회신 자료",estimated_due="2030-04-03",importance=3,status="할 일")])
+        overlay.update([dict(id=7, title="회신 자료", estimated_due="2030-04-03", importance=3, status="할 일",
+                             recommended_finish="2030-04-02", period_start="2030-04-01", period_end="2030-04-03")])
         labels = [label.text() for label in overlay.body.findChildren(QLabel)]
         self.assertIn("추정 기한 · 2030-04-03", labels)
+        self.assertIn("권장 완료 · 2030-04-02", labels)
+        self.assertIn("기간 · 2030-04-01 ~ 2030-04-03", labels)
         self.assertIn("낮음", labels)
         self.assertNotIn("마감 2030-04-03", labels)
 
