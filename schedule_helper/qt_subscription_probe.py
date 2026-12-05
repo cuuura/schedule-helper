@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 from threading import Event, Thread
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
     QPushButton, QPlainTextEdit, QVBoxLayout,
@@ -240,6 +240,7 @@ class SubscriptionProbeDialog(QDialog):
 
         Thread(target=complete, daemon=True).start()
 
+    @Slot(str, int, int)
     def _update_progress(self, phase: str, attempted: int, total: int) -> None:
         if self._event is None or self._event.is_set() or total <= 0:
             return
@@ -277,6 +278,7 @@ class SubscriptionProbeDialog(QDialog):
             return
         super().closeEvent(event)
 
+    @Slot(object)
     def _show_report(self, result: dict) -> None:
         self._event = None
         if self._closing:

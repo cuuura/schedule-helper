@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PySide6.QtTest import QTest
+    from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 except ModuleNotFoundError:
     QApplication = None
@@ -27,19 +27,27 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
         self.addCleanup(dialog.close)
         return dialog
 
-    def wait_for(self, predicate):
-        for _ in range(100):
-            if predicate():
-                return
-            QTest.qWait(10)
-        self.fail("Background verification did not finish")
+    def wait_for(self, predicate, dialog):
+        if predicate():
+            return
+        loop = QEventLoop()
+        updates = QTimer(interval=20)
+        updates.timeout.connect(lambda: loop.quit() if predicate() else None)
+        deadline = QTimer(singleShot=True, interval=10000)
+        deadline.timeout.connect(loop.quit)
+        updates.start()
+        deadline.start()
+        loop.exec()
+        updates.stop()
+        deadline.stop()
+        self.assertTrue(predicate(), f"Background verification did not finish: {dialog.status.text()}")
 
     def test_offline_is_local_and_report_creates_new_file_only(self):
         with patch("schedule_helper.subscription_probe.check_subscription") as auth, \
                 patch("schedule_helper.subscription_probe.analyze_receipt") as live:
             dialog = self.make_dialog()
             dialog.offline.click()
-            self.wait_for(lambda: dialog.save.isEnabled())
+            self.wait_for(dialog.save.isEnabled, dialog)
             auth.assert_not_called()
             live.assert_not_called()
         self.assertIn("오프라인 검사", dialog.status.text())
@@ -65,7 +73,7 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
 
         dialog = self.make_dialog(runner)
         dialog.auth.click()
-        self.wait_for(lambda: dialog.save.isEnabled())
+        self.wait_for(dialog.save.isEnabled, dialog)
         self.assertEqual(calls, [("auth-only", 15.0)])
         self.assertIn("제한 시간", dialog.status.text())
         self.assertIn("0건", dialog.summary.toPlainText())
@@ -88,10 +96,10 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
         self.assertEqual(calls, [])
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
             dialog.live.click()
-        self.wait_for(lambda: bool(calls))
+        self.wait_for(lambda: bool(calls), dialog)
         self.assertEqual(calls, [("live", 150.0)])
         dialog.stop.click()
-        self.wait_for(lambda: dialog.save.isEnabled())
+        self.wait_for(dialog.save.isEnabled, dialog)
         self.assertIn("중단", dialog.status.text())
         self.assertEqual(dialog._report["source_cases_attempted"], 1)
         self.assertNotIn("private", str(dialog._report))
@@ -110,7 +118,7 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
         self.assertEqual(calls, [])
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes) as confirmation:
             dialog.registration.click()
-        self.wait_for(lambda: dialog.save.isEnabled())
+        self.wait_for(dialog.save.isEnabled, dialog)
         self.assertIn("최대 2회", confirmation.call_args.args[2])
         self.assertEqual(calls, ["registration-only"])
         self.assertIn("임시 DB", dialog.status.text())
