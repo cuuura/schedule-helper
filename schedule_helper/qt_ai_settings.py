@@ -38,9 +38,9 @@ class AiSettings(QGroupBox):
                         report = check_subscription()
                         message = f"{report.message} {report.version or ''}"
                     else:
-                        from .claude import check_subscription, OFFICIAL_VERSION
+                        from .claude import check_subscription
                         check_subscription()
-                        message = f"Claude Code {OFFICIAL_VERSION} · 구독 로그인 확인"
+                        message = "공식 Claude Code · 구독 로그인 확인"
                 except (OSError, RuntimeError, ValueError) as error:
                     message = str(error)
                 self.connection_checked.emit(message)

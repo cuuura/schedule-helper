@@ -40,6 +40,21 @@ class PlanningTests(unittest.TestCase):
         self.assertFalse(self.planner.resolve_annual_cancellation(task, True))
         self.assertEqual(self.planner.annual_candidates(2026)[0]["state"], "올해 해당 없음")
 
+    def test_annual_basis_spans_two_calendar_years_using_separate_start_months(self):
+        self.planner.import_annual("겨울 업무\t2024-01-10\t시설\t\n봄 업무\t2024-04-15\t시설\t\n")
+        calendar = self.planner.annual_period_candidates(2025, "calendar")
+        academic = self.planner.annual_period_candidates(2025, "academic")
+        self.assertEqual([item["preparation"] for item in calendar], ["2025-01-10", "2025-04-15"])
+        self.assertEqual([item["preparation"] for item in academic], ["2025-04-15", "2026-01-10"])
+        self.planner.set_annual_start_month("fiscal", 10)
+        self.assertEqual(self.store.get_setting("회계_start_month"), "10")
+        self.assertEqual(self.planner.annual_period(2025, "fiscal"), (date(2025, 10, 1), date(2026, 10, 1)))
+        self.assertEqual([item["preparation"] for item in self.planner.annual_period_candidates(2025, "fiscal")],
+                         ["2026-01-10", "2026-04-15"])
+        self.assertEqual(self.planner.annual_start_month("academic"), 3)
+        with self.assertRaises(ValueError):
+            self.planner.set_annual_start_month("calendar", 3)
+
     def test_waiting_recheck_rejects_stale_and_restores_previous_state(self):
         task = self.store.add_manual("결재 대기")
         self.store.set_status(task, "하는 중")

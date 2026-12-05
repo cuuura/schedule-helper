@@ -91,7 +91,7 @@ class PreferencesPanel(QWidget):
     """Persistent settings only change when the user invokes a control."""
 
     def __init__(self, store: Any, changed: Callable[[], Any], parent: QWidget | None = None, *,
-                 overlay: Callable[[], Any] | None = None):
+                 overlay: Callable[[], Any] | None = None, ordinary_workspace: bool | None = None):
         super().__init__(parent)
         self.store = store
         self.changed = changed
@@ -182,7 +182,8 @@ class PreferencesPanel(QWidget):
         system = QGroupBox("시작 프로그램")
         system_form = QFormLayout(system)
         startup = QCheckBox("Windows 로그인 시 실행")
-        startup.setEnabled(sys.platform == "win32" and self._is_default_database(store))
+        can_use_startup = self._is_default_database(store) if ordinary_workspace is None else ordinary_workspace
+        startup.setEnabled(sys.platform == "win32" and can_use_startup)
         startup.toggled.connect(lambda enabled: self._save_login(startup, enabled))
         if startup.isEnabled():
             try:

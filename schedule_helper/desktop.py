@@ -13,7 +13,7 @@ from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QStyle, QSystemTrayIcon,
+    QPushButton, QScrollArea, QSizePolicy, QTabWidget, QStyle, QSystemTrayIcon,
     QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -182,14 +182,21 @@ class Workspace(QMainWindow):
         from .qt_preferences import PreferencesPanel
         self.plan_panel = PlanningPanel(store, self.refresh, adopt_restored=adopt_restored)
         layout.addWidget(self.plan_panel, 1)
-        self.settings_page = QScrollArea()
-        self.settings_page.setWidgetResizable(True)
+        self.settings_page = QTabWidget()
+        general = QScrollArea()
+        general.setWidgetResizable(True)
         options = QWidget()
         settings_layout = QVBoxLayout(options)
-        settings_layout.addWidget(AiSettings(store, self.refresh))
-        settings_layout.addWidget(PreferencesPanel(store, self.refresh, overlay=lambda: self.overlay))
+        settings_layout.addWidget(PreferencesPanel(store, self.refresh, overlay=lambda: self.overlay,
+                                                   ordinary_workspace=adopt_restored is not None))
         settings_layout.addWidget(button("버전·저장소 진단", self.diagnose))
-        self.settings_page.setWidget(options)
+        general.setWidget(options)
+        self.settings_page.addTab(general,"일반")
+        ai = QWidget()
+        ai_layout = QVBoxLayout(ai)
+        ai_layout.addWidget(AiSettings(store, self.refresh))
+        ai_layout.addStretch()
+        self.settings_page.addTab(ai,"AI 연결·등록")
         layout.addWidget(self.settings_page, 1)
         self.chat_layout = root
         self.entries.itemClicked.connect(lambda item: self.select_task(item.data(Qt.UserRole)) if self.section in ("일자별 업무","브리핑") else None)

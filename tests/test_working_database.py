@@ -1,3 +1,4 @@
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -12,7 +13,7 @@ class WorkingDatabaseTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(directory.name).resolve()
         self.original = self.root / "tasks.sqlite3"
         self.backup = self.root / "backup.sqlite3"
         with DesktopStore(self.original) as store:
@@ -59,8 +60,9 @@ class WorkingDatabaseTests(unittest.TestCase):
             self.assertEqual(selection.path, self.original)
 
     def test_invalid_calendar_row_is_rejected_without_publishing_copy(self):
-        with sqlite3.connect(self.backup) as database:
+        with closing(sqlite3.connect(self.backup)) as database:
             database.execute("UPDATE task_deadlines SET due_date='2028-02-30'")
+            database.commit()
         destination = self.root / "failed-restore.sqlite3"
         with self.assertRaises(ValueError):
             PlanningStore.copy_database(self.backup, destination)

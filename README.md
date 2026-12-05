@@ -1,15 +1,28 @@
-# 스케쥴 헬퍼
+# ScheduleHelper · 업무 비서
 
-## Python + PySide6 Windows 데스크톱
+## Windows 실행
 
-제품의 진입점은 `schedule_helper_app.py`입니다. Python에서 UI, SQLite 저장, 구독 CLI 호출과 승인 처리를 실행합니다. Windows 설치 프로그램과 포터블 패키지에는 Python과 Qt가 포함됩니다. 실제 인수 상태와 기기·구독 검증이 남은 항목은 [설계 인수 대조표](PLAN_ACCEPTANCE.md)에 기록합니다.
+Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [Windows 릴리스와 실행 화면](https://github.com/cuuura/schedule-helper/releases?q=python-v)
+
+### 공문에서 업무 등록
+
+1. **Ctrl+Space**로 빠른 입력을 엽니다. 공문을 직접 입력하거나, **Win+Shift+S**로 캡처한 이미지를 붙여넣거나, **파일 추가**로 문서를 선택합니다. 원본이 미처리 자료함에 저장됩니다.
+2. **Claude로 분석**을 누르면 공식 Claude Code CLI의 개인 구독 로그인과 도구 차단을 검사합니다. 선택한 본문·캡처와 메모가 구독 서비스에 전송됩니다. API 키 입력은 필요하지 않습니다. **설정 → AI 연결·등록 → 연결 확인**에서 로그인 상태를 볼 수 있습니다. [Claude Code 설치](https://code.claude.com/docs/en/setup) · [구독 로그인](https://code.claude.com/docs/en/authentication)
+3. 제안의 업무명, 날짜와 근거를 확인합니다. 추정되었거나 읽을 수 없는 날짜는 직접 정한 뒤 **선택 업무 등록**을 누릅니다. 등록된 업무를 두 번 클릭하면 마감 조건과 연결 원본을 볼 수 있습니다.
+4. 구독을 사용할 수 없을 때는 **직접 등록**으로 원본에 업무를 연결합니다. Codex 선택 시 설치와 로그인 상태를 진단할 수 있습니다. Codex 자료 분석은 도구 차단 검증이 남아 있습니다.
+
+### 데이터와 업데이트
+
+기본 업무 파일은 `%LOCALAPPDATA%\ScheduleHelperSample\tasks.sqlite3`입니다. **연간 업무·기록 → 보관·백업**에서 복원 사본을 검증한 뒤 다음 실행에 사용할 DB로 선택할 수 있습니다. 설치형 업데이트는 새 설치 EXE를 실행합니다. 음성은 설치형에서 별도의 서명된 Windows 헬퍼를 선택 설치한 뒤 사용할 수 있습니다. [음성 설정](windows_voice/README.md)
+
+### 소스에서 실행
 
 ```powershell
 py -3.12 -m pip install -r windows_python/requirements.txt
 py -3.12 schedule_helper_app.py --dashboard
 ```
 
-`Ctrl+Space`로 빠른 입력을 열고 캡처·공문을 붙여넣습니다. **Claude로 분석**을 누르면 공식 CLI에서 구독 및 도구 차단 상태를 확인합니다. 제안 중 등록할 업무를 선택하고 추정 날짜는 직접 확인합니다. 로컬 업무 DB는 `%LOCALAPPDATA%\ScheduleHelperSample\tasks.sqlite3`입니다. 기존 Windows 앱과 같은 DB를 쓸 때는 한 앱만 엽니다.
+Python 구현별 검증과 실제 구독·기관 장비에서 확인할 항목을 인수 대조표에 기록했습니다. [설계 인수 대조표](PLAN_ACCEPTANCE.md)
 
 ## 이전 C# 샘플
 
