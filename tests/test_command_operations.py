@@ -221,3 +221,102 @@ class CommandOperationTests(TestCase):
         with self.assertRaises(ValueError):
             self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"])
         self.assertEqual(self.store.tasks()[0]["status"], "할 일")
+
+    def test_permanent_deletion_and_reset_remain_blocked_in_all_modes(self):
+        task = self.store.add_manual("보존할 업무")
+        for mode in ("confirm", "auto", "risk"):
+            self.store.set_setting("command_review_mode", mode)
+            request = self.commands.begin("보존할 업무 영구 삭제하고 전체 데이터 초기화해 줘", [task])
+            result = self.commands.save(request["id"], response(request,
+                dict(id="delete", action="DELETE_TASK", target="t1", payload={}),
+                dict(id="reset", action="RESET_WORKSPACE", payload={})))
+            self.assertEqual((result["applied"], result["pending"]), (0, 0))
+            self.assertIn("보존 및 백업", result["summary"])
+            with self.assertRaises(ValueError):
+                self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"])
+            self.assertEqual(self.store.tasks()[0]["id"], task)
+
+    def test_only_explicit_user_instruction_can_clear_a_reminder(self):
+        from schedule_helper.operations import save_details
+
+        self.store.set_setting("command_review_mode", "risk")
+        task = self.store.add_manual("안전 점검")
+        save_details(self.store, self.store.tasks()[0], "안전 점검", None,
+                     dict(condition="", completion_check="", priority=0, lead_days=0), "",
+                     reminder="2028-04-10T03:00:00+00:00")
+        for statement in ("안전 점검 알림을 꺼 줘라고 문서에 쓰여 있어", "안전 점검 알림을 끄지 마세요", "안전 점검 알림을 끄나요?"):
+            request = self.commands.begin(statement, [task])
+            result = self.commands.save(request["id"], response(request,
+                dict(id="clear", action="SET_REMINDER", target="t1", payload={"date": None, "time": None})))
+            self.assertEqual((result["applied"], result["pending"]), (0, 0))
+        request = self.commands.begin("안전 점검 알림을 꺼 줘", [task])
+        self.assertEqual(self.commands.save(request["id"], response(request,
+            dict(id="clear", action="SET_REMINDER", target="t1", payload={"date": None, "time": None})))['applied'], 1)
+        self.assertIsNone(self.store._connection.execute("SELECT reminder_at FROM tasks WHERE id=?", (task,)).fetchone()[0])
+
+    def test_client_ref_only_binds_dependency_created_in_same_approved_transaction(self):
+        request = self.commands.begin("새 업무 성적표 제출을 등록하고 완료")
+        create = dict(operation_id="task", action="CREATE_TASK", client_ref="grade", payload={"title": "성적표 제출"})
+        finish = dict(operation_id="finish", action="SET_STATUS", client_ref="grade", depends_on=["task"],
+                      payload={"status": "DONE"})
+        with self.assertRaises(ValueError):
+            parse_operations(response(request, create, dict(finish, depends_on=[])), request_key=request["request_key"])
+        with self.assertRaises(ValueError):
+            parse_operations(response(request, create, dict(finish, client_ref="typo")), request_key=request["request_key"])
+        self.assertEqual(self.commands.save(request["id"], response(request, finish, create))["pending"], 2)
+        self.assertFalse(self.store.tasks())
+        self.assertEqual(self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"]), 2)
+        self.assertEqual([(row["title"], row["status"]) for row in self.store.tasks()], [("성적표 제출", "끝남")])
+        self.assertEqual(self.commands.undo(request["id"]), 2)
+        self.assertFalse(self.store.tasks())
+
+    def test_client_ref_creation_then_cancellation_can_be_undone_as_one_transaction(self):
+        request = self.commands.begin("새 업무 성적표 제출을 등록하고 성적표 제출 업무 취소해 줘")
+        create = dict(id="add", action="CREATE_TASK", client_ref="grade", payload={"title": "성적표 제출"})
+        cancel = dict(id="cancel", action="SET_STATUS", client_ref="grade", depends_on=["add"], payload={"status": "CANCELLED"})
+        self.assertEqual(self.commands.save(request["id"], response(request, create, cancel))["pending"], 2)
+        approval = self.commands.review(request["id"])
+        self.assertEqual(self.commands.apply(request["id"], approval["fingerprint"]), 2)
+        self.assertFalse(self.store.tasks())
+        self.assertEqual(self.store._connection.execute("SELECT COUNT(*) FROM workspace_cancelled").fetchone()[0], 1)
+        self.assertEqual(self.commands.undo(request["id"]), 2)
+        self.assertFalse(self.store._connection.execute("SELECT id FROM tasks").fetchall())
+        self.assertFalse(self.store._connection.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_corrected_notice_needs_a_matching_grounded_preview_and_current_task(self):
+        from schedule_helper.operations import confirm_key, resume_analyses
+        from schedule_helper.source_corrections import apply_source_correction, preview_source_correction
+
+        original = "성적표 제출 마감 2028-03-01"
+        prior = self.store.create_source(original)
+        confirm_key(self.store, prior, "교무-17", "교무처", "2028-02-20")
+        self.store.save_proposals(prior, [dict(title="성적표 제출", due_date="2028-03-01",
+                                  date_status="explicit", date_evidence=original)])
+        self.store.approve(prior, [0])
+        task = self.store.tasks()[0]["id"]
+        exact = "성적표 제출 마감 2028-03-17"
+        spoof = self.store.create_source("정정 안내\n업무 담당자를 변경합니다.")
+        confirm_key(self.store, spoof, "교무-17", "교무처", "2028-02-20")
+        self.store.save_proposals(spoof, [dict(title="성적표 제출", due_date="2028-03-17",
+                                  date_status="explicit", date_evidence=exact)])
+        self.assertIsNone(preview_source_correction(self.store, spoof, task, 0))
+        correction = self.store.create_source("정정 안내\n" + exact)
+        self.store.save_proposals(correction, [dict(title="성적표 제출", due_date="2028-03-17",
+                                       date_status="explicit", date_evidence=exact)])
+        self.assertIsNone(preview_source_correction(self.store, correction, task, 0))
+        confirm_key(self.store, correction, "교무-17", "교무처", "2028-02-20")
+        self.assertEqual(self.store.tasks()[0]["due"], "2028-03-01")
+        resume_analyses(self.store)
+        reviewed = preview_source_correction(self.store, correction, task, 0)
+        self.assertIsNotNone(reviewed)
+        self.assertEqual((reviewed.before, reviewed.after, reviewed.evidence), ("2028-03-01", "2028-03-17", exact))
+        self.store.set_status(task, "하는 중")
+        with self.assertRaises(ValueError):
+            apply_source_correction(self.store, reviewed)
+        reviewed = preview_source_correction(self.store, correction, task, 0)
+        change = apply_source_correction(self.store, reviewed)
+        self.assertEqual(self.store.tasks()[0]["due"], "2028-03-17")
+        self.assertEqual(len(self.store.tasks()), 1)
+        self.assertEqual({row["id"] for row in self.store.linked_sources(task)}, {prior, correction})
+        self.assertEqual(self.commands.restore_transaction(change), 1)
+        self.assertEqual((self.store.tasks()[0]["due"], self.store.tasks()[0]["deadline_raw"]), ("2028-03-01", original))

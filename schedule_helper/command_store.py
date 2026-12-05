@@ -191,6 +191,12 @@ def _caption(day, clock):
     return f"{day} {clock}" if day and clock else f"{day} (시각 미지정)" if day else "없음"
 
 
+def _planned_snapshot(payload):
+    return {"state": {"tasks": {"title": payload["title"], "completed_at": None, "reminder_at": None},
+                      "task_deadlines": {"due_date": payload.get("date")}, "task_plan": {"due_time": payload.get("time")},
+                      "task_board": None, "workspace_cancelled": None, "task_archive": None}}
+
+
 def _status(snapshot):
     state = snapshot["state"]
     if state["workspace_cancelled"] or (state["task_archive"] or {}).get("annual_cancellation"):
@@ -263,13 +269,15 @@ def _explicit(question, item, target, options):
     if action == "SET_STATUS":
         if data["status"] == "DONE":
             return explicitly_completed(question)
-        phrases = {"TODO": "재개|할 일|다시", "IN_PROGRESS": "착수|진행|시작",
-                   "CANCELLED": "취소"}
+        phrases = {"TODO": r"재개(?:해|\s*처리)|할\s*일로\s*(?:변경|돌려|바꿔)",
+                   "IN_PROGRESS": r"(?:착수|시작)(?:해|했|\s*처리)|하는\s*중으로\s*(?:변경|바꿔)|진행\s*중으로\s*(?:변경|바꿔)",
+                   "CANCELLED": r"취소(?:\s*처리)?\s*(?:해\s*(?:줘|주세요|주십시오)|했습니다|했어요|했어|함)|(?:업무\s*)?취소\s*[.!。]*$"}
         return bool(re.search(phrases[data["status"]], question))
     if action == "RESCHEDULE_TASK":
         if data["date"] is None:
             return bool(re.search(r"(?:마감|기한).*?(?:없|삭제|지워|제거)", question))
-        return (data["date"] in requested_deadlines(question, _deadline(target)[0])
+        return (bool(re.search(r"변경|수정|조정|연기|앞당|미뤄|바꿔|바꾸|설정|옮겨", question))
+                and data["date"] in requested_deadlines(question, _deadline(target)[0])
                 and ("time" not in data or (data["time"] in question if data["time"] else "시각" in question)))
     if action in ("SET_WAITING", "SET_REMINDER"):
         word = r"대기|재확인|기다" if action == "SET_WAITING" else "알림"
@@ -353,6 +361,25 @@ class CommandService:
             return "\n".join(f"{row['title']} · {row['status']} · {row['due'] or '기한 없음'}" for row in matches[:10])
         query = re.sub(r"(?:업무|일정|기록|브리핑|조회|검색|목록|보여\s*(?:줘|주세요)?|알려\s*(?:줘|주세요)?)[을를은는]?", " ", question).strip(" ?.!")
         return _read_result(self.store, action, {"query": query})
+
+    def record_local_read(self, question, answer):
+        if not question.strip() or len(question) > 4000:
+            raise ValueError("조회 질문을 4,000자 이내로 입력하세요.")
+        with self.store._write() as db:
+            _ensure(db)
+            mode, _ = _policy(self.store)
+            db.execute("""INSERT INTO command_batches(request_key,question,targets,mode,state,summary,created_utc)
+                          VALUES (?,?,'{}',?,'applied',?,?)""",
+                       ("local-" + uuid4().hex, question, mode, answer[:4000], _stamp()))
+
+    def conversation(self, limit):
+        if not _exists(self.store._connection, "command_batches"):
+            return []
+        rows = self.store._connection.execute("""
+            SELECT id,question,summary AS answer,state,
+                   CASE WHEN request_key LIKE 'local-%' THEN '로컬 조회' ELSE '업무 명령' END AS title
+            FROM command_batches ORDER BY id DESC LIMIT ?""", (max(1, min(limit, 200)),))
+        return [dict(row) for row in rows]
 
     def begin(self, question, task_ids=(), *, repeat_ids=()):
         if not isinstance(question, str) or not question.strip() or len(question) > 4000 or "\0" in question:
@@ -456,19 +483,21 @@ class CommandService:
             operations = parsed["operations"]
             targets = json.loads(batch["targets"])
             options = targets.get("_options", {})
+            new_tasks = {"new:" + item["client_ref"]: _planned_snapshot(item["payload"])
+                         for item in operations if "client_ref" in item}
             if any(item["target"] is not None and (
                 item["target"] not in targets or ("repeat_id" if item["action"] in repetition.MUTATIONS else "task_id")
-                not in targets[item["target"]]) for item in operations):
+                not in targets[item["target"]]) and item["target"] not in new_tasks for item in operations):
                 raise CommandReceiptError("응답의 대상이 선택한 업무와 일치하지 않습니다.")
             auto, held, blocked, summaries, reads = [], [], set(), [], []
             mode = batch["mode"] if targets.get("_policy", [batch["mode"], None]) == _policy(self.store) else "confirm"
             by_target = {item["target"] for item in operations if item["target"]}
-            guarded = {item["target"] for item in operations if item["target"] and (
+            guarded = {item["target"] for item in operations if item["target"] and item["target"] not in new_tasks and (
                 item["action"] in _REVIEWED or item["payload"].get("status") == "CANCELLED"
                 or _status(targets[item["target"]]["snapshot"]) == "끝남")}
             for ordinal, item in enumerate(operations):
                 action, token = item["action"], item["target"]
-                snapshot = targets[token]["snapshot"] if token else None
+                snapshot = new_tasks[token] if token in new_tasks else targets[token]["snapshot"] if token else None
                 explicit = repetition.intent(batch["question"], item, snapshot) if action in repetition.MUTATIONS else _explicit(
                     batch["question"], item, snapshot, options)
                 if (action in _REJECTED or not explicit
@@ -553,7 +582,7 @@ class CommandService:
         _ensure(db)
         before = {}
         options = targets.get("_options", {})
-        tokens = {item["target"] for item in commands if item["target"]}
+        tokens = {item["target"] for item in commands if item["target"] and not item["target"].startswith("new:")}
         for token in tokens:
             selected = targets[token]
             kind = "repeat" if "repeat_id" in selected else "task"
@@ -577,6 +606,7 @@ class CommandService:
                 if action != "SET_CATEGORY":
                     before[(kind, key)] = expected
         applied = {item["id"] for item in self._items(db, identifier, "applied")}
+        new_tasks = {}
         for item in commands:
             if not set(item["depends_on"]) <= applied:
                 raise ValueError("확인되지 않은 선행 명령이 있습니다.")
@@ -585,10 +615,12 @@ class CommandService:
                 key = repetition.mutate(self.store, db, targets[token]["repeat_id"] if token else None, item)
                 before.setdefault(("repeat", key), None)
             else:
-                task_id = targets[token]["task_id"] if token else None
+                task_id = new_tasks[token] if token in new_tasks else targets[token]["task_id"] if token else None
                 created = self._mutate(db, task_id, item, options)
                 if created is not None:
                     before[(_NON_TASK.get(item["action"], "task"), created)] = None
+                    if "client_ref" in item:
+                        new_tasks["new:" + item["client_ref"]] = created
             db.execute("UPDATE command_items SET state='applied' WHERE batch_id=? AND operation_id=?",
                        (identifier, item["id"]))
             applied.add(item["id"])
@@ -742,6 +774,11 @@ def _reverse_rows(db, rows, batch):
 def _restore_entity(db, kind, key, before, after):
     if kind == "task":
         if before is None:
+            if db.execute("SELECT 1 FROM task_plan WHERE anchor_task=? LIMIT 1", (key,)).fetchone():
+                raise ValueError("다른 업무가 이 업무를 기준으로 사용하고 있어 등록을 되돌릴 수 없습니다.")
+            db.execute("DELETE FROM annual_cancellation_checks WHERE task_id=?", (key,))
+            db.execute("DELETE FROM workspace_cancelled WHERE task_id=?", (key,))
+            db.execute("DELETE FROM task_archive WHERE task_id=?", (key,))
             db.execute("DELETE FROM task_deadlines WHERE task_id=?", (key,))
             db.execute("DELETE FROM tasks WHERE id=?", (key,))
         else:

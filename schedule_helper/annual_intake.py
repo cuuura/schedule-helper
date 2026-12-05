@@ -135,6 +135,7 @@ def choose(store, source, title, due, category, position, selection, clock=None)
 
 
 def register(store, db, candidate, source, title, due, *, due_time=None, condition=None, category=None, position=None):
+    from .annual_preparation import has_annual_preparations, save_annual_preparation
     from .desktop_store import _utc_now
     from .desktop_timing import ANNUAL_SNOOZE_PREFIX
     from .workspace_metadata import attach_work_group, store_habit_defaults
@@ -162,6 +163,10 @@ def register(store, db, candidate, source, title, due, *, due_time=None, conditi
         INSERT INTO annual_decisions(title,category,year,state,task_id) VALUES (?,?,?,'올해도 진행',?)
         ON CONFLICT(title,category,year) DO UPDATE SET state=excluded.state, task_id=excluded.task_id
         """, (*key, identifier))
+    if not has_annual_preparations(db) or not db.execute(
+        "SELECT 1 FROM annual_preparations WHERE task_id=?", (identifier,)
+    ).fetchone():
+        save_annual_preparation(db, identifier, date.fromisoformat(candidate["preparation"]))
     db.execute(_SCHEMA)
     db.execute("INSERT INTO annual_source_conversions VALUES(?,?,?,?,?,?)",
                (identifier, source, *key, candidate["preparation"]))
@@ -171,6 +176,16 @@ def register(store, db, candidate, source, title, due, *, due_time=None, conditi
     if marker:
         db.execute("DELETE FROM notification_snoozes WHERE task_id=? AND due_utc=?", (identifier, marker[0]))
         db.execute(f"DELETE FROM {table} WHERE key=?", (key,))
+    event = "예상 업무를 실제 공문에 연결"
+    previous = candidate["existing_due"], candidate["existing_time"]
+    current = db.execute("""
+        SELECT d.due_date,p.due_time FROM task_plan p
+        LEFT JOIN task_deadlines d ON d.task_id=p.task_id WHERE p.task_id=?
+        """, (identifier,)).fetchone()
+    if candidate["task_id"] is not None and current and tuple(current) != previous:
+        before = " ".join(filter(None, previous)) or "없음"
+        after = " ".join(filter(None, current)) or "없음"
+        event += f" · 실제 마감 {before} → {after}"
     db.execute("INSERT INTO task_history(task_id,title,event,at_utc) SELECT id,title,?,? FROM tasks WHERE id=?",
-               ("예상 업무를 실제 공문에 연결", _utc_now(), identifier))
+               (event, _utc_now(), identifier))
     return identifier

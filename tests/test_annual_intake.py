@@ -7,6 +7,7 @@ from unittest.mock import patch
 from schedule_helper.annual_intake import options
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.desktop_timing import KST, ReminderRuntime, _signals, read_workday_calendar
+from schedule_helper.operations import save_details
 from schedule_helper.planning import PlanningStore
 
 
@@ -51,6 +52,24 @@ class AnnualIntakeTests(TestCase):
         self.assertEqual((candidate["state"], candidate["task_id"]), ("올해도 진행", task["id"]))
         signal_names = [item.detail for item in _signals(task, "normal", read_workday_calendar(self.store))]
         self.assertEqual(signal_names, ["내일 마감 · 내부 알림 기준", "오늘 마감 · 내부 알림 기준"])
+
+    def test_existing_actual_deadline_change_requires_explicit_forecast_selection(self):
+        title = "학사 계획 제출"
+        self.planning.import_annual(f"{title}\t2025-12-18\t학사\t")
+        identifier = self.planning.decide_annual(self.planning.annual_candidates(2026)[0], "올해도 진행")
+        task = self.store.tasks()[0]
+        save_details(self.store, task, title, "2026-12-18", {
+            "condition": "", "completion_check": "", "priority": 0, "lead_days": 0,
+        }, "학사")
+        source = self.material(title)
+        with self.assertRaisesRegex(ValueError, "후보"):
+            self.store.approve(source, [0], {0: "2026-12-20"})
+        self.assertEqual(self.store.tasks()[0]["due"], "2026-12-18")
+        choice = options(self.store, source, title, "2026-12-20", position=0)[0]
+        self.assertFalse(choice["clear"])
+        self.assertEqual(self.store.approve(source, [0], {0: "2026-12-20"},
+                                           annual_choices={0: choice["token"]}), 1)
+        self.assertEqual([(row["id"], row["due"]) for row in self.store.tasks()], [(identifier, "2026-12-20")])
 
     def test_converting_forecast_removes_its_snooze_but_keeps_personal_snooze(self):
         for category, annual_snoozed in (("학사", True), ("사업", False)):

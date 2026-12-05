@@ -96,20 +96,29 @@ def parse_operations(raw, *, request_key: str, zone: str = "explicit_user_comman
         not isinstance(text, str) or not 1 <= len(text.strip()) <= 200 or "\0" in text for text in clarifications
     )):
         raise ValueError("추가 확인 항목을 확인하세요.")
-    operations = {}
+    operations, local_references = {}, {}
     for item in raw["operations"]:
-        if not isinstance(item, dict) or not {"id", "action", "payload"} <= set(item) <= {
-            "id", "action", "target", "depends_on", "payload"
-        }:
+        if (not isinstance(item, dict) or not {"action", "payload"} <= set(item) <= {
+            "id", "operation_id", "action", "target", "target_ref", "client_ref", "depends_on", "payload", "evidence"
+        } or ("id" in item) == ("operation_id" in item) or {"target", "target_ref"} <= set(item)):
             raise ValueError("업무 명령 항목을 확인하세요.")
-        key, action = _identifier(item["id"]), item["action"]
+        key, action = _identifier(item.get("id", item.get("operation_id"))), item["action"]
         if (key in operations or not isinstance(action, str) or action not in _FIELDS
                 or (zone == "source_analysis" and action not in SOURCE_ACTIONS)):
             raise ValueError("이 요청에 허용되지 않는 업무 명령입니다.")
-        target = item.get("target")
+        target = item.get("target", item.get("target_ref"))
+        client_ref = _identifier(item["client_ref"]) if "client_ref" in item else None
+        if action == "CREATE_TASK" and client_ref:
+            if client_ref in local_references:
+                raise ValueError("같은 새 업무 참조가 두 번 사용되었습니다.")
+            local_references[client_ref] = key
+        elif client_ref:
+            if target is not None or action in _NO_TARGET or applies_recurrence(action):
+                raise ValueError("새 업무 참조의 대상을 확인하세요.")
+            target = "new:" + client_ref
         if (action in _NO_TARGET) != (target is None):
             raise ValueError("업무 명령의 대상을 확인하세요.")
-        if target is not None:
+        if target is not None and (not client_ref or action == "CREATE_TASK"):
             _identifier(target)
             if applies_recurrence(action) and not target.startswith("r"):
                 raise ValueError("이 요청의 반복 규칙을 확인하세요.")
@@ -117,8 +126,15 @@ def parse_operations(raw, *, request_key: str, zone: str = "explicit_user_comman
         if (not isinstance(dependencies, list) or len(dependencies) > 19
                 or len({_identifier(value) for value in dependencies}) != len(dependencies)):
             raise ValueError("명령 선행 관계를 확인하세요.")
+        evidence = item.get("evidence", [])
+        if (not isinstance(evidence, list) or len(evidence) > 5 or any(
+            not isinstance(text, str) or not 1 <= len(text.strip()) <= 300 or "\0" in text for text in evidence
+        )):
+            raise ValueError("업무 명령의 원문 근거를 확인하세요.")
         operations[key] = dict(id=key, action=action, target=target, depends_on=dependencies,
                                payload=_payload(action, item["payload"]))
+        if client_ref and action == "CREATE_TASK":
+            operations[key]["client_ref"] = client_ref
     ordered, emitted = [], set()
     while len(emitted) != len(operations):
         runnable = [item for key, item in operations.items()
@@ -127,4 +143,11 @@ def parse_operations(raw, *, request_key: str, zone: str = "explicit_user_comman
             raise ValueError("명령의 선행 관계가 연결되지 않거나 순환합니다.")
         ordered.extend(runnable)
         emitted.update(item["id"] for item in runnable)
+    ancestors = {}
+    for item in ordered:
+        predecessors = set(item["depends_on"])
+        ancestors[item["id"]] = predecessors.union(*(ancestors[key] for key in predecessors))
+        target = item["target"]
+        if target and target.startswith("new:") and local_references.get(target[4:]) not in ancestors[item["id"]]:
+            raise ValueError("새 업무를 생성하는 선행 명령을 확인하세요.")
     return dict(operations=ordered, clarifications=clarifications)

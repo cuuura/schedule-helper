@@ -93,3 +93,15 @@ class MetadataCommandsTests(unittest.TestCase):
                          "보고서 습관을 09:30으로 추가해 줘", "회의록 습관을 09:30으로 추가하지 마"):
             with self.subTest(question=question):
                 self.assertFalse(habit_command_explicit(question, "CREATE_HABIT", data))
+
+    def test_command_payload_only_discloses_enabled_habits_named_in_the_request(self):
+        match = self.store.save_habit("default_clock", "회의록", "09:30")
+        self.store.save_habit("reminder_start", "별도 내부 점검", "4")
+        disabled = self.store.save_habit("split", "회의록", "separate")
+        self.store.save_habit("split", "회의록", "separate", habit_id=disabled, expected_revision=1, enabled=False)
+
+        routine = self.service.begin("회의록 업무의 기한을 알려 줘")
+        self.assertEqual(routine["habits"], [])
+        request = self.service.begin("회의록 습관 기본 시각을 10:00으로 수정해 줘")
+        self.assertEqual(request["habits"], [{"id": match, "kind": "default_clock", "match_text": "회의록", "revision": 1}])
+        self.assertEqual(request["categories"], [])

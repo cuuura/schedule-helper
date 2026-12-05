@@ -231,8 +231,13 @@ class WorkspaceMetadataPanel(QWidget):
                 description = f"기본 알림 시각을 {value}으로 사용합니다."
             state = " · 중지" if not row["enabled"] else ""
             self._row(self.habit_rows, f"‘{row['match_text']}’ 자료에서 {description}{state}", row)
-        if self.store.get_setting("rule_auto_learning", "0") == "1" or self.suggestion_rows.isVisible():
-            self._load_suggestions()
+        suggestions = self.store.habit_suggestions(include_resolved=True)
+        if suggestions or self.store.get_setting("rule_auto_learning", "0") == "1" or not self.suggestion_rows.isHidden():
+            self._load_suggestions(suggestions)
+
+    def showEvent(self, event):
+        self.refresh()
+        super().showEvent(event)
 
     def _run(self, operation):
         try:
@@ -300,11 +305,11 @@ class WorkspaceMetadataPanel(QWidget):
         if row:
             self._run(lambda: self.store.undo_habit(row["id"], row["revision"]))
 
-    def _load_suggestions(self):
+    def _load_suggestions(self, rows):
         self.suggestion_rows.show()
         self.suggestion_rows.clear()
         categories = {str(item["id"]): item["name"] for item in self.store.categories(include_archived=True)}
-        for row in self.store.habit_suggestions(include_resolved=True):
+        for row in rows:
             value = row["effect"]
             if row["kind"] == "category":
                 value = categories.get(value, "보관한 구분")
@@ -337,8 +342,8 @@ class WorkspaceMetadataPanel(QWidget):
             self._run(lambda: self.store.undo_habit_suggestion(row["id"], row["revision"]))
 
     def _scan_suggestions(self):
+        self.suggestion_rows.show()
         self._run(self.store.refresh_habit_suggestions)
-        self._load_suggestions()
 
     def _toggle_learning(self, enabled):
         def save():

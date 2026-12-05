@@ -9,8 +9,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from sqlite3 import DatabaseError
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QTextBrowser, QVBoxLayout, QWidget,
 )
 
-from .working_database import working_database
+from .working_database import validate_existing_workspace, working_database
 from .desktop_store import DesktopStore
 from .desktop_timing import decorate_tasks, read_workday_calendar
 from .qt_input import QuickInput, button, heading
@@ -556,7 +556,8 @@ class Workspace(QMainWindow):
                         self.add_row(self.entries, title + "\n" + caption, f"review/{idx}")
         if self.overlay:
             self.overlay.set_queue_counts(review_count, pending_count)
-            self.overlay.update([dict(task, recommended_start=starts.get(task["id"])) for task in panel_tasks])
+            self.overlay.update([dict(task, recommended_start=task.get("recommended_start") or starts.get(task["id"]))
+                                 for task in panel_tasks])
 
     @staticmethod
     def add_row(widget, title, identifier):
@@ -637,6 +638,8 @@ class Workspace(QMainWindow):
             elif kind == "annual":
                 self.navigate("연간 업무")
                 self.plan_panel.select_annual_review(review)
+            elif kind == "academic_impact":
+                self.open_academic_impact(review["target"])
             else:
                 tab, table = {"annual_cancel":(0,self.plan_panel.cancellations),
                               "waiting":(1,self.plan_panel.waiting),"habit":(2,self.plan_panel.habits)}[kind]
@@ -658,6 +661,30 @@ class Workspace(QMainWindow):
             self.detail(ident)
         else:
             self.open_input(ident)
+
+    def open_academic_impact(self, identifier):
+        from .academic_impact import acknowledge, review
+
+        item = review(self.store, identifier)
+        if item is None:
+            self.refresh()
+            return
+        message = QMessageBox(self)
+        message.setWindowTitle("학사 일정 변경 영향")
+        message.setTextFormat(Qt.PlainText)
+        message.setText(f"{item['title']}\n{item['event']} · {item['old_day']} → {item['new_day']}")
+        due = " ".join(filter(None, (item["due"], item["due_time"]))) or "미정"
+        message.setInformativeText(f"{item['reason']}\n현재 실제 마감 {due}\n업무 일정 조정이 필요한지 확인하세요.")
+        open_task = message.addButton("업무 상세…", QMessageBox.ActionRole)
+        reviewed = message.addButton("검토 완료", QMessageBox.AcceptRole)
+        cancel = message.addButton("닫기", QMessageBox.RejectRole)
+        message.setDefaultButton(cancel)
+        message.exec()
+        if message.clickedButton() is open_task:
+            self.detail(item["task_id"])
+        elif message.clickedButton() is reviewed:
+            acknowledge(self.store, identifier)
+            self.refresh()
 
     def manual(self):
         from .qt_input import manual_fields
@@ -867,17 +894,38 @@ def legacy_default_path():
 
 @contextmanager
 def _open_workspace_database(explicit, snapshot):
+    from .operations import resume_analyses
+    from .workspace_recovery import RELEASES, startup_recovery_details
+
+    default, legacy = default_path(), legacy_default_path()
+    attempted = None
     with ExitStack() as opened:
         try:
-            selected = opened.enter_context(working_database(default_path(), explicit, legacy=legacy_default_path()))
-            store = opened.enter_context(DesktopStore(selected.path, product_profile=not snapshot))
+            selected = opened.enter_context(working_database(default, explicit, legacy=legacy))
+            attempted = selected.path
+            if not selected.create:
+                validate_existing_workspace(selected.path)
+            store = opened.enter_context(DesktopStore(selected.path, product_profile=not snapshot,
+                                                       require_existing=not selected.create))
+            if selected.remember_opened is not None:
+                selected.remember_opened()
+            resume_analyses(store)
         except (OSError, ValueError, RuntimeError, DatabaseError) as error:
             if snapshot:
                 raise
+            opened.close()
             notice = QMessageBox(QMessageBox.Warning, "업무 저장소 열기 실패",
-                                 f"업무 저장소를 열지 못했습니다.\n{error}")
+                                 "업무 저장소를 열지 못해 시작을 중단했습니다.\n"
+                                 "세부 정보에서 DB 경로, 백업 후보, 복구에 사용할 버전을 확인할 수 있습니다.")
             notice.setTextFormat(Qt.PlainText)
+            notice.setDetailedText(startup_recovery_details(error, default, legacy, explicit=explicit,
+                                                             attempted=attempted))
+            versions = notice.addButton("이전 버전 목록 열기", QMessageBox.ActionRole)
+            notice.addButton(QMessageBox.Close)
+            notice.setDefaultButton(QMessageBox.Close)
             notice.exec()
+            if notice.clickedButton() == versions:
+                QDesktopServices.openUrl(QUrl(RELEASES))
             yield None
             return
         yield selected, store
@@ -905,8 +953,6 @@ def main(argv=None):
         if opened is None:
             return 2
         selected, store = opened
-        from .operations import resume_analyses
-        resume_analyses(store)
         window = Workspace(store, adopt_restored=selected.adopt)
         from .qt_voice import VoiceInputController
         window.voice = VoiceInputController(window.open_input,window)
@@ -991,6 +1037,8 @@ def main(argv=None):
             elif args.snapshot == "chat":
                 window.select_task(next(task["id"] for task in store.tasks() if task["status"] == "하는 중"))
                 window.toggle_chat()
+                if pending := window.chat.commands.pending():
+                    window.chat.show_command_review(pending[0]["id"])
             def capture():
                 try:
                     if args.snapshot == "advanced":

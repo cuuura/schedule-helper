@@ -7,7 +7,7 @@ from unittest import TestCase, mock, skipIf
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
+    from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox, QPushButton
     from schedule_helper.desktop import Workspace
 except ImportError:
     QApplication = None
@@ -66,3 +66,44 @@ class CommandWindowTests(TestCase):
             finally:
                 window.close()
                 app.processEvents()
+
+    def test_quick_input_correction_shows_exact_change_and_is_off_by_default(self):
+        from schedule_helper.operations import confirm_key
+        from schedule_helper.qt_input import QuickInput
+
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as temp, DesktopStore(Path(temp) / "notice.db") as store:
+            def prepare(day, correction=False):
+                quote = f"성적표 제출 마감 {day}"
+                source = store.create_source(("정정 안내\n" if correction else "") + quote)
+                confirm_key(store, source, "교무-17", "교무처", "2028-02-20")
+                store.save_proposals(source, [dict(title="성적표 제출", due_date=day,
+                                            date_status="explicit", date_evidence=quote)])
+                return source
+
+            prior = prepare("2028-03-01")
+            store.approve(prior, [0])
+            correction = prepare("2028-03-17", True)
+            quick = QuickInput(store, source_id=correction)
+            prompts = []
+
+            def modal(widget):
+                if isinstance(widget, QMessageBox):
+                    prompts.append((widget.text(), widget.defaultButton().text()))
+                    return QMessageBox.No if len(prompts) == 1 else QMessageBox.Yes
+                action = next(button for button in widget.findChildren(QPushButton)
+                              if button.text() == "정정 공문의 마감 반영…")
+                action.click()
+                self.assertEqual(store.tasks()[0]["due"], "2028-03-01")
+                action.click()
+                return widget.result()
+
+            with mock.patch.object(QDialog, "exec", modal), mock.patch.object(QMessageBox, "exec", modal):
+                quick.inspect()
+            self.assertEqual(len(prompts), 2)
+            self.assertIn("2028-03-01 (시각 미명시) → 2028-03-17 (시각 미명시)", prompts[0][0])
+            self.assertIn("원문 근거 · 성적표 제출 마감 2028-03-17", prompts[0][0])
+            self.assertEqual(store.tasks()[0]["due"], "2028-03-17")
+            quick.close()
+            quick.deleteLater()
+            app.processEvents()

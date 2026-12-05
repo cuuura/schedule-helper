@@ -70,6 +70,7 @@ class WorkspaceMetadataTests(unittest.TestCase):
         self.assertTrue(PlanningStore(self.store).archive_task(task_b["id"], cancel=True))
         group_id = self.store.work_group_for_source(source)
         self.assertEqual(self.store.work_group(group_id)["progress"], (1, 1, 1))
+        self.assertEqual(self.store.work_group_progress()[group_id], (1, 2, 1))
         self.assertTrue(PlanningStore(self.store).archive_task(task_c["id"], cancel=True))
         self.assertEqual(self.store.work_group(group_id)["state"], "끝남")
         self.assertEqual(len(self.store.work_group(group_id)["tasks"]), 3)
@@ -161,3 +162,28 @@ class WorkspaceMetadataTests(unittest.TestCase):
             accepted = next(row for row in reopened.habit_suggestions(include_resolved=True) if row["id"] == proposal["id"])
             self.assertTrue(reopened.undo_habit_suggestion(accepted["id"], accepted["revision"]))
             self.assertEqual(reopened.habits_for(title)["effects"], {})
+
+    def test_opt_in_builds_candidates_without_enabling_rules_and_rejects_stale_approval(self):
+        from schedule_helper.operations import save_details
+
+        title, due = "정산 근거 검토", "2031-01-31"
+        self.assertIsNone(self.store.get_setting("rule_auto_learning"))
+        self.store.set_setting("rule_auto_learning", "1")
+        details = dict(condition="", completion_check="", priority=0, lead_days=0, habit_clock="09:15")
+        for _ in range(3):
+            task_id = self.store.add_manual(title, due)
+            original = next(task for task in self.store.tasks() if task["id"] == task_id)
+            save_details(self.store, original, title, due, details, "")
+
+        with DesktopStore(self.path) as reopened:
+            proposal, = reopened.habit_suggestions()
+            self.assertEqual((proposal["kind"], proposal["effect"], proposal["observations"]),
+                             ("default_clock", "09:15", 3))
+            self.assertEqual(reopened.habits_for(title)["effects"], {})
+            original = next(task for task in reopened.tasks() if task["id"] == task_id)
+            save_details(reopened, original, title, due, dict(details, habit_clock="10:15"), "")
+            self.assertEqual(reopened.habit_suggestions(), [])
+            with self.assertRaisesRegex(ValueError, "반복 수정 근거가 변경"):
+                reopened.accept_habit_suggestion(proposal["id"], proposal["revision"])
+            self.assertEqual(reopened.habits_for(title)["effects"], {})
+            self.assertEqual({task["due"] for task in reopened.tasks()}, {due})

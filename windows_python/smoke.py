@@ -67,20 +67,37 @@ def main(folder):
         planning.import_annual(f"학기말 점검 회의\t{year - 1}-12-01\t교무\t종강")
         planning.import_annual(f"종강\t{year - 1}-12-18\n종강\t{year}-12-17", academic=True)
         from datetime import timedelta
+        grouped = (("참여 교수 확인서 취합", 1), ("교재 개발 결과보고서 제출", 6))
+        notice_text = "교재 개발 사업 안내\n" + "\n".join(
+            f"{title} 기한 {(today()+timedelta(days=offset)).isoformat()}" for title, offset in grouped)
+        group_source = store.create_source(notice_text)
+        store.save_proposals(group_source, [
+            {"title": title, "due_date": (today()+timedelta(days=offset)).isoformat(),
+             "date_status": "explicit", "date_evidence": line}
+            for (title, offset), line in zip(grouped, notice_text.splitlines()[1:])])
+        assert store.approve(group_source, [0, 1]) == 2
+        grouped_tasks = {row["title"]: row["id"] for row in store.tasks()}
+        categories = {row["name"]: row["id"] for row in store.categories()}
         for title, offset, status in (("기자재 수리 견적 회신",-1,"할 일"),("참여 교수 확인서 취합",1,"하는 중"),
                 ("강의실 변경 결재",2,"기다리는 중"),("수강 정정 공지",0,"끝남"),("교재 개발 결과보고서 제출",6,"할 일")):
-            task = store.add_manual(title,(today()+timedelta(days=offset)).isoformat())
+            task = grouped_tasks.get(title) or store.add_manual(title,(today()+timedelta(days=offset)).isoformat())
+            name = "시설/서무" if "기자재" in title or "강의실" in title else "사업/예산" if "교재" in title else "학사/학생/교무"
+            store.assign_category(task, categories[name])
             if status == "기다리는 중":
                 assert planning.set_waiting(task, today() + timedelta(days=1), recheck_time="09:00")
             else:
                 store.set_status(task,status)
             if status == "하는 중":
                 store._connection.execute("UPDATE task_plan SET lead_days=? WHERE task_id=?", (2, task))
-                store._connection.execute("UPDATE task_board SET category=? WHERE task_id=?", ("교무", task))
                 next_due = (today()+timedelta(days=4)).isoformat()
-                chat = store.start_task_chat(task, f"제출 기한을 {next_due}로 변경해 줘.")
-                store.save_task_chat(chat["id"], {"action":"DEADLINE","date":next_due,
-                    "answer":"요청하신 날짜로 변경할 수 있습니다. 적용 전에 기한을 확인해 주세요."})
+                from schedule_helper.command_store import CommandService
+                commands = CommandService(store)
+                chat = commands.begin(f"{title} 마감을 {next_due}로 변경해 줘.", [task])
+                commands.save(chat["id"], {
+                    "schema_version": 1, "request_id": chat["request_key"], "operations": [
+                        {"id": "deadline", "action": "RESCHEDULE_TASK", "target": "t1",
+                         "payload": {"date": next_due}}]})
+                assert commands.review(chat["id"])
         evidence = "교재 개발 결과보고서 제출 기한 2027-03-15 17:00까지 도착분"
         header = "공문번호: 교무-137\n발신처: 교무처\n시행일: 2027-03-01"
         prior = store.create_source(header)

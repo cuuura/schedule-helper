@@ -183,21 +183,26 @@ class TaskChat(QWidget):
         if target:
             badge = target["title"] + "\n" + (f"마감 {target['due']}" if target["due"] else "마감일 없음")
         else:
-            badge = "일정을 입력하거나 변경할 업무를 선택하세요."
+            badge = "업무명과 요청을 입력하세요."
         self.selected.setText(badge)
-        rows = self.store.shared_chat_rows(limit=self.limit)
-        self.question.setPlaceholderText("일정 입력 또는 선택 업무 변경" if self.register else "선택 업무 변경 요청")
+        commands = self.commands.conversation(self.limit)
+        rows = commands + self.store.shared_chat_rows(limit=self.limit)[:self.limit-len(commands)]
+        self.question.setPlaceholderText("예: 시설 점검 마감을 12월 18일로 변경" if self.register else "선택 업무 변경 요청")
         history = []
         for row in reversed(rows):
             answer = row["answer"] or ("응답 대기" if self.job and self.job[0] == row["id"] else "응답이 저장되지 않았습니다.")
-            if row["state"] == "applied":
-                answer += " · 사용자 확인으로 적용"
+            if row["state"] == "failed" and not row["answer"]:
+                answer = "처리에 실패했습니다."
+            elif row["state"] == "dismissed" and not row["answer"]:
+                answer = "요청을 취소했습니다."
+            elif row["state"] == "applied" and row["title"] != "로컬 조회":
+                answer += " · 적용됨"
             elif row["state"] == "review":
                 answer += " · 변경 확인 대기"
             elif row["state"] == "undone":
                 answer += " · 사용자 변경 취소"
             for author, content, background in (("나", row["question"][:4000], "#e9f1fc"),
-                                                ("Claude", answer[:1080], "#f2f5f8")):
+                                                ("업무 비서" if row["title"] in ("로컬 조회", "업무 명령") else "Claude", answer[:1080], "#f2f5f8")):
                 message = escape(content).replace("\n", "<br>")
                 history.append(f'<table width="100%" cellspacing="0" cellpadding="8"><tr>'
                                f'<td bgcolor="{background}"><b>{author} · {escape(row["title"])}</b><br>{message}</td>'
@@ -289,7 +294,9 @@ class TaskChat(QWidget):
 
         local = self.commands.local_read(question)
         if local is not None:
+            self.commands.record_local_read(question, local)
             self.question.clear()
+            self._refresh()
             self.notice.setText(local)
             return
         if session_block_reason():

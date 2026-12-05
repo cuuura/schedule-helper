@@ -123,6 +123,22 @@ class NativeTaskChatTests(unittest.TestCase):
         self.assertFalse(pane.review.isVisible())
         self.assertIsNone(self.store.tasks()[0]["completed_utc"])
 
+    def test_shared_conversation_shows_operation_and_offline_read_after_reopen(self):
+        pane = self._pane(None)
+        commands = pane.commands
+        request = commands.begin("시설 안전 점검 마감을 2028-05-19로 변경해 주세요", [self.task])
+        commands.save(request["id"], {"schema_version": 1, "request_id": request["request_key"], "operations": [
+            {"id": "date", "action": "RESCHEDULE_TASK", "target": "t1", "payload": {"date": "2028-05-19"}}
+        ]})
+        pane.set_task(self.task)
+        pane.question.setText("시설 안전 점검 업무 목록 보여줘")
+        pane.send()
+        reopened = self._pane(None)
+        text = reopened.history.toPlainText()
+        self.assertIn("2028-05-19", text)
+        self.assertIn("시설 안전 점검 업무 목록 보여줘", text)
+        self.assertIn("로컬 조회", text)
+
 
 if __name__ == "__main__":
     unittest.main()

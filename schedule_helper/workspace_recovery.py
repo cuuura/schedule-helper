@@ -1,5 +1,7 @@
 """Local startup diagnostics and known compatible release download sources."""
 
+from pathlib import Path
+
 from .working_database import _MIGRATION_FILE, _PROFILE_FILE, _migration_state, recorded_database_path
 
 RELEASES = "https://github.com/cuuura/schedule-helper/releases"
@@ -36,8 +38,12 @@ def startup_recovery_details(error, default, legacy, *, explicit=None, attempted
         migration = _migration_state(default)
     except ValueError:
         migration = None
-    actual = attempted or explicit or recorded or default
-    paths = [f"열려고 한 업무 DB  {actual}", f"기본 업무 DB  {default}"]
+    prior = Path(migration["source"]) if migration else old_selected
+    actual = attempted or explicit or recorded
+    if actual is None and not profile.exists() and not profile.is_symlink():
+        actual = prior if migration and migration["state"] != "published" and not default.exists() else default
+    attempted_name = str(actual) if actual is not None else "선택 기록에서 경로를 확인할 수 없습니다."
+    paths = [f"열려고 한 업무 DB  {attempted_name}", f"기본 업무 DB  {default}"]
     if migration:
         paths.append(f"업데이트 전에 사용한 원본 DB  {migration['source']}")
     if old_selected and (not migration or str(old_selected) != migration["source"]):
@@ -46,7 +52,7 @@ def startup_recovery_details(error, default, legacy, *, explicit=None, attempted
     paths.append(f"현재 선택 기록  {profile}")
     if (default.parent / _MIGRATION_FILE).exists():
         paths.append(f"이전 작업 기록  {default.parent / _MIGRATION_FILE}")
-    candidates = dict.fromkeys(_existing_backups(actual) + _existing_backups(default) + _existing_backups(legacy))
+    candidates = dict.fromkeys(path for base in (actual, default, prior, legacy) for path in _existing_backups(base))
     return "\n\n".join((
         "\n".join(paths),
         "\n".join([f"원인  {error}", *(f"복원에 사용할 수 있는 백업 후보  {path}" for path in candidates)]),

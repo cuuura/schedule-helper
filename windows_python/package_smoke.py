@@ -1,10 +1,12 @@
 """Exercise the shipping Windows installer and ZIP from fresh user profiles."""
 import ctypes
 from ctypes import wintypes
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -13,14 +15,14 @@ import time
 import zipfile
 
 
-def wait_for_intro(process):
+def wait_for_window(process, expected_title):
     user = ctypes.WinDLL("user32", use_last_error=True)
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
     user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
     user.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
     user.IsWindowVisible.argtypes = (wintypes.HWND,)
-    seen = set()
+    seen = {}
 
     @callback_type
     def inspect(hwnd, unused):
@@ -29,16 +31,16 @@ def wait_for_intro(process):
         if pid.value == process.pid and user.IsWindowVisible(hwnd):
             title = ctypes.create_unicode_buffer(256)
             user.GetWindowTextW(hwnd, title, len(title))
-            seen.add(title.value)
+            seen[title.value] = hwnd
         return True
 
     until = time.monotonic() + 45
     while time.monotonic() < until and process.poll() is None:
         user.EnumWindows(inspect, 0)
-        if "첫 실행 · 자료 처리 안내" in seen:
-            return
+        if expected_title in seen:
+            return seen[expected_title]
         time.sleep(0.2)
-    raise RuntimeError(f"First-run notice missing. Exit={process.poll()}, windows={seen!r}")
+    raise RuntimeError(f"Window {expected_title!r} missing. Exit={process.poll()}, windows={list(seen)!r}")
 
 
 def verify(executable, profile, pdf, expected_tasks=(), *, legacy=False):
@@ -55,10 +57,10 @@ def verify(executable, profile, pdf, expected_tasks=(), *, legacy=False):
         assert "구형 표 제출\t2028-05-12" in json.loads(decoded.stdout)["text"], decoded.stdout
     child = subprocess.Popen([executable], env=env, cwd=profile)
     try:
-        wait_for_intro(child)
+        wait_for_window(child, "첫 실행 · 자료 처리 안내")
         db = (profile / "ScheduleHelperSample" / "tasks.sqlite3" if legacy
               else profile / "ScheduleHelper" / "data" / "schedule.db")
-        with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as connection:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
             assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
             assert connection.execute("SELECT id,title FROM tasks ORDER BY id").fetchall() == list(expected_tasks)
             if not legacy:
@@ -77,6 +79,49 @@ def verify(executable, profile, pdf, expected_tasks=(), *, legacy=False):
     print(f"Clean start, first-run notice, fresh database and packaged PDF worker passed: {executable}", flush=True)
 
 
+def verify_update_failure_and_recovery(current, previous, profile, legacy_db, expected):
+    env = dict(os.environ, LOCALAPPDATA=str(profile))
+    current_db = profile / "ScheduleHelper" / "data" / "schedule.db"
+    withheld = current_db.with_name("업데이트 후 DB 보존.sqlite3")
+    original = legacy_db.read_bytes()
+    current_db.rename(withheld)
+    try:
+        child = subprocess.Popen([current], env=env, cwd=profile)
+        try:
+            hwnd = wait_for_window(child, "업무 저장소 열기 실패")
+            user = ctypes.WinDLL("user32", use_last_error=True)
+            user.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+            user.PostMessageW.restype = wintypes.BOOL
+            assert user.PostMessageW(hwnd, 0x0010, 0, 0), "Could not close the startup diagnostic"
+            assert child.wait(timeout=15) == 2
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=15)
+        assert not current_db.exists(), "Failed startup silently recreated the selected database"
+        assert legacy_db.read_bytes() == original, "Failed startup changed the legacy source"
+
+        recovered = profile / "복구 사본.sqlite3"
+        with closing(sqlite3.connect(legacy_db.as_uri() + "?mode=ro", uri=True)) as source:
+            with closing(sqlite3.connect(recovered)) as destination:
+                source.backup(destination)
+        image = profile / "이전 버전 복구.png"
+        subprocess.run([previous, "--db", recovered, "--snapshot", "dashboard", "--output", image],
+                       env=env, cwd=profile, check=True, timeout=60)
+        assert image.is_file() and image.stat().st_size > 0
+        with closing(sqlite3.connect(recovered.as_uri() + "?mode=ro", uri=True)) as copy:
+            assert copy.execute("SELECT id,title FROM tasks ORDER BY id").fetchall() == list(expected)
+            assert copy.execute("SELECT due_date FROM task_deadlines WHERE task_id=?",
+                                (expected[0][0],)).fetchone() == ("2029-03-02",)
+            assert copy.execute("SELECT value FROM sample_settings WHERE key='work_end'").fetchone() == ("16:45",)
+        assert legacy_db.read_bytes() == original, "Opening the recovery copy changed the legacy source"
+        print("AT-29: the updated EXE stopped on a missing DB; the real 0.8.5 EXE opened the preserved recovery copy",
+              flush=True)
+    finally:
+        if not current_db.exists():
+            withheld.rename(current_db)
+
+
 def check_installed_upgrade(previous, current, install, profile, expected, pdf, silent):
     import winreg
     registration = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{65966A63-A51F-479C-80A3-FE004E6D025F}_is1"
@@ -92,14 +137,18 @@ def check_installed_upgrade(previous, current, install, profile, expected, pdf, 
         # Let the installed 0.8.5 executable create its real desktop schema before upgrading.
         verify(install / "ScheduleHelper.exe", profile, pdf, expected_tasks=expected, legacy=True)
         legacy_db = profile / "ScheduleHelperSample" / "tasks.sqlite3"
-        with sqlite3.connect(legacy_db) as old:
+        with closing(sqlite3.connect(legacy_db, isolation_level=None)) as old:
             old.execute("INSERT INTO task_deadlines(task_id,due_date) VALUES (?,?)", (expected[0][0], "2029-03-02"))
             old.execute("INSERT OR REPLACE INTO sample_settings(key,value) VALUES ('work_end','16:45')")
+        prior_app = install.with_name("이전 버전 복구 실행 파일")
+        shutil.copytree(install, prior_app, ignore=shutil.ignore_patterns("unins*"))
         # Inno should recover the previous installation path from the shared AppId.
         subprocess.run([current, *silent, "/SP-"], check=True, timeout=180)
         from schedule_helper import __version__
         assert registered_version() == __version__
         verify(install / "ScheduleHelper.exe", profile, pdf, expected_tasks=expected)
+        verify_update_failure_and_recovery(install / "ScheduleHelper.exe", prior_app / "ScheduleHelper.exe",
+                                           profile, legacy_db, expected)
         print("Existing installation upgraded in place and legacy task preserved", flush=True)
     finally:
         subprocess.run([install / "unins000.exe", *silent], check=True, timeout=120)
