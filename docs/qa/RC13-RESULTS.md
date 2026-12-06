@@ -19,3 +19,7 @@
 이미지 전용 자료에서는 빈 원문 제목과 본문을 숨기고, 실제 텍스트가 있는 자료에서는 미리보기를 복원했다. 스크롤하는 본문과 별도로 창 하단에 분석·등록·연결 복구 버튼을 고정했다. 620×570 논리 픽셀 창에서 이미지 전용 → 혼합 → 이미지 전용 전환, 원문과 메모, 분석 버튼의 전체 경계와 클릭 대상을 확인했다. [빠른 입력 화면](../../schedule_helper/qt_input.py) · [화면 회귀](../../tests/test_quick_input_design.py)
 
 제품 코드 커밋 `189b5aa`의 독립 작업 폴더에서 `QT_QPA_PLATFORM=offscreen python -m windows_python.test_suite`를 실행했다. Linux 70개 모듈에서 392건 통과, 플랫폼·언어 데이터 조건 3건 건너뜀이었다. 같은 커밋의 Windows 회귀는 395건 모두 통과했다. 두 페이지 합성 CLI 시험은 Windows에서 처음 시간 초과가 난 후 Qt 완료 신호를 기다리도록 시험을 수정해 재실행했다. Windows 공식 CLI 시험은 임시 사용자 폴더에서 두 버전을 분리해 실행한다. [Windows 회귀 로그](https://github.com/cuuura/schedule-helper/actions/runs/47609854740/job/145956798322)
+
+## 캡처에서 추가로 확인한 Enter 동작
+
+Windows EXE 조작 시험은 통과했으나, 원문 입력란에서 Enter로 텍스트를 추가한 다음 창이 776×679에서 1026×679로 커지고 이전 업무 대화가 함께 열렸다. 자료 입력만으로 대화 화면을 여는 문제를 수정하기 위해 RC13 공개를 중단했다. [실제로 대화가 열린 화면](../ux/rc13/before-enter-opened-chat.png) · [RC13 Windows 실행 로그](https://github.com/cuuura/schedule-helper/actions/runs/47609854740)
