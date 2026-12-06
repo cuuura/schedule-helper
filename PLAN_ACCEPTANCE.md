@@ -1,5 +1,7 @@
 # ScheduleHelper v2.0 설계 인수 대조표
 
+[RC11 Windows 직접 조작 결과와 남은 현장 시험](docs/qa/RC11-RESULTS.md) · [AT-01~32 순차·병렬 시험 계획](docs/qa/WINDOWS-HANDS-ON.md)
+
 ## 개발 후 판정 · 2026-12-05
 
 **개인용 정식 1.0 인수는 진행 중이다.** 아래는 최종 재감사 기준 커밋 `4bb9b8f`을 원본 §1~15·AT-01~32, 검토서 Q47~65, 목업 및 승인안과 대조한 결과다. 승인안 확정은 설계의 승인이다. 제품 경로·SQLite/Qt 재현, Windows CI, 기관 환경·실제 구독 증거를 따로 기재한다. 기존 `96e7e47`의 세부 기록은 뒤의 ‘개발 전 기준’에 보존했다. [승인안](IMPLEMENTATION_PLAN.md)

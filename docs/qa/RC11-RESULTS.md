@@ -33,3 +33,15 @@
 ## 현장 조건
 
 로그인한 개인 구독 계정으로 공문이 실제 분석·등록되는지, 기관 PC에서 연결이 반복해서 끊기는지, 실물 모니터 간 혼합 배율 이동, 한국어 IME 조합 중 포커스, 실제 마이크·절전 복귀는 현장 검증이 남아 있다. AT-01~32의 전체 현장 인수는 열려 있다.
+
+## RC11 배포 빌드의 Windows 직접 조작
+
+제품 커밋 `16f3fbf`의 Windows 회귀 시험은 66개 모듈에서 362개 통과, 건너뜀 0개였다. Windows 패키징 시험에서는 EXE를 실행해 첫 설정을 마치고 마우스·키보드로 AI 대화를 열었다. 오늘 업무 0건을 조회하고, 구독 미연결에서 시험 안내와 설정을 열고 작성 중인 문장으로 돌아왔다. 직접 등록한 업무는 프로세스를 완전히 닫았다가 같은 DB로 다시 실행해 조회했다. [Windows 빌드 및 실행 로그](https://github.com/cuuura/schedule-helper/actions/runs/47598800340)
+
+| Windows에서 확인한 화면 | 다음 개발에서 판단할 점 |
+| --- | --- |
+| [오늘 업무 0건](../ux/rc11/ScheduleHelper-ui-smoke-01-empty-local-query.png) · [재실행 후 등록 업무 조회](../ux/rc11/ScheduleHelper-ui-smoke-03-restarted-local-query.png) | 질문과 답이 맞물리는지, 빈 결과와 연결 오류를 사용자가 구분하는지 확인한다. |
+| [대화 중 연 연결 설정](../ux/rc11/ScheduleHelper-ui-smoke-02-connection-settings.png) · [로그아웃 상태 등록 시험](../ux/rc11/ScheduleHelper-ui-smoke-04-signed-out-test-guidance.png) | 연결 화면에서 대화 쪽에 여전히 ‘AI 연결 설정…’이 보인다. 현재 위치와 초안으로 돌아가는 동작을 더 분명하게 표시할 필요가 있다. 빈 조회 결과도 말풍선과 입력란 아래에 중복 표시된다. |
+| [일반 설정](../ux/rc11/ScheduleHelper-settings.png) · [고급 설정](../ux/rc11/ScheduleHelper-advanced.png) | 같은 배율·폭에서 글자 대비, 항목 선택 표시와 키보드 탐색을 함께 재시험한다. |
+
+Linux 전체 회귀는 362개 중 359개 통과, 3개 건너뜀이었다. 위 다섯 분기의 141개는 이 회귀와 겹친다.

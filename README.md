@@ -4,7 +4,7 @@
 
 ## Windows 실행
 
-Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc10/ScheduleHelper-Python-Setup.exe) · [RC10 배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc10) · [RC10 Windows 실행 캡처가 포함된 CI 산출물](https://github.com/cuuura/schedule-helper/actions/runs/47594434998/artifacts/15964756454) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
+Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc11/ScheduleHelper-Python-Setup.exe) · [RC11 배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc11) · [RC11 Windows 실행 화면과 시험 결과](docs/qa/RC11-RESULTS.md) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
 
 첫 실행 마법사에서 평소 근무 종료 시각을 직접 입력합니다. 음성 확인과 기존 자료 가져오기는 건너뛸 수 있습니다. 업무 기록은 상단 **업무 기록** 탭에서 열고, 달력은 월간과 주간 보기를 전환할 수 있습니다.
 
