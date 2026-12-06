@@ -1,0 +1,28 @@
+name: Official Windows Codex metadata only
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  codex_metadata:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Measure signed Codex with clean and marked disposable profiles
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'codex-windows-metadata.json'
+          python -m windows_python.codex_metadata_smoke --report $report
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codex-windows-no-source-metadata
+          path: ${{ runner.temp }}/codex-windows-metadata.json
+          if-no-files-found: error
