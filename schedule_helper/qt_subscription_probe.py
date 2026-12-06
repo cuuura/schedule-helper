@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import datetime
 import math
 from pathlib import Path
+import sqlite3
 from threading import Event, Thread
 
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
+    QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
     QPushButton, QPlainTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -41,12 +42,30 @@ _FAILURES = {
 }
 _STATUS = {"complete", "partial", "verified", *_FAILURES}
 _REGISTRATION_FAILURES = {
-    "mismatch": "응답이 합성 자료의 정답 조건과 일치하지 않았습니다.",
+    "isolation": "Claude 실행 격리를 확인하지 못해 등록 시험을 중단했습니다.",
+    "invalid_response": "Claude 분석 응답 형식이 등록 규칙에 맞지 않았습니다.",
+    "mismatch": "합성 공문 분석 응답에서 정답 불일치가 발견되었습니다.",
     "no_proposals": "합성 자료에서 등록할 업무를 추출하지 못했습니다.",
     "storage_failed": "임시 DB에서 업무와 원본 연결을 다시 확인하지 못했습니다.",
     "fixture_integrity": _FAILURES["fixture_error"],
 }
 _REGISTRATION_STATUSES = {"verified", *_REGISTRATION_FAILURES, *_FAILURES}
+_REGISTRATION_STAGES = {
+    "preparation": "합성 자료 시험 준비",
+    "preflight": "전송 전 안전 점검",
+    "response": "분석 응답 수신",
+    "validation": "응답과 정답 검사",
+    "storage": "임시 DB 등록 확인",
+    "complete": "임시 DB 재열기 확인 완료",
+}
+_MISMATCH_FIELDS = {
+    "task_count": "업무 수",
+    "task_identity": "업무 내용",
+    "deadline": "기한",
+    "deadline_evidence": "기한 근거",
+    "unexpected_time": "예상 밖 시각",
+    "unexpected_condition": "예상 밖 조건",
+}
 _NEXT_STEPS = {
     "auth": "설정의 ‘AI 연결·등록’에서 ‘구독 로그인’을 선택한 뒤 다시 시험하세요.",
     "unavailable": "설정의 ‘AI 연결·등록’에서 ‘설치 안내’를 확인하세요.",
@@ -55,14 +74,14 @@ _NEXT_STEPS = {
     "version_changed": "Claude Code 업데이트가 완료된 뒤 앱을 다시 열어 시험하세요.",
     "limit": "구독 사용량이 다시 제공된 뒤 시험하세요.",
     "timeout": "네트워크 연결과 기관의 외부 서비스 정책을 확인한 뒤 다시 시험하세요.",
-    "isolation": "공식 Claude Code 버전과 기관 실행 정책을 확인하세요.",
+    "isolation": "공식 Claude Code 버전과 기관 실행 정책을 확인하세요. 원인을 해결한 뒤 앱을 다시 열어 시험할 수 있습니다.",
     "session_disabled": "Claude Code 상태를 확인하고 앱을 다시 열어 시험하세요.",
     AUTHORIZATION_CHANGED: "현재 에이전트와 전송 설정을 확인한 뒤 직접 다시 시작하세요.",
     "invalid_response": "Claude Code 상태를 확인하고 앱을 다시 연 뒤 합성 공문 1건으로 다시 시험하세요.",
     "fixture_error": "앱을 다시 설치한 뒤 오프라인 채점 검사부터 실행하세요.",
     "fixture_integrity": "앱을 다시 설치한 뒤 오프라인 채점 검사부터 실행하세요.",
     "storage_failed": "PC의 임시 저장 위치와 남은 공간을 확인한 뒤 다시 시험하세요.",
-    "mismatch": "집계를 저장해 시험 결과를 확인할 수 있습니다.",
+    "mismatch": "아래 불일치 항목을 확인하세요. 시험 단계와 불일치 항목을 집계로 저장할 수 있습니다.",
     "no_proposals": "집계를 저장해 시험 결과를 확인할 수 있습니다.",
 }
 _REPORT_METADATA = {
@@ -103,8 +122,10 @@ def _aggregate_report(report):
             cleaned[key] = value
     if cleaned.get("subscription_check") == "auth" and isinstance(report.get("custom_config_ignored"), bool):
         cleaned["custom_config_ignored"] = report["custom_config_ignored"]
-    for key in ("source_cases_attempted", "elapsed_seconds"):
-        cleaned.update(_numeric_fields(report, {key}))
+    attempted = report.get("source_cases_attempted")
+    if type(attempted) is int and attempted >= 0:
+        cleaned["source_cases_attempted"] = attempted
+    cleaned.update(_numeric_fields(report, {"elapsed_seconds"}))
     recorded = report.get("utc")
     if isinstance(recorded, str):
         try:
@@ -115,6 +136,10 @@ def _aggregate_report(report):
                         ("valid_receipt_seconds", _SCORE_METRICS), ("errors", _FAILURES)):
         if key in report:
             cleaned[key] = _numeric_fields(report[key], fields)
+    check = report.get("isolation_check")
+    if isinstance(check, str) and check in claude.ISOLATION_CHECKS:
+        if "isolation" in (cleaned.get("status"), cleaned.get("subscription_check")) or cleaned.get("errors", {}).get("isolation"):
+            cleaned["isolation_check"] = check
     registration = report.get("registration")
     if isinstance(registration, dict):
         details = {}
@@ -123,6 +148,18 @@ def _aggregate_report(report):
         status = registration.get("status")
         if isinstance(status, str) and status in _REGISTRATION_STATUSES:
             details["status"] = status
+        check = registration.get("isolation_check")
+        if status == "isolation" and isinstance(check, str) and check in claude.ISOLATION_CHECKS:
+            details["isolation_check"] = check
+        stage = registration.get("stage")
+        if isinstance(stage, str) and stage in _REGISTRATION_STAGES:
+            details["stage"] = stage
+        if isinstance(registration.get("receipt_received"), bool):
+            details["receipt_received"] = registration["receipt_received"]
+        mismatch_fields = registration.get("mismatch_fields")
+        if status == "mismatch" and isinstance(mismatch_fields, list):
+            codes = {code for code in mismatch_fields if isinstance(code, str)}
+            details["mismatch_fields"] = [code for code in _MISMATCH_FIELDS if code in codes]
         if details:
             cleaned["registration"] = details
     return cleaned
@@ -160,6 +197,7 @@ class SubscriptionProbeDialog(QDialog):
         self._mode: str | None = None
         self._active_guard = None
         self._closing = False
+        self._confirming_send = False
         self._report: dict | None = None
         self._field_dialog = None
 
@@ -169,10 +207,14 @@ class SubscriptionProbeDialog(QDialog):
         heading = _label("Claude 등록 시험")
         heading.setObjectName("heading")
         layout.addWidget(heading)
-        layout.addWidget(_label("합성 공문 1건을 Claude로 보내 분석하고 임시 DB를 다시 열어 등록을 확인합니다. "
-                                "구독 사용량이 차감될 수 있습니다."))
+        self.options_panel = QWidget()
+        options = QVBoxLayout(self.options_panel)
+        options.setContentsMargins(0, 0, 0, 0)
+        options.setSpacing(12)
+        options.addWidget(_label("합성 공문 1건을 Claude로 보내 분석하고 임시 DB를 다시 열어 등록을 확인합니다. "
+                                 "구독 사용량이 차감될 수 있습니다."))
         self.live_notice = _label("")
-        layout.addWidget(self.live_notice)
+        options.addWidget(self.live_notice)
         controls = QHBoxLayout()
         self.offline = QPushButton("오프라인 채점 검사")
         self.auth = QPushButton("연결만 확인")
@@ -183,17 +225,17 @@ class SubscriptionProbeDialog(QDialog):
         self.live.setAccessibleName("Claude 합성 자료 실호출")
         self.offline.clicked.connect(lambda: self._start("offline"))
         self.auth.clicked.connect(lambda: self._start("auth-only"))
-        self.registration.clicked.connect(self._confirm_registration)
+        self.registration.clicked.connect(self.start_registration)
         self.live.clicked.connect(self._confirm_live)
         controls.addWidget(self.registration)
         controls.addWidget(self.auth)
         controls.addStretch()
-        layout.addLayout(controls)
+        options.addLayout(controls)
         self.advanced_toggle = QToolButton()
         self.advanced_toggle.setText("고급 시험")
         self.advanced_toggle.setCheckable(True)
         self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        layout.addWidget(self.advanced_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
+        options.addWidget(self.advanced_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
         self.advanced = QWidget()
         advanced = QVBoxLayout(self.advanced)
         advanced.setContentsMargins(0, 0, 0, 0)
@@ -208,31 +250,49 @@ class SubscriptionProbeDialog(QDialog):
         self.field_quality.setAccessibleDescription("비식별 공문의 정답과 기록된 응답을 이 PC에서 비교")
         self.field_quality.clicked.connect(self.open_field_quality)
         advanced.addWidget(self.field_quality, alignment=Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(self.advanced)
+        options.addWidget(self.advanced)
+        layout.addWidget(self.options_panel)
         self.advanced_toggle.toggled.connect(self._show_advanced)
         self._show_advanced(False)
 
+        self.busy_panel = QWidget()
+        busy = QVBoxLayout(self.busy_panel)
+        busy.setContentsMargins(0, 12, 0, 4)
+        busy.setSpacing(12)
+        self.busy_title = _label("")
+        self.busy_title.setObjectName("heading")
+        busy.addWidget(self.busy_title)
+        self.progress = QProgressBar()
+        self.progress.setAccessibleName("합성 자료 검증 진행률")
+        self.progress.setTextVisible(False)
+        self.progress.setStyleSheet("QProgressBar { background-color:#e1eaf4; border:1px solid #8da4bd; border-radius:4px; }"
+                                    "QProgressBar::chunk { background-color:#245c97; }")
+        busy.addWidget(self.progress)
+        self.busy_panel.hide()
+        layout.addWidget(self.busy_panel)
         self.status = _label("설치와 구독 로그인부터 확인하려면 ‘연결만 확인’을 선택하세요. 이 검사는 자료를 전송하지 않습니다.")
         self.status.setObjectName("material")
         layout.addWidget(self.status)
         self.guidance = _label("")
         self.guidance.hide()
         layout.addWidget(self.guidance)
-        self.progress = QProgressBar()
-        self.progress.setAccessibleName("합성 자료 검증 진행률")
-        self.progress.setTextVisible(False)
-        self.progress.setStyleSheet("QProgressBar { background-color:#e1eaf4; border:1px solid #8da4bd; border-radius:4px; }"
-                                    "QProgressBar::chunk { background-color:#245c97; }")
-        self.progress.hide()
-        layout.addWidget(self.progress)
         self.summary = QPlainTextEdit()
         self.summary.setAccessibleName("구독 검증 집계")
         self.summary.setReadOnly(True)
         self.summary.hide()
         layout.addWidget(self.summary, 1)
         layout.addStretch()
+        self.diagnostic_feedback = _label("")
+        self.diagnostic_feedback.setAccessibleName("진단 정보 복사 결과")
+        self.diagnostic_feedback.hide()
+        layout.addWidget(self.diagnostic_feedback)
         actions = QHBoxLayout()
         actions.addStretch()
+        self.copy_diagnostics = QPushButton("진단 정보 복사")
+        self.copy_diagnostics.setAccessibleDescription("두 AI의 연결 상태와 최근 시험 단계를 텍스트로 복사")
+        self.copy_diagnostics.setEnabled(self._store is not None)
+        self.copy_diagnostics.clicked.connect(self._copy_diagnostics)
+        actions.addWidget(self.copy_diagnostics)
         self.save = QPushButton("집계 저장…")
         self.save.setAccessibleDescription("선택한 위치에 새 JSON 파일 저장")
         self.save.setEnabled(False)
@@ -275,8 +335,10 @@ class SubscriptionProbeDialog(QDialog):
     def _release_field_quality(self):
         self._field_dialog = None
 
-    def _confirm_registration(self) -> None:
-        self._confirm_send(
+    @Slot()
+    def start_registration(self) -> bool | None:
+        """Return True for a started test, None for declined consent, or False if blocked."""
+        return self._confirm_send(
             "registration-only", "합성 자료 1건 등록 실측",
             "고정 합성 자료 한 건을 Claude Code에 전송합니다. 사전 검사와 분석으로 최대 2회 호출하며 "
             "구독 사용량이 차감될 수 있습니다. 검증 결과는 별도 임시 DB에 등록합니다. 실행할까요?",
@@ -304,19 +366,19 @@ class SubscriptionProbeDialog(QDialog):
             control.setToolTip(problem or "")
 
     def _confirm_send(self, mode, title, prompt):
-        if self._event is not None:
-            return
+        if self._event is not None or self._confirming_send:
+            return False
         if problem := self._live_problem():
             self.status.setText(problem)
             self.refresh_live_policy()
-            return
+            return False
         try:
             _, _, validate = authorize(self._store, self, "사전 검증된 고정 합성 자료", include_guard=True,
                                        expected_engine=CLAUDE, expected_policy="plain")
         except TransmissionError as failure:
             self.status.setText(str(failure))
             self.refresh_live_policy()
-            return
+            return False
 
         def guard():
             if reason := claude.session_block_reason():
@@ -326,11 +388,18 @@ class SubscriptionProbeDialog(QDialog):
             except TransmissionError:
                 raise claude.ClaudeError(AUTHORIZATION_CHANGED, _FAILURES[AUTHORIZATION_CHANGED]) from None
 
-        if QMessageBox.question(
-            self, title, prompt, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        ) == QMessageBox.StandardButton.Yes:
+        self._confirming_send = True
+        try:
+            answer = QMessageBox.question(
+                self, title, prompt, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+        finally:
+            self._confirming_send = False
+        if answer == QMessageBox.StandardButton.Yes:
             self._start(mode, transmission_guard=guard)
+            return self._event is not None
+        return None
 
     def _start(self, mode: str, *, transmission_guard=None) -> None:
         if self._event is not None:
@@ -353,11 +422,16 @@ class SubscriptionProbeDialog(QDialog):
         self._report = None
         self._set_modes_enabled(False)
         self.save.setEnabled(False)
+        self.copy_diagnostics.setEnabled(False)
+        self.diagnostic_feedback.hide()
         self.stop.setEnabled(True)
         self.stop.show()
         self.stop.setFocus()
         self.progress.setRange(0, 0)
-        self.progress.setVisible(True)
+        self.busy_title.setText({"registration-only": "등록 시험 진행 중", "auth-only": "연결 확인 중",
+                                 "offline": "오프라인 채점 검사 중", "live": "합성 자료 시험 중"}[mode])
+        self.options_panel.hide()
+        self.busy_panel.show()
         self.summary.clear()
         self.summary.hide()
         self.guidance.hide()
@@ -397,9 +471,16 @@ class SubscriptionProbeDialog(QDialog):
             self.progress.setValue(attempted + (20 if phase == "image" else 0))
             section = "합성 공문" if phase == "text" else "합성 이미지"
             self.status.setText(f"{section} 검증 중 · {attempted}/{total}건 시도")
-        elif phase == "registration":
+        elif phase.startswith("registration-"):
             self.progress.setRange(0, 0)
-            self.status.setText("합성 자료 분석 및 임시 DB 등록을 확인하고 있습니다.")
+            messages = {
+                "registration-preflight": "합성 공문을 보내기 전 실행 격리를 확인하고 있습니다.",
+                "registration-response": "합성 공문을 보내고 분석 응답을 기다리고 있습니다.",
+                "registration-validation": "분석 응답의 업무와 기한을 확인하고 있습니다.",
+                "registration-storage": "임시 DB에 등록한 업무와 원본을 확인하고 있습니다.",
+            }
+            if message := messages.get(phase):
+                self.status.setText(message)
 
     def _set_modes_enabled(self, enabled: bool) -> None:
         for control in (self.offline, self.auth, self.field_quality):
@@ -440,11 +521,14 @@ class SubscriptionProbeDialog(QDialog):
         self._event = None
         self._mode = None
         self._report = result
+        self._record_diagnostics(result)
         self.report_completed.emit(result)
         self._set_modes_enabled(True)
         self.stop.hide()
-        self.progress.hide()
+        self.busy_panel.hide()
+        self.options_panel.show()
         self.save.setEnabled(True)
+        self.copy_diagnostics.setEnabled(self._store is not None)
         auth_status = result.get("subscription_check")
         outcome = result.get("status")
         failure = None
@@ -469,6 +553,8 @@ class SubscriptionProbeDialog(QDialog):
             self.status.setText("합성 자료 검증 집계" if outcome == "complete" else "합성 자료 검증 중간 집계")
         if failure and failure != "cancelled":
             next_step = _NEXT_STEPS.get(failure, "연결을 다시 확인한 뒤 합성 공문 1건으로 시험하세요.")
+            if failure == "isolation" and result.get("mode") == "registration-only" and result.get("source_cases_attempted") == 0:
+                next_step = "안전 점검에서 중단되어 합성 공문을 보내지 않았습니다. " + next_step
             if auth_status == "auth" and result.get("custom_config_ignored") is True:
                 next_step += " " + claude.CUSTOM_CONFIG_GUIDANCE
             self.guidance.setText(next_step + " 업무는 수동으로 계속 등록할 수 있습니다.")
@@ -481,15 +567,70 @@ class SubscriptionProbeDialog(QDialog):
             self._closing = False
             super().reject()
 
+    def _record_diagnostics(self, result: dict) -> None:
+        mode = result.get("mode")
+        if self._store is None or mode not in {"auth-only", "registration-only"}:
+            return
+        from .ai_diagnostics import record
+
+        auth = result.get("subscription_check")
+        outcome = result.get("status")
+        registration = result.get("registration", {})
+        operation = "registration" if mode == "registration-only" else "connection"
+        if operation == "connection" or (auth and auth != "verified"):
+            phase = "connection"
+            status = auth or outcome
+        else:
+            phase = registration.get("stage")
+            status = registration.get("status") or ("verified" if registration.get("verified") else outcome)
+            if status == "fixture_error":
+                phase = "preparation"
+        if outcome in {"cancelled", AUTHORIZATION_CHANGED} or status in {"cancelled", AUTHORIZATION_CHANGED}:
+            return
+        saved = record(self._store, CLAUDE, operation, status=status or "failed", phase=phase,
+                       cli_version=result.get("cli_version"),
+                       isolation_check=registration.get("isolation_check") or result.get("isolation_check"),
+                       source_attempted=result.get("source_cases_attempted"), receipt_received=registration.get("receipt_received"),
+                       custom_config_ignored=result.get("custom_config_ignored"), mismatch_fields=registration.get("mismatch_fields"))
+        if not saved:
+            self.diagnostic_feedback.setText("이번 진단 결과를 저장하지 못했습니다.")
+            self.diagnostic_feedback.show()
+
+    def _copy_diagnostics(self) -> None:
+        from .ai_diagnostics import format_report
+
+        try:
+            QApplication.clipboard().setText(format_report(self._store))
+        except (OSError, sqlite3.Error, RuntimeError):
+            message = "진단 정보를 복사하지 못했습니다. 다시 시도해 주세요."
+        else:
+            message = "진단 정보를 복사했습니다."
+        self.diagnostic_feedback.setText(message)
+        self.diagnostic_feedback.show()
+
     @staticmethod
     def _summary_text(result: dict) -> str:
         lines = []
+        registration_only = result.get("mode") == "registration-only"
+        registration = result.get("registration", {})
+        if check := registration.get("isolation_check") or result.get("isolation_check"):
+            lines.append(f"격리 점검 · {claude.ISOLATION_CHECKS[check]}")
+        if registration_only and (fields := registration.get("mismatch_fields")):
+            lines.append("불일치 항목 · " + ", ".join(_MISMATCH_FIELDS[code] for code in fields))
+        if registration_only and result.get("subscription_check") == "verified":
+            lines.append("구독 로그인 · 확인")
+        if "source_cases_attempted" in result:
+            lines.append(f"전송을 시도한 합성 자료 {result['source_cases_attempted']}건")
+        if registration_only:
+            if stage := registration.get("stage"):
+                lines.append(f"확인 단계 · {_REGISTRATION_STAGES[stage]}")
+            if "receipt_received" in registration:
+                lines.append("분석 응답 · " + ("수신" if registration["receipt_received"] else "수신 전 종료"))
+            lines.append("등록 검증 · " + ("확인" if registration.get("verified") else "미확인"))
         if result.get("cli_version"):
             lines.append(f"설치 확인 버전 · Claude Code {result['cli_version']}")
         if result.get("protocol_baseline"):
             lines.append(f"프로토콜 기준 버전 · Claude Code {result['protocol_baseline']}")
-        if "source_cases_attempted" in result:
-            lines.append(f"전송을 시도한 합성 자료 {result['source_cases_attempted']}건")
         text, images = result.get("text", {}), result.get("image", {})
         for name, values in (("공문", text), ("이미지", images)):
             if values:
@@ -501,8 +642,6 @@ class SubscriptionProbeDialog(QDialog):
             values = images.get(key, {})
             if "total" in values:
                 lines.append(f"{title} 일치 {values.get('correct', 0)}/{values['total']}건")
-        if result.get("mode") == "registration-only":
-            lines.append("등록 검증 " + ("확인" if result.get("registration", {}).get("verified") else "미확인"))
         for code, count in result.get("errors", {}).items():
             if code in _FAILURES and count:
                 lines.append(f"{count}건 · {_FAILURES[code]}")

@@ -416,11 +416,13 @@ class Workspace(QMainWindow):
             self.chat.connection_button.setVisible(in_popup or not in_settings)
 
     def _configure_chat(self):
+        if self._chat_return_state is not None:
+            return
         owner = self.dialog if self.dialog and self.dialog.workspace.indexOf(self.chat) >= 0 else None
         self._chat_return_state = (self.section, self.task_selection, owner)
         (owner or self.chat).hide()
         self.chat_return.show()
-        self._show_ai_settings()
+        self._show_ai_settings(check_codex=True)
 
     def _resume_chat(self):
         section, task, owner = self._chat_return_state
@@ -903,18 +905,24 @@ class Workspace(QMainWindow):
             self.refresh()
 
     def _configure_input(self):
-        if not self.dialog or self.dialog.attempt is not None or not self.dialog.commit_typed():
+        if (not self.dialog or not self.dialog.isVisible() or self.dialog.attempt is not None
+                or not self.dialog.commit_typed()):
             return
         self.dialog.save_memo()
         self._input_source = self.dialog.source_id
         self.dialog.reject()
         self.input_return.show()
-        self._show_ai_settings()
+        self._show_ai_settings(check_codex=True)
 
-    def _show_ai_settings(self):
+    def _show_ai_settings(self, *, check_codex=False):
+        from .ai_selection import CODEX, selected_engine
+
+        start_codex_check = check_codex and selected_engine(self.store) == CODEX
         self.navigate("설정")
         self.settings_page.setCurrentIndex(1)
         self.open_dashboard()
+        if start_codex_check:
+            self.ai_settings.diagnose(CODEX)
 
     def _resume_input(self):
         self.input_return.hide()

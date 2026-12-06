@@ -28,7 +28,14 @@ def main():
         "ANTHROPIC_BASE_URL", "PYTHONPATH", "CLAUDE_CONFIG_DIR",
     ))
     if args == ["--version"]:
-        print("2.1.337 (Claude Code)" if mode == "auth_profile" else "2.1.332 (Claude Code)")
+        if mode == "connection_bad_version":
+            print("fixture-private-version")
+            return 0
+        if mode.startswith(("registration_", "connection_")):
+            version = "2.1.309"
+        else:
+            version = "2.1.337" if mode == "auth_profile" else "2.1.332"
+        print(f"{version} (Claude Code)")
         return 0
     if "auth" in args:
         if mode == "auth_exit":
@@ -60,8 +67,26 @@ def main():
         assert message["type"] == "control_request" and message["request_id"] == command
         if mode == "control_eof":
             return 1
-        emit(dict(type="control_response", response=dict(subtype="success", request_id=command,
-                  pending_permission_requests=[], pending_user_dialog_requests=[], response=answer)))
+        if mode in ("fixture_mcp", "connection_mcp") and command == "mcp_status":
+            answer["mcpServers"] = [dict(name="fixture-private-server")]
+        if mode == "fixture_context" and command == "get_context_usage":
+            answer["memoryFiles"] = ["fixture-private-notes"]
+        request_id = "fixture-private-control" if mode == "fixture_control" and command == "initialize" else command
+        pending = ["fixture-private-request"] if mode == "fixture_pending" and command == "initialize" else []
+        emit(dict(type="control_response", response=dict(subtype="success", request_id=request_id,
+                  pending_permission_requests=pending, pending_user_dialog_requests=[], response=answer)))
+
+    if mode.startswith("connection_"):
+        assert Path(args[args.index("--system-prompt-file") + 1]).read_bytes() == b""
+        assert sys.stdin.buffer.readline() == b"", "Connection check sent a non-control message"
+        Path(marker).write_text("closed", encoding="ascii")
+        if mode == "connection_hang":
+            time.sleep(60)
+        if mode == "connection_unexpected":
+            emit(dict(type="system", subtype="fixture-private-event"))
+        if mode == "connection_bad_exit":
+            return 1
+        return 0
 
     incoming = receive()["message"]["content"]
     assert len(incoming) == 1 and incoming[0]["text"].startswith("Isolation preflight.")
@@ -70,16 +95,19 @@ def main():
         time.sleep(60)
         return 1
     plugins = [{"name": "cc-plugin-verbs", "path": "builtin"}] if mode == "unexpected_plugin" else []
-    emit(dict(type="system", subtype="init", tools=["Read"] if mode == "tool_inventory" else [],
+    if mode == "registration_preflight_unknown":
+        emit(dict(type="system", subtype="unknown_fixture_event"))
+    has_tools = mode in {"tool_inventory", "registration_preflight_tool"}
+    emit(dict(type="system", subtype="init", tools=["Read"] if has_tools else [],
               plugins=plugins, mcp_servers=[], skills=[], apiKeySource="none",
-              permissionMode="dontAsk", cwd=os.getcwd()))
+              permissionMode="dontAsk", cwd="fixture-private-directory" if mode == "fixture_cwd" else os.getcwd()))
     if mode == "retry":
         emit(dict(type="system", subtype="api_retry", attempt=1, max_retries=2, retry_delay_ms=100.5,
                   error_status=None, error="unknown"))
     if mode == "bad_retry":
         emit(dict(type="system", subtype="api_retry", attempt="spoof", max_retries=2, retry_delay_ms=100,
                   error_status=None, error="unknown"))
-    if mode == "startup_eof":
+    if mode in {"startup_eof", "registration_preflight_eof"}:
         return 1
     if mode == "startup_error":
         emit(dict(type="result", subtype="error_during_execution", is_error=True, permission_denials=[],
@@ -87,12 +115,45 @@ def main():
         return 1
     if mode == "tool_block":
         emit(dict(type="assistant", message=dict(content=[dict(type="tool_use", name="Read")])))
-    result('{"tasks":[]}')
+    result('fixture-private-reply' if mode == "fixture_preflight_reply" else '{"tasks":[]}')
     incoming_raw = sys.stdin.buffer.readline()
     if not incoming_raw:
         return 0
     incoming = json.loads(incoming_raw.decode("utf-8"))["message"]["content"]
     Path(marker).write_text(str(os.getpid()))
+    if mode.startswith("registration_"):
+        payload = json.loads(incoming[0]["text"])
+        assert payload["user_instruction"] == "" and len(payload["materials"]) == 1
+        assert "보존 상자 수량표를 2026. 12. 11.까지" in payload["materials"][0]
+        if mode == "registration_response_tool":
+            emit(dict(type="assistant", message=dict(content=[dict(type="tool_use", name="Read")])))
+            return 0
+        if mode == "registration_invalid_receipt":
+            result("{not json")
+            return 0
+        task = dict(title="기록기획실에 보존상자 수량표 제출", due_date="2026-12-11",
+                    date_status="explicit", date_evidence="2026. 12. 11.까지")
+        if mode == "registration_verified_reply":
+            task.update(title="보존 상자 수량표 회신")
+        if mode == "registration_verified_year_end":
+            task.update(title="연말 보존 상자 수량표 제출")
+        if mode == "registration_prepare_and_send":
+            task.update(title="보존 상자 수량표 작성 후 제출")
+        if mode == "registration_wrong_date":
+            task.update(due_date="2026-12-12", date_evidence="2026. 12. 12.까지")
+        if mode == "registration_wrong_title":
+            task.update(title="보존 상자 수량표 폐기")
+        if mode == "registration_wrong_title_negated":
+            task.update(title="보존 상자 수량표 제출 금지")
+        if mode == "registration_wrong_evidence":
+            task.update(date_evidence="2026-12-11")
+        if mode == "registration_unsupported_details":
+            task.update(due_time="15:30", due_time_evidence="2026. 12. 11. 15:30까지", condition="신규 상자만")
+        tasks = [task]
+        if mode == "registration_wrong_count":
+            tasks.append(dict(title="별도 업무", due_date=None, date_status="none", date_evidence=None))
+        result(json.dumps({"tasks": tasks}, ensure_ascii=False))
+        return 0
     assert incoming[0]["text"] == "한국어 합성 원문"
     image = incoming[1]["source"]
     assert image == {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}

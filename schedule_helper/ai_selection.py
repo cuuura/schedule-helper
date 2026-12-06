@@ -1,4 +1,5 @@
 """A workspace's explicit AI choice, independent of subscription diagnostics."""
+from datetime import datetime
 from uuid import uuid4
 
 from .workspace_settings import settings_table, write_setting
@@ -60,3 +61,15 @@ def engine_problem(engine):
 
 def selection_problem(store):
     return engine_problem(selected_engine(store))
+
+
+def codex_diagnostic_notice(store):
+    """Describe the last successful no-data login check without implying current login."""
+    verified = store.get_setting("codex_login_verified_utc", "")
+    try:
+        has_record = datetime.fromisoformat(verified).utcoffset() is not None
+    except (TypeError, ValueError, OverflowError):
+        has_record = False
+    if has_record:
+        return "이전 Codex 구독 로그인 확인 기록이 있습니다. 연결 확인은 자료를 보내지 않습니다."
+    return "Codex CLI 설치와 ChatGPT 구독 로그인 상태는 자료를 보내지 않고 확인할 수 있습니다."

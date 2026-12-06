@@ -70,7 +70,10 @@ def _local_provider(log_path, mode, arguments):
         assert request["type"] == "control_request" and request["request_id"] == command
         emit({"type": "control_response", "response": {"subtype": "success", "request_id": command,
               "pending_permission_requests": [], "pending_user_dialog_requests": [], "response": reply}})
-    preflight = receive()["message"]["content"]
+    first_user = sys.stdin.buffer.readline()
+    if not first_user:
+        return 0  # Connection-only control checks close stdin without a model message.
+    preflight = json.loads(first_user.decode("utf-8"))["message"]["content"]
     assert len(preflight) == 1 and preflight[0]["text"].startswith("Isolation preflight.")
     emit({"type": "system", "subtype": "init", "tools": [], "plugins": [], "mcp_servers": [], "skills": [],
           "apiKeySource": "none", "permissionMode": "dontAsk", "cwd": os.getcwd()})

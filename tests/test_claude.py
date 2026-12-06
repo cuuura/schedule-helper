@@ -47,6 +47,44 @@ class ClaudeTransportTests(unittest.TestCase):
         self.assertEqual(error.exception.code, code)
         self.assertNotIn("fake", str(error.exception))
 
+    def check_connection(self, mode, *, timeout=5):
+        @contextmanager
+        def fixture_binary(_deadline):
+            yield [sys.executable, "-I", "-S", str(self.fixture), mode, str(self.marker)], sys.executable, None
+
+        with patch.object(claude, "_verified_binary", fixture_binary), patch.object(claude, "_check_policy"):
+            return claude.check_connection(timeout=timeout)
+
+    def test_connection_checks_restricted_controls_without_prompts_and_can_retry(self):
+        for mode, code, check in (("connection_mcp", "isolation", "mcp_inventory"),
+                                  ("connection_unexpected", "isolation", "stream_event"),
+                                  ("connection_bad_exit", "cli_error", None), ("auth", "auth", None)):
+            with self.subTest(mode=mode):
+                with self.assertRaises(claude.ClaudeError) as error:
+                    self.check_connection(mode)
+                failure = error.exception
+                self.assertEqual((failure.code, failure.isolation_check), (code, check))
+                self.assertEqual(failure.cli_version, "2.1.332" if mode == "auth" else "2.1.309")
+                self.assertNotIn("fixture", str(failure))
+                self.assertIsNone(claude.session_block_reason())
+        self.marker.unlink(missing_ok=True)
+        with self.assertRaises(claude.ClaudeError) as invalid_version:
+            self.check_connection("connection_bad_version")
+        self.assertIsNone(invalid_version.exception.cli_version)
+        self.assertEqual(invalid_version.exception.code, "version_unreadable")
+        self.assertNotIn("fixture", str(invalid_version.exception))
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.check_connection("connection_ok"), "2.1.309")
+        self.assertEqual(self.marker.read_text(encoding="ascii"), "closed")
+
+    def test_connection_closes_input_and_times_out_if_cli_does_not_exit(self):
+        started = monotonic()
+        with self.assertRaises(claude.ClaudeError) as error:
+            self.check_connection("connection_hang", timeout=2.5)
+        self.assertEqual((error.exception.code, error.exception.cli_version), ("timeout", "2.1.309"))
+        self.assertLess(monotonic() - started, 8)
+        self.assertEqual(self.marker.read_text(encoding="ascii"), "closed")
+
     def test_korean_multimodal_and_document(self):
         receipt = self.call("ok")
         parsed = claude.parse_receipt(receipt)
@@ -99,6 +137,42 @@ class ClaudeTransportTests(unittest.TestCase):
         self.assert_failure("ok", "session_disabled")
         self.assertFalse(self.marker.exists())
         self.assertIn("수동", claude.session_block_reason())
+
+    def test_isolation_failure_reports_only_the_check_and_keeps_it_visible_until_restart(self):
+        cases = {"fixture_control": "initialize_control", "fixture_pending": "pending_requests",
+                 "fixture_mcp": "mcp_inventory", "fixture_context": "local_context",
+                 "tool_inventory": "tool_inventory", "tool_block": "tool_event",
+                 "unexpected_plugin": "plugins", "fixture_cwd": "work_directory",
+                 "fixture_preflight_reply": "preflight_reply", "registration_preflight_unknown": "stream_event"}
+        for mode, expected in cases.items():
+            with self.subTest(mode=mode), patch.object(claude, "_SESSION", claude._SessionPolicy()):
+                with self.assertRaises(claude.ClaudeError) as raised:
+                    self.call(mode)
+                error = raised.exception
+                self.assertEqual((error.code, error.isolation_check), ("isolation", expected))
+                reason = claude.ISOLATION_CHECKS[expected]
+                self.assertIn(reason, str(error))
+                self.assertIn(reason, claude.session_block_reason())
+                self.assertNotIn("fixture", str(error))
+                self.assertNotIn("fixture", claude.session_block_reason())
+                self.assert_failure("ok", "session_disabled")
+                self.assertFalse(self.marker.exists())
+
+    def test_isolation_diagnostic_report_contains_the_check_only(self):
+        from schedule_helper import subscription_probe
+
+        with patch.object(claude.Path, "lstat", return_value=object()):
+            status, report = subscription_probe.run_probe("auth-only", timeout=5)
+        self.assertEqual((status, report["subscription_check"], report["source_cases_attempted"]), (3, "isolation", 0))
+        self.assertEqual(report.get("isolation_check"), "policy")
+        self.assertIsNone(claude.ClaudeError("isolation", isolation_check="fixture-private-path").isolation_check)
+        for mode in ("live", "cancel-only"):
+            failure = claude.ClaudeError("isolation", isolation_check="tool_inventory")
+            with (self.subTest(mode=mode), patch.object(subscription_probe, "check_subscription", return_value="2.1.309"),
+                  patch.object(subscription_probe, "analyze_receipt", side_effect=failure)):
+                status, report = subscription_probe.run_probe(mode, timeout=5, cancel_after=1)
+            self.assertEqual((status, report.get("status"), report.get("isolation_check")),
+                             (1, "isolation", "tool_inventory"))
 
     def test_policy_change_during_isolation_preflight_stops_source(self):
         from schedule_helper.transmission import TransmissionError

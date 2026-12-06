@@ -137,6 +137,7 @@ def _fixture_reply(case, *, image=False):
 def measure(text_cases, image_cases, *, live=False, timeout=150.0, cancel=None, progress=None, transmission_guard=None):
     valid_text, valid_image, elapsed = {}, {}, []
     errors = Counter()
+    isolation_check = None
     options = {"transmission_guard": transmission_guard} if transmission_guard is not None else {}
 
     def authorized():
@@ -149,6 +150,7 @@ def measure(text_cases, image_cases, *, live=False, timeout=150.0, cancel=None, 
         return True
 
     def attempt(case, content, attachments, *, image, results):
+        nonlocal isolation_check
         started = monotonic()
         try:
             response = (analyze_receipt(content, attachments, timeout=timeout, cancel=cancel, **options) if live else
@@ -159,6 +161,8 @@ def measure(text_cases, image_cases, *, live=False, timeout=150.0, cancel=None, 
             if live:
                 elapsed.append(monotonic() - started)
         except ClaudeError as failure:
+            if failure.isolation_check is not None:
+                isolation_check = failure.isolation_check
             if live and failure.code == "invalid_response":
                 disable_ai_for_session(failure.code)
             errors[failure.code] += 1
@@ -190,6 +194,8 @@ def measure(text_cases, image_cases, *, live=False, timeout=150.0, cancel=None, 
     metrics = score_parsed_fixtures(text_cases, image_cases, valid_text, valid_image,
                                     tried_text=tried_text, tried_image=tried_image)
     metrics.update(errors=dict(sorted(errors.items())), source_cases_attempted=tried_text + tried_image if live else 0)
+    if isolation_check is not None:
+        metrics["isolation_check"] = isolation_check
     if elapsed:
         metrics["valid_receipt_seconds"] = {
             "median": round(median(elapsed), 3), "max": round(max(elapsed), 3),
@@ -276,6 +282,7 @@ def _deadline_detail_score(all_cases, successful):
 
 def _timed_cancel(case, timeout, seconds, event, *, transmission_guard=None):
     clicked = []
+    isolation_check = None
 
     def on_timer():
         if not event.is_set():
@@ -292,16 +299,20 @@ def _timed_cancel(case, timeout, seconds, event, *, transmission_guard=None):
         outcome = "receipt_preceded_cancel"
     except ClaudeError as failure:
         outcome = failure.code
+        isolation_check = failure.isolation_check
     finally:
         ended = monotonic()
         timer.cancel()
         timer.join()
-    return {
+    report = {
         "outcome": outcome, "total_seconds": round(ended - started, 3),
         "cancel_scheduled_after_seconds": seconds,
         "cancel_return_seconds": round(max(0, ended - clicked[0]), 3) if clicked else None,
         "cancellation_stage": "not_instrumented",
     }
+    if isolation_check is not None:
+        report["isolation_check"] = isolation_check
+    return report
 
 
 def run_probe(mode="offline", *, timeout=150.0, cancel_after=5.0, cancel=None, progress=None, transmission_guard=None):
@@ -339,6 +350,8 @@ def run_probe(mode="offline", *, timeout=150.0, cancel_after=5.0, cancel=None, p
                 report["cli_version"] = failure.cli_version
             if failure.code == "auth":
                 report["custom_config_ignored"] = failure.custom_config_ignored
+            if failure.isolation_check is not None:
+                report["isolation_check"] = failure.isolation_check
             if failure.code == "cancelled":
                 return 130, dict(report, cancelled=True)
             return 3, report
@@ -362,15 +375,15 @@ def run_probe(mode="offline", *, timeout=150.0, cancel_after=5.0, cancel=None, p
             progress("cancel", 1, 1)
         timing = _timed_cancel(text_cases[0], timeout, cancel_after, cancel, **options)
         report.update(cancellation=timing, source_cases_attempted=1)
+        if "isolation_check" in timing:
+            report.update(status="isolation", isolation_check=timing.pop("isolation_check"))
         if timing["outcome"] == "cancelled" and timing["cancel_return_seconds"] is None:
             return 130, dict(report, cancelled=True)
         return int(timing["outcome"] != "cancelled"), report
     if mode == "registration-only":
         from .registration_probe import verify_registration
 
-        if progress is not None:
-            progress("registration", 1, 1)
-        report.update(verify_registration(text_cases[0], timeout=timeout, cancel=cancel, **options))
+        report.update(verify_registration(text_cases[0], timeout=timeout, cancel=cancel, progress=progress, **options))
         if cancel.is_set() or report["registration"]["status"] == "cancelled":
             return 130, dict(report, cancelled=True)
         return int(not report["registration"]["verified"]), report
@@ -378,7 +391,7 @@ def run_probe(mode="offline", *, timeout=150.0, cancel_after=5.0, cancel=None, p
     report.update(metrics)
     if cancel.is_set() or "cancelled" in metrics["errors"]:
         return 130, dict(report, cancelled=True)
-    for status in (AUTHORIZATION_CHANGED, "session_disabled"):
+    for status in (AUTHORIZATION_CHANGED, "session_disabled", "isolation"):
         if status in metrics["errors"]:
             return 1, dict(report, status=status)
     result = int(metrics["text"]["valid_receipts"] != 20 or metrics["image"]["valid_receipts"] != 5

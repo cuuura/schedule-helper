@@ -33,6 +33,7 @@ class CodexStatus:
     message: str
     analysis_available: bool = False
     metadata_status: str | None = None
+    status_code: str | None = None
 
 
 def _candidates():
@@ -190,7 +191,7 @@ def _read_status(path, work, deadline):
     status, version = _run(path, ["--version"], work, env, deadline)
     versions = [match[1] for line in version if (match := _VERSION.fullmatch(line.strip()))]
     if status != 0 or len(versions) != 1:
-        return CodexStatus(True, False, None, "Codex CLI 버전을 확인하지 못했습니다.")
+        return CodexStatus(True, False, None, "Codex CLI 버전을 확인하지 못했습니다.", status_code="version_unreadable")
     version = versions[0]
     status, output = _run(path, ["login", "status"], work, env, deadline)
     lines = {line.strip() for line in output}
@@ -205,15 +206,16 @@ def _read_status(path, work, deadline):
                 metadata = "failed"
         message = f"Codex CLI에서 ChatGPT 로그인을 확인했습니다. {_METADATA_MESSAGES[metadata]} 자료 분석은 보류합니다."
         return CodexStatus(True, True, version, message, metadata_status=metadata)
+    signed_out = status == 1 and "Not logged in" in lines
     problem = ("Codex CLI에서 로그아웃 상태입니다. ChatGPT 구독으로 로그인하세요." if
-               status == 1 and "Not logged in" in lines else "Codex CLI에서 ChatGPT 구독 로그인 상태를 확인하지 못했습니다.")
-    return CodexStatus(True, False, version, problem)
+               signed_out else "Codex CLI에서 ChatGPT 구독 로그인 상태를 확인하지 못했습니다.")
+    return CodexStatus(True, False, version, problem, status_code="auth" if signed_out else "login_unverified")
 
 
 def check_subscription(*, timeout=45.0, cancel=None):
     """Verify the Windows CLI and inspect its source-free metadata when possible."""
     if sys.platform != "win32":
-        return CodexStatus(False, False, None, "이 연결 확인은 Windows 공식 Codex CLI를 지원합니다.")
+        return CodexStatus(False, False, None, "이 연결 확인은 Windows 공식 Codex CLI를 지원합니다.", status_code="unsupported_platform")
     deadline = Deadline(timeout, cancel)
     try:
         found = False
@@ -234,8 +236,8 @@ def check_subscription(*, timeout=45.0, cancel=None):
                     continue
         status = ("공식 OpenAI 서명을 확인한 Codex CLI가 없습니다." if found else
                   "설치된 Codex CLI를 찾지 못했습니다.")
-        return CodexStatus(found, False, None, status)
+        return CodexStatus(found, False, None, status, status_code="unsigned_cli" if found else "unavailable")
     except ProcessInterrupted as error:
         text = ("Codex CLI 확인을 취소했습니다." if error.code == "cancelled" else
                 "Codex CLI 버전 또는 로그인 상태를 확인하지 못했습니다.")
-        return CodexStatus(False, False, None, text)
+        return CodexStatus(False, False, None, text, status_code=error.code)

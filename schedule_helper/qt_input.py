@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import threading
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html import escape
 from pathlib import Path
 from sqlite3 import DatabaseError
@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from .claude import ClaudeError, build_source_prompt, disable_ai_for_session, session_block_reason
 from .deadline_evidence import requires_date_confirmation
 from .transmission import TransmissionError, authorize
-from .ai_selection import CLAUDE, CODEX, SELECTION_CHANGED, engine_label, engine_problem, selection_snapshot
+from .ai_selection import CLAUDE, CODEX, SELECTION_CHANGED, codex_diagnostic_notice, engine_label, engine_problem, selection_snapshot
 
 
 def button(label, action, primary=False):
@@ -210,6 +210,7 @@ class _AnalysisAttempt:
     cancel: threading.Event
     selection: tuple[str | None, str | None]
     habit_defaults: tuple[int | None, str | None, str | None, str | None] | None = None
+    source_attempt: threading.Event = field(default_factory=threading.Event)
 
 
 class _SourceLineEdit(QLineEdit):
@@ -397,7 +398,13 @@ class QuickInput(QDialog):
         footer_layout.addLayout(actions)
         self.connection_button = button("AI 연결 설정 열기", lambda: self.connection_requested.emit())
         self.connection_button.hide()
-        footer_layout.addWidget(self.connection_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        recovery_actions = QHBoxLayout()
+        recovery_actions.addWidget(self.connection_button)
+        self.copy_diagnostics = button("진단 정보 복사", self._copy_diagnostics)
+        self.copy_diagnostics.hide()
+        recovery_actions.addWidget(self.copy_diagnostics)
+        recovery_actions.addStretch()
+        footer_layout.addLayout(recovery_actions)
         self.confirmed = {}
         self.finished_analysis.connect(self.receive)
         for paste_scope in (content, footer):
@@ -431,12 +438,37 @@ class QuickInput(QDialog):
         self.analyze_button.setText(f"{engine_label(engine)}로 분석" if problem is None else "AI 분석")
         self.typed_changed()
         blocked = problem or session_block_reason()
+        checking_codex = engine == CODEX and problem is not None
+        self.connection_button.setText("Codex 연결 확인…" if checking_codex else "AI 연결 설정 열기")
         self.connection_button.setVisible(bool(blocked and self.parentWidget() is not None))
+        self.copy_diagnostics.setVisible(bool(blocked and engine))
         if blocked:
-            self.message.setText(blocked)
+            self.message.setText(f"{blocked}\n{codex_diagnostic_notice(self.store)}" if checking_codex else blocked)
         else:
             categories = ", 기존 분류 이름" if self.store.ai_categories() else ""
             self.message.setText(f"공식 {engine_label(engine)} 구독 CLI로 선택한 원본, 메모, 접수 기준일{categories}를 전송합니다.")
+
+    def _copy_diagnostics(self):
+        from .ai_diagnostics import format_report
+
+        QApplication.clipboard().setText(format_report(self.store))
+        self.copy_diagnostics.setText("진단 정보 복사됨")
+
+    def _report_analysis(self, attempt, status, *, received=False, error=None):
+        from .ai_diagnostics import record
+
+        observed = self.engine is None and attempt.selection[0] == CLAUDE
+        sent = attempt.source_attempt.is_set() if observed else None
+        phase = None
+        if status == "storage_failed":
+            phase = "storage"
+        elif received:
+            phase = "validation"
+        elif observed:
+            phase = "response" if sent else "preflight"
+        record(self.store, attempt.selection[0], "analysis", status=status, phase=phase,
+               source_attempted=sent, receipt_received=received,
+               isolation_check=getattr(error, "isolation_check", None))
 
     def commit_typed(self):
         text = self.typed.text().strip()
@@ -1037,6 +1069,8 @@ class QuickInput(QDialog):
         days, clock = approved_rules.get("reminder_start"), approved_rules.get("default_clock")
         defaults = (int(days) if days is not None else None, clock, habits["patterns"].get("reminder_start"),
                     habits["patterns"].get("default_clock")) if (days is not None or clock is not None) and not record["memo"].strip() else None
+        self.copy_diagnostics.hide()
+        self.copy_diagnostics.setText("진단 정보 복사")
         self.cancel = threading.Event()
         from .command_store import registration_review_mode
 
@@ -1062,7 +1096,8 @@ class QuickInput(QDialog):
                         from .codex_registration import analyze_receipt
                     else:
                         raise ValueError("자료를 분석할 AI를 다시 선택하세요.")
-                    raw = analyze_receipt(body, safe_images, cancel=attempt.cancel, transmission_guard=guard)
+                    options = {"on_source_attempt": attempt.source_attempt.set} if engine == CLAUDE else {}
+                    raw = analyze_receipt(body, safe_images, cancel=attempt.cancel, transmission_guard=guard, **options)
                 else:
                     guard()
                     raw = self.engine(body, list(safe_images), cancel=attempt.cancel)
@@ -1103,10 +1138,12 @@ class QuickInput(QDialog):
                 from .codex_registration import CodexRegistrationError
                 if isinstance(error, CodexRegistrationError):
                     disable_ai_for_session(error.code)
+                self._report_analysis(attempt, getattr(error, "code", "failed"), error=error)
                 self.store.mark_analysis_failed(attempt.source_id, attempt.revision)
                 self.reload()
-                self.message.setText(str(error))
+                self.message.setText(session_block_reason() or str(error))
                 self.connection_button.setVisible(self.parentWidget() is not None)
+                self.copy_diagnostics.show()
                 return
             source = attempt.source_id
             from .command_store import registration_review_mode
@@ -1122,7 +1159,8 @@ class QuickInput(QDialog):
             if replay != "applied":
                 if replay == "rejected":
                     disable_ai_for_session("invalid_response")
-                raise ValueError(session_block_reason() or "원본이 변경되어 응답을 적용할 수 없습니다.")
+                    raise ClaudeError("invalid_response", session_block_reason())
+                raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
             from .operations import apply_auto
             added = apply_auto(self.store, source)
             self.reload()
@@ -1130,8 +1168,10 @@ class QuickInput(QDialog):
                 self.message.setText(f"자동 등록 {added}건 · 설정에서 취소할 수 있습니다.")
             self.updated.emit()
         except (ValueError, RuntimeError, DatabaseError) as exc:
+            self._report_analysis(attempt, getattr(exc, "code", "storage_failed"), received=raw is not None, error=exc)
             self.reload()
             self.message.setText(str(exc))
+            self.copy_diagnostics.show()
         finally:
             self.analysis_changed.emit()
 

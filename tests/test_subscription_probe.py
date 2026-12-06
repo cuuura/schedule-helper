@@ -9,7 +9,7 @@ from types import ModuleType
 import unittest
 from unittest.mock import patch
 
-from schedule_helper import subscription_probe as probe
+from schedule_helper import claude, subscription_probe as probe
 from schedule_helper.claude import ClaudeError, parse_receipt
 import schedule_helper_app
 
@@ -172,7 +172,7 @@ class SubscriptionProbeTests(unittest.TestCase):
         verifier = ModuleType("schedule_helper.registration_probe")
         observed = []
 
-        def verify(case, *, timeout, cancel):
+        def verify(case, *, timeout, cancel, progress):
             observed.append((case["id"], timeout, cancel.is_set()))
             return {"source_cases_attempted": 1, "registration": {"verified": False, "status": "mismatch"}}
 
@@ -191,14 +191,62 @@ class SubscriptionProbeTests(unittest.TestCase):
         from schedule_helper import registration_probe
 
         case = probe.load_fixtures()[0][0]
+
+        def empty_reply(*_args, on_source_attempt, **_kwargs):
+            on_source_attempt()
+            return '{"tasks":[]}'
+
         with (
-            patch.object(registration_probe, "analyze_receipt", return_value='{"tasks":[]}'),
+            patch.object(registration_probe, "analyze_receipt", side_effect=empty_reply),
             patch.object(registration_probe, "disable_ai_for_session") as disable,
         ):
             report = registration_probe.verify_registration(case, timeout=10.0, cancel=Event())
         self.assertEqual(report, {"source_cases_attempted": 1,
-                                  "registration": {"status": "no_proposals", "verified": False}})
+                                  "registration": {"status": "no_proposals", "verified": False,
+                                                   "stage": "validation", "receipt_received": True}})
         disable.assert_not_called()
+
+    def test_registration_reports_source_boundary_and_specific_validated_mismatch(self):
+        fixture = Path(__file__).with_name("claude_cli_fixture.py").resolve()
+        cases = {
+            "verified": ("verified", "complete", 1, True, None),
+            "verified_reply": ("verified", "complete", 1, True, None),
+            "verified_year_end": ("verified", "complete", 1, True, None),
+            "prepare_and_send": ("mismatch", "validation", 1, True, ["deadline_evidence"]),
+            "preflight_unknown": ("isolation", "preflight", 0, False, None),
+            "preflight_tool": ("isolation", "preflight", 0, False, None),
+            "preflight_eof": ("cli_error", "preflight", 0, False, None),
+            "response_tool": ("isolation", "response", 1, False, None),
+            "invalid_receipt": ("invalid_response", "validation", 1, True, None),
+            "wrong_date": ("mismatch", "validation", 1, True, ["deadline"]),
+            "wrong_title": ("mismatch", "validation", 1, True, ["task_identity"]),
+            "wrong_title_negated": ("mismatch", "validation", 1, True, ["task_identity"]),
+            "wrong_count": ("mismatch", "validation", 1, True, ["task_count"]),
+            "wrong_evidence": ("mismatch", "validation", 1, True, ["deadline_evidence"]),
+            "unsupported_details": ("mismatch", "validation", 1, True, ["unexpected_time", "unexpected_condition"]),
+        }
+        checks = {"preflight_unknown": "stream_event", "preflight_tool": "tool_inventory",
+                  "response_tool": "tool_event"}
+        for scenario, (status, stage, attempted, received, fields) in cases.items():
+            with self.subTest(scenario=scenario), TemporaryDirectory() as location:
+                marker = Path(location) / "source_received"
+
+                @contextlib.contextmanager
+                def binary(_deadline):
+                    yield ([sys.executable, "-I", "-S", str(fixture), f"registration_{scenario}", str(marker)],
+                           sys.executable, None)
+
+                with (patch.object(claude, "_verified_binary", binary), patch.object(claude, "_check_policy"),
+                      patch.object(claude, "_SESSION", claude._SessionPolicy())):
+                    exit_code, report = probe.run_probe("registration-only", timeout=8)
+                details = report["registration"]
+                self.assertEqual((report["subscription_check"], report["cli_version"]), ("verified", "2.1.309"))
+                self.assertEqual((exit_code, details["status"], report["source_cases_attempted"], marker.exists()),
+                                 (int(status != "verified"), status, attempted, bool(attempted)))
+                self.assertEqual((details["stage"], details["receipt_received"], details.get("mismatch_fields")),
+                                 (stage, received, fields))
+                self.assertEqual(details.get("isolation_check"), checks.get(scenario))
+                self.assertNotIn("보존", json.dumps(report, ensure_ascii=False))
 
 
 if __name__ == "__main__":

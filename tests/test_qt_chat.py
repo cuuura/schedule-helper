@@ -179,6 +179,50 @@ class NativeTaskChatTests(unittest.TestCase):
         self.assertFalse(pane.review.isVisible())
         self.assertIsNone(self.store.tasks()[0]["completed_utc"])
 
+    def test_failed_chat_copies_allowlisted_diagnosis_without_source_or_another_check(self):
+        from schedule_helper import claude, codex, qt_chat
+
+        draft = "PRIVATE_CHAT_PROMPT 내용을 어떤 순서로 준비하면 좋을까요?"
+        marker = "PRIVATE_EXCEPTION_DETAILS"
+        pane = self._pane(None)
+        pane.set_task(self.task)
+        with (patch.object(qt_chat, "propose_task_commands", side_effect=claude.ClaudeError(
+                "isolation", marker, cli_version="2.1.309", isolation_check="work_directory")) as send,
+              patch.object(claude, "check_subscription") as claude_check,
+              patch.object(codex, "check_subscription") as codex_check):
+            pane.question.setText(draft)
+            pane.send_button.click()
+            self._until(lambda: pane.job is None)
+            self.assertEqual(pane.question.text(), draft)
+            self.assertTrue(pane.diagnostic_copy.isVisible())
+            pane.diagnostic_copy.click()
+            copied = QApplication.clipboard().text()
+            self.assertIn("2.1.309", copied)
+            self.assertIn("work_directory", copied)
+            self.assertIn("Codex", copied)
+            self.assertIn("CLI 자료 전송 시도 · 미관찰", copied)
+            self.assertNotIn(marker, copied)
+            self.assertNotIn("PRIVATE_CHAT_PROMPT", copied)
+            send.assert_called_once()
+            claude_check.assert_not_called()
+            codex_check.assert_not_called()
+
+    def test_codex_blocked_chat_can_copy_current_gate_without_cli(self):
+        from schedule_helper import codex, qt_chat
+        from schedule_helper.ai_selection import CODEX, select_engine
+
+        select_engine(self.store, CODEX)
+        pane = self._pane(None)
+        with (patch.object(codex, "check_subscription") as check,
+              patch.object(qt_chat, "propose_task_commands") as send):
+            self.assertTrue(pane.diagnostic_copy.isVisible())
+            pane.diagnostic_copy.click()
+            report = QApplication.clipboard().text()
+            self.assertIn("Codex", report)
+            self.assertIn("isolation_unverified", report)
+            check.assert_not_called()
+            send.assert_not_called()
+
     def test_shared_conversation_shows_operation_and_offline_read_after_reopen(self):
         pane = self._pane(None)
         commands = pane.commands

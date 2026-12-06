@@ -97,21 +97,47 @@ MESSAGES = {
     "no_proposals": "업무를 추출하지 못했습니다. 원본은 자료함에 남아 있습니다. 더 선명한 캡처로 다시 분석하거나 직접 등록하세요.",
     "limit": "Claude Code 구독 사용 한도에 도달했습니다.",
     "cli_error": "Claude Code를 시작하거나 분석을 완료하지 못했습니다.",
+    "version_unreadable": "설치된 Claude Code의 버전 응답을 확인하지 못했습니다. 공식 설치 안내를 확인하세요.",
     "version_changed": "Claude Code 버전이 바뀌었습니다. 새 품질 응답 파일을 선택하세요.",
 }
 CUSTOM_CONFIG_GUIDANCE = "CLAUDE_CONFIG_DIR 설정이 감지되었습니다. 앱은 기본 Claude Code 구성의 구독 로그인을 사용합니다."
+ISOLATION_CHECKS = {
+    "policy": "기관 관리 설정을 배제할 수 있는 실행 환경인지 확인하지 못했습니다.",
+    "initialize_control": "세션 초기화 응답이 예상 형식과 다릅니다.",
+    "mcp_control": "MCP 상태 확인 응답이 예상 형식과 다릅니다.",
+    "context_control": "세션 자료 사용량 응답이 예상 형식과 다릅니다.",
+    "pending_requests": "초기화 응답에서 대기 중인 권한 요청과 대화 상자가 없는지 확인하지 못했습니다.",
+    "commands": "세션에서 실행 가능한 명령이 없는지 확인하지 못했습니다.",
+    "account_provider": "세션이 공식 Claude 구독 공급자에 연결됐는지 확인하지 못했습니다.",
+    "mcp_inventory": "세션에서 MCP 서버가 비활성화됐는지 확인하지 못했습니다.",
+    "local_context": "세션에 메모리 파일과 MCP 도구가 포함되지 않았는지 확인하지 못했습니다.",
+    "tool_inventory": "세션에서 모든 도구가 비활성화됐는지 확인하지 못했습니다.",
+    "skill_inventory": "세션에서 스킬이 비활성화됐는지 확인하지 못했습니다.",
+    "plugins": "세션에서 허용된 내장 플러그인만 사용 중인지 확인하지 못했습니다.",
+    "work_directory": "Claude Code가 앱에서 만든 전용 작업 폴더를 사용 중인지 확인하지 못했습니다.",
+    "permissions": "세션 권한 모드가 앱이 지정한 값과 일치하지 않습니다.",
+    "api_key": "세션이 API 키 없이 실행됐는지 확인하지 못했습니다.",
+    "init_event": "도구 목록을 포함한 시작 응답이 정확히 한 번 도착했는지 확인하지 못했습니다.",
+    "preflight_reply": "원문 전송 전 점검의 합성 응답이 예상 형식과 다릅니다.",
+    "stream_event": "처리할 수 없는 세션 이벤트가 도착했습니다.",
+    "tool_event": "분석 중 도구 사용 또는 예상과 다른 모델 응답이 나타났습니다.",
+}
 
 
 class ClaudeError(ValueError):
     """A controlled failure with a stable code and a sanitized user message."""
 
-    def __init__(self, code, message=None, *, cli_version=None, custom_config_ignored=False):
+    def __init__(self, code, message=None, *, cli_version=None, custom_config_ignored=False, isolation_check=None):
         self.code = code
         self.cli_version = cli_version
         self.custom_config_ignored = custom_config_ignored
+        self.isolation_check = (isolation_check if code == "isolation" and isinstance(isolation_check, str)
+                                and isolation_check in ISOLATION_CHECKS else None)
         message = message or MESSAGES[code]
         if custom_config_ignored:
             message += " " + CUSTOM_CONFIG_GUIDANCE
+        if self.isolation_check is not None:
+            message += " " + ISOLATION_CHECKS[self.isolation_check]
         super().__init__(message)
 
 
@@ -120,11 +146,12 @@ class _SessionPolicy:
         self._lock = Lock()
         self._reason = None
 
-    def record_failure(self, code):
+    def record_failure(self, code, *, isolation_check=None):
         if code in ("isolation", "invalid_response"):
             with self._lock:
                 if self._reason is None:
-                    self._reason = MESSAGES[code] + " 앱을 다시 열기까지 AI 분석은 중단되며 업무는 수동으로 처리할 수 있습니다."
+                    detail = ClaudeError(code, isolation_check=isolation_check)
+                    self._reason = f"{detail} 앱을 다시 열기까지 AI 분석은 중단되며 업무는 수동으로 처리할 수 있습니다."
 
     def reason(self):
         with self._lock:
@@ -134,9 +161,9 @@ class _SessionPolicy:
 _SESSION = _SessionPolicy()
 
 
-def disable_ai_for_session(code):
+def disable_ai_for_session(code, *, isolation_check=None):
     """Stop AI requests after an active response or isolation check fails."""
-    _SESSION.record_failure(code)
+    _SESSION.record_failure(code, isolation_check=isolation_check)
 
 
 def session_block_reason():
@@ -350,13 +377,13 @@ def _check_policy():
             import winreg
             program_files = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles")
             if not program_files:
-                raise ClaudeError("isolation")
+                raise ClaudeError("isolation", isolation_check="policy")
             policy_path = Path(program_files) / "ClaudeCode"
             for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
                 for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
                     try:
                         with winreg.OpenKey(hive, r"SOFTWARE\Policies\ClaudeCode", 0, winreg.KEY_READ | view):
-                            raise ClaudeError("isolation")
+                            raise ClaudeError("isolation", isolation_check="policy")
                     except FileNotFoundError:
                         continue
         elif sys.platform == "linux":
@@ -368,9 +395,9 @@ def _check_policy():
                 (policy_path / name).lstat()
             except FileNotFoundError:
                 continue
-            raise ClaudeError("isolation")
+            raise ClaudeError("isolation", isolation_check="policy")
     except OSError:
-        raise ClaudeError("isolation") from None
+        raise ClaudeError("isolation", isolation_check="policy") from None
 
 
 def _cli_directories(windows):
@@ -514,23 +541,45 @@ def _control(session, command):
         if (message.get("type") != "control_response" or not isinstance(response, dict)
             or response.get("subtype") != "success" or response.get("request_id") != command
             or not isinstance(response.get("response"), dict)):
-            raise ClaudeError("isolation")
+            check = {"initialize": "initialize_control", "mcp_status": "mcp_control",
+                     "get_context_usage": "context_control"}[command]
+            raise ClaudeError("isolation", isolation_check=check)
         if command == "initialize" and (response.get("pending_permission_requests") != []
                                        or response.get("pending_user_dialog_requests") != []):
-            raise ClaudeError("isolation")
+            raise ClaudeError("isolation", isolation_check="pending_requests")
         return response["response"]
 
 
+def _matches_work_directory(reported, work):
+    if not isinstance(reported, str) or not reported:
+        return False
+    reported = os.path.normcase(reported)
+    if reported == os.path.normcase(work):
+        return True
+    # Resolve only the directory we created. A reported UNC path must never initiate I/O.
+    try:
+        canonical = os.path.realpath(work, strict=True)
+    except OSError:
+        return False
+    return reported == os.path.normcase(canonical)
+
+
 def _check_inventory(message, work):
+    for field, check in (("tools", "tool_inventory"), ("mcp_servers", "mcp_inventory"), ("skills", "skill_inventory")):
+        if message.get(field) != []:
+            raise ClaudeError("isolation", isolation_check=check)
+    if message.get("apiKeySource") != "none":
+        raise ClaudeError("isolation", isolation_check="api_key")
+    if message.get("permissionMode") != "dontAsk":
+        raise ClaudeError("isolation", isolation_check="permissions")
+    if not _matches_work_directory(message.get("cwd"), work):
+        raise ClaudeError("isolation", isolation_check="work_directory")
     plugins = message.get("plugins")
-    reported_work = message.get("cwd")
-    if (any(message.get(key) != [] for key in ("tools", "mcp_servers", "skills")) or not isinstance(plugins, list)
-        or message.get("apiKeySource") != "none" or message.get("permissionMode") != "dontAsk"
-        or not isinstance(reported_work, str) or os.path.normcase(reported_work) != os.path.normcase(work)):
-        raise ClaudeError("isolation")
+    if not isinstance(plugins, list):
+        raise ClaudeError("isolation", isolation_check="plugins")
     if any(not isinstance(plugin, dict) or plugin.get("path") != "builtin"
            or not isinstance(plugin.get("name"), str) or plugin["name"] not in BUILTIN_PLUGINS for plugin in plugins):
-        raise ClaudeError("isolation")
+        raise ClaudeError("isolation", isolation_check="plugins")
 
 
 def _passive(message, *, allow_retry=False):
@@ -580,7 +629,7 @@ def _turn(session, work, require_inventory):
         kind = message.get("type")
         if kind == "system" and message.get("subtype") == "init":
             if inventory_seen:
-                raise ClaudeError("isolation")
+                raise ClaudeError("isolation", isolation_check="init_event")
             _check_inventory(message, work)
             inventory_seen = True
         elif kind == "assistant":
@@ -590,7 +639,7 @@ def _turn(session, work, require_inventory):
                 not isinstance(block, dict) or block.get("type") not in ("text", "thinking", "redacted_thinking")
                 for block in content
             ):
-                raise ClaudeError("isolation")
+                raise ClaudeError("isolation", isolation_check="tool_event")
             error = message.get("error")
             if error is not None:
                 raise ClaudeError(PROVIDER_ERRORS.get(error, "invalid_response") if isinstance(error, str)
@@ -598,14 +647,14 @@ def _turn(session, work, require_inventory):
         elif kind == "result":
             receipt = _result(message)
             if require_inventory and not inventory_seen:
-                raise ClaudeError("isolation")
+                raise ClaudeError("isolation", isolation_check="init_event")
             return receipt
         elif not _passive(message, allow_retry=True):
-            raise ClaudeError("isolation")
+            raise ClaudeError("isolation", isolation_check="stream_event")
 
 
-def _exchange(command, program, fd, work, text, images, deadline, *, instructions=INSTRUCTIONS, transmission_guard=None):
-    _auth(command, program, fd, work, deadline)
+@contextmanager
+def _restricted_session(command, program, fd, work, deadline, *, instructions):
     path = Path(work)
     (path / "instructions.txt").write_text(instructions, encoding="utf-8")
     (path / "mcp.json").write_text('{"mcpServers":{}}', encoding="utf-8")
@@ -625,29 +674,50 @@ def _exchange(command, program, fd, work, text, images, deadline, *, instruction
     with _launch(command, program, fd, arguments, work, deadline) as session:
         initialize = _control(session, "initialize")
         account = initialize.get("account")
-        if initialize.get("commands") != [] or not isinstance(account, dict) or account.get("apiProvider") != "firstParty":
-            raise ClaudeError("isolation")
+        if initialize.get("commands") != []:
+            raise ClaudeError("isolation", isolation_check="commands")
+        if not isinstance(account, dict) or account.get("apiProvider") != "firstParty":
+            raise ClaudeError("isolation", isolation_check="account_provider")
         if _control(session, "mcp_status").get("mcpServers") != []:
-            raise ClaudeError("isolation")
+            raise ClaudeError("isolation", isolation_check="mcp_inventory")
         context = _control(session, "get_context_usage")
         if context.get("memoryFiles") != [] or context.get("mcpTools") != []:
-            raise ClaudeError("isolation")
+            raise ClaudeError("isolation", isolation_check="local_context")
+        yield session
+
+
+def _finish_session(session, deadline):
+    while (line := session.read()) is not None:
+        if not _passive(_read_object(line)):
+            raise ClaudeError("isolation", isolation_check="stream_event")
+    if session.wait() != 0:
+        raise ClaudeError("cli_error")
+    deadline.check()
+
+
+def _exchange(command, program, fd, work, text, images, deadline, *, instructions=INSTRUCTIONS,
+              transmission_guard=None, on_source_attempt=None):
+    _auth(command, program, fd, work, deadline)
+    with _restricted_session(command, program, fd, work, deadline, instructions=instructions) as session:
         if transmission_guard is not None:
             transmission_guard()
         session.send(_encode(_user("Isolation preflight. Return an empty tasks array.")))
-        if _read_object(_turn(session, work, True), MAX_RECEIPT_BYTES) != {"tasks": []}:
-            raise ClaudeError("isolation")
+        preflight = _turn(session, work, True)
+        try:
+            reply = _read_object(preflight, MAX_RECEIPT_BYTES)
+        except ClaudeError:
+            raise ClaudeError("isolation", isolation_check="preflight_reply") from None
+        if reply != {"tasks": []}:
+            raise ClaudeError("isolation", isolation_check="preflight_reply")
         if transmission_guard is not None:
             transmission_guard()
-        session.send(_encode(_user(text, images)))
+        source = _encode(_user(text, images))
+        if on_source_attempt is not None:
+            on_source_attempt()
+        session.send(source)
         session.send(None)
         receipt = _turn(session, work, False)
-        while (line := session.read()) is not None:
-            if not _passive(_read_object(line)):
-                raise ClaudeError("isolation")
-        if session.wait() != 0:
-            raise ClaudeError("cli_error")
-        deadline.check()
+        _finish_session(session, deadline)
         return receipt
 
 
@@ -666,7 +736,8 @@ def _installed_version(command, program, fd, work, deadline):
     return version[1].decode("ascii") if version else None
 
 
-def _run_request(text, images, timeout, cancel, instructions, *, required_version=None, transmission_guard=None):
+def _run_request(text, images, timeout, cancel, instructions, *, required_version=None, transmission_guard=None,
+                 on_source_attempt=None):
     text, images = _input(text, images)
     deadline = _deadline(timeout, cancel, check_policy=True)
     try:
@@ -678,21 +749,22 @@ def _run_request(text, images, timeout, cancel, instructions, *, required_versio
             if required_version is not None and _installed_version(command, program, fd, work, deadline) != required_version:
                 raise ClaudeError("version_changed")
             return _exchange(command, program, fd, work, text, images, deadline, instructions=instructions,
-                             transmission_guard=transmission_guard)
+                             transmission_guard=transmission_guard, on_source_attempt=on_source_attempt)
     except ProcessInterrupted as error:
         disable_ai_for_session(error.code)
         raise ClaudeError(error.code) from None
     except ClaudeError as error:
-        disable_ai_for_session(error.code)
+        disable_ai_for_session(error.code, isolation_check=error.isolation_check)
         raise
     except OSError:
         raise ClaudeError("cli_error") from None
 
 
-def analyze_receipt(text, images=(), *, timeout=150.0, cancel=None, required_version=None, transmission_guard=None):
+def analyze_receipt(text, images=(), *, timeout=150.0, cancel=None, required_version=None, transmission_guard=None,
+                    on_source_attempt=None):
     """Obtain bounded result text for durable storage before task validation."""
     return _run_request(text, images, timeout, cancel, INSTRUCTIONS, required_version=required_version,
-                        transmission_guard=transmission_guard)
+                        transmission_guard=transmission_guard, on_source_attempt=on_source_attempt)
 
 
 def parse_task_update(raw):
@@ -808,8 +880,7 @@ def propose_task_commands(request, *, timeout=150.0, cancel=None, transmission_g
                         transmission_guard=transmission_guard)
 
 
-def check_subscription(*, timeout=CONNECTION_TIMEOUT, cancel=None):
-    """Verify the installed CLI and subscription login without sending source material."""
+def _check_subscription(*, timeout, cancel, inspect_session):
     deadline = _deadline(timeout, cancel)
     version = None
     try:
@@ -817,7 +888,13 @@ def check_subscription(*, timeout=CONNECTION_TIMEOUT, cancel=None):
         _check_policy()
         with _verified_binary(deadline) as (command, program, fd), TemporaryDirectory(prefix="schedule-claude-") as work:
             version = _installed_version(command, program, fd, work, deadline)
+            if inspect_session and version is None:
+                raise ClaudeError("version_unreadable")
             _auth(command, program, fd, work, deadline)
+            if inspect_session:
+                with _restricted_session(command, program, fd, work, deadline, instructions="") as session:
+                    session.send(None)
+                    _finish_session(session, deadline)
             return version
     except ClaudeError as error:
         error.cli_version = version
@@ -826,6 +903,16 @@ def check_subscription(*, timeout=CONNECTION_TIMEOUT, cancel=None):
         raise ClaudeError(error.code, cli_version=version) from None
     except OSError:
         raise ClaudeError("cli_error", cli_version=version) from None
+
+
+def check_subscription(*, timeout=CONNECTION_TIMEOUT, cancel=None):
+    """Verify the installed CLI and subscription login without sending source material."""
+    return _check_subscription(timeout=timeout, cancel=cancel, inspect_session=False)
+
+
+def check_connection(*, timeout=CONNECTION_TIMEOUT, cancel=None):
+    """Verify the CLI, subscription and pre-turn session controls without any model turn."""
+    return _check_subscription(timeout=timeout, cancel=cancel, inspect_session=True)
 
 
 def login_subscription():

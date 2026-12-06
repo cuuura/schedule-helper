@@ -64,6 +64,21 @@ class ExplicitDateGroundingTests(unittest.TestCase):
                         self.assertEqual(store.approve(source, [0], {0: None}), 1)
                 self.assertTrue(all(task["due"] is None for task in store.tasks()))
 
+    def test_notice_subject_can_qualify_the_same_named_deadline(self):
+        from schedule_helper.deadline_evidence import date_grounded
+
+        title = "연말 보존 상자 수량표 제출"
+        heading = "제목: 연말 보존 상자 수량 조사"
+        body = "보존 상자 수량표를 2030-12-31까지 제출하세요."
+        def grounded(header, line):
+            return date_grounded(DUE, DUE, [header + "\n" + line], title=title)
+
+        self.assertTrue(grounded(heading, body))
+        self.assertFalse(grounded("제목: 연말 휴가 안내", body))
+        self.assertFalse(grounded(heading, "연초 " + body))
+        self.assertFalse(grounded(heading, body.replace("수량표를", "수량표를 연초 기한인")))
+        self.assertFalse(grounded(heading, "교재 시안을 2030-12-31까지 제출하세요."))
+
     def test_omitted_deadlines_require_review_after_restart(self):
         cases = ("최종본 제출\n마감 2027-12-15", "최종본 제출 기한은 12월 15일까지입니다.",
                  "최종본 제출은 다음 주 금요일까지입니다.", "최종본 제출: 12/15(화) 18:00",

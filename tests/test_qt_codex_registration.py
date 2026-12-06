@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import TestCase, skipIf
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from schedule_helper.ai_selection import CLAUDE, CODEX, engine_problem, selection_snapshot
 
@@ -105,6 +105,28 @@ class CodexQuickInputTests(TestCase):
             self.dialog.analysis_changed.disconnect(finished)
         self.assertIsNone(self.dialog.attempt, self.dialog.message.text())
 
+    def _check_codex_from(self, control):
+        settings = self.window.ai_settings
+        loop = QEventLoop()
+        timeout = QTimer(singleShot=True, interval=4000)
+        timeout.timeout.connect(loop.quit)
+        outcomes = []
+
+        def finished(provider, _, outcome):
+            outcomes.append((provider, outcome))
+            loop.quit()
+
+        settings.connection_checked.connect(finished)
+        try:
+            control.click()
+            timeout.start()
+            loop.exec()
+        finally:
+            timeout.stop()
+            settings.connection_checked.disconnect(finished)
+        self.assertEqual(outcomes, [(CODEX, "verified")])
+        self.assertTrue(settings.codex_check.isEnabled())
+
     def _approve(self, dialog):
         confirmation = []
 
@@ -155,6 +177,101 @@ class CodexQuickInputTests(TestCase):
         self.assertEqual((source["state"], source["memo"], source["images"]), ("pending", MEMO, self.images))
         self.assertFalse(source["has_receipt"])
         self.assertEqual(self.store.tasks(), [])
+
+    def test_source_draft_recovers_from_codex_diagnostic_with_login_and_analysis_distinct(self):
+        from schedule_helper import claude, codex, codex_registration
+
+        report = codex.CodexStatus(True, True, "0.174.0", "ChatGPT 로그인 확인. 전체 도구 목록을 검증할 수 없습니다.")
+        self.dialog.memo.setText("진단 전에 적은 새 메모")
+        self.assertIn("Codex 연결", self.dialog.connection_button.text())
+        self.assertIn("로그인", self.dialog.message.text())
+        with (patch.object(codex, "check_subscription", return_value=report) as check,
+              patch.object(codex_registration, "analyze_receipt") as codex_call,
+              patch.object(claude, "analyze_receipt") as claude_call):
+            self.window.links["설정"].trigger()
+            self.window.settings_page.setCurrentIndex(1)
+            self.app.processEvents()
+            check.assert_not_called()
+            self._check_codex_from(self.dialog.connection_button)
+            check.assert_called_once_with(cancel=ANY)
+            self.window.input_return.click()
+            dialog = self.window.dialog
+            dialog.start()
+            self.assertFalse(dialog.analyze_button.isEnabled())
+            self.assertIn("이전 Codex 구독 로그인 확인 기록", dialog.message.text())
+            self.assertIn(codex.ISOLATION_MESSAGE, dialog.message.text())
+            self.assertEqual((dialog.source_id, dialog.memo.text()), (self.source_id, "진단 전에 적은 새 메모"))
+            self.window.links["설정"].trigger()
+            self.window.settings_page.setCurrentIndex(1)
+            self.app.processEvents()
+            check.assert_called_once_with(cancel=ANY)
+            codex_call.assert_not_called()
+            claude_call.assert_not_called()
+
+    def test_chat_codex_block_keeps_current_draft_and_local_queries_available(self):
+        from schedule_helper import codex, codex_registration, qt_chat
+
+        self.dialog.reject()
+        self.window.navigate("오늘 업무")
+        chat = self.window._ensure_chat()
+        chat.show()
+        self.assertIn("Codex 연결", chat.connection_button.text())
+        self.assertIn("ChatGPT 구독 로그인 상태", chat.engine_notice.text())
+        draft = "어떤 순서로 준비하면 좋을까요?"
+        report = codex.CodexStatus(True, True, "0.174.0", "ChatGPT 로그인 확인. 전체 도구 목록을 검증할 수 없습니다.")
+        with (patch.object(codex, "check_subscription", return_value=report) as check,
+              patch.object(qt_chat, "propose_task_commands") as claude_call,
+              patch.object(codex_registration, "analyze_receipt") as codex_call):
+            chat.question.setText(draft)
+            chat.send_button.click()
+            self.assertEqual(chat.question.text(), draft)
+            self.assertIsNone(chat.job)
+            self.assertIn(codex.ISOLATION_MESSAGE, chat.engine_notice.text())
+            check.assert_not_called()
+            self._check_codex_from(chat.connection_button)
+            self.assertFalse(chat.isVisible())
+            self.window.chat_return.click()
+            self.assertEqual(chat.question.text(), draft)
+            self.assertIn("이전 Codex 구독 로그인 확인 기록", chat.engine_notice.text())
+            self.window.ai_settings.use_claude_button.click()
+            self.assertEqual(chat.question.text(), draft)
+            self.assertIn("Claude Code", chat.engine_notice.text())
+            self.assertNotIn(codex.ISOLATION_MESSAGE, chat.notice.text())
+            with patch.object(self.window.ai_settings, "diagnose") as diagnose:
+                chat.connection_button.click()
+                self.window.chat_return.click()
+                diagnose.assert_not_called()
+            self.assertEqual(chat.question.text(), draft)
+            self.window.ai_settings.use_codex_button.click()
+            chat.question.setText("오늘 할 일 알려줘")
+            chat.send_button.click()
+            self.assertEqual(chat.question.text(), "")
+            self.assertIn("로컬 조회", chat.history.toPlainText())
+            check.assert_called_once_with(cancel=ANY)
+            claude_call.assert_not_called()
+            codex_call.assert_not_called()
+
+    def test_claude_quick_input_settings_link_preserves_draft_without_starting_a_check(self):
+        from schedule_helper import claude, codex, subscription_probe
+
+        settings = self.window.ai_settings
+        settings.use_claude_button.click()
+        with patch.object(claude, "analyze_receipt", side_effect=claude.ClaudeError("auth")) as analyze:
+            self._analyze()
+            analyze.assert_called_once()
+        self.assertEqual(self.dialog.connection_button.text(), "AI 연결 설정 열기")
+        self.assertTrue(self.dialog.connection_button.isVisible())
+        with (patch.object(claude, "check_subscription") as claude_check,
+              patch.object(codex, "check_subscription") as codex_check,
+              patch.object(subscription_probe, "run_probe") as fixture):
+            self.dialog.connection_button.click()
+            self.assertTrue(self.window.input_return.isVisible())
+            self.app.processEvents()
+            self.window.input_return.click()
+            self.assertEqual((self.window.dialog.source_id, self.window.dialog.memo.text()), (self.source_id, MEMO))
+            claude_check.assert_not_called()
+            codex_check.assert_not_called()
+            fixture.assert_not_called()
 
     def test_codex_adapter_refusal_never_falls_back_to_claude(self):
         from schedule_helper import claude

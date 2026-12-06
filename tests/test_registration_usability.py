@@ -100,12 +100,12 @@ class RegistrationUsabilityTests(TestCase):
                 self.app.processEvents()
 
     @contextmanager
-    def executable_fixture(self, available):
+    def executable_fixture(self, available, *, failure_mode="auth"):
         test_file = Path(__file__).resolve()
         if available:
             command = [str(test_file), "--local-fixture", str(self.marker)]
         else:
-            command = [str(test_file.with_name("claude_cli_fixture.py")), "auth", str(self.marker)]
+            command = [str(test_file.with_name("claude_cli_fixture.py")), failure_mode, str(self.marker)]
 
         @contextmanager
         def fixture(_deadline):
@@ -209,6 +209,25 @@ class RegistrationUsabilityTests(TestCase):
             self.assertEqual(entered, [(original, ""), (QDialog.DialogCode.Rejected, due)])
             self.assertFalse(dialog.isVisible())
         self.assert_reopened(source_id, title, due, original)
+
+    def test_isolation_failure_keeps_source_and_explains_disabled_analysis(self):
+        notice = "합성 일정 안내\n예비 수강 신청은 2027년 1월 28일부터 29일까지입니다."
+        with self.window() as (window, store):
+            dialog = self.paste_new_notice(window, notice)
+            with self.executable_fixture(available=False, failure_mode="tool_inventory"):
+                self.analyze(dialog)
+            self.assertFalse(self.marker.exists())
+            self.assertEqual(store.source(dialog.source_id)["input"], notice)
+            self.assertFalse(dialog.analyze_button.isEnabled())
+            self.assertTrue(dialog.manual.isEnabled())
+            self.assertIn("다시 열기", dialog.message.text())
+            self.assertTrue(dialog.copy_diagnostics.isVisible())
+            dialog.copy_diagnostics.click()
+            report = self.app.clipboard().text()
+            self.assertIn("tool_inventory", report)
+            self.assertIn("Codex", report)
+            self.assertNotIn(notice, report)
+            self.assertNotIn(str(self.path), report)
 
     def test_fixture_executable_submits_real_ui_task_once_with_visible_date_and_csv(self):
         with self.window() as (window, store):

@@ -519,16 +519,16 @@ try {
     Press-Control $window 'Codex 사용' $button
     [void](Wait-Control $window 'Codex · 자료 분석 보류' $null)
     Save-Window $window '05-codex-selected'
-    Press-Control $window 'Claude 진단 도구…' $button
-    $guarded = Wait-Window 'Claude 등록 시험'
-    [void](Wait-Control $guarded 'Claude 로그인만 확인' $button)
-    $oneCase = [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, '합성 공문 1건 시험…')
-    [void](Wait-For 'Codex selection blocks quota-bearing Claude registration' {
-        $candidate = $guarded.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $oneCase)
-        $candidate -and -not $candidate.Current.IsEnabled
+    [void](Wait-For 'Codex settings hide Claude checks and trial' {
+        -not (Find-Control $window 'Claude 진단 도구…' $button) -and
+        -not (Find-Control $window '합성 공문 등록 시험…' $button) -and
+        -not (Find-Control $window 'Claude Code 연결 확인' $button)
     })
-    Save-Window $guarded '10-codex-diagnostic-guard'
-    Press-Control $guarded '닫기' $button
+    Press-Control $window 'Codex 연결 확인' $button
+    [void](Wait-Control $window '설치된 Codex CLI를 찾지 못했습니다\.' $null -Regex)
+    [void](Wait-Control $window '분석 보류 · 전송 없음' $null)
+    if (Get-Window 'Claude 등록 시험') { throw 'The Codex diagnostic opened a Claude trial' }
+    Save-Window $window '10-codex-diagnostic-guard'
     Press-Control $window 'Claude Code 사용' $button
     Press-Control $window '업무 기록' $navigation
     [void](Wait-Control $window '검색·기록·보고' $tab)
@@ -541,12 +541,10 @@ try {
     Press-Control $window '보내기' $button
     [void](Wait-Control $window '공식 Claude Code CLI를 찾지 못했습니다.' $null)
     Press-Control $window 'AI 연결 설정…' $button
-    Press-Control $window '합성 공문 등록 시험…' $button
-    $probe = Wait-Window 'Claude 등록 시험'
-    Press-Control $probe 'Claude 로그인만 확인' $button
-    [void](Wait-Control $probe '공식 Claude Code를 실행하지 못했습니다.' $null)
-    Save-Window $probe '04-signed-out-test-guidance'
-    Press-Control $probe '닫기' $button
+    Press-Control $window 'Claude Code 연결 확인' $button
+    [void](Wait-Control $window '공식 Claude Code를 (?:실행하지 못했습니다|찾지 못했습니다)\.' $null -Regex)
+    if (Get-Window 'Claude 등록 시험') { throw 'The primary Claude connection check opened a registration trial' }
+    Save-Window $window '04-signed-out-test-guidance'
     Press-Control $window '작성하던 대화로 돌아가기' $button
     $restored = Read-Control (Wait-Control $window '업무 대화 입력' $null)
     if ($restored.Trim() -ne $draft) { throw 'Connection settings lost the original unsent draft' }

@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from schedule_helper import codex
 from schedule_helper._claude_process import Deadline, ProcessInterrupted
@@ -93,6 +93,18 @@ class CodexStatusTests(unittest.TestCase):
                     "thread/start", "tools/list",
                 ])
                 self.assertEqual(requests[0][-1]["params"], {"threadId": "marker"})
+
+    def test_connection_diagnostic_codes_distinguish_login_and_version_failures(self):
+        for replies, expected in (
+            ([(1, [])], "version_unreadable"),
+            ([(0, ["codex-cli 0.174.0"]), (1, ["Not logged in"])], "auth"),
+            ([(0, ["codex-cli 0.174.0"]), (2, ["untrusted provider text"])], "login_unverified"),
+        ):
+            with self.subTest(expected=expected), TemporaryDirectory() as work:
+                with patch.object(codex, "_run", side_effect=replies):
+                    status = codex._read_status(Path("codex.exe"), work, Deadline(2, None))
+                self.assertEqual(status.status_code, expected)
+                self.assertFalse(status.subscription)
 
     def test_metadata_process_timeout_does_not_erase_the_verified_login(self):
         with (
@@ -210,7 +222,7 @@ class CodexFallbackTests(unittest.TestCase):
                 with patch.object(codex, "check_subscription", return_value=report) as probe:
                     QTest.mouseClick(check, Qt.MouseButton.LeftButton)
                     self.wait(check.isEnabled)
-                    probe.assert_called_once_with()
+                    probe.assert_called_once_with(cancel=ANY)
                 self.assertIn("0.172.0", settings.codex_status.text())
                 self.assertEqual(settings.claude_status.text(), "연결 확인 전")
                 self.assertIsNone(store.get_setting("ai_engine"))
@@ -238,7 +250,7 @@ class CodexFallbackTests(unittest.TestCase):
             settings.show()
             try:
                 failure = claude.ClaudeError("auth", cli_version="2.1.337", custom_config_ignored=True)
-                with (patch.object(claude, "check_subscription", side_effect=failure),
+                with (patch.object(claude, "check_connection", side_effect=failure),
                       patch.object(claude, "login_subscription", return_value="2.1.337") as login):
                     settings.claude_check.click()
                     self.wait(settings.claude_check.isEnabled)
@@ -252,7 +264,7 @@ class CodexFallbackTests(unittest.TestCase):
                     self.wait(settings.claude_check.isEnabled)
                     login.assert_called_once_with()
                 self.assertIn("2.1.337", settings.claude_status.text())
-                self.assertTrue(settings.registration_check.property("primary"))
+                self.assertTrue(settings.claude_check.property("primary"))
                 self.assertIsNotNone(store.get_setting("claude_login_verified_utc"))
                 self.assertEqual(settings.claude_registration.text(), "합성 자료 등록 검증 전")
                 dialog = settings.open_subscription_probe()
@@ -265,12 +277,20 @@ class CodexFallbackTests(unittest.TestCase):
                                               "registration": {"verified": True}})
                 self.assertIn("검증 성공", settings.claude_registration.text())
                 self.assertIsNotNone(store.get_setting("claude_test_verified_utc"))
+                dialog.report_completed.emit({"mode": "registration-only", "subscription_check": "verified",
+                                              "cli_version": "2.1.309", "status": "partial",
+                                              "registration": {"verified": False, "status": "isolation"}})
+                self.assertIn("2.1.309", settings.claude_status.text())
+                self.assertIn("격리", settings.claude_registration.text())
+                dialog.report_completed.emit({"mode": "auth-only", "subscription_check": "auth",
+                                              "cli_version": "2.1.309", "status": "partial"})
+                self.assertIn("구독 로그인이 필요", settings.claude_status.text())
                 dialog.close()
-                self.assertTrue(settings.registration_check.isVisible())
-                with patch.object(claude, "check_subscription", return_value="2.1.337"):
+                self.assertFalse(settings.registration_check.isVisible())
+                with patch.object(claude, "check_connection", return_value="2.1.337"):
                     settings.claude_check.click()
                     self.wait(settings.claude_check.isEnabled)
-                self.assertIn("검증 성공", settings.claude_registration.text())
+                self.assertIn("격리", settings.claude_registration.text())
                 reopened = AiSettings(store, lambda: None)
                 self.assertIn("구독 확인", reopened.previous_checks.text())
                 self.assertIn("합성 등록", reopened.previous_checks.text())
@@ -311,7 +331,9 @@ class CodexFallbackTests(unittest.TestCase):
                 self.assertIsNone(dialog.attempt)
                 self.assertEqual(store.get_setting("ai_engine"), "codex")
                 self.assertIn(codex.ISOLATION_MESSAGE, dialog.message.text())
-                QTest.mouseClick(dialog.connection_button, Qt.MouseButton.LeftButton)
+                with patch.object(window.ai_settings, "diagnose") as diagnose:
+                    QTest.mouseClick(dialog.connection_button, Qt.MouseButton.LeftButton)
+                    diagnose.assert_called_once_with("codex")
                 self.assertEqual(store.get_setting("ai_engine"), "codex")
                 self.assertEqual(calls, [])
                 QTest.mouseClick(window.ai_settings.use_claude_button, Qt.MouseButton.LeftButton)

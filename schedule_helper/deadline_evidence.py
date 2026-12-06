@@ -46,6 +46,23 @@ def _flat(text):
     return " ".join(unicodedata.normalize("NFKC", text).split())
 
 
+def _subject_period(title, previous, owner):
+    # A subject may supply a period for a named form in the immediately following deadline.
+    match = re.fullmatch(r"(연말|연초|상반기|하반기)\s+(.+)\s+(?:제출|회신|송부)", _flat(title or ""))
+    if not match:
+        return None
+    period, form = match.groups()
+    form = "".join(form.split())
+    subject_name = form.removesuffix("표")
+    if (len(subject_name) < 2 or not owner.startswith(form)
+            or set(re.findall(r"연말|연초|상반기|하반기", owner)) - {period}):
+        return None
+    heading = re.fullmatch(r"제목\s*[:：]\s*(.+)", previous)
+    if heading and "".join(heading[1].split()).startswith(period + subject_name):
+        return period
+    return None
+
+
 def date_grounded(due, evidence, originals, *, title=None):
     """Require a literal date quote in a deadline field belonging to the proposal."""
     quote = _flat(evidence or "")
@@ -93,6 +110,8 @@ def date_grounded(due, evidence, originals, *, title=None):
                             owner = " ".join([*previous_rows, owner])
                     owner = "".join(owner.casefold().split())
                     terms = title_terms - _TABLE_FORM_TERMS if in_table else title_terms
+                    if not in_table and (period := _subject_period(title, previous, owner)):
+                        terms = terms - {period}
                     if (title is None or terms) and all(term in owner for term in terms):
                         return True
     return False

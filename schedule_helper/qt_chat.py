@@ -10,12 +10,12 @@ from threading import Event, Thread
 
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTextBrowser,
+    QApplication, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
 from .claude import ClaudeError, disable_ai_for_session, propose_task_commands, session_block_reason
-from .ai_selection import CLAUDE, SELECTION_CHANGED, engine_label, engine_problem, selection_snapshot
+from .ai_selection import CLAUDE, CODEX, SELECTION_CHANGED, codex_diagnostic_notice, engine_label, engine_problem, selection_snapshot
 from .command_intent import direct_user_input, workspace_reset_requested
 from .command_store import CommandReceiptError, CommandService, can_begin_without_task, change_requested
 from .qt_chat_input import ChatDraft, ChatInput
@@ -39,6 +39,18 @@ class _ChatJob:
     selection: tuple[str | None, str | None]
     command: bool = False
     followup: tuple | None = None
+
+
+@dataclass(frozen=True)
+class _ChatFailure:
+    message: str
+    status: str
+    cli_version: str | None = None
+    isolation_check: str | None = None
+
+    @classmethod
+    def from_claude(cls, error):
+        return cls(str(error), error.code, error.cli_version, error.isolation_check)
 
 
 def _summary_requested(question):
@@ -76,6 +88,7 @@ class TaskChat(QWidget):
         self._scope = None
         self._drafts = {}
         self._retry_followup = None
+        self._diagnostic_selection = None
         self.pending = None
         self.review_id = None
         self.limit = 20
@@ -146,6 +159,8 @@ class TaskChat(QWidget):
         self.notice = self._label("", "muted")
         self.notice.setAccessibleDescription("업무 대화 상태")
         layout.addWidget(self.notice)
+        self.diagnostic_copy = self._button("진단 정보 복사", self._copy_diagnostics)
+        layout.addWidget(self.diagnostic_copy, alignment=Qt.AlignmentFlag.AlignLeft)
 
         self.finished.connect(self.receive, Qt.ConnectionType.QueuedConnection)
         self._refresh()
@@ -271,10 +286,54 @@ class TaskChat(QWidget):
         self.refresh_analysis_engine()
 
     def refresh_analysis_engine(self):
-        engine, _ = selection_snapshot(self.store)
+        selection = selection_snapshot(self.store)
+        engine = selection[0]
         problem = engine_problem(engine) or session_block_reason()
-        self.engine_notice.setText(problem or f"{engine_label(engine)} · 현재 메시지와 관련 업무·최근 대화를 전송합니다.")
+        if engine == CODEX and problem:
+            notice = f"{problem}\n{codex_diagnostic_notice(self.store)}"
+        else:
+            notice = problem or f"{engine_label(engine)} · 현재 메시지와 관련 업무·최근 대화를 전송합니다."
+        self.engine_notice.setText(notice)
+        if hasattr(self, "connection_button"):
+            self.connection_button.setText("Codex 연결 확인…" if engine == CODEX else "AI 연결 설정…")
+        self.diagnostic_copy.setVisible(engine is not None and (
+            self._diagnostic_selection == selection or bool(problem)))
         self._enable()
+
+    def _record_analysis_failure(self, selection, status, **fields):
+        from .ai_diagnostics import record
+
+        engine = selection[0]
+        if engine in (CLAUDE, CODEX) and selection == selection_snapshot(self.store):
+            try:
+                saved = record(self.store, engine, "analysis", status=status, **fields)
+            except (OSError, sqlite3.Error):
+                return
+            if not saved:
+                return
+            self._diagnostic_selection = selection
+
+    def _record_codex_hold(self, selection):
+        if self._diagnostic_selection != selection:
+            self._record_analysis_failure(selection, "isolation_unverified", phase="preflight", source_attempted=False)
+
+    @Slot()
+    def _copy_diagnostics(self):
+        from .ai_diagnostics import format_report
+
+        selection = selection_snapshot(self.store)
+        if selection[0] == CODEX and engine_problem(CODEX):
+            self._record_codex_hold(selection)
+        try:
+            QApplication.clipboard().setText(format_report(self.store))
+        except (OSError, RuntimeError, sqlite3.Error):
+            self.notice.setText("진단 정보를 복사하지 못했습니다.")
+            return
+        self.notice.setText("진단 정보를 복사했습니다.")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh_analysis_engine()
 
     @staticmethod
     def _change_text(row):
@@ -319,6 +378,9 @@ class TaskChat(QWidget):
             return
         selection = selection_snapshot(self.store)
         if problem := engine_problem(selection[0]):
+            if selection[0] == CODEX:
+                self._record_codex_hold(selection)
+                problem = "작성 중인 메시지를 유지했습니다."
             self.notice.setText(problem)
             return
         selected = self._scope
@@ -337,6 +399,7 @@ class TaskChat(QWidget):
 
         event = Event()
         self.job = _ChatJob(request["id"], event, selected, draft, selection)
+        self._diagnostic_selection = None
         self.question.clear()
         self.notice.setText("Claude Code의 구독과 도구 격리를 확인하고 있습니다.")
         self._refresh()
@@ -347,10 +410,12 @@ class TaskChat(QWidget):
                 proposal = self.engine(safe["title"], safe["question"], safe["due_date"],
                                        context=safe["context"], cancel=event)
                 error = None if not event.is_set() else "대화를 취소했습니다."
-            except (ClaudeError, TransmissionError) as failure:
+            except ClaudeError as failure:
+                proposal, error = None, _ChatFailure.from_claude(failure)
+            except TransmissionError as failure:
                 proposal, error = None, str(failure)
             except Exception:
-                proposal, error = None, "대화에 실패했습니다. 업무는 직접 수정할 수 있습니다."
+                proposal, error = None, _ChatFailure("대화에 실패했습니다. 업무는 직접 수정할 수 있습니다.", "failed")
             try:
                 self.finished.emit(request["id"], proposal, error)
             except RuntimeError:
@@ -395,6 +460,9 @@ class TaskChat(QWidget):
             return
         selection = selection_snapshot(self.store)
         if problem := engine_problem(selection[0]):
+            if selection[0] == CODEX:
+                self._record_codex_hold(selection)
+                problem = "작성 중인 메시지를 유지했습니다. 로컬 업무 조회는 사용할 수 있습니다."
             self.notice.setText(problem)
             return
         selected = self._target() if direct and not summarize else None
@@ -458,6 +526,7 @@ class TaskChat(QWidget):
         cancel = Event()
         followup_key = (context_task["id"], context_task["created_utc"]) if followup or keep_context else None
         self.job = _ChatJob(request["id"], cancel, scope, draft, selection, command=True, followup=followup_key)
+        self._diagnostic_selection = None
         self._retry_followup = None
         self.question.clear()
         notice = ("구독과 도구 격리를 확인한 뒤 업무 명령을 제안합니다." if writing else
@@ -473,10 +542,12 @@ class TaskChat(QWidget):
             try:
                 proposal = propose_task_commands(safe, cancel=cancel, transmission_guard=guard)
                 error = None
-            except (ClaudeError, TransmissionError) as failure:
+            except ClaudeError as failure:
+                proposal, error = None, _ChatFailure.from_claude(failure)
+            except TransmissionError as failure:
                 proposal, error = None, str(failure)
             except Exception:
-                proposal, error = None, "업무 명령 응답을 읽지 못했습니다."
+                proposal, error = None, _ChatFailure("업무 명령 응답을 읽지 못했습니다.", "failed")
             try:
                 self.finished.emit(request["id"], proposal, error)
             except RuntimeError:
@@ -511,6 +582,10 @@ class TaskChat(QWidget):
             error = "대화를 취소했습니다."
         elif selection_snapshot(self.store) != job.selection:
             error = SELECTION_CHANGED
+        if isinstance(error, _ChatFailure):
+            self._record_analysis_failure(job.selection, error.status, cli_version=error.cli_version,
+                                          isolation_check=error.isolation_check)
+            error = error.message
         self.job = None
         if job.command:
             if not same_target:
@@ -529,6 +604,7 @@ class TaskChat(QWidget):
                     message = "" if saved else "대화 대상이 변경되었습니다."
                 except ValueError:
                     disable_ai_for_session("invalid_response")
+                    self._record_analysis_failure(job.selection, "invalid_response", phase="validation", receipt_received=True)
                     message = session_block_reason()
                     self.store.finish_task_chat_without_response(request_id, message)
                     self._restore_draft(job)
@@ -561,6 +637,7 @@ class TaskChat(QWidget):
         except CommandReceiptError:
             self.commands.dismiss(request_id, failed=True)
             disable_ai_for_session("invalid_response")
+            self._record_analysis_failure(job.selection, "invalid_response", phase="validation", receipt_received=True)
             self._restore_draft(job)
             self.notice.setText(session_block_reason())
         except (ValueError, OSError, sqlite3.Error) as problem:
