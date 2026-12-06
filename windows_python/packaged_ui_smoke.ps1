@@ -95,8 +95,8 @@ function Find-Control($Owner, [string]$Name, $Type, [switch]$Regex) {
     foreach ($item in $Owner.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any)) {
         $current = $item.Current
         if ($current.IsOffscreen -or -not $current.IsEnabled) { continue }
-        $matches = if ($Regex) { $current.Name -match $Name } else { $Name -eq '' -or $current.Name -eq $Name }
-        if ($matches -and ($null -eq $Type -or $current.ControlType -eq $Type)) {
+        $nameMatches = if ($Regex) { $current.Name -match $Name } else { $Name -eq '' -or $current.Name -eq $Name }
+        if ($nameMatches -and ($null -eq $Type -or $current.ControlType -eq $Type)) {
             return $item
         }
     }
