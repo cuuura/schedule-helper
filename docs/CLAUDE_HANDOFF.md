@@ -1,6 +1,6 @@
 # Claude Code 개발 인수인계 · ScheduleHelper
 
-이 문서는 cuuura/schedule-helper의 Windows x64용 Python/PySide6 앱을 검토할 개발자용이다. 사용자는 Codex 자료 분석 연동을 구현하되 **기존 전송 기준을 유지하고 합성 검증까지 진행**하기로 결정했다. 여기서 Claude는 저장소를 검토하는 개발 에이전트이고, 앱의 Claude Code 구독 엔진은 별도의 제품 기능이다.
+이 문서는 cuuura/schedule-helper의 Windows x64용 Python/PySide6 앱을 검토할 개발자용이다. 이번 승인에서는 두 구독 엔진 모두 선택 자료에 전송 정책을 적용하고, 해당 공식 CLI와 같은 실행에서 비공개 파일 읽기·셸 실행·외부 도구 호출을 차단하는지 확인한다. 여기서 Claude는 저장소를 검토하는 개발 에이전트이고, 앱의 Claude Code 구독 엔진은 별도의 제품 기능이다.
 
 ## 검토 시작점
 
@@ -36,7 +36,7 @@
 | 실제 앱 | 설정에서 Codex 연결 확인·사용 선택 → 빠른 입력 → 전송 가능 여부. 설치·ChatGPT 구독 확인과 자료 전송 승인은 별개다. 연결 확인이나 설정 왕복에서 원문 전송과 자동 Claude 전환은 모두 0회여야 한다. 실행 파일의 서명, 선택 변경 이력, 전송 직전의 자료 버전·설정을 함께 본다. [공식 실행파일 탐지](../schedule_helper/codex.py) · [엔진 선택](../schedule_helper/ai_selection.py) · [빠른 입력](../schedule_helper/qt_input.py) · [전송 정책](../schedule_helper/transmission.py) |
 | 합성 분석 | 테스트가 로컬 수신기에 텍스트·이미지를 보내고 고정 응답을 돌려준다. 요청과 다른 턴의 응답, 도구 호출, 잘린 출력, 취소 후 응답을 시험한다. 유효한 결과는 제품 등록 계약을 거쳐 미리보기로 가야 한다. 승인 전후 건수, 원본 연결과 마감을 DB 재개 후에도 대조한다. [프로토콜](../schedule_helper/codex_registration.py) · [접수 계약](../schedule_helper/claude.py) · [Qt 재현 시험](../tests/test_qt_codex_registration.py) |
 
-G1을 개방하려면 배포 바이너리의 서명·버전·개인 구독, **같은 세션**의 전체 내장·호스팅·외부 도구와 설정 격리, Windows 실측과 구독 품질 시험이 필요하다. 빈 MCP 목록, 읽기 전용 샌드박스, 합성 응답 성공만으로 이 조건을 충족했다고 기록하지 않는다. API 키나 별도 공개 모델 API로 전환하는 것은 사용자 결정 밖이다. CLI가 바뀌면 자료 없는 상태에서 공식 인터페이스부터 다시 측정한다. [합격 조건](../PLAN_ACCEPTANCE.md#g-codex-분석-합격-기준)
+Claude와 Codex는 선택한 공식 CLI 버전에서 비공개 파일 읽기·셸 실행·외부 도구 호출 차단을 검증하고 같은 실행에 적용해야 한다. 전체 도구 수는 선택적 진단이다. 확인할 수 없는 제한은 엔진·버전과 함께 안내한다. 일반 사용자는 합성 시험을 선행할 필요 없이 선택 자료에 정책·가림을 적용해 등록할 수 있다. Windows EXE에서 실제 구독으로 합성 텍스트를 분석·저장하고 재시작한 달력에서 확인한 경우에만 실구독 등록이 검증된 것으로 기록한다. 20건·이미지 5유형 품질 측정은 별도다. [승인 기준](../PLAN_ACCEPTANCE.md#g-codex-분석-합격-기준) · [인수 시험](qa/AGENT-CAPABILITIES.md)
 
 ## 저장소 루트에서 재현
 

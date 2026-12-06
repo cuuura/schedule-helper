@@ -178,8 +178,32 @@ class AiEnginePanelTests(unittest.TestCase):
             consent.assert_not_called()
             runner.assert_not_called()
         self.assertIn("세션 사전 설정 확인", panel.claude_status.text())
+        self.assertTrue(panel.claude_registration.isVisible())
+        self.assertIn("등록 검증 전", panel.claude_registration.text())
+        self.assertIsNone(self.store.get_setting("claude_test_verified_utc"))
         self.assertFalse(panel.registration_check.isVisible())
         self.assertFalse(self.store.tasks())
+
+    def test_claude_preserves_verified_login_when_later_session_check_fails(self):
+        from schedule_helper import claude
+
+        panel = self.make_panel("claude-code")
+        with patch.object(claude, "check_connection", side_effect=claude.ClaudeError(
+                "isolation", isolation_check="mcp_inventory", cli_version="2.1.309", subscription_verified=True)):
+            panel.claude_check.click()
+            self.wait(panel.claude_check.isEnabled)
+        self.assertIn("구독 로그인 확인", panel.claude_status.text())
+        self.assertIn("MCP", panel.claude_status.text())
+        self.assertIn("분석 점검 실패", panel.status_summary())
+        self.assertIsNotNone(self.store.get_setting("claude_login_verified_utc"))
+        self.assertIsNone(self.store.get_setting("claude_test_verified_utc"))
+        self.assertIn("등록 검증 전", panel.claude_registration.text())
+
+        with patch.object(claude, "check_connection", side_effect=claude.ClaudeError("isolation", isolation_check="policy")):
+            panel.claude_check.click()
+            self.wait(panel.claude_check.isEnabled)
+        self.assertNotIn("구독 로그인 확인", panel.claude_status.text())
+        self.assertNotIn("로그인 확인", panel.status_summary())
 
     def test_optional_claude_trial_is_opened_from_advanced_settings(self):
         panel = self.make_panel("claude-code")
@@ -217,7 +241,7 @@ class AiEnginePanelTests(unittest.TestCase):
         self.assertTrue(panel.use_claude_button.isVisible())
         self.assertTrue(panel.codex_check.isVisible())
         self.assertTrue(panel.codex_details.isVisible())
-        self.assertIn("자료 분석 보류", panel.analysis_engine.text())
+        self.assertIn("Codex", panel.analysis_engine.text())
 
         report = codex.CodexStatus(True, True, "0.174.0", "ChatGPT 로그인을 확인했습니다. 전체 도구 목록 조회를 지원하지 않습니다.",
                                    metadata_status="unsupported")
@@ -232,10 +256,126 @@ class AiEnginePanelTests(unittest.TestCase):
             self.assertIsInstance(check.call_args.kwargs["cancel"], Event)
             claude_check.assert_not_called()
             analyze.assert_not_called()
-        self.assertIn("ChatGPT 로그인", panel.codex_status.text())
-        self.assertIn("전체 도구 목록", panel.codex_status.text())
-        self.assertIn("자료 분석 보류", panel.analysis_engine.text())
+        self.assertIn("ChatGPT 구독 로그인 확인", panel.codex_status.text())
+        self.assertNotIn("전체 도구 목록", panel.codex_status.text())
+        self.assertNotIn("전체 도구 목록", panel.codex_runtime.text())
+        self.assertIn("접근 제한", panel.codex_runtime.text())
+        self.assertIn("빠른 입력 등록 보류", panel.codex_runtime.text())
+        self.assertIn("전용 구독 로그인", panel.codex_runtime.text())
+        self.assertIn("빠른 입력 등록 보류", panel.analysis_engine.text())
         self.assertEqual(self.store.get_setting("ai_engine"), "codex")
+
+    def test_connection_history_and_login_only_are_reported_precisely(self):
+        self.store.set_setting("claude_login_verified_utc", "malformed")
+        panel = self.make_panel("claude-code")
+        self.assertEqual(panel.status_summary(), "Claude Code · 연결 확인 전")
+        self.assertEqual(panel.previous_checks.text(), "")
+        panel.show_registration_status({"mode": "auth-only", "subscription_check": "verified", "cli_version": "2.1.309"})
+        self.assertEqual(panel.status_summary(), "Claude Code · 로그인 확인")
+        self.assertIsNone(self.store.get_setting("claude_test_verified_utc"))
+
+    def test_codex_profile_login_is_only_an_explicit_action(self):
+        from schedule_helper import codex, codex_login
+
+        panel = self.make_panel("codex")
+        release = Event()
+
+        def login(*, cancel):
+            release.wait(3)
+            return codex.CodexStatus(True, True, "0.174.0", "fixture result", metadata_status="unverified",
+                                     integration_subscription=True)
+
+        signed_out = codex.CodexStatus(True, False, "0.174.0", "기본 Codex CLI는 로그아웃 상태입니다.", status_code="auth")
+        with (patch.object(codex, "check_subscription", return_value=signed_out) as check,
+              patch.object(codex_login, "login_subscription", side_effect=login) as run,
+              patch("schedule_helper.qt_subscription_probe._run_probe") as runner):
+            panel.codex_check.click()
+            self.wait(panel.codex_check.isEnabled)
+            check.assert_called_once()
+            run.assert_not_called()
+            self.assertIn("로그아웃", panel.codex_status.text())
+            self.assertTrue(panel.codex_login.isEnabled())
+            panel.codex_login.click()
+            try:
+                self.wait(lambda: run.call_count == 1)
+                self.assertIn("로그인 창", panel._connection_mask.labelText())
+                panel.codex_login.click()
+            finally:
+                release.set()
+                self.wait(panel.codex_login.isEnabled)
+            run.assert_called_once()
+            self.assertIsInstance(run.call_args.kwargs["cancel"], Event)
+            runner.assert_not_called()
+        self.assertIn("구독 로그인 확인", panel.codex_status.text())
+        self.assertIn("전용 프로필", panel.codex_status.text())
+        self.assertIn("요청마다 확인", panel.codex_runtime.text())
+        self.assertNotIn("보류", panel.status_summary())
+        self.assertEqual(self.store.get_setting("ai_engine"), "codex")
+
+    def test_cancel_profile_login_does_not_mark_the_account_signed_in(self):
+        from schedule_helper import codex, codex_login
+
+        panel = self.make_panel("codex")
+        entered, stopped = Event(), Event()
+
+        def login(*, cancel):
+            entered.set()
+            if cancel.wait(2):
+                stopped.set()
+            return codex.CodexStatus(True, True, "0.174.0", "late success", integration_subscription=True)
+
+        with patch.object(codex_login, "login_subscription", side_effect=login):
+            panel.codex_login.click()
+            self.wait(entered.is_set)
+            stop = panel._connection_mask.findChild(QPushButton, "agentConnectionCancel")
+            self.assertEqual(stop.text(), "로그인 중단")
+            stop.click()
+            self.wait(stopped.is_set)
+            self.wait(panel.codex_login.isEnabled)
+        self.assertIn("취소", panel.codex_status.text())
+        self.assertIsNone(self.store.get_setting("codex_login_verified_utc"))
+        self.assertIsNone(panel._stop_login_on_quit)
+
+    def test_restricted_codex_connection_allows_quick_input_without_starting_analysis(self):
+        from schedule_helper import codex, codex_registration
+        from schedule_helper.desktop import Workspace
+
+        self.store.set_setting("ai_engine", "codex")
+        with patch.object(codex, "registration_transport_available", return_value=True):
+            workspace = Workspace(self.store)
+            workspace.clock.stop()
+            self.addCleanup(self.delete, workspace)
+            panel = workspace.ai_settings
+            self.assertIn("확인 전", panel.analysis_engine.text())
+            report = codex.CodexStatus(True, True, "0.176.0-alpha.25", "fixture", analysis_available=True,
+                                       metadata_status="restricted", integration_subscription=True)
+            with (patch.object(codex, "check_subscription", return_value=report) as check,
+                  patch.object(codex_registration, "analyze_receipt") as analyze):
+                panel.codex_check.click()
+                self.wait(panel.codex_check.isEnabled)
+                source = self.store.create_source("공개 시험 자료입니다. 2027년 4월 9일까지 회신하세요.")
+                workspace.open_input(source)
+                self.addCleanup(self.delete, workspace.dialog)
+                workspace.dialog.refresh_analysis_engine()
+                self.assertTrue(workspace.dialog.analyze_button.isEnabled())
+                self.assertIn("사전 점검 확인", panel.analysis_engine.text())
+                self.assertNotIn("보류", panel.status_summary())
+                check.assert_called_once()
+                analyze.assert_not_called()
+
+    def test_codex_unsupported_runtime_does_not_look_like_a_login_failure(self):
+        from schedule_helper import codex
+
+        panel = self.make_panel("codex")
+        report = codex.CodexStatus(False, False, None, "이 연결 확인은 Windows 공식 Codex CLI를 지원합니다.",
+                                   status_code="unsupported_platform")
+        with patch.object(codex, "check_subscription", return_value=report):
+            panel.codex_check.click()
+            self.wait(panel.codex_check.isEnabled)
+        self.assertIn("지원 환경 아님", panel.status_summary())
+        self.assertIn("Windows", panel.codex_runtime.text())
+        self.assertFalse(panel.codex_setup.isVisible())
+        self.assertIsNone(self.store.get_setting("codex_login_verified_utc"))
 
     def test_provider_switch_closes_open_claude_trial_until_selected_again(self):
         panel = self.make_panel("claude-code")

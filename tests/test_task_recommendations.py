@@ -45,6 +45,37 @@ class TaskRecommendationTests(unittest.TestCase):
                 self.assertIn(('권장 완료', task['title'], task['id']), events['2030-03-07'])
                 self.assertFalse(any(kind == '마감' for entries in events.values() for kind, _, _ in entries))
 
+    def test_korean_range_with_shared_year_survives_registration_and_restart(self):
+        title = '1학기 예비수강신청'
+        quote = '2027년 1월 28일부터 1월 29일까지'
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'period.sqlite'
+            with DesktopStore(path) as store:
+                source = store.create_source(f'{title} 안내 {quote}임 등록해줘')
+                proposal = dict(title=title, due_date=None, date_evidence=None, date_status='none',
+                                schedule=dict(period_start='2027-01-28', period_end='2027-01-29',
+                                              period_evidence=quote))
+                self.assertTrue(store.save_receipt(source, json.dumps({'tasks': [proposal]}), review_mode=1))
+                self.assertEqual(store.replay_receipt(source), 'applied')
+                self.assertEqual(store.approve(source, [0], {0: None}), 1)
+            with DesktopStore(path) as store:
+                task, = store.tasks()
+                events = calendar_entries(store, PlanningStore(store), 2027, [task], date(2027, 1, 1))
+                self.assertIn(('기간 시작', title, task['id']), events.get('2027-01-28', []))
+                self.assertIn(('기간 끝', title, task['id']), events.get('2027-01-29', []))
+                self.assertIsNone(task['due'])
+
+    def test_shared_year_does_not_verify_unrelated_or_invented_end_date(self):
+        from schedule_helper.task_recommendations import _verified_period
+
+        for quote, start, end in [
+                ('2027년 12월 31일부터 1월 1일까지', '2027-12-31', '2028-01-01'),
+                ('2027년 1월 28일부터 1월 29일까지', '2027-01-28', '2027-01-30'),
+                ('2027년 1월 28일부터 미정. 다른 행사 1월 29일까지', '2027-01-28', '2027-01-29'),
+                ('2027년 1월 28일부터 1월 29일 또는 1월 30일까지', '2027-01-28', '2027-01-29')]:
+            schedule = dict(period_start=start, period_end=end, period_evidence=quote)
+            self.assertIsNone(_verified_period(schedule, '예비수강', ['예비수강 ' + quote], None, None))
+
     def test_unrelated_range_is_dropped_and_no_date_work_can_have_a_recommendation(self):
         with TemporaryDirectory() as tmp, DesktopStore(Path(tmp) / 'schedule.sqlite') as store:
             source = store.create_source('회의실 이용 기간 2030-03-01~2030-03-02\n직원 연락처 정리 조속히')

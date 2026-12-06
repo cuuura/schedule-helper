@@ -11,11 +11,13 @@ from PySide6.QtWidgets import (
     QToolButton, QWidget,
 )
 
-from .ai_selection import CLAUDE, CODEX, engine_label, select_engine, selected_engine
+from .ai_selection import CLAUDE, CODEX, CODEX_REGISTRATION_ONLY, engine_label, engine_problem, select_engine, selected_engine
+from . import codex
 from .display_text import record_time, to_kst
 from .capture_ocr import installed_languages
-from .claude import CUSTOM_CONFIG_GUIDANCE, MESSAGES, ClaudeError
+from .claude import CUSTOM_CONFIG_GUIDANCE, ISOLATION_CHECKS, MESSAGES, ClaudeError
 from .codex import ISOLATION_MESSAGE
+from .codex_capabilities import CAPABILITY_CHECKS
 from .operations import undo_auto
 from .qt_input import button
 from .qt_settings_nav import confirm_reset
@@ -33,6 +35,13 @@ _CONNECTION_GUIDANCE = {
     "native_required": "공식 Windows용 Claude Code가 필요합니다. ‘설치 안내’를 확인하세요.",
     "timeout": "연결 확인 시간이 초과됐습니다. 네트워크와 기관 정책을 확인한 뒤 다시 시도하세요.",
 }
+_CODEX_RUNTIME_REASONS = {
+    "unsupported": "이 버전의 빠른 입력 등록에 필요한 접근 제한을 확인하지 못했습니다.",
+    "policy": "관리 설정 또는 임시 작업 환경의 격리를 확인하지 못했습니다.",
+    "failed": "앱 서버의 실행 권한 점검을 마치지 못했습니다. 연결을 다시 확인할 수 있습니다.",
+    "unverified": "공문 분석 세션의 파일 접근·셸·외부 도구 차단을 확인하지 못했습니다.",
+}
+_CODEX_BLOCKED = "Codex · 빠른 입력 등록 보류"
 
 
 def _named(widget, name):
@@ -128,8 +137,12 @@ class AiSettings(QGroupBox):
         self.log = log
         self._policy_syncing = 0
         self._outcomes = {}
+        self._claude_subscription_verified = False
+        self._codex_preflight_confirmed = False
+        self._codex_profile_signed_in = False
         self._connection_mask = None
         self._connection_cancel = None
+        self._stop_login_on_quit = None
         form = QFormLayout(self)
         self.analysis_engine = _line()
         self.clear_selection = _named(button("선택 해제", lambda: self.choose_engine(None)), "ai.clearSelection")
@@ -143,7 +156,7 @@ class AiSettings(QGroupBox):
         self.claude_registration = _line("합성 자료 등록 검증 전")
         self.previous_checks = _line()
         self.claude_check = _named(button("연결 확인", lambda: self.diagnose("claude")), "ai.claudeCheck")
-        self.codex_check = _named(button("연결·격리 확인", lambda: self.diagnose("codex")), "ai.codexCheck")
+        self.codex_check = _named(button("연결 확인", lambda: self.diagnose("codex")), "ai.codexCheck")
         self.claude_check.setAccessibleName("Claude Code 연결 확인")
         self.codex_check.setAccessibleName("Codex 연결 확인")
         self.use_claude_button = _named(button("Claude Code 사용", lambda: self.choose_engine(CLAUDE)), "ai.useClaude")
@@ -159,17 +172,21 @@ class AiSettings(QGroupBox):
             form.addRow(title, row)
         form.addRow(_line("연결 확인은 자료를 보내지 않습니다."))
         self.codex_setup = _named(button("Codex 설치·로그인 안내…", lambda: QDesktopServices.openUrl(QUrl(_CODEX_GUIDE))), "ai.codexSetup")
+        self.codex_login = _named(button("Codex 전용 구독 로그인…", lambda: self.diagnose("codex-login")), "ai.codexLogin")
         form.addRow("", self.codex_setup)
         form.setAlignment(self.codex_setup, Qt.AlignmentFlag.AlignLeft)
         self.codex_setup.hide()
-        self.codex_details = QGroupBox("Codex 자료 분석")
+        self.codex_details = QGroupBox("Codex 빠른 입력 등록")
         codex_form = QFormLayout(self.codex_details)
-        codex_form.addRow("원본 전송", _line("분석 보류 · 전송 없음"))
-        codex_form.addRow(_line("‘연결·격리 확인’에서 공식 CLI와 ChatGPT 구독 로그인을 확인합니다. "
-                                "로그인된 CLI는 자료 없이 앱 서버의 도구·설정 격리를 점검합니다."))
+        self.codex_runtime = _line(engine_problem(CODEX, source_registration=True)
+                                   or "등록 전에 전용 프로필 로그인과 실행 환경을 확인합니다.")
+        codex_form.addRow(self.codex_runtime)
+        codex_form.addRow(_line(CODEX_REGISTRATION_ONLY))
+        codex_form.addRow(self.codex_login)
+        codex_form.setAlignment(self.codex_login, Qt.AlignmentFlag.AlignLeft)
         form.addRow(self.codex_details)
         self.diagnostic_tools = _named(button("Claude 진단 도구…", self.open_subscription_probe), "ai.diagnosticTools")
-        self.claude_details = QGroupBox("Claude Code 로그인")
+        self.claude_details = QGroupBox("Claude Code 상태")
         detail_form = QFormLayout(self.claude_details)
         self.claude_login = _named(button("구독 로그인…", lambda: self.diagnose("login")), "ai.claudeLogin")
         self.claude_setup = _named(button("설치 안내…", lambda: QDesktopServices.openUrl(QUrl(_SETUP_GUIDE))), "ai.claudeSetup")
@@ -178,6 +195,7 @@ class AiSettings(QGroupBox):
         actions.addWidget(self.claude_setup)
         actions.addStretch()
         detail_form.addRow(actions)
+        detail_form.addRow("공문 등록", self.claude_registration)
         self.registration_check = _named(button("합성 공문 등록 시험…", self.open_subscription_probe), "ai.registrationCheck")
         form.addRow(self.claude_details)
         form.addRow(self.previous_checks)
@@ -243,7 +261,6 @@ class AiSettings(QGroupBox):
         detail.addRow(troubleshoot_hint("AI가 자동으로 등록한 업무 묶음을 골라 취소합니다. 이 PC의 저장소만 바꾸며 자료를 보내지 않습니다."))
         self.claude_test_details = QGroupBox("Claude 등록 시험")
         trial = QFormLayout(self.claude_test_details)
-        trial.addRow(self.claude_registration)
         trial.addRow(self.registration_check)
         trial.setAlignment(self.registration_check, Qt.AlignmentFlag.AlignLeft)
         trial.addRow(troubleshoot_hint("시험 창에서 합성 공문 1건으로 등록까지 확인합니다. 실행하면 합성 공문만 Claude로 보내며 구독 사용량을 쓸 수 있습니다."))
@@ -359,20 +376,36 @@ class AiSettings(QGroupBox):
         name = "Codex" if engine == CODEX else "Claude Code"
         outcome = self._outcomes.get(engine)
         if outcome == "verified":
-            state = "연결 확인됨"
+            state = "로그인 확인" if engine == CODEX and not self._codex_preflight_confirmed else "연결 확인됨"
+        elif outcome == "login_verified":
+            state = "로그인 확인"
+        elif (engine == CLAUDE and self._claude_subscription_verified) or (engine == CODEX and self._codex_profile_signed_in):
+            state = "로그인 확인 · 분석 점검 실패"
         elif outcome == "auth":
             state = "로그인 필요"
+        elif outcome == "unsupported_platform":
+            state = "지원 환경 아님"
         elif outcome in ("unavailable", "native_required"):
             state = "설치 필요"
         elif outcome in ("timeout",):
             state = "확인 시간 초과"
         elif outcome:
             state = "연결 확인 실패"
-        elif self.store.get_setting("codex_login_verified_utc" if engine == CODEX else "claude_login_verified_utc"):
+        elif to_kst(self.store.get_setting("codex_login_verified_utc" if engine == CODEX else "claude_login_verified_utc")) is not None:
             state = "이전에 확인함"
         else:
             state = "연결 확인 전"
-        return f"{name} · {state}" + (" · 분석 보류" if engine == CODEX and outcome == "verified" else "")
+        if engine == CODEX and outcome == "verified" and self._codex_title() == _CODEX_BLOCKED:
+            state += " · 분석 보류"
+        return f"{name} · {state}"
+
+    def _codex_title(self):
+        if self._codex_preflight_confirmed:
+            return "Codex · 빠른 입력 등록 사전 점검 확인"
+        if ((self._codex_profile_signed_in and self._outcomes.get(CODEX) == "verified") or
+                (CODEX not in self._outcomes and codex.registration_transport_available())):
+            return "Codex · 빠른 입력 등록 확인 전"
+        return _CODEX_BLOCKED
 
     def _copy_diagnostics(self):
         from .ai_diagnostics import format_report
@@ -390,26 +423,31 @@ class AiSettings(QGroupBox):
         dialog = getattr(self, "_subscription_probe", None)
         if self._connection_mask is not None or (dialog is not None and dialog.isVisible()):
             return
-        if provider != "codex" and selected_engine(self.store) == CODEX:
+        codex = provider in {"codex", "codex-login"}
+        login = provider in {"login", "codex-login"}
+        engine = selected_engine(self.store)
+        if (not codex and engine == CODEX) or (provider == "codex-login" and engine != CODEX):
             return
-        status = self.codex_status if provider == "codex" else self.claude_status
-        if provider != "codex":
+        status = self.codex_status if codex else self.claude_status
+        if not codex:
             self.claude_details.show()
-        status.setText("공식 로그인 창을 준비합니다. 창이 열리면 로그인 절차를 진행하세요." if provider == "login"
+        status.setText("공식 로그인 창을 준비합니다. 창이 열리면 로그인 절차를 진행하세요." if login
                        else "공식 CLI 설치와 구독 로그인 상태를 확인하고 있습니다.")
         self._enable_diagnostic(provider, False)
-        name = "Codex" if provider == "codex" else "Claude Code"
+        name = "Codex" if codex else "Claude Code"
         self._connection_cancel = cancel = Event()
         self._connection_mask = mask = _ConnectionProgress(self.window(), cancellable=provider != "login")
         mask.setObjectName("agentConnectionBusy")
         mask.setWindowTitle(f"{name} 연결 확인")
         mask.setAccessibleName(f"{name} 연결 확인 중")
-        if provider == "login":
-            mask.setLabelText("열린 로그인 창에서 로그인하거나, 창을 닫아 종료하세요.")
-            mask.setCancelButton(None)
+        if login:
+            mask.setLabelText(f"열린 {name} 로그인 창에서 구독에 로그인하거나, 창을 닫아 종료하세요.")
         else:
             mask.setLabelText(f"{name}의 연결 상태를 확인하고 있습니다. 자료는 전송하지 않습니다.")
-            stop = QPushButton("진단 중단")
+        if provider == "login":
+            mask.setCancelButton(None)
+        else:
+            stop = QPushButton("로그인 중단" if login else "진단 중단")
             stop.setObjectName("agentConnectionCancel")
             mask.setCancelButton(stop)
             mask.canceled.connect(lambda: self._cancel_connection(cancel, status))
@@ -426,16 +464,22 @@ class AiSettings(QGroupBox):
             outcome = ""
             details = {}
             try:
-                if provider == "codex":
+                if codex:
                     from .codex import check_subscription
+                    from .codex_login import login_subscription
 
-                    report = check_subscription(cancel=cancel)
-                    details = {"version": report.version, "metadata_status": report.metadata_status}
-                    version = f"Codex {report.version} · " if report.version else ""
-                    message = version + report.message
-                    outcome = "verified" if report.subscription else (
-                        report.status_code or ("unknown" if report.installed else "unavailable")
-                    )
+                    report = login_subscription(cancel=cancel) if login else check_subscription(cancel=cancel)
+                    details = {"version": report.version, "metadata_status": report.metadata_status,
+                               "integration_subscription": report.integration_subscription,
+                               "analysis_available": report.analysis_available,
+                               "isolation_check": getattr(report, "isolation_check", None)}
+                    cli = f"Codex {report.version}" if report.version else "공식 Codex CLI"
+                    profile = "전용 프로필" if report.integration_subscription else "기본 CLI"
+                    message = f"{cli} · {profile} ChatGPT 구독 로그인 확인" if report.subscription else f"{cli} · {report.message}"
+                    if report.subscription and (not report.integration_subscription or not report.status_code):
+                        outcome = "verified"
+                    else:
+                        outcome = report.status_code or ("unknown" if report.installed else "unavailable")
                 else:
                     from .claude import check_connection, login_subscription
 
@@ -448,9 +492,14 @@ class AiSettings(QGroupBox):
             except ClaudeError as error:
                 outcome = error.code
                 details = {"version": error.cli_version, "isolation_check": error.isolation_check,
-                           "custom_config_ignored": error.custom_config_ignored}
-                message = _CONNECTION_GUIDANCE.get(outcome, str(error))
-                if provider != "codex":
+                           "custom_config_ignored": error.custom_config_ignored,
+                           "subscription_verified": error.subscription_verified}
+                message = _CONNECTION_GUIDANCE.get(outcome) or MESSAGES.get(outcome, "연결을 확인하지 못했습니다.")
+                if not codex:
+                    if check := ISOLATION_CHECKS.get(error.isolation_check):
+                        message += " " + check
+                    if error.subscription_verified:
+                        message = "개인 구독 로그인 확인 · " + message
                     if error.cli_version:
                         message = f"Claude Code {error.cli_version} · {message}"
                     if outcome == "auth" and error.custom_config_ignored:
@@ -463,7 +512,15 @@ class AiSettings(QGroupBox):
                 pass  # The workspace may close before the diagnostic returns.
 
         try:
-            Thread(target=run, daemon=True).start()
+            worker = Thread(target=run, daemon=True)
+            if provider == "codex-login":
+                def stop_login_on_quit():
+                    cancel.set()
+                    worker.join(timeout=3.0)
+
+                self._stop_login_on_quit = stop_login_on_quit
+                QApplication.instance().aboutToQuit.connect(stop_login_on_quit)
+            worker.start()
         except RuntimeError:
             self._finish_connection(cancel, provider, "연결 확인을 시작하지 못했습니다. 다시 시도하세요.", "", {})
 
@@ -477,6 +534,9 @@ class AiSettings(QGroupBox):
         if self._connection_cancel is not cancel:
             return
         self._connection_cancel = None
+        if self._stop_login_on_quit is not None:
+            QApplication.instance().aboutToQuit.disconnect(self._stop_login_on_quit)
+            self._stop_login_on_quit = None
         if cancel.is_set():
             message, outcome = "연결 확인을 취소했습니다.", "cancelled"
             details = {}
@@ -488,31 +548,57 @@ class AiSettings(QGroupBox):
             self._connection_mask = None
             mask.hide()
             mask.deleteLater()
-        status = self.codex_status if provider == "codex" else self.claude_status
+        codex = provider in {"codex", "codex-login"}
+        engine = CODEX if codex else CLAUDE
+        status = self.codex_status if codex else self.claude_status
         status.setText(f"{datetime.now():%H:%M} · {message}")
         self._enable_diagnostic(provider, True)
         if outcome != "cancelled":
-            self._outcomes[CODEX if provider == "codex" else CLAUDE] = outcome or "failed"
+            self._outcomes[engine] = "login_verified" if provider == "login" and outcome == "verified" else outcome or "failed"
+            if codex:
+                self._codex_profile_signed_in = details.get("integration_subscription") is True
+                self._codex_preflight_confirmed = self._codex_profile_signed_in and details.get("analysis_available") is True
+            else:
+                self._claude_subscription_verified = outcome == "verified" or details.get("subscription_verified") is True
             self.status_changed.emit()
         from .ai_diagnostics import record
 
-        record(self.store, CODEX if provider == "codex" else CLAUDE, "connection", phase="connection",
+        phase = "preflight" if details.get("subscription_verified") is True else "connection"
+        record(self.store, engine, "connection", phase=phase,
                status=outcome or "failed", cli_version=details.get("version"),
                metadata_status=details.get("metadata_status"), isolation_check=details.get("isolation_check"),
                custom_config_ignored=details.get("custom_config_ignored"), source_attempted=False)
-        if provider == "codex":
+        if codex:
             if outcome != "cancelled":
-                self.codex_setup.setVisible(outcome != "verified")
+                self.codex_setup.setVisible(outcome not in {"verified", "unsupported_platform"})
+                specific = CAPABILITY_CHECKS.get(details.get("isolation_check"))
+                if self._codex_preflight_confirmed:
+                    reason = "자료 전송 전 실행 환경을 확인했습니다. 실제 공문 등록 결과는 빠른 입력에서 확인할 수 있습니다."
+                elif self._codex_profile_signed_in and outcome == "verified":
+                    reason = "전용 프로필 로그인 확인 · 공문 분석에 필요한 권한은 요청마다 확인합니다."
+                elif self._codex_profile_signed_in:
+                    reason = specific or "자료 전송 전 실행 환경을 확인하지 못했습니다."
+                elif outcome == "unsupported_platform":
+                    reason = "공식 Windows용 Codex CLI로 연결 확인이 가능한 환경에서 다시 확인하세요."
+                elif outcome == "verified":
+                    reason = specific or _CODEX_RUNTIME_REASONS.get(details.get("metadata_status"), _CODEX_RUNTIME_REASONS["unverified"])
+                    reason += " ‘Codex 전용 구독 로그인…’에서 전용 프로필에 로그인할 수 있습니다."
+                else:
+                    reason = "공문 분석 세션을 점검하려면 먼저 연결 상태를 확인하세요."
+                self.codex_runtime.setText("빠른 입력 등록 보류 · " + reason if self._codex_title() == _CODEX_BLOCKED else reason)
+                if selected_engine(self.store) == CODEX:
+                    self._show_codex_analysis_status()
             if outcome == "verified":
                 self._record_success("codex_login_verified_utc")
             return
         self._highlight_next_action(outcome)
-        if outcome == "verified":
+        if outcome != "cancelled" and self._claude_subscription_verified:
             self._record_success("claude_login_verified_utc")
 
     def _enable_diagnostic(self, provider, enabled):
-        if provider == "codex":
+        if provider in {"codex", "codex-login"}:
             self.codex_check.setEnabled(enabled)
+            self.codex_login.setEnabled(enabled)
         else:
             self.claude_check.setEnabled(enabled)
             self.claude_login.setEnabled(enabled)
@@ -555,8 +641,7 @@ class AiSettings(QGroupBox):
     def refresh_engine(self):
         engine = selected_engine(self.store)
         if engine == CODEX:
-            self.analysis_engine.setText("Codex · 자료 분석 보류")
-            self.analysis_engine.setToolTip(ISOLATION_MESSAGE)
+            self._show_codex_analysis_status()
         else:
             self.analysis_engine.setText(engine_label(engine) if engine else "선택 안 함")
             self.analysis_engine.setToolTip("")
@@ -577,6 +662,12 @@ class AiSettings(QGroupBox):
             if engine == CODEX and dialog.isVisible():
                 dialog.close()
                 dialog.hide()
+
+    def _show_codex_analysis_status(self):
+        state = self._codex_title()
+        self.analysis_engine.setText(state)
+        problem = engine_problem(CODEX, source_registration=True)
+        self.analysis_engine.setToolTip((problem or ISOLATION_MESSAGE) if state == _CODEX_BLOCKED else "")
 
     def choose_engine(self, engine):
         try:
@@ -630,7 +721,8 @@ class AiSettings(QGroupBox):
         cli = f"Claude Code {version}" if version else "공식 Claude Code"
         if auth == "verified":
             self.claude_status.setText(f"{datetime.now():%H:%M} · {cli} · 설치·개인 구독 로그인 확인")
-            self._outcomes[CLAUDE] = "verified"
+            self._outcomes[CLAUDE] = "login_verified"
+            self._claude_subscription_verified = True
             self.status_changed.emit()
             self._highlight_next_action("verified")
             self._record_success("claude_login_verified_utc")
@@ -640,6 +732,7 @@ class AiSettings(QGroupBox):
                 reason += " " + CUSTOM_CONFIG_GUIDANCE
             self.claude_status.setText(f"{datetime.now():%H:%M} · {cli} · {reason}")
             self._outcomes[CLAUDE] = auth
+            self._claude_subscription_verified = False
             self.status_changed.emit()
             self._highlight_next_action(auth)
         if mode == "auth-only":

@@ -31,7 +31,12 @@ def main():
         if mode == "connection_bad_version":
             print("fixture-private-version")
             return 0
-        if mode.startswith(("registration_", "connection_")):
+        if mode == "scoped_version_unreadable":
+            print("unrecognized fixture version")
+            return 0
+        if mode in ("scoped_unknown_without_inventory", "scoped_unknown_with_inventory"):
+            version = "9.1.0"
+        elif mode.startswith(("registration_", "connection_")):
             version = "2.1.309"
         else:
             version = "2.1.337" if mode == "auth_profile" else "2.1.332"
@@ -54,6 +59,9 @@ def main():
     for flag in ("--tools", "--setting-sources"):
         assert args[args.index(flag) + 1] == ""
     assert {"--restricted", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"} <= set(args)
+    if mode == "scoped_deny_controls":
+        assert args[args.index("--disallowedTools") + 1] == "*"
+        assert args[args.index("--permission-mode") + 1] == "dontAsk"
     assert json.loads(Path("mcp.json").read_text()) == {"mcpServers": {}}
     settings = json.loads(Path("settings.json").read_text())
     assert settings["disableAllHooks"] is True
@@ -97,10 +105,14 @@ def main():
     plugins = [{"name": "cc-plugin-verbs", "path": "builtin"}] if mode == "unexpected_plugin" else []
     if mode == "registration_preflight_unknown":
         emit(dict(type="system", subtype="unknown_fixture_event"))
-    has_tools = mode in {"tool_inventory", "registration_preflight_tool"}
-    emit(dict(type="system", subtype="init", tools=["Read"] if has_tools else [],
-              plugins=plugins, mcp_servers=[], skills=[], apiKeySource="none",
-              permissionMode="dontAsk", cwd="fixture-private-directory" if mode == "fixture_cwd" else os.getcwd()))
+    tools = {"tool_inventory": ["Read"], "registration_preflight_tool": ["Read"],
+             "scoped_shell_exposed": ["Bash"], "scoped_external_exposed": ["mcp__fixture__send"],
+             "scoped_bad_global_inventory": None}.get(mode, [])
+    init = dict(type="system", subtype="init", plugins=plugins, mcp_servers=[], skills=[], apiKeySource="none",
+                permissionMode="dontAsk", cwd="fixture-private-directory" if mode == "fixture_cwd" else os.getcwd())
+    if mode not in ("scoped_missing_global_inventory", "scoped_unknown_without_inventory"):
+        init["tools"] = tools
+    emit(init)
     if mode == "retry":
         emit(dict(type="system", subtype="api_retry", attempt=1, max_retries=2, retry_delay_ms=100.5,
                   error_status=None, error="unknown"))

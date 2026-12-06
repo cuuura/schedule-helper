@@ -89,9 +89,8 @@ class WorkspaceMetadataUiTests(unittest.TestCase):
                     while dialog.attempt is not None and monotonic() < until:
                         QTest.qWait(10)
                     self.assertIsNone(dialog.attempt)
-                self.assertEqual(bodies[0]["application_habits"], [
-                    {"kind": "reminder_start", "effect": "2"}, {"kind": "default_clock", "effect": "09:30"},
-                ])
+                self.assertNotIn("application_habits", bodies[0])
+                self.assertNotIn("candidate_categories", bodies[0])
                 self.assertIn("업무 묶음 · 교재 사업", dialog.results.item(0).text())
                 dialog.results.item(0).setCheckState(Qt.Checked)
                 with patch.object(dialog, "_confirm_registration", return_value=True):

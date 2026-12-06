@@ -142,7 +142,7 @@ def authorize(store, parent, payload, images=(), *, confirm_plain=False, scope="
     """Confirm on the GUI thread and return the payload the worker may use."""
     snapshot = _policy_snapshot(store._connection)
     mode, revision, (engine, _) = snapshot
-    if problem := engine_problem(engine):
+    if problem := engine_problem(engine, source_registration=source_id is not None):
         raise TransmissionError(problem)
     if engine != expected_engine:
         raise TransmissionError(SELECTION_CHANGED)

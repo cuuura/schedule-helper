@@ -1,5 +1,6 @@
 """G1c/d synthetic Codex app-server registration, with no process or account."""
 import base64
+from contextlib import contextmanager
 import json
 from threading import Event
 from time import sleep
@@ -32,13 +33,13 @@ def complete(status='completed', *, error=None, thread=THREAD, turn=TURN, items=
 
 
 class ScriptedPipe:
-    def __init__(self, *events, before_read=None):
+    def __init__(self, *events, before_read=None, thread_already_open=False):
         self.sent = []
         self.before_read = before_read
         prefix = [dict(id=1, result=dict(userAgent='codex/test')),
                   dict(id=2, result=dict(thread=dict(id=THREAD))),
                   dict(id=3, result=dict(turn=dict(id=TURN, items=[], status='inProgress')))]
-        self.events = iter([*prefix, *events])
+        self.events = iter([*(prefix[2:] if thread_already_open else prefix), *events])
 
     def send(self, frame):
         if not frame.endswith(b'\n') or b'\n' in frame[:-1]:
@@ -188,13 +189,100 @@ class CodexRegistrationTests(unittest.TestCase):
                 self.assertEqual(reopened.tasks(), [])
 
     def test_public_entry_cannot_use_test_pipe_or_open_real_material_channel(self):
-        from schedule_helper import codex_registration as adapter
+        from schedule_helper import codex, codex_registration as adapter
 
-        with self.assertRaises(adapter.CodexRegistrationError) as error:
+        with patch.object(codex, 'registration_transport_available', return_value=False), self.assertRaises(
+                adapter.CodexRegistrationError) as error:
             adapter.analyze_receipt(TEXT, [('image/png', PNG)])
-        self.assertEqual(error.exception.code, 'isolation')
+        self.assertEqual(error.exception.code, 'isolation_unverified')
         with self.assertRaises(TypeError):
             adapter.analyze_receipt(TEXT, pipe=ScriptedPipe(item(), complete()))
+
+    def test_public_entry_sends_source_only_on_the_official_session_and_thread(self):
+        from schedule_helper import codex, codex_registration as adapter
+
+        observed = []
+        pipe = ScriptedPipe()
+        pipe.events = iter([dict(id=17, result=dict(turn=dict(id=TURN, items=[], status='inProgress'))), item(), complete()])
+
+        @contextmanager
+        def verified(deadline, *, max_line, base_instructions):
+            self.assertLessEqual(deadline.check(), 150)
+            self.assertGreater(max_line, len(PNG))
+            self.assertIn('required output-schema', base_instructions)
+            self.assertNotIn('합성 공문', base_instructions)
+            observed.append('verify')
+            try:
+                yield pipe, THREAD, 17
+            finally:
+                observed.append('close')
+
+        with patch.object(codex, 'open_registration_session', verified, create=True):
+            answer = adapter.analyze_receipt(TEXT, [('image/png', PNG)],
+                transmission_guard=lambda: observed.append('authorize'), on_source_attempt=lambda: observed.append('attempt'))
+        self.assertEqual(answer, adapter._fixture_wire_receipt(RECEIPT))
+        self.assertEqual(observed, ['verify', 'authorize', 'attempt', 'authorize', 'close'])
+        self.assertEqual([(frame['id'], frame['method'], frame['params']['threadId']) for frame in pipe.sent],
+                         [(17, 'turn/start', THREAD)])
+        self.assertEqual(pipe.sent[0]['params']['input'], [dict(type='text', text=TEXT),
+            dict(type='image', url='data:image/png;base64,' + base64.b64encode(PNG).decode())])
+
+    def test_unverified_public_session_never_attempts_a_source_send(self):
+        from schedule_helper import codex, codex_registration as adapter
+        from schedule_helper.codex_capabilities import CodexCapabilityError
+
+        @contextmanager
+        def rejected(deadline, *, max_line, base_instructions):
+            raise CodexCapabilityError('filesystem')
+            yield
+
+        attempted = Event()
+        with patch.object(codex, 'open_registration_session', rejected, create=True):
+            with self.assertRaises(adapter.CodexRegistrationError) as error:
+                adapter.analyze_receipt(TEXT, [('image/png', PNG)], on_source_attempt=attempted.set)
+        self.assertEqual(error.exception.code, 'isolation_unverified')
+        self.assertEqual(error.exception.isolation_check, 'filesystem')
+        self.assertFalse(attempted.is_set())
+
+    def test_verified_session_never_bypasses_the_selected_source_permission(self):
+        from schedule_helper import codex, codex_registration as adapter
+
+        pipe = ScriptedPipe(item(), complete(), thread_already_open=True)
+
+        @contextmanager
+        def verified(deadline, *, max_line, base_instructions):
+            yield pipe, THREAD, 3
+
+        attempted = Event()
+        with patch.object(codex, 'open_registration_session', verified):
+            with self.assertRaises(adapter.CodexRegistrationError) as error:
+                adapter.analyze_receipt(TEXT, on_source_attempt=attempted.set)
+            self.assertEqual(error.exception.code, 'authorization_changed')
+
+            def stale():
+                raise ValueError('선택이 바뀌었습니다')
+
+            with self.assertRaisesRegex(ValueError, '선택'):
+                adapter.analyze_receipt(TEXT, transmission_guard=stale, on_source_attempt=attempted.set)
+        self.assertFalse(attempted.is_set())
+        self.assertEqual(pipe.sent, [])
+
+    def test_app_server_pipes_accept_bounded_image_echoes_without_raising_the_default_limit(self):
+        import os
+        import sys
+        from tempfile import TemporaryDirectory
+        from schedule_helper._claude_process import CliProcess, Deadline, MAX_LINE, ProcessInterrupted
+
+        line_length = MAX_LINE + 1
+        command = [sys.executable, '-I', '-c', f'import sys; sys.stdout.buffer.write(b"x" * {line_length - 1} + b"\\n")']
+        with TemporaryDirectory() as work:
+            with CliProcess(command, sys.executable, work, dict(os.environ), Deadline(10, None)) as default:
+                with self.assertRaises(ProcessInterrupted) as error:
+                    default.read()
+                self.assertEqual(error.exception.code, 'invalid_response')
+            with CliProcess(command, sys.executable, work, dict(os.environ), Deadline(10, None), max_line=line_length) as sized:
+                self.assertEqual(len(sized.read()), line_length)
+                self.assertIsNone(sized.read())
 
     def test_wire_schema_requires_all_fields_and_normalizes_only_known_nullable_keys(self):
         from schedule_helper import codex_registration as adapter

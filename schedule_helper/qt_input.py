@@ -233,6 +233,8 @@ class QuickInput(QDialog):
         super().__init__(parent)
         self.store = store
         self.source_id = source_id
+        self._context_source_id = source_id
+        self._context_selection = None
         self.engine = analyze
         self.voice = voice
         self._editing_voice = False
@@ -385,6 +387,9 @@ class QuickInput(QDialog):
         self.message.setTextFormat(Qt.PlainText)
         self.message.setWordWrap(True)
         footer_layout.addWidget(self.message)
+        self.include_analysis_context = QCheckBox("분류 이름·관련 업무 습관 함께 보내기")
+        self.include_analysis_context.toggled.connect(self.refresh_analysis_engine)
+        footer_layout.addWidget(self.include_analysis_context, alignment=Qt.AlignmentFlag.AlignLeft)
         actions = QHBoxLayout()
         self.manual = button("직접 등록", self.manual_task)
         self.check_date = button("날짜 확인", self.edit_date)
@@ -427,18 +432,23 @@ class QuickInput(QDialog):
     def typed_changed(self):
         engine, _ = selection_snapshot(self.store)
         self.analyze_button.setEnabled(not self.cancel and session_block_reason() is None
-                                       and engine_problem(engine) is None
+                                       and engine_problem(engine, source_registration=True) is None
                                        and bool(self.source_id or self.typed.text().strip()))
 
     def refresh_analysis_engine(self):
         pending = not self.analyze_button.isHidden()
         if not pending or self.cancel:
             return
-        engine, _ = selection_snapshot(self.store)
-        problem = engine_problem(engine)
+        selection = selection_snapshot(self.store)
+        engine = selection[0]
+        if selection != self._context_selection:
+            self._context_selection = selection
+            self.include_analysis_context.setChecked(False)
+        problem = engine_problem(engine, source_registration=True)
         self.analyze_button.setText(f"{engine_label(engine)}로 분석" if problem is None else "AI 분석")
         self.typed_changed()
         blocked = problem or session_block_reason()
+        self.include_analysis_context.setEnabled(not blocked and self.cancel is None)
         checking_codex = engine == CODEX and problem is not None
         self.connection_button.setText("Codex 연결 확인…" if checking_codex else "AI 연결 설정 열기")
         self.connection_button.setVisible(bool(blocked and self.parentWidget() is not None))
@@ -446,8 +456,8 @@ class QuickInput(QDialog):
         if blocked:
             self.message.setText(f"{blocked}\n{codex_diagnostic_notice(self.store)}" if checking_codex else blocked)
         else:
-            categories = ", 기존 분류 이름" if self.store.ai_categories() else ""
-            self.message.setText(f"공식 {engine_label(engine)} 구독 CLI로 선택한 원본, 메모, 접수 기준일{categories}를 전송합니다.")
+            extra = ", 기존 분류 이름과 관련 업무 습관" if self.include_analysis_context.isChecked() else ""
+            self.message.setText(f"공식 {engine_label(engine)} 구독 CLI의 연결·권한 확인 뒤 선택한 원본, 메모, 접수 기준일{extra}를 전송합니다.")
 
     def _copy_diagnostics(self):
         from .ai_diagnostics import format_report
@@ -458,7 +468,7 @@ class QuickInput(QDialog):
     def _report_analysis(self, attempt, status, *, received=False, error=None):
         from .ai_diagnostics import record
 
-        observed = self.engine is None and attempt.selection[0] == CLAUDE
+        observed = self.engine is None and attempt.selection[0] in (CLAUDE, CODEX)
         sent = attempt.source_attempt.is_set() if observed else None
         phase = None
         if status == "storage_failed":
@@ -517,6 +527,9 @@ class QuickInput(QDialog):
 
     def reload(self):
         self.connection_button.hide()
+        if self.source_id != self._context_source_id:
+            self._context_source_id = self.source_id
+            self.include_analysis_context.setChecked(False)
         record = self.store.source(self.source_id) if self.source_id else None
         ready = bool(record and record["state"] == "ready")
         pending = not record or record["state"] == "pending"
@@ -634,6 +647,8 @@ class QuickInput(QDialog):
         self.reference_notice.setText(reference)
         self.reference_notice.setVisible(bool(reference))
         self.analyze_button.setVisible(pending)
+        self.include_analysis_context.setVisible(pending and record is not None)
+        self.include_analysis_context.setEnabled(self.cancel is None)
         self.refresh_analysis_engine()
         self.cancel_button.setVisible(self.cancel is not None)
         self.cancel_button.setEnabled(self.cancel is not None and not self.cancel.is_set())
@@ -1027,15 +1042,16 @@ class QuickInput(QDialog):
             self.reload()
             return
         selection = selection_snapshot(self.store)
-        if engine_problem(selection[0]):
+        if engine_problem(selection[0], source_registration=True):
             self.refresh_analysis_engine()
             return
         materials = [value for value in (record["input"], *(d["extracted_text"] for d in record["documents"])) if value.strip()]
         if not materials and not record["images"] and not record["memo"].strip():
             self.message.setText("읽을 수 있는 본문이 없습니다. 필요한 부분을 캡처해 추가하세요.")
             return
+        include_context = self.include_analysis_context.isChecked()
         habits = self.store.habits_for("\n".join(materials))
-        if habits["conflicts"] and QMessageBox.question(
+        if include_context and habits["conflicts"] and QMessageBox.question(
             self, "AI 업무 습관 확인", "같은 범위에 서로 다른 습관이 있습니다. 이번 분석에서 충돌한 습관을 빼고 계속할까요?",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) != QMessageBox.Yes:
@@ -1043,13 +1059,16 @@ class QuickInput(QDialog):
         from .task_recommendations import source_reference_day
 
         reference = source_reference_day(record["created_utc"])
-        body = build_source_prompt(record["memo"], materials, self.store.ai_categories(), habit_rules=habits["rules"],
+        habit_rules = habits["rules"] if include_context else ()
+        category_names = self.store.ai_categories() if include_context else ()
+        body = build_source_prompt(record["memo"], materials, category_names, habit_rules=habit_rules,
                                    reference_day=reference.isoformat() if reference else None)
         original_id, original_revision = self.source_id, record["revision"]
         def original_is_current():
             latest = self.store.source(original_id)
             return (self.source_id == original_id and latest is not None and latest["state"] == "pending"
                     and selection_snapshot(self.store) == selection
+                    and self.include_analysis_context.isChecked() == include_context
                     and latest["revision"] == original_revision and not latest["has_receipt"]
                     and not self.voice_capture_active() and not self._editing_voice
                     and not any(item["state"] in ("changed", "unavailable")
@@ -1059,6 +1078,8 @@ class QuickInput(QDialog):
             scope = f"자료 #{original_id}의 본문·메모·캡처"
             if "reference_day_kst" in payload:
                 scope += "·접수 기준일"
+            if include_context:
+                scope += "·동의한 업무 분류 이름 및 관련 습관"
             safe_payload, safe_images, guard = authorize(self.store, self, payload, record["images"],
                                                         scope=scope, source_id=original_id, source_revision=original_revision,
                                                         still_current=original_is_current, include_guard=True,
@@ -1067,11 +1088,12 @@ class QuickInput(QDialog):
             self.message.setText(str(error))
             return
         body = json.dumps(safe_payload, ensure_ascii=False, separators=(",", ":"))
-        approved_rules = {row["kind"]: row["effect"] for row in safe_payload.get("application_habits", [])
-                          if row in habits["rules"]} if isinstance(safe_payload, dict) else {}
-        days, clock = approved_rules.get("reminder_start"), approved_rules.get("default_clock")
-        defaults = (int(days) if days is not None else None, clock, habits["patterns"].get("reminder_start"),
-                    habits["patterns"].get("default_clock")) if (days is not None or clock is not None) and not record["memo"].strip() else None
+        days, clock = habits["effects"].get("reminder_start"), habits["effects"].get("default_clock")
+        defaults = None
+        if (days is not None or clock is not None) and not record["memo"].strip():
+            patterns = habits["patterns"]
+            defaults = (int(days) if days is not None else None, clock, patterns.get("reminder_start"),
+                        patterns.get("default_clock"))
         self.copy_diagnostics.hide()
         self.copy_diagnostics.setText("진단 정보 복사")
         self.cancel = threading.Event()
@@ -1080,6 +1102,7 @@ class QuickInput(QDialog):
         attempt = self.attempt = _AnalysisAttempt(self.source_id, record["revision"],
                                                   registration_review_mode(self.store), self.cancel, selection, defaults)
         self.analyze_button.setEnabled(False)
+        self.include_analysis_context.setEnabled(False)
         self.voice_correction.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.cancel_button.show()
@@ -1099,8 +1122,8 @@ class QuickInput(QDialog):
                         from .codex_registration import analyze_receipt
                     else:
                         raise ValueError("자료를 분석할 AI를 다시 선택하세요.")
-                    options = {"on_source_attempt": attempt.source_attempt.set} if engine == CLAUDE else {}
-                    raw = analyze_receipt(body, safe_images, cancel=attempt.cancel, transmission_guard=guard, **options)
+                    raw = analyze_receipt(body, safe_images, cancel=attempt.cancel, transmission_guard=guard,
+                                          on_source_attempt=attempt.source_attempt.set)
                 else:
                     guard()
                     raw = self.engine(body, list(safe_images), cancel=attempt.cancel)

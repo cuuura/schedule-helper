@@ -9,6 +9,7 @@ _RECOMMENDED = ('recommended_start', 'recommended_finish')
 _FIELDS = (*_PERIOD, *_RECOMMENDED)
 _RELATIVE_WEEK = re.compile(r'금주\s*중|이번\s*주\s*(?:중|까지)|다음\s*주\s*(?:중|까지)')
 _RANGE = re.compile(r'기간|부터.*까지|[~～〜–—]')
+_SHARED_YEAR_END = re.compile(r'\s*(?:부터|[~～〜–—])\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일(?!\d)')
 _REVOKED = re.compile(r'취소|철회|무효|미정|추후|별도\s*안내')
 _OPTIONALS = {
     'ai_registration_schedules': ('request_id','position',*_FIELDS),
@@ -60,11 +61,17 @@ def _verified_period(schedule, title, originals, created, calendar):
             return (nominal.isoformat(), last.isoformat()) if last is not None and last >= nominal else None
         except OverflowError:
             return None
-    if len(explicit) != 2 or not _RANGE.search(quote):
+    if not _RANGE.search(quote):
         return None
     values = (schedule.get('period_start'), schedule.get('period_end'))
     try:
-        return values if tuple(date(*map(int, match.groups())).isoformat() for match in explicit) == values else None
+        dates = [date(*map(int, match.groups())) for match in explicit]
+        if len(dates) == 1:
+            end = _SHARED_YEAR_END.match(quote, explicit[0].end())
+            if end is None or re.search(r'\d+\s*월\s*\d+\s*일', quote[end.end():]):
+                return None
+            dates.append(date(dates[0].year, int(end[1]), int(end[2])))
+        return values if tuple(day.isoformat() for day in dates) == values else None
     except ValueError:
         return None
 

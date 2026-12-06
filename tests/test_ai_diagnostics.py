@@ -98,7 +98,7 @@ class AiDiagnosticsTests(unittest.TestCase):
         with DesktopStore(self.path) as store:
             report = diagnostics.format_report(store, "codex")
             self.assertNotIn("합성 등록 시험", report)
-            self.assertIn("자료 분석 보류", report)
+            self.assertIn("현재 Codex는 빠른 입력 등록만 지원합니다.", report)
             self.assertIn("합성 등록 시험", diagnostics.format_report(store, "claude-code"))
 
     def test_untrusted_values_stay_out_of_settings_and_export(self):

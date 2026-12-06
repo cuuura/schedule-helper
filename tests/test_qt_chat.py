@@ -212,9 +212,11 @@ class NativeTaskChatTests(unittest.TestCase):
 
     def test_codex_blocked_chat_can_copy_current_gate_without_cli(self):
         from schedule_helper import codex, qt_chat
-        from schedule_helper.ai_selection import CODEX, select_engine
+        from schedule_helper.ai_diagnostics import record
+        from schedule_helper.ai_selection import CODEX, CODEX_REGISTRATION_ONLY, select_engine
 
         select_engine(self.store, CODEX)
+        record(self.store, CODEX, "analysis", status="auth", phase="preflight", source_attempted=False)
         pane = self._pane(None)
         with (patch.object(codex, "check_subscription") as check,
               patch.object(qt_chat, "propose_task_commands") as send):
@@ -222,7 +224,9 @@ class NativeTaskChatTests(unittest.TestCase):
             pane.diagnostic_copy.click()
             report = QApplication.clipboard().text()
             self.assertIn("Codex", report)
-            self.assertIn("isolation_unverified", report)
+            self.assertIn(CODEX_REGISTRATION_ONLY, report)
+            self.assertIn("[auth]", report)
+            self.assertNotIn("[isolation_unverified]", report)
             check.assert_not_called()
             send.assert_not_called()
 

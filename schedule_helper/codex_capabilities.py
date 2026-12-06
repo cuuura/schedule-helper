@@ -1,0 +1,314 @@
+"""Source-free verification of an official Codex registration session."""
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+
+from ._claude_process import CliProcess, ProcessInterrupted
+from .claude import ClaudeError, _read_object
+
+# Only versions whose native runtime and tagged configuration were inspected.
+SUPPORTED_VERSION = "0.174.0"
+_PROFILE = "schedule-helper-registration"
+_DISABLED_FEATURES = (
+    "apps", "artifact", "auth_elicitation", "code_mode", "code_mode_only", "context_management",
+    "current_time_reminder", "deferred_executor", "enable_fanout", "goals", "hooks", "image_generation",
+    "memories", "multi_agent_v2", "plugins", "remote_control", "remote_plugin", "request_permissions_tool",
+    "shell_snapshot", "shell_tool", "standalone_web_search", "token_budget", "tool_suggest", "view_image",
+)
+_PAID_PLANS = {"go", "plus", "pro", "prolite", "promax", "team", "business", "enterprise", "edu", "edu_plus",
+               "edu_pro", "ent26", "sci", "sci_plus", "self_serve_business_prolite",
+               "self_serve_business_usage_based", "enterprise_cbp_automation", "enterprise_cbp_usage_based"}
+_NOTIFICATIONS = {
+    "remoteControl/status/changed", "thread/started", "thread/settings/updated",
+}
+CAPABILITY_CHECKS = {
+    "profile": "앱 전용 Codex 프로필을 격리하지 못했습니다.",
+    "config": "관리 설정 또는 다른 프로필의 설정이 분석 세션에 영향을 주는지 확인하지 못했습니다.",
+    "filesystem": "업무 파일 접근과 외부 연결을 제한한 전용 세션인지 확인하지 못했습니다.",
+    "features": "셸, 확장 기능과 자료 접근 도구의 차단을 확인하지 못했습니다.",
+    "mcp": "외부 MCP 도구가 비활성화됐는지 확인하지 못했습니다.",
+    "hooks": "사용자 훅이 비활성화됐는지 확인하지 못했습니다.",
+    "plugins": "외부 플러그인이 비활성화됐는지 확인하지 못했습니다.",
+    "protocol": "CLI의 세션 검사 응답이 예상 형식과 다릅니다.",
+    "version": "검증된 공식 Codex CLI 버전이 필요합니다.",
+}
+
+
+class CodexCapabilityError(ProcessInterrupted):
+    def __init__(self, check):
+        super().__init__("isolation")
+        self.isolation_check = check if check in CAPABILITY_CHECKS else "protocol"
+
+
+def _requested_config():
+    return {
+        "web_search": "disabled",
+        "project_doc_max_bytes": 0,
+        "approval_policy": "never",
+        "model_provider": "openai",
+        "default_permissions": _PROFILE,
+        "cli_auth_credentials_store": "keyring",
+        "analytics": {"enabled": False},
+        "cloud": {"skills": {"enabled": False}},
+        "skills": {"include_instructions": False},
+        "agents": {"enabled": False},
+        "tools": {"experimental_request_user_input": {"enabled": False}, "update_plan": {"enabled": False}},
+        "permissions": {_PROFILE: {"filesystem": {":root": "deny"}}},
+        "features": dict.fromkeys(_DISABLED_FEATURES, False),
+    }
+
+
+def _cli_overrides(values, prefix=""):
+    for key, value in values.items():
+        if isinstance(value, dict):
+            yield from _cli_overrides(value, f"{prefix}{key}.")
+        else:
+            yield "-c"
+            yield f"{prefix}{key}={json.dumps(value)}"
+
+
+def _require(condition, code="isolation", *, check="protocol"):
+    if not condition:
+        if code == "isolation":
+            raise CodexCapabilityError(check)
+        raise ProcessInterrupted(code)
+
+
+def _same_path(value, expected):
+    if not isinstance(value, str):
+        return False
+    reported = os.path.normcase(value)
+    if reported == os.path.normcase(str(expected)):
+        return True
+    # Resolve only our known path. A field returned by the child cannot trigger I/O.
+    try:
+        return reported == os.path.normcase(str(expected.resolve()))
+    except (OSError, RuntimeError):
+        return False
+
+
+def _verify_config(response, profile):
+    requested = _requested_config()
+    layers = response.get("layers")
+    _require(isinstance(layers, list), check="config")
+    checked = set()
+    for layer in layers:
+        _require(isinstance(layer, dict) and isinstance(layer.get("name"), dict), check="config")
+        name, settings = layer["name"], layer.get("config")
+        layer_type = name.get("type")
+        if layer_type == "sessionFlags":
+            _require(layer_type not in checked and settings == requested, check="config")
+        elif layer_type == "user":
+            _require(layer_type not in checked and _same_path(name.get("file"), profile / "config.toml")
+                     and settings == {}, check="config")
+        else:
+            # The pinned core takes its disabled-plugin early exits before loading
+            # either a marketplace registration or any plugin hooks and skills.
+            _require(layer_type == "system" and isinstance(settings, dict)
+                     and settings.keys() <= {"plugins", "marketplaces"}, check="config")
+        checked.add(layer_type)
+    _require({"sessionFlags", "user"} <= checked, check="config")
+
+    effective = response.get("config")
+    _require(isinstance(effective, dict), check="config")
+    _require(effective.get("mcp_servers", {}) == {}, check="mcp")
+    # The wire Config omits the two utility-tool switches. The exact flags layer
+    # above proves what the pinned build parses into the tool registry.
+    for field in ("web_search", "project_doc_max_bytes", "approval_policy", "model_provider", "default_permissions",
+                  "cli_auth_credentials_store", "analytics", "cloud", "skills"):
+        _require(effective.get(field) == requested[field], check="config")
+    agents = effective.get("agents")
+    _require(isinstance(agents, dict) and agents.get("enabled") is False, check="features")
+    features = effective.get("features")
+    _require(isinstance(features, dict) and all(features.get(key) is False for key in _DISABLED_FEATURES), check="features")
+    profiles = effective.get("permissions")
+    _require(isinstance(profiles, dict) and set(profiles) == {_PROFILE}, check="filesystem")
+    policy = profiles[_PROFILE]
+    _require(isinstance(policy, dict) and policy.get("extends") is None and policy.get("network") is None
+             and policy.get("credentials") is None, check="filesystem")
+    filesystem = policy.get("filesystem")
+    _require(filesystem in ({":root": "deny"}, {":root": "deny", "glob_scan_max_depth": None}), check="filesystem")
+
+
+def _private_home(profile):
+    # The CLI owns credentials. Never open auth storage, and refuse an integration
+    # profile with local instructions or startup settings the app did not install.
+    _require(profile.is_dir() and not profile.is_symlink(), check="profile")
+    for name in ("config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json", "hooks", "rules",
+                 "plugins", "agents", ".agents"):
+        _require(not os.path.lexists(profile / name), check="profile")
+
+
+def _environment(work, profile):
+    names = ("SystemRoot", "SystemDrive", "WINDIR", "ProgramFiles", "ProgramW6432", "ProgramData")
+    env = {name: os.environ[name] for name in names if os.environ.get(name)}
+    home = work / "profile-home"
+    for path in (home / "Local", home / "Roaming"):
+        path.mkdir(parents=True)
+    env.update(HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(profile), TEMP=str(work), TMP=str(work),
+               TMPDIR=str(work), LOCALAPPDATA=str(home / "Local"), APPDATA=str(home / "Roaming"),
+               CODEX_TELEMETRY_DISABLED="1", DO_NOT_TRACK="1")
+    env["PATH"] = str(Path(env["SystemRoot"]) / "System32") if "SystemRoot" in env else "/usr/bin:/bin"
+    return env
+
+
+class _Metadata:
+    def __init__(self, pipe):
+        self.pipe = pipe
+        self.serial = 0
+        self.notifications = []
+
+    def send(self, message):
+        self.pipe.send((json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8"))
+
+    def notification(self, response):
+        method = response.get("method")
+        return "id" not in response and isinstance(method, str) and method in _NOTIFICATIONS
+
+    def read(self):
+        line = self.pipe.read()
+        if line is None:
+            return None
+        try:
+            return _read_object(line)
+        except ClaudeError:
+            raise CodexCapabilityError("protocol") from None
+
+    def request(self, method, params=None):
+        self.serial += 1
+        message = {"id": self.serial, "method": method}
+        if params is not None:
+            message["params"] = params
+        self.send(message)
+        for _ in range(32):
+            response = self.read()
+            _require(response is not None, "cli_error")
+            if self.notification(response):
+                self.notifications.append(response)
+                continue
+            _require(type(response.get("id")) is int and response["id"] == self.serial
+                     and "error" not in response and isinstance(response.get("result"), dict))
+            return response["result"]
+        raise CodexCapabilityError("protocol")
+
+    def finish(self):
+        self.pipe.send(None)
+        for _ in range(32):
+            response = self.read()
+            if response is None:
+                _require(self.pipe.wait() == 0, "cli_error")
+                return
+            _require(self.notification(response))
+        raise CodexCapabilityError("protocol")
+
+
+def _verify_thread(response, project):
+    thread = response.get("thread")
+    _require(isinstance(thread, dict) and isinstance(thread.get("id"), str) and thread["id"]
+             and thread.get("ephemeral") is True and thread.get("turns") == [])
+    _require(response.get("approvalPolicy") == "never" and _same_path(response.get("cwd"), project)
+             and response.get("modelProvider") == "openai" and response.get("runtimeWorkspaceRoots") == []
+             and response.get("instructionSources") == [] and response.get("disabledPluginIds") == []
+             and response.get("sandbox") == {"type": "readOnly", "networkAccess": False}
+             and response.get("activePermissionProfile") == {"id": _PROFILE, "extends": None}, check="filesystem")
+    return thread["id"]
+
+
+def _verify_environment_snapshot(metadata, thread_id, project):
+    metadata.notifications.clear()
+    response = metadata.request("thread/settings/update", {"threadId": thread_id, "environments": [], "summary": "detailed"})
+    _require(response == {})
+    # A change to the non-executing reasoning summary emits an effective snapshot.
+    # No turn starts here and no approval or permission policy changes.
+    def matches(event):
+        params = event.get("params")
+        if event.get("method") == "thread/settings/updated" and isinstance(params, dict) and params.get("threadId") == thread_id:
+            state = params.get("threadSettings")
+            _require(isinstance(state, dict) and state.get("environments") == [] and state.get("approvalPolicy") == "never"
+                     and state.get("modelProvider") == "openai" and _same_path(state.get("cwd"), project)
+                     and state.get("sandboxPolicy") == {"type": "readOnly", "networkAccess": False}
+                     and state.get("activePermissionProfile") == {"id": _PROFILE, "extends": None}
+                     and state.get("summary") == "detailed", check="filesystem")
+            return True
+        return False
+
+    if any(matches(event) for event in metadata.notifications):
+        return
+    for _ in range(32):
+        event = metadata.read()
+        _require(event is not None, check="filesystem")
+        _require(metadata.notification(event))
+        if matches(event):
+            return
+    raise CodexCapabilityError("filesystem")
+
+
+def _check_thread_capabilities(rpc, profile, project, base_instructions):
+    _require(rpc.request("configRequirements/read").get("requirements", False) is None, check="config")
+    _verify_config(rpc.request("config/read", {"cwd": str(project), "includeLayers": True}), profile)
+    features = rpc.request("experimentalFeature/list", {})
+    observed = features.get("data")
+    _require(isinstance(observed, list) and features.get("nextCursor", False) is None)
+    disabled = {entry.get("name") for entry in observed if isinstance(entry, dict)
+                and isinstance(entry.get("name"), str) and entry.get("enabled") is False}
+    _require(set(_DISABLED_FEATURES) <= disabled, check="features")
+
+    response = rpc.request("thread/start", {"cwd": str(project), "modelProvider": "openai", "ephemeral": True,
+                                           "approvalPolicy": "never", "permissions": _PROFILE, "runtimeWorkspaceRoots": [],
+                                           "environments": [], "dynamicTools": [], "selectedCapabilityRoots": [],
+                                           "baseInstructions": base_instructions})
+    thread_id = _verify_thread(response, project)
+    mcp = rpc.request("mcpServerStatus/list", {"threadId": thread_id})
+    _require(mcp == {"data": [], "nextCursor": None}, check="mcp")
+    hooks = rpc.request("hooks/list", {"threadId": thread_id}).get("data")
+    _require(isinstance(hooks, list) and len(hooks) == 1 and isinstance(hooks[0], dict)
+             and _same_path(hooks[0].get("cwd"), project)
+             and all(hooks[0].get(name) == [] for name in ("hooks", "warnings", "errors")), check="hooks")
+    _require(rpc.request("plugin/installed", {"cwds": [str(project)]}) == {"marketplaces": [], "marketplaceLoadErrors": []},
+             check="plugins")
+    _verify_environment_snapshot(rpc, thread_id, project)
+    return thread_id
+
+
+@contextmanager
+def restricted_session(binary, profile, work, deadline, *, require_subscription, handoff=False, base_instructions="",
+                       max_line=None):
+    _require(not handoff or require_subscription)
+    _private_home(profile)
+    project = work / "empty-project"
+    project.mkdir()
+    env = _environment(work, profile)
+    command = [str(binary), "app-server", "--listen", "stdio://", "--strict-config", *_cli_overrides(_requested_config())]
+    options = {} if max_line is None else {"max_line": max_line}
+    with CliProcess(command, str(binary), str(project), env, deadline, **options) as pipe:
+        rpc = _Metadata(pipe)
+        start = rpc.request("initialize", {"clientInfo": {"name": "schedule-helper", "version": "1.0.0"},
+                                           "capabilities": {"experimentalApi": True}})
+        _require(_same_path(start.get("codexHome"), profile), check="profile")
+        rpc.send({"method": "initialized"})
+        account_reply = rpc.request("account/read", {"refreshToken": False})
+        account = account_reply.get("account", False)
+        if require_subscription:
+            _require(isinstance(account, dict) and account.get("type") == "chatgpt"
+                     and isinstance(account.get("planType"), str) and account["planType"] in _PAID_PLANS, "auth")
+        else:
+            _require(account is None)
+        try:
+            thread_id = _check_thread_capabilities(rpc, profile, project, base_instructions)
+            if not handoff:
+                rpc.finish()
+        except (OSError, ProcessInterrupted) as error:
+            error.subscription_verified = require_subscription
+            raise
+        if handoff:
+            yield pipe, thread_id, rpc.serial + 1
+        else:
+            yield None
+
+
+def inspect_restricted_session(path, profile, work, deadline, *, require_subscription=False):
+    """Exercise and close the actual source-free session without a model turn."""
+    with restricted_session(Path(path), Path(profile), Path(work), deadline, require_subscription=require_subscription):
+        pass

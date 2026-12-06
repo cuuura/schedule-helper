@@ -23,6 +23,9 @@ from .deadline_evidence import DETAIL_KEYS, _quote, normalize_details
 from .workspace_metadata import HABIT_LABELS, group_proposal_fields
 
 OFFICIAL_VERSION = "2.1.332"
+# The official binaries for these releases were measured with and without the
+# wildcard deny. Other releases must corroborate the restriction in-session.
+VERIFIED_WILDCARD_DENY_VERSIONS = frozenset(("2.1.309", "2.1.311", "2.1.332", "2.1.337"))
 CONNECTION_TIMEOUT = 75.0
 SUBSCRIPTION_LOGIN_ARGS = ("--restricted", "--safe-mode", "--setting-sources", "", "auth", "login", "--claudeai")
 MAX_RECEIPT_BYTES = 64 * 1024
@@ -111,7 +114,8 @@ ISOLATION_CHECKS = {
     "account_provider": "세션이 공식 Claude 구독 공급자에 연결됐는지 확인하지 못했습니다.",
     "mcp_inventory": "세션에서 MCP 서버가 비활성화됐는지 확인하지 못했습니다.",
     "local_context": "세션에 메모리 파일과 MCP 도구가 포함되지 않았는지 확인하지 못했습니다.",
-    "tool_inventory": "세션에서 모든 도구가 비활성화됐는지 확인하지 못했습니다.",
+    "tool_inventory": "세션의 도구 보고가 요청한 실행 제한과 일치하지 않습니다.",
+    "tool_capabilities": "이 CLI 버전의 세션에서 파일·셸·외부 도구 제한을 확인하지 못했습니다.",
     "skill_inventory": "세션에서 스킬이 비활성화됐는지 확인하지 못했습니다.",
     "plugins": "세션에서 허용된 내장 플러그인만 사용 중인지 확인하지 못했습니다.",
     "work_directory": "Claude Code가 앱에서 만든 전용 작업 폴더를 사용 중인지 확인하지 못했습니다.",
@@ -127,10 +131,12 @@ ISOLATION_CHECKS = {
 class ClaudeError(ValueError):
     """A controlled failure with a stable code and a sanitized user message."""
 
-    def __init__(self, code, message=None, *, cli_version=None, custom_config_ignored=False, isolation_check=None):
+    def __init__(self, code, message=None, *, cli_version=None, custom_config_ignored=False, isolation_check=None,
+                 subscription_verified=False):
         self.code = code
         self.cli_version = cli_version
         self.custom_config_ignored = custom_config_ignored
+        self.subscription_verified = subscription_verified
         self.isolation_check = (isolation_check if code == "isolation" and isinstance(isolation_check, str)
                                 and isolation_check in ISOLATION_CHECKS else None)
         message = message or MESSAGES[code]
@@ -564,8 +570,14 @@ def _matches_work_directory(reported, work):
     return reported == os.path.normcase(canonical)
 
 
-def _check_inventory(message, work):
-    for field, check in (("tools", "tool_inventory"), ("mcp_servers", "mcp_inventory"), ("skills", "skill_inventory")):
+def _check_inventory(message, work, *, allow_unlisted_tools=False):
+    # The same invocation denies every tool. An inventory can contradict those
+    # controls; only releases with measured deny behavior may omit it.
+    if "tools" in message and message["tools"] != []:
+        raise ClaudeError("isolation", isolation_check="tool_inventory")
+    if "tools" not in message and not allow_unlisted_tools:
+        raise ClaudeError("isolation", isolation_check="tool_capabilities")
+    for field, check in (("mcp_servers", "mcp_inventory"), ("skills", "skill_inventory")):
         if message.get(field) != []:
             raise ClaudeError("isolation", isolation_check=check)
     if message.get("apiKeySource") != "none":
@@ -622,7 +634,7 @@ def _result(message):
     return reply
 
 
-def _turn(session, work, require_inventory):
+def _turn(session, work, require_inventory, *, allow_unlisted_tools=False):
     inventory_seen = False
     while True:
         message = _stream_message(session)
@@ -630,7 +642,7 @@ def _turn(session, work, require_inventory):
         if kind == "system" and message.get("subtype") == "init":
             if inventory_seen:
                 raise ClaudeError("isolation", isolation_check="init_event")
-            _check_inventory(message, work)
+            _check_inventory(message, work, allow_unlisted_tools=allow_unlisted_tools)
             inventory_seen = True
         elif kind == "assistant":
             inner = message.get("message")
@@ -665,7 +677,7 @@ def _restricted_session(command, program, fd, work, deadline, *, instructions):
     )
     arguments = [
         "-p", "--restricted", "--safe-mode", "--tools", "", "--setting-sources", "",
-        "--strict-mcp-config", "--mcp-config", str(path / "mcp.json"), "--disallowedTools", "mcp__*",
+        "--strict-mcp-config", "--mcp-config", str(path / "mcp.json"), "--disallowedTools", "*",
         "--settings", str(path / "settings.json"), "--system-prompt-file", str(path / "instructions.txt"),
         "--no-chrome", "--no-session-persistence", "--permission-mode", "dontAsk", "--permission-prompts", "none",
         "--disable-slash-commands", "--include-hook-events", "--max-turns", "3", "--input-format", "stream-json",
@@ -696,13 +708,14 @@ def _finish_session(session, deadline):
 
 
 def _exchange(command, program, fd, work, text, images, deadline, *, instructions=INSTRUCTIONS,
-              transmission_guard=None, on_source_attempt=None):
+              transmission_guard=None, on_source_attempt=None, cli_version=None):
+    allow_unlisted_tools = cli_version in VERIFIED_WILDCARD_DENY_VERSIONS
     _auth(command, program, fd, work, deadline)
     with _restricted_session(command, program, fd, work, deadline, instructions=instructions) as session:
         if transmission_guard is not None:
             transmission_guard()
         session.send(_encode(_user("Isolation preflight. Return an empty tasks array.")))
-        preflight = _turn(session, work, True)
+        preflight = _turn(session, work, True, allow_unlisted_tools=allow_unlisted_tools)
         try:
             reply = _read_object(preflight, MAX_RECEIPT_BYTES)
         except ClaudeError:
@@ -716,7 +729,7 @@ def _exchange(command, program, fd, work, text, images, deadline, *, instruction
             on_source_attempt()
         session.send(source)
         session.send(None)
-        receipt = _turn(session, work, False)
+        receipt = _turn(session, work, False, allow_unlisted_tools=allow_unlisted_tools)
         _finish_session(session, deadline)
         return receipt
 
@@ -740,24 +753,30 @@ def _run_request(text, images, timeout, cancel, instructions, *, required_versio
                  on_source_attempt=None):
     text, images = _input(text, images)
     deadline = _deadline(timeout, cancel, check_policy=True)
+    version = None
     try:
         deadline.check()
         if transmission_guard is not None:
             transmission_guard()
         _check_policy()
         with _verified_binary(deadline) as (command, program, fd), TemporaryDirectory(prefix="schedule-claude-") as work:
-            if required_version is not None and _installed_version(command, program, fd, work, deadline) != required_version:
+            version = _installed_version(command, program, fd, work, deadline)
+            if required_version is not None and version != required_version:
                 raise ClaudeError("version_changed")
+            if version is None:
+                raise ClaudeError("version_unreadable")
             return _exchange(command, program, fd, work, text, images, deadline, instructions=instructions,
-                             transmission_guard=transmission_guard, on_source_attempt=on_source_attempt)
+                             transmission_guard=transmission_guard, on_source_attempt=on_source_attempt,
+                             cli_version=version)
     except ProcessInterrupted as error:
         disable_ai_for_session(error.code)
-        raise ClaudeError(error.code) from None
+        raise ClaudeError(error.code, cli_version=version) from None
     except ClaudeError as error:
+        error.cli_version = version or error.cli_version
         disable_ai_for_session(error.code, isolation_check=error.isolation_check)
         raise
     except OSError:
-        raise ClaudeError("cli_error") from None
+        raise ClaudeError("cli_error", cli_version=version) from None
 
 
 def analyze_receipt(text, images=(), *, timeout=150.0, cancel=None, required_version=None, transmission_guard=None,
@@ -883,6 +902,7 @@ def propose_task_commands(request, *, timeout=150.0, cancel=None, transmission_g
 def _check_subscription(*, timeout, cancel, inspect_session):
     deadline = _deadline(timeout, cancel)
     version = None
+    subscription_verified = False
     try:
         deadline.check()
         _check_policy()
@@ -891,6 +911,7 @@ def _check_subscription(*, timeout, cancel, inspect_session):
             if inspect_session and version is None:
                 raise ClaudeError("version_unreadable")
             _auth(command, program, fd, work, deadline)
+            subscription_verified = True
             if inspect_session:
                 with _restricted_session(command, program, fd, work, deadline, instructions="") as session:
                     session.send(None)
@@ -898,11 +919,12 @@ def _check_subscription(*, timeout, cancel, inspect_session):
             return version
     except ClaudeError as error:
         error.cli_version = version
+        error.subscription_verified = subscription_verified
         raise
     except ProcessInterrupted as error:
-        raise ClaudeError(error.code, cli_version=version) from None
+        raise ClaudeError(error.code, cli_version=version, subscription_verified=subscription_verified) from None
     except OSError:
-        raise ClaudeError("cli_error", cli_version=version) from None
+        raise ClaudeError("cli_error", cli_version=version, subscription_verified=subscription_verified) from None
 
 
 def check_subscription(*, timeout=CONNECTION_TIMEOUT, cancel=None):

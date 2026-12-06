@@ -6,9 +6,8 @@ import sqlite3
 import sys
 
 from . import __version__
-from .ai_selection import CLAUDE, CODEX, engine_label
+from .ai_selection import CLAUDE, CODEX, engine_label, engine_problem
 from .claude import ISOLATION_CHECKS, MESSAGES
-from .codex import ISOLATION_MESSAGE
 
 _ENGINES = (CLAUDE, CODEX)
 _OPERATIONS = {"connection": "연결 확인", "analysis": "자료 분석", "registration": "합성 등록 시험"}
@@ -32,6 +31,7 @@ _STATUSES = {
     "login_unverified": "구독 인증 상태 확인 실패",
     "version_unreadable": "CLI 버전 확인 실패",
     "unsupported_platform": "지원되는 실행 환경이 아님",
+    "network": "외부 AI 응답 연결 종료",
 }
 _CODEX_STATUSES = {
     "auth": "ChatGPT 구독 로그인 필요",
@@ -48,6 +48,7 @@ _CODEX_STATUSES = {
     "invalid_response": "Codex 응답 형식 확인 실패",
     "limit": "Codex 구독 사용 한도",
     "version_changed": "Codex CLI 버전 변경",
+    "network": "Codex 응답 연결 끊김",
 }
 _PHASES = {
     "connection": "연결 확인", "preparation": "준비", "preflight": "자료 전송 전 점검",
@@ -72,6 +73,14 @@ def _member(value, allowed):
     return value if isinstance(value, str) and value in allowed else None
 
 
+def _isolation_checks(engine):
+    if engine == CODEX:
+        from .codex_capabilities import CAPABILITY_CHECKS
+
+        return CAPABILITY_CHECKS
+    return ISOLATION_CHECKS
+
+
 def _version(value):
     return value if isinstance(value, str) and _VERSION.fullmatch(value) else None
 
@@ -87,9 +96,9 @@ def _safe_fields(engine, operation, values):
         fields["cli_version"] = version
     elif operation == "connection" and (version := _version(values.get("previous_cli_version"))):
         fields["previous_cli_version"] = version
-    isolation_check = _member(values.get("isolation_check"), ISOLATION_CHECKS)
-    if status == "isolation" and isolation_check:
-        fields["isolation_check"] = isolation_check
+    if status in ("isolation", "isolation_unverified") and values.get("isolation_check") is not None:
+        if isolation_check := _member(values.get("isolation_check"), _isolation_checks(engine)):
+            fields["isolation_check"] = isolation_check
     attempted = values.get("source_attempted")
     if type(attempted) in (bool, int) and attempted in (0, 1):
         fields["source_attempted"] = bool(attempted)
@@ -210,7 +219,7 @@ def _describe(provider, label, record, connection_version):
     if not version and connection_version:
         lines.append(f"  최근 연결 확인에 기록된 버전 · {connection_version}")
     if (check := record.get("isolation_check")):
-        lines.append(f"  격리 확인 · {ISOLATION_CHECKS[check]} [{check}]")
+        lines.append(f"  격리 확인 · {_isolation_checks(provider)[check]} [{check}]")
     if (metadata := record.get("metadata_status")):
         lines.append(f"  도구 목록 진단 · {_METADATA[metadata]} [{metadata}]")
     if "custom_config_ignored" in record:
@@ -246,5 +255,5 @@ def format_report(store, engine=None):
         if provider == CLAUDE:
             lines.extend(_operation_report(provider, "registration", _read(store, provider, "registration"), version))
         else:
-            lines.append(f"자료 분석 보류 · {ISOLATION_MESSAGE}")
+            lines.append(engine_problem(CODEX))
     return "\n".join(lines) + "\n"

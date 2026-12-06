@@ -596,7 +596,9 @@ try {
     if (Find-ControlById $window 'ai.registrationCheck' $button) { throw 'The Claude registration trial is shown with no AI selected' }
     Open-SettingsCategory $window 'ai' 'AI 연결'
     Press-ControlById $window 'ai.useCodex' $button '^Codex 사용$'
-    [void](Wait-Control $window 'Codex · 자료 분석 보류' $null)
+    [void](Wait-Control $window 'Codex · 빠른 입력 등록 확인 전' $null)
+    [void](Wait-Control $window '현재 Codex는 빠른 입력 등록만 지원합니다.' $null)
+    [void](Wait-ControlById $window 'ai.codexLogin' $button '^Codex 전용 구독 로그인')
     Save-Window $window '05-codex-selected'
     [void](Wait-For 'Codex settings hide Claude checks and trial' {
         -not (Find-ControlById $window 'ai.diagnosticTools' $button) -and
@@ -614,7 +616,7 @@ try {
     Open-SettingsCategory $window 'ai' 'AI 연결'
     Press-ControlById $window 'ai.codexCheck' $button '^Codex 연결 확인$'
     [void](Wait-Control $window '설치된 Codex CLI를 찾지 못했습니다\.' $null -Regex)
-    [void](Wait-Control $window '분석 보류 · 전송 없음' $null)
+    [void](Wait-Control $window 'Codex · 빠른 입력 등록 보류' $null)
     if (Get-Window 'Claude 등록 시험') { throw 'The Codex diagnostic opened a Claude trial' }
     Save-Window $window '10-codex-diagnostic-guard'
     Press-ControlById $window 'ai.useClaude' $button '^Claude Code 사용$'

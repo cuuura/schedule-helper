@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from schedule_helper._claude_process import CliProcess, Deadline, open_executable
 from schedule_helper._windows_signer import verify_publisher
 from schedule_helper.codex import _run as _run_cli
+from schedule_helper.codex_capabilities import inspect_restricted_session
 
 
 VERSION = "0.174.0"
@@ -206,7 +207,18 @@ def _inspect_profile(binary, project, env):
     }
 
 
-def run(report_path):
+def inspect_registration(binary, root):
+    """Exercise the production restrictions without credentials, material or a model turn."""
+    with TemporaryDirectory(dir=root) as location:
+        work = Path(location)
+        profile = work / "registration-profile"
+        profile.mkdir()
+        inspect_restricted_session(binary, profile, work, Deadline(90, None))
+    return {"outcome": "signed_out_capability_check", "version": VERSION, "binary_sha256": BINARY_DIGEST,
+            "source_payloads_sent": 0, "model_turns_requested": 0, "live_registration_verified": False}
+
+
+def run(report_path, *, registration=False):
     _require(sys.platform == "win32", "Windows is required to verify the official CLI publisher")
     with TemporaryDirectory(prefix="ScheduleHelper-Codex-Metadata-", ignore_cleanup_errors=True) as directory:
         root = Path(directory)
@@ -222,6 +234,12 @@ def run(report_path):
             login_code, login_lines = _run_cli(binary, ["login", "status"], clean, clean_env, Deadline(30, None))
             _require(login_code == 1 and "Not logged in" in {line.strip() for line in login_lines},
                      "Isolated CLI signed-out state was not confirmed")
+            if registration:
+                result = inspect_registration(binary, root)
+                with report_path.open("x", encoding="utf-8") as report:
+                    json.dump(result, report, indent=2)
+                print(json.dumps(result, indent=2))
+                return
             schemas = {name: _schema(binary, clean, clean_env, root / name, option)
                        for name, option in (("public", False), ("experimental", True))}
             _require(not any(item["complete_inventory_method_observed"] for item in schemas.values()),
@@ -242,4 +260,7 @@ def run(report_path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
-    run(parser.parse_args().report)
+    parser.add_argument("--registration-capabilities", action="store_true",
+                        help="Test the production registration restrictions with a signed-out profile")
+    args = parser.parse_args()
+    run(args.report, registration=args.registration_capabilities)
