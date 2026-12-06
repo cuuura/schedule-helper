@@ -32,6 +32,10 @@ class CodexStatusTests(unittest.TestCase):
                     native.touch()
                     with self.subTest(vendor=vendor):
                         self.assertIn(native, list(codex._candidates()))
+                bundled = modules / "codex" / "vendor" / "x86_64-pc-windows-msvc" / "bin" / "codex.exe"
+                bundled.parent.mkdir(parents=True)
+                bundled.touch()
+                self.assertIn(bundled, list(codex._candidates()))
                 self.assertNotIn(prefix / "codex.cmd", list(codex._candidates()))
 
     def test_subscription_probe_uses_only_fixed_metadata_commands(self):

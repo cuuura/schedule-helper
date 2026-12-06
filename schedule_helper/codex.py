@@ -34,10 +34,13 @@ def _candidates():
                 yield location / filename
             if (location / "codex.cmd").is_file():
                 modules = location / "node_modules" / "@openai"
-                for scope in (modules, modules / "codex" / "node_modules" / "@openai"):
-                    for arch, target in (("x64", "x86_64"), ("arm64", "aarch64")):
-                        vendor = scope / f"codex-win32-{arch}" / "vendor" / f"{target}-pc-windows-msvc"
-                        yield vendor / "bin" / "codex.exe"
+                launcher = modules / "codex"
+                for arch, target in (("x64", "x86_64"), ("arm64", "aarch64")):
+                    binary = Path("vendor") / f"{target}-pc-windows-msvc" / "bin" / "codex.exe"
+                    package = f"codex-win32-{arch}"
+                    yield launcher / "node_modules" / "@openai" / package / binary
+                    yield modules / package / binary
+                    yield launcher / binary
 
 
 def _environment(work):
