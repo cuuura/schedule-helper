@@ -107,5 +107,9 @@ jobs:
             gh release create $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --verify-tag --draft --title $env:GITHUB_REF_NAME --notes "Python desktop for Windows"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          $assets = @(Get-ChildItem release -File | ForEach-Object FullName)
+          $assets = @(
+            'release/ScheduleHelper-Python-Setup.exe'
+            'release/ScheduleHelper-Python-Portable.zip'
+            'release/ScheduleHelper-Voice-Signed.zip'
+          )
           gh release upload $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --clobber

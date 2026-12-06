@@ -1,5 +1,7 @@
 # ScheduleHelper · 업무 비서
 
+[RC9 실행 화면과 목업 비교 · 다음 개발 인수 조건](docs/ux/RC9-MOCKUP.md)
+
 ## Windows 실행
 
 Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc9/ScheduleHelper-Python-Setup.exe) · [후보 무설치판과 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc9) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
