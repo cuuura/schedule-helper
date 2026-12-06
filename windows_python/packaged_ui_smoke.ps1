@@ -641,7 +641,12 @@ try {
             }
         }
         try {
-            $visibleWindow = Get-Window $script:intro
+            $visibleWindow = $null
+            if ($Scenario -eq 'Reset') {
+                $visibleWindow = Get-Window '업무 데이터 초기화 확인'
+                if (-not $visibleWindow) { $visibleWindow = Get-Window '업무 데이터 초기화' }
+            }
+            if (-not $visibleWindow) { $visibleWindow = Get-Window $script:intro }
             if (-not $visibleWindow) { $visibleWindow = Get-Window $script:quickCaption }
             if (-not $visibleWindow) { $visibleWindow = Get-Window $script:caption }
             if ($visibleWindow) { Save-Window $visibleWindow 'failure' }
