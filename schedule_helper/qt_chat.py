@@ -630,16 +630,19 @@ class TaskChat(QWidget):
             return
         command = self.command_pending is not None
         row = self.command_pending if command else self.pending
+        permanent = bool(command and row.get("permanent"))
         dialog = QMessageBox(self)
-        dialog.setWindowTitle("업무 변경 확인")
+        dialog.setWindowTitle("업무 영구 삭제 확인" if permanent else "업무 변경 확인")
         dialog.setTextFormat(Qt.TextFormat.PlainText)
         dialog.setText(row["summary"] if command else self._change_text(row))
-        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setIcon(QMessageBox.Icon.Warning if permanent else QMessageBox.Icon.Question)
         dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         dialog.setDefaultButton(QMessageBox.StandardButton.No)
-        dialog.button(QMessageBox.StandardButton.Yes).setText("이 변경 적용")
+        dialog.button(QMessageBox.StandardButton.Yes).setText("영구 삭제" if permanent else "이 변경 적용")
         dialog.button(QMessageBox.StandardButton.No).setText("취소")
         if dialog.exec() != QMessageBox.StandardButton.Yes:
+            if permanent:
+                self._resolve_commands(row, approve=False)
             return
         if command:
             self._resolve_commands(row, approve=True)
@@ -656,8 +659,10 @@ class TaskChat(QWidget):
     def _resolve_commands(self, row, *, approve):
         try:
             if approve:
-                applied = self.commands.apply(row["id"], row["fingerprint"])
-                self.notice.setText(f"{applied}건을 반영했습니다." if applied else "이미 처리한 명령입니다.")
+                permanent = bool(row.get("permanent"))
+                applied = self.commands.apply(row["id"], row["fingerprint"], permanent=permanent)
+                message = "업무 1건을 영구 삭제했습니다." if permanent else f"{applied}건을 반영했습니다."
+                self.notice.setText(message if applied else "이미 처리한 명령입니다.")
             else:
                 self.commands.dismiss(row["id"])
                 self.notice.setText("명령 제안을 제외했습니다.")

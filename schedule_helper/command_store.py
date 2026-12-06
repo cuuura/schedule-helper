@@ -12,6 +12,7 @@ from . import recurrence_commands as repetition
 from .command_contract import READ_ACTIONS, TIMELINE_STATUS, parse_operations
 from .command_intent import explicit_user_text, explicitly_completed
 from .task_chat import requested_deadlines
+from . import task_deletion
 from .task_semantics import save_deadline
 from .waiting import recheck_moment, set_recheck_clock
 from .workspace_habit_commands import HABIT_COMMANDS, habit_command_explicit
@@ -37,7 +38,7 @@ _NEW_TASK = re.compile(r"(?:새\s*업무|업무명|업무\s*제목).*(?:추가|�
                        r"(?:업무|일정)(?:으로|에|을|를)?\s*(?:등록|추가|만들)(?:해\s*(?:줘요?|주세요))?\s*[.!。]*$")
 _NON_TASK = {"CREATE_CATEGORY": "category", "RENAME_CATEGORY": "category", **dict.fromkeys(HABIT_COMMANDS, "habit")}
 _REVIEWED = {"RESCHEDULE_TASK", "DELETE_TASK", "RESET_WORKSPACE"} | repetition.MUTATIONS | HABIT_COMMANDS
-_REJECTED = {"DELETE_TASK", "RESET_WORKSPACE"}
+_REJECTED = {"RESET_WORKSPACE"}
 _TASK_TABLES = {"tasks": "id", "task_board": "task_id", "task_deadlines": "task_id", "task_plan": "task_id",
                 "task_archive": "task_id", "workspace_cancelled": "task_id", "waiting_recheck_times": "task_id",
                 "annual_cancellation_checks": "task_id", "task_deadline_data": "task_id", "task_importance": "task_id",
@@ -97,7 +98,7 @@ def _registration_requested(text):
 
 
 def command_requested(text):
-    return bool(_local_read_request(text) or repetition.is_question(text) or _registration_requested(text) or ((_QUERY.search(text) or _CHANGE.search(text)) and not
+    return bool(task_deletion.is_delete_request(text) or _local_read_request(text) or repetition.is_question(text) or _registration_requested(text) or ((_QUERY.search(text) or _CHANGE.search(text)) and not
                 re.search(r"업무로\s*등록|일정에\s*등록", text)))
 
 
@@ -106,7 +107,7 @@ def change_requested(text):
     if not explicit or _local_read_request(text) is not None:
         return False
     body = explicit.rstrip(" .!。")
-    return bool(_registration_requested(explicit) or _WRITE_IN_READ.search(explicit) or explicitly_completed(explicit)
+    return bool(task_deletion.is_delete_request(text) or _registration_requested(explicit) or _WRITE_IN_READ.search(explicit) or explicitly_completed(explicit)
                 or (body.endswith(_WRITE_ENDINGS) and _CHANGE.search(body))
                 or re.search(r"반복.*(?:만들어|건너뛰)|대기(?:로|\s*처리)|알림(?:을)?\s*설정|(?:미뤄|옮겨|앞당겨)\s*(?:줘|주세요)", body))
 
@@ -696,6 +697,8 @@ class CommandService:
             targets = json.loads(batch["targets"])
             if "_conversation" in targets and (operations or not (parsed.get("message") or parsed["clarifications"])):
                 raise CommandReceiptError("대화 응답에서 표시할 텍스트를 확인할 수 없습니다.")
+            if any(item["action"] == "DELETE_TASK" for item in operations) or task_deletion.is_delete_request(batch["question"]):
+                return self._offer_deletion(db, batch, targets, operations, parsed["clarifications"])
             options = targets.get("_options", {})
             new_tasks = {"new:" + item["client_ref"]: _planned_snapshot(item["payload"])
                          for item in operations if "client_ref" in item}
@@ -745,7 +748,7 @@ class CommandService:
             if parsed.get("message"):
                 details.insert(0, parsed["message"])
             if any(item["action"] in _REJECTED for item in operations):
-                details.append("영구 삭제와 전체 초기화는 보존 및 백업 절차가 마련될 때까지 대화에서 실행할 수 없습니다.")
+                details.append("전체 초기화는 삭제 범위와 보존 및 백업 절차가 확정될 때까지 실행할 수 없습니다.")
             if blocked:
                 details.append(f"확인할 수 없는 명령 {len(blocked)}건을 보류했습니다.")
             summary = "\n\n".join(details) or "변경할 내용을 확인해 주세요."
@@ -760,17 +763,55 @@ class CommandService:
                        (state, fingerprint, summary, _json(parsed["clarifications"]), identifier))
             return dict(applied=applied, pending=len(held), summary=summary)
 
+    def _offer_deletion(self, db, batch, targets, operations, clarifications):
+        reason = ("영구 삭제는 업무 한 건을 지정해 별도로 요청하세요. "
+                  "전체 초기화는 보존 및 백업 범위가 확정되기 전까지 지원하지 않습니다.")
+        if len(operations) == 1 and not clarifications and operations[0]["action"] == "DELETE_TASK":
+            command = operations[0]
+            token = command["target"]
+            target = targets.get(token, {})
+            task = target.get("task_id")
+            current = _snapshot(db, task) if task is not None else None
+            if current is not None and _matches_snapshot("task", current, target["snapshot"]) and task_deletion.explicit_delete(
+                batch["question"], _title(current)
+            ):
+                try:
+                    sources = task_deletion.examine(db, task)
+                except ValueError as error:
+                    reason = str(error)
+                else:
+                    day, clock = _deadline(current)
+                    category = (current["state"]["task_board"] or {}).get("category") or "미분류"
+                    label = f"‘{_title(current)}’ · 업무 #{task} · 마감 {_caption(day, clock)} · {category} · {_status(current)}"
+                    targets["_deletion"] = dict(target=token, sources=sources, label=label)
+                    summary = task_deletion.caption(label, sources)
+                    fingerprint = self._deletion_fingerprint(batch["request_key"], targets, command)
+                    db.execute("INSERT INTO command_items VALUES (?,?,0,?,'ready')", (batch["id"], command["id"], _json(command)))
+                    db.execute("UPDATE command_batches SET state='review',targets=?,summary=?,fingerprint=? WHERE id=?",
+                               (_json(targets), summary, fingerprint, batch["id"]))
+                    return dict(applied=0, pending=1, summary=summary)
+            else:
+                reason = "명시한 업무와 삭제 대상이 일치하는지 확인하고 다시 요청하세요."
+        db.execute("UPDATE command_batches SET state='applied',summary=? WHERE id=?", (reason, batch["id"]))
+        return dict(applied=0, pending=0, summary=reason)
+
+    @staticmethod
+    def _deletion_fingerprint(request, targets, command):
+        return sha256(_json(dict(request=request, targets=targets, command=command)).encode()).hexdigest()
+
     def review(self, identifier):
         if not _exists(self.store._connection, "command_batches"):
             return None
         row = self._batch(self.store._connection, identifier)
-        return dict(row) if row and row["state"] == "review" else None
+        return dict(row, permanent="_deletion" in json.loads(row["targets"])) if row and row["state"] == "review" else None
 
     def pending(self):
         if not _exists(self.store._connection, "command_batches"):
             return []
         return [dict(row) for row in self.store._connection.execute(
-            "SELECT id,question,summary FROM command_batches WHERE state='review' ORDER BY id DESC",
+            "SELECT id,COALESCE(json_extract(targets,'$._deletion.label'),question) AS question,summary,"
+            "json_type(targets,'$._deletion') IS NOT NULL AS permanent "
+            "FROM command_batches WHERE state='review' ORDER BY id DESC",
         )]
 
     def last_applied(self):
@@ -785,7 +826,7 @@ class CommandService:
         return self.store._connection.execute("UPDATE command_batches SET state=? WHERE id=? AND state IN ('review','pending')",
                                               ("failed" if failed else "dismissed", identifier)).rowcount == 1
 
-    def apply(self, identifier, fingerprint):
+    def apply(self, identifier, fingerprint, *, permanent=False):
         with self.store._write() as db:
             row = self._batch(db, identifier)
             if not row or row["state"] != "review":
@@ -798,9 +839,30 @@ class CommandService:
             commands = self._items(db, identifier)
             if not commands:
                 raise ValueError("확인할 수 있는 변경 항목이 없습니다.")
-            result = self._run(db, identifier, targets, commands, "approved")
-            db.execute("UPDATE command_batches SET state='applied' WHERE id=?", (identifier,))
-            return result
+            deletion = targets.get("_deletion")
+            if deletion is not None:
+                if permanent is not True:
+                    raise ValueError("업무 영구 삭제 확인 창에서 삭제를 승인하세요.")
+                if (len(commands) != 1 or commands[0]["action"] != "DELETE_TASK" or commands[0]["target"] != deletion["target"]
+                        or self._deletion_fingerprint(row["request_key"], targets, commands[0]) != fingerprint):
+                    raise ValueError("다시 확인해야 하는 삭제 요청입니다.")
+                target = targets[deletion["target"]]
+                task = target["task_id"]
+                snapshot = _snapshot(db, task)
+                if not _matches_snapshot("task", snapshot, target["snapshot"]) or task_deletion.examine(db, task) != deletion["sources"]:
+                    raise ValueError("업무나 원본 연결이 변경되었습니다. 삭제 범위를 다시 확인하세요.")
+                task_deletion.remove(db, task, snapshot["instance"], deletion["sources"], identifier, _stamp())
+                db.execute("""UPDATE command_batches SET state='applied',question='업무 영구 삭제',targets='{}',
+                    summary='업무 1건을 영구 삭제했습니다.',fingerprint=NULL WHERE id=?""", (identifier,))
+                result = 1
+            else:
+                if permanent:
+                    raise ValueError("영구 삭제 확인 대상이 아닙니다.")
+                result = self._run(db, identifier, targets, commands, "approved")
+                db.execute("UPDATE command_batches SET state='applied' WHERE id=?", (identifier,))
+        if deletion is not None:
+            self.store.collect_attachment_objects()
+        return result
 
     def _run(self, db, identifier, targets, commands, actor):
         _ensure(db)

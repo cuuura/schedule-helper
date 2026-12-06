@@ -33,7 +33,8 @@ def entries(store, *, current: date | datetime | None = None):
     from .command_store import CommandService
 
     rows.extend(dict(kind="command", target=item["id"], position=None, title=item["question"],
-                     caption="대화 명령 확인", category=None) for item in CommandService(store).pending())
+                     caption="업무 영구 삭제 확인" if item["permanent"] else "대화 명령 확인", category=None)
+                for item in CommandService(store).pending())
     rows.extend(dict(kind="academic_impact", target=item["id"], task_id=item["task_id"], position=None,
                      title=item["title"], caption=f"학사 일정 변경 영향 · {item['event']} · {item['new_day']}",
                      category=None) for item in academic_impacts(store))

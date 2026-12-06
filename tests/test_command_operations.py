@@ -275,7 +275,7 @@ class CommandOperationTests(TestCase):
             self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"])
         self.assertEqual(self.store.tasks()[0]["status"], "할 일")
 
-    def test_permanent_deletion_and_reset_remain_blocked_in_all_modes(self):
+    def test_mixed_permanent_deletion_and_reset_remain_blocked_in_all_modes(self):
         task = self.store.add_manual("보존할 업무")
         for mode in ("confirm", "auto", "risk"):
             self.store.set_setting("command_review_mode", mode)
@@ -285,8 +285,8 @@ class CommandOperationTests(TestCase):
                 dict(id="reset", action="RESET_WORKSPACE", payload={})))
             self.assertEqual((result["applied"], result["pending"]), (0, 0))
             self.assertIn("보존 및 백업", result["summary"])
-            with self.assertRaises(ValueError):
-                self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"])
+            self.assertIsNone(self.commands.review(request["id"]))
+            self.assertEqual(self.commands.apply(request["id"], "guessed", permanent=True), 0)
             self.assertEqual(self.store.tasks()[0]["id"], task)
 
     def test_only_explicit_user_instruction_can_clear_a_reminder(self):
