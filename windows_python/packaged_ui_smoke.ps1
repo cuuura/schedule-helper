@@ -621,7 +621,8 @@ try {
     Open-SettingsCategory $window 'troubleshoot' '문제 해결'
     [void](Wait-ControlById $window 'ai.registrationCheck' $button '^합성 공문 등록 시험')
     Open-Section $window 'nav.records' '업무 기록'
-    [void](Wait-Control $window '검색·기록·보고' $tab)
+    # 업무 기록 is a single page, so its sub-tab bar (and the '검색·기록·보고' tab item) is hidden. Wait for the view selector instead.
+    [void](Wait-ControlById $window 'records.kind' $null '^업무 기록 보기$')
     Open-Section $window 'nav.dashboard' '통합 현황'
     [void](Read-Chat $window '찾은 업무가 없습니다.')
 
@@ -687,7 +688,7 @@ try {
     $script:stage = 'direct registration through the packaged dialog'
     # Direct registration lives in the quick-input split button's menu (PHASE 2). Verify the item is exposed, then
     # choose it with the keyboard because the popup is a separate top-level window.
-    Press-ControlById $window 'masthead.quickMenu' $button
+    Press-ControlById $window 'masthead.quickMenu' $null '^빠른 입력 메뉴$'
     $directItem = Wait-For 'Direct registration menu item' {
         foreach ($root in (Process-Windows)) {
             $found = Find-Control $root '^직접 등록$' ([System.Windows.Automation.ControlType]::MenuItem) -Regex

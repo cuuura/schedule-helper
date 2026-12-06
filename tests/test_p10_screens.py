@@ -29,9 +29,14 @@ class _Clock(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        patch = mock.patch("schedule_helper.display_text._override", lambda: TODAY)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for target, value in (("schedule_helper.display_text._override", lambda: TODAY),
+                              ("schedule_helper.planning.today", lambda: TODAY),
+                              ("schedule_helper.planning_ui.today", lambda: TODAY),
+                              ("schedule_helper.qt_review_actions.today", lambda: TODAY),
+                              ("schedule_helper.desktop.today", lambda: TODAY)):
+            patch = mock.patch(target, value)
+            patch.start()
+            self.addCleanup(patch.stop)
 
 
 class OverlayAndBoardTests(_Clock):

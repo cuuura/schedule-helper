@@ -286,6 +286,8 @@ class PlanningPanel(QWidget):
 
         layout = self._page("검색·기록·보고", "records")
         self.record_kind = QComboBox()
+        self.record_kind.setObjectName("records.kind")
+        self.record_kind.setAccessibleName("업무 기록 보기")
         self.record_kind.addItems(["업무 기록", "변경 이력", "업무 자료 검색", "기간 보고", ARCHIVED_VIEW])
         self.record_kind.currentTextChanged.connect(self.refresh)
         self.term = QLineEdit()

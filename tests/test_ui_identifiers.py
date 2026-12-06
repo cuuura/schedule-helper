@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QWidget
 from schedule_helper.desktop import Workspace
 from schedule_helper.desktop_store import DesktopStore
 
@@ -72,6 +72,16 @@ class UiIdentifierTests(unittest.TestCase):
             self.window.plan_panel.show_tab(key)
             self.assertEqual(plan_tab(self.window), key)
             self.assertEqual(self.window.plan_panel.tabs.tabText(self.window.plan_panel.tabs.currentIndex()), text)
+
+    def test_records_view_selector_is_the_automation_anchor_of_the_records_page(self):
+        """업무 기록 has one page, so its tab bar is hidden; UI Automation anchors on the view selector instead."""
+        nav_action(self.window, "records").trigger()
+        self.app.processEvents()
+        selector = self.unique("records.kind", QComboBox)
+        self.assertIs(selector, self.window.plan_panel.record_kind)
+        self.assertEqual(selector.accessibleName(), "업무 기록 보기")
+        self.assertTrue(selector.isVisible())
+        self.assertTrue(self.window.plan_panel.tabs.tabBar().isHidden())
 
     def test_every_settings_page_has_its_own_footer_ids(self):
         for key in SETTINGS_CATEGORIES:
