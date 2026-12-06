@@ -29,6 +29,7 @@ public static class ScheduleSmokeInput {
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(ScheduleSmokePoint point);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out ScheduleSmokeRectangle rectangle);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
 }
@@ -126,6 +127,15 @@ function Click-Control($Owner, $Control, [switch]$VerifyOnly) {
     }
     $x = [int]($bounds.Left + $bounds.Width / 2)
     $y = [int]($bounds.Top + $bounds.Height / 2)
+    if ($VerifyOnly) {
+        $monitor = [Windows.Forms.Screen]::FromPoint([Drawing.Point]::new($x, $y))
+        $work = $monitor.WorkingArea
+        if ($bounds.Left -lt $work.Left -or $bounds.Top -lt $work.Top -or
+            $bounds.Right -gt $work.Right -or $bounds.Bottom -gt $work.Bottom) {
+            throw "Control [$($Control.Current.Name)] bounds $bounds extend outside Windows work area $work"
+        }
+        Write-Host "Control [$($Control.Current.Name)] bounds $bounds fit Windows work area $work on $($monitor.DeviceName)"
+    }
     $point = [ScheduleSmokePoint]::new($x, $y)
     $expected = [IntPtr]$Owner.Current.NativeWindowHandle
     [void](Wait-For "Expose [$($Control.Current.Name)] in [$($Owner.Current.Name)] at $x,$y" {
@@ -263,8 +273,9 @@ function Save-Window($Owner, [string]$Name) {
             throw 'Could not retrieve window dimensions for the evidence capture'
         }
     } else {
+        $handle = [ScheduleSmokeInput]::GetForegroundWindow()
         [uint32]$foregroundProcess = 0
-        [void][ScheduleSmokeInput]::GetWindowThreadProcessId([ScheduleSmokeInput]::GetForegroundWindow(), [ref]$foregroundProcess)
+        [void][ScheduleSmokeInput]::GetWindowThreadProcessId($handle, [ref]$foregroundProcess)
         $bounds = $Owner.Current.BoundingRectangle
         if ($foregroundProcess -ne $script:child.Id -or $Owner.Current.IsOffscreen -or $bounds.IsEmpty) {
             throw 'The owner of the UI Automation fragment is not visible in the foreground process'
@@ -277,6 +288,11 @@ function Save-Window($Owner, [string]$Name) {
     $width = $rectangle.Right - $rectangle.Left
     $height = $rectangle.Bottom - $rectangle.Top
     if ($width -le 0 -or $height -le 0) { throw "Invalid screenshot dimensions $width x $height" }
+    $dpi = [ScheduleSmokeInput]::GetDpiForWindow($handle)
+    $scale = if ($dpi) { "$([Math]::Round($dpi * 100.0 / 96, 1))%" } else { 'unavailable' }
+    $center = [Drawing.Point]::new([int]($rectangle.Left + $width / 2), [int]($rectangle.Top + $height / 2))
+    $monitor = [Windows.Forms.Screen]::FromPoint($center)
+    $coordinates = "[$($rectangle.Left),$($rectangle.Top),$($rectangle.Right),$($rectangle.Bottom)]"
     $image = [Drawing.Bitmap]::new($width, $height)
     try {
         $canvas = [Drawing.Graphics]::FromImage($image)
@@ -285,6 +301,7 @@ function Save-Window($Owner, [string]$Name) {
             $path = Join-Path $results "ScheduleHelper-ui-smoke-$Name.png"
             $image.Save($path, [Drawing.Imaging.ImageFormat]::Png)
             Write-Host "Captured $Name at ${width}x${height}: $path"
+            Write-Host "Capture geometry [$Name] window=$coordinates dpi=$dpi scale=$scale monitor=$($monitor.DeviceName) display=$($monitor.Bounds) work=$($monitor.WorkingArea)"
         } finally {
             $canvas.Dispose()
         }
