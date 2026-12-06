@@ -114,7 +114,7 @@ jobs:
           )
           gh release upload $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --clobber
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ($env:GITHUB_REF_NAME -match '-') {
+          if ($env:GITHUB_REF_NAME -notmatch '^python-v[0-9]+\.[0-9]+\.[0-9]+$') {
             gh release edit $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --draft=false --prerelease
           } else {
             gh release edit $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --draft=false

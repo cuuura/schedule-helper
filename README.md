@@ -1,6 +1,6 @@
 # ScheduleHelper · 업무 비서
 
-[RC9 실행 화면과 목업 비교 · 다음 개발 인수 조건](docs/ux/RC9-MOCKUP.md)
+[개발 전 필수 지침](AGENTS.md) · [RC9 실행 화면과 목업 비교 · 다음 개발 인수 조건](docs/ux/RC9-MOCKUP.md)
 
 ## Windows 실행
 
