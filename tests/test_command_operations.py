@@ -284,7 +284,7 @@ class CommandOperationTests(TestCase):
                 dict(id="delete", action="DELETE_TASK", target="t1", payload={}),
                 dict(id="reset", action="RESET_WORKSPACE", payload={})))
             self.assertEqual((result["applied"], result["pending"]), (0, 0))
-            self.assertIn("보존 및 백업", result["summary"])
+            self.assertIn("별도로 요청", result["summary"])
             self.assertIsNone(self.commands.review(request["id"]))
             self.assertEqual(self.commands.apply(request["id"], "guessed", permanent=True), 0)
             self.assertEqual(self.store.tasks()[0]["id"], task)

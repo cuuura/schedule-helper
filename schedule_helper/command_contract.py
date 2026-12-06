@@ -11,7 +11,8 @@ IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
 TIMELINE_STATUS = {"TODO": "할 일", "IN_PROGRESS": "하는 중", "DONE": "끝남", "CANCELLED": "취소"}
 READ_ACTIONS = {"QUERY_TASKS", "QUERY_HISTORY", "GET_BRIEFING", READ_REPEATS}
 SOURCE_ACTIONS = {"CREATE_TASK"}
-_NO_TARGET = READ_ACTIONS | HABIT_COMMANDS | {"CREATE_TASK", "CREATE_CATEGORY", "RENAME_CATEGORY", "RESET_WORKSPACE",
+RESET_WORKSPACE = "RESET_WORKSPACE"
+_NO_TARGET = READ_ACTIONS | HABIT_COMMANDS | {"CREATE_TASK", "CREATE_CATEGORY", "RENAME_CATEGORY", RESET_WORKSPACE,
                              "CREATE_REPEAT"}
 _FIELDS = {
     "CREATE_TASK": ({"title"}, {"date", "time"}),
@@ -28,7 +29,7 @@ _FIELDS = {
     "EDIT_HABIT": ({"habit_id", "kind", "match_text", "effect"}, set()),
     "DELETE_HABIT": ({"habit_id"}, set()),
     "DELETE_TASK": (set(), set()),
-    "RESET_WORKSPACE": (set(), set()),
+    RESET_WORKSPACE: (set(), set()),
     "QUERY_TASKS": (set(), {"query", "status"}),
     "QUERY_HISTORY": (set(), {"query"}),
     "GET_BRIEFING": (set(), set()),

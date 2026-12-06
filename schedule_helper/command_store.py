@@ -5,12 +5,15 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import json
+from pathlib import Path
 import re
+import sqlite3
 from uuid import uuid4
 
 from . import recurrence_commands as repetition
-from .command_contract import READ_ACTIONS, TIMELINE_STATUS, parse_operations
-from .command_intent import explicit_user_text, explicitly_completed
+from .ai_selection import CLAUDE, SELECTION_CHANGED, selection_snapshot
+from .command_contract import READ_ACTIONS, RESET_WORKSPACE, TIMELINE_STATUS, parse_operations
+from .command_intent import explicit_user_text, explicitly_completed, workspace_reset_requested
 from .task_chat import requested_deadlines
 from . import task_deletion
 from .task_semantics import save_deadline
@@ -37,8 +40,7 @@ _CHANGE = re.compile(r"완료|취소|연기|변경|수정|바꿔|대기|알림\s
 _NEW_TASK = re.compile(r"(?:새\s*업무|업무명|업무\s*제목).*(?:추가|만들|등록)|"
                        r"(?:업무|일정)(?:으로|에|을|를)?\s*(?:등록|추가|만들)(?:해\s*(?:줘요?|주세요))?\s*[.!。]*$")
 _NON_TASK = {"CREATE_CATEGORY": "category", "RENAME_CATEGORY": "category", **dict.fromkeys(HABIT_COMMANDS, "habit")}
-_REVIEWED = {"RESCHEDULE_TASK", "DELETE_TASK", "RESET_WORKSPACE"} | repetition.MUTATIONS | HABIT_COMMANDS
-_REJECTED = {"RESET_WORKSPACE"}
+_REVIEWED = {"RESCHEDULE_TASK", "DELETE_TASK"} | repetition.MUTATIONS | HABIT_COMMANDS
 _TASK_TABLES = {"tasks": "id", "task_board": "task_id", "task_deadlines": "task_id", "task_plan": "task_id",
                 "task_archive": "task_id", "workspace_cancelled": "task_id", "waiting_recheck_times": "task_id",
                 "annual_cancellation_checks": "task_id", "task_deadline_data": "task_id", "task_importance": "task_id",
@@ -51,8 +53,9 @@ _ACTION_NAMES = {
     "SET_STATUS": "상태 변경", "SET_WAITING": "대기 재확인", "SET_REMINDER": "알림 변경", "SET_CATEGORY": "업무 구분 변경",
     "CREATE_CATEGORY": "업무 구분 추가", "RENAME_CATEGORY": "업무 구분 이름 변경", "DISABLE_HABIT": "습관 알림 중단",
     "CREATE_HABIT": "업무 습관 등록", "EDIT_HABIT": "업무 습관 변경", "DELETE_HABIT": "업무 습관 제거",
-    "DELETE_TASK": "업무 영구 삭제", "RESET_WORKSPACE": "전체 데이터 초기화",
+    "DELETE_TASK": "업무 영구 삭제", RESET_WORKSPACE: "업무 데이터 초기화",
 }
+_RESET_OPERATION = dict(id="reset", action=RESET_WORKSPACE, target=None, depends_on=[], payload={})
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS command_batches (
@@ -92,17 +95,29 @@ class CommandReceiptError(ValueError):
     """The provider response violates the explicit command contract."""
 
 
+class WorkspaceResetStale(ValueError):
+    def __init__(self):
+        super().__init__("업무 데이터나 설정이 변경되었습니다. 초기화를 다시 요청하세요.")
+
+
+class WorkspaceResetBackupError(ValueError):
+    def __init__(self):
+        super().__init__("초기화 전 복구 사본을 만들거나 검증하지 못했습니다. 업무 데이터는 유지됩니다.")
+
+
 def _registration_requested(text):
     return bool(_NEW_TASK.search(text) or ("\n" not in text and _PERIOD.search(text) and
                 re.search(r"등록\s*해\s*(?:줘요?|주세요)\s*[.!。]*$", text)))
 
 
 def command_requested(text):
-    return bool(task_deletion.is_delete_request(text) or _local_read_request(text) or repetition.is_question(text) or _registration_requested(text) or ((_QUERY.search(text) or _CHANGE.search(text)) and not
+    return bool(workspace_reset_requested(text) or task_deletion.is_delete_request(text) or _local_read_request(text) or repetition.is_question(text) or _registration_requested(text) or ((_QUERY.search(text) or _CHANGE.search(text)) and not
                 re.search(r"업무로\s*등록|일정에\s*등록", text)))
 
 
 def change_requested(text):
+    if workspace_reset_requested(text):
+        return True
     explicit = explicit_user_text(text)
     if not explicit or _local_read_request(text) is not None:
         return False
@@ -113,7 +128,8 @@ def change_requested(text):
 
 
 def can_begin_without_task(text):
-    return bool(repetition.is_question(text) or _registration_requested(text) or re.search(r"구분|분류|카테고리|습관", text))
+    return bool(workspace_reset_requested(text) or repetition.is_question(text) or _registration_requested(text)
+                or re.search(r"구분|분류|카테고리|습관", text))
 
 
 def review_mode(store):
@@ -548,7 +564,7 @@ class CommandService:
         if row is None or row["state"] not in ("applied", "review") or not json.loads(row["clarifications"]):
             return None
         targets = json.loads(row["targets"])
-        if set(targets) != {"t1", "_policy"}:
+        if set(targets) - {"_engine"} != {"t1", "_policy"}:
             return None
         selected = targets["t1"]
         if selected.get("session", "initial") != self.store.get_setting("chat_session", "initial"):
@@ -611,6 +627,9 @@ class CommandService:
                 targets["_options"] = options
             mode, revision = _policy(self.store)
             targets["_policy"] = [mode, revision]
+            selection = selection_snapshot(self.store)
+            if selection[0] is not None:
+                targets["_engine"] = list(selection)
             # Follow-up clarification is relevant only to the same task instance.
             # Broad search results can contain unrelated tasks; never replay them.
             prior_turns = []
@@ -689,12 +708,19 @@ class CommandService:
             receipt = db.execute("SELECT response FROM command_receipts WHERE batch_id=?", (identifier,)).fetchone()
             if batch is None or batch["state"] != "pending" or receipt is None:
                 return dict(applied=0, pending=0, summary="이미 처리한 대화입니다.")
+            targets = json.loads(batch["targets"])
+            if not self._current_engine(targets):
+                db.execute("UPDATE command_batches SET state='failed',summary=? WHERE id=?", (SELECTION_CHANGED, identifier))
+                return dict(applied=0, pending=0, summary=SELECTION_CHANGED)
             try:
                 parsed = parse_operations(receipt["response"], request_key=batch["request_key"])
             except (ValueError, TypeError, RecursionError) as error:
                 raise CommandReceiptError("업무 명령 응답의 형식 또는 요청 번호를 확인할 수 없습니다.") from error
             operations = parsed["operations"]
-            targets = json.loads(batch["targets"])
+            if any(item["action"] == RESET_WORKSPACE for item in operations) or workspace_reset_requested(batch["question"]):
+                message = "업무 데이터 초기화는 별도로 요청한 뒤 확인함에서 승인하세요. 이 응답은 적용하지 않았습니다."
+                db.execute("UPDATE command_batches SET state='dismissed',summary=? WHERE id=?", (message, identifier))
+                return dict(applied=0, pending=0, summary=message)
             if "_conversation" in targets and (operations or not (parsed.get("message") or parsed["clarifications"])):
                 raise CommandReceiptError("대화 응답에서 표시할 텍스트를 확인할 수 없습니다.")
             if any(item["action"] == "DELETE_TASK" for item in operations) or task_deletion.is_delete_request(batch["question"]):
@@ -725,8 +751,7 @@ class CommandService:
                     explicit = repetition.intent(batch["question"], item, snapshot)
                 else:
                     explicit = _explicit(batch["question"], item, snapshot, options, requested_on)
-                if (action in _REJECTED or not explicit
-                        or blocked.intersection(item["depends_on"])):
+                if not explicit or blocked.intersection(item["depends_on"]):
                     state = "blocked"
                     blocked.add(item["id"])
                 elif action in READ_ACTIONS:
@@ -747,8 +772,6 @@ class CommandService:
             details = [*reads, *summaries, *parsed["clarifications"]]
             if parsed.get("message"):
                 details.insert(0, parsed["message"])
-            if any(item["action"] in _REJECTED for item in operations):
-                details.append("전체 초기화는 삭제 범위와 보존 및 백업 절차가 확정될 때까지 실행할 수 없습니다.")
             if blocked:
                 details.append(f"확인할 수 없는 명령 {len(blocked)}건을 보류했습니다.")
             summary = "\n\n".join(details) or "변경할 내용을 확인해 주세요."
@@ -764,8 +787,7 @@ class CommandService:
             return dict(applied=applied, pending=len(held), summary=summary)
 
     def _offer_deletion(self, db, batch, targets, operations, clarifications):
-        reason = ("영구 삭제는 업무 한 건을 지정해 별도로 요청하세요. "
-                  "전체 초기화는 보존 및 백업 범위가 확정되기 전까지 지원하지 않습니다.")
+        reason = "영구 삭제는 업무 한 건을 지정해 별도로 요청하세요."
         if len(operations) == 1 and not clarifications and operations[0]["action"] == "DELETE_TASK":
             command = operations[0]
             token = command["target"]
@@ -799,18 +821,94 @@ class CommandService:
     def _deletion_fingerprint(request, targets, command):
         return sha256(_json(dict(request=request, targets=targets, command=command)).encode()).hexdigest()
 
+    def _current_engine(self, targets):
+        prior = targets.get("_engine")
+        return prior is None or (isinstance(prior, list) and len(prior) == 2 and prior[0] == CLAUDE
+                                 and prior == list(selection_snapshot(self.store)))
+
+    def _reset_scope(self, db, identifier):
+        from . import workspace_reset
+
+        return dict(_reset=workspace_reset.examine(db, batch_id=identifier), _policy=_policy(self.store),
+                    _reset_engine=list(selection_snapshot(self.store)))
+
+    def _reset_summary(self, snapshot):
+        counts = snapshot["counts"]
+        return (f"작업공간 · {snapshot['workspace']}\n"
+                f"업무 {counts['tasks']}건 · 원본 자료 {counts['sources']}건 · 보관 첨부 {counts['attachments']}건\n"
+                f"업무일지 {counts['history_imports']}건 · 학사 일정 {counts['academic_events']}건 · "
+                f"연간 관측 {counts['annual_records']}건 · 반복 규칙 {counts['recurrences']}건 · 업무 습관 {counts['habits']}건\n"
+                "업무, 미처리 자료, 앱 안의 원본 사본, 업무 이력과 대화, 업무 묶음, 업무 알림, 업무일지, 학사 일정, "
+                "연간 관측과 기록, 반복 업무와 회차, 직접 등록하거나 학습한 업무 습관을 초기화합니다.\n"
+                "사용자 설정·업무 구분·브리핑 알림·기존 백업·연결 경로의 원래 파일을 유지합니다.\n"
+                "검증된 복구 사본을 만든 뒤 초기화합니다. 앱에서 실행 취소할 수 없습니다.\n"
+                f"복구 사본 저장 폴더 · {self.reset_backup_directory()}\n"
+                "자동 백업에는 최대 30일 남습니다. 정리가 지연될 수 있으며 직접 저장한 백업은 별도로 남습니다.")
+
+    def request_workspace_reset(self, question="업무 데이터 초기화"):
+        """Open one local, explicitly approved work-data reset. This uses no AI provider."""
+        if not workspace_reset_requested(question):
+            raise ValueError("업무 데이터 초기화만 별도로 요청하세요.")
+        with self.store._write() as db:
+            _ensure(db)
+            previous = db.execute("""SELECT id,targets,fingerprint,request_key FROM command_batches WHERE state='review'
+                AND json_type(targets,'$._reset') IS NOT NULL ORDER BY id DESC LIMIT 1""").fetchone()
+            if previous is not None:
+                scope = self._reset_scope(db, previous["id"])
+                if (json.loads(previous["targets"]) == scope and
+                        previous["fingerprint"] == self._deletion_fingerprint(previous["request_key"], scope, _RESET_OPERATION)):
+                    return self.review(previous["id"])
+                db.execute("UPDATE command_batches SET state='dismissed' WHERE id=?", (previous["id"],))
+            request_key = uuid4().hex
+            identifier = db.execute("""INSERT INTO command_batches(request_key,question,targets,mode,state,created_utc)
+                VALUES (?,?,'{}',?,'pending',?)""", (request_key, question.strip(), review_mode(self.store), _stamp())).lastrowid
+            scope = self._reset_scope(db, identifier)
+            summary = self._reset_summary(scope["_reset"])
+            fingerprint = self._deletion_fingerprint(request_key, scope, _RESET_OPERATION)
+            db.execute("INSERT INTO command_items VALUES (?,?,0,?,'ready')", (identifier, _RESET_OPERATION["id"], _json(_RESET_OPERATION)))
+            db.execute("UPDATE command_batches SET state='review',targets=?,summary=?,fingerprint=? WHERE id=?",
+                       (_json(scope), summary, fingerprint, identifier))
+        return self.review(identifier)
+
+    def reset_backup_path(self, identifier):
+        if not _exists(self.store._connection, "command_batches"):
+            return None
+        row = self._batch(self.store._connection, identifier)
+        path = json.loads(row["targets"]).get("reset_backup") if row and row["state"] == "applied" else None
+        return Path(path) if path else None
+
+    def reset_backup_directory(self):
+        from .planning import PlanningStore
+
+        return PlanningStore(self.store).backup_directory
+
+    def reset_cleanup_pending(self):
+        from .workspace_reset import cleanup_pending
+
+        return cleanup_pending(self.store)
+
+    def retry_reset_cleanup(self):
+        from .workspace_reset import collect_pending
+
+        return collect_pending(self.store)
+
     def review(self, identifier):
         if not _exists(self.store._connection, "command_batches"):
             return None
         row = self._batch(self.store._connection, identifier)
-        return dict(row, permanent="_deletion" in json.loads(row["targets"])) if row and row["state"] == "review" else None
+        if row is None or row["state"] != "review":
+            return None
+        targets = json.loads(row["targets"])
+        reset = "_reset" in targets
+        return dict(row, permanent=reset or "_deletion" in targets, reset=reset)
 
     def pending(self):
         if not _exists(self.store._connection, "command_batches"):
             return []
         return [dict(row) for row in self.store._connection.execute(
             "SELECT id,COALESCE(json_extract(targets,'$._deletion.label'),question) AS question,summary,"
-            "json_type(targets,'$._deletion') IS NOT NULL AS permanent "
+            "(json_type(targets,'$._deletion') IS NOT NULL OR json_type(targets,'$._reset') IS NOT NULL) AS permanent,"
+            "json_type(targets,'$._reset') IS NOT NULL AS reset "
             "FROM command_batches WHERE state='review' ORDER BY id DESC",
         )]
 
@@ -827,6 +925,8 @@ class CommandService:
                                               ("failed" if failed else "dismissed", identifier)).rowcount == 1
 
     def apply(self, identifier, fingerprint, *, permanent=False):
+        if permanent is True and (review := self.review(identifier)) is not None and review["reset"]:
+            return self._apply_workspace_reset(identifier, fingerprint)
         with self.store._write() as db:
             row = self._batch(db, identifier)
             if not row or row["state"] != "review":
@@ -834,6 +934,10 @@ class CommandService:
             if not fingerprint or fingerprint != row["fingerprint"]:
                 raise ValueError("미리보기에서 확인한 명령 내용이 바뀌었습니다.")
             targets = json.loads(row["targets"])
+            if "_reset" in targets:
+                raise ValueError("업무 데이터 초기화 확인 창에서 승인하세요.")
+            if not self._current_engine(targets):
+                raise ValueError(SELECTION_CHANGED)
             if targets.get("_policy", [row["mode"], None]) != _policy(self.store):
                 raise ValueError("AI 처리 방식이 변경되었습니다. 새 요청으로 다시 확인하세요.")
             commands = self._items(db, identifier)
@@ -863,6 +967,32 @@ class CommandService:
         if deletion is not None:
             self.store.collect_attachment_objects()
         return result
+
+    def _apply_workspace_reset(self, identifier, fingerprint):
+        from . import attachments, workspace_reset
+        from .workspace_reset_backup import create_reset_backup
+
+        with attachments.storage_lock(self.store.path), self.store._write() as db:
+            row = self._batch(db, identifier)
+            if row is None or row["state"] != "review":
+                return 0
+            targets = json.loads(row["targets"])
+            if ("_reset" not in targets or not workspace_reset_requested(row["question"]) or
+                    not fingerprint or row["fingerprint"] != fingerprint or
+                    self._items(db, identifier) != [_RESET_OPERATION] or
+                    self._deletion_fingerprint(row["request_key"], targets, _RESET_OPERATION) != fingerprint or
+                    self._reset_scope(db, identifier) != targets):
+                raise WorkspaceResetStale()
+            try:
+                backup = create_reset_backup(self.store, storage_locked=True)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                raise WorkspaceResetBackupError() from error
+            workspace_reset.clear(db, targets["_reset"], batch_id=identifier)
+            db.execute("""UPDATE command_batches SET state='applied',question='업무 데이터 초기화',targets=?,
+                summary='업무 데이터를 초기화했습니다.',fingerprint=NULL,clarifications='[]' WHERE id=?""",
+                (_json(dict(reset_backup=str(backup))), identifier))
+        self.retry_reset_cleanup()
+        return 1
 
     def _run(self, db, identifier, targets, commands, actor):
         _ensure(db)

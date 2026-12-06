@@ -13,6 +13,10 @@ _DONE = re.compile(
     r"완료(?:로|로\s*바꿔)\s*(?:처리|바꿔)\s*(?:해\s*)?(?:줘|주세요)|"
     r"(?:마쳤|끝냈|제출했)(?:습니다|어요|어)|완료|마침)\s*[.!。]*$"
 )
+_WORKSPACE_RESET = re.compile(
+    r"(?:(?:현재\s+)?작업\s*공간(?:의)?\s+)?(?:모든\s+)?업무\s*데이터"
+    r"(?:\s*전체)?(?:를|만)?\s*초기화(?:\s*해\s*(?:줘(?:요)?|주세요|주십시오))?\s*[.!。]*"
+)
 
 
 def explicit_user_text(text):
@@ -23,3 +27,8 @@ def explicit_user_text(text):
 
 def explicitly_completed(text):
     return bool(_DONE.search(explicit_user_text(text)))
+
+
+def workspace_reset_requested(text):
+    return (isinstance(text, str) and len(text) <= 120 and len(text.splitlines()) == 1
+            and _WORKSPACE_RESET.fullmatch(text.strip()) is not None)
