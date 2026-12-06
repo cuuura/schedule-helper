@@ -1,7 +1,8 @@
 ﻿param(
     [Parameter(Mandatory = $true)][string]$Executable,
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
-    [Parameter(Mandatory = $true)][string]$IsolatedProfile
+    [Parameter(Mandatory = $true)][string]$IsolatedProfile,
+    [ValidateSet('Capture', 'Reset')][string]$Scenario = 'Capture'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -298,7 +299,8 @@ function Save-Window($Owner, [string]$Name) {
         $canvas = [Drawing.Graphics]::FromImage($image)
         try {
             $canvas.CopyFromScreen($rectangle.Left, $rectangle.Top, 0, 0, $image.Size)
-            $path = Join-Path $results "ScheduleHelper-ui-smoke-$Name.png"
+            $prefix = if ($Scenario -eq 'Reset') { 'ScheduleHelper-ui-reset' } else { 'ScheduleHelper-ui-smoke' }
+            $path = Join-Path $results "$prefix-$Name.png"
             $image.Save($path, [Drawing.Imaging.ImageFormat]::Png)
             Write-Host "Captured $Name at ${width}x${height}: $path"
             Write-Host "Capture geometry [$Name] window=$coordinates dpi=$dpi scale=$scale monitor=$($monitor.DeviceName) display=$($monitor.Bounds) work=$($monitor.WorkingArea)"
@@ -336,6 +338,117 @@ function Stop-Application {
     }
 }
 
+function Check-ResetDatabase([string]$Phase) {
+    python -m windows_python.verify_workspace_reset $IsolatedProfile $Phase
+    if ($LASTEXITCODE) { throw "Isolated reset database check failed at phase $Phase" }
+}
+
+function Find-ResetPreference($Window, [string]$Label) {
+    $bounds = $Window.Current.BoundingRectangle
+    $point = [Drawing.Point]::new([int]($bounds.Left + 0.75 * $bounds.Width), [int]($bounds.Top + 0.6 * $bounds.Height))
+    if (-not [Windows.Forms.Screen]::FromPoint($point).WorkingArea.Contains($point)) {
+        throw 'The preferences scroll point is outside the Windows work area'
+    }
+    Activate-Window $Window
+    for ($position = 0; $position -lt 12; $position++) {
+        $control = Find-Control $Window $Label $null
+        if ($control) {
+            $rect = $control.Current.BoundingRectangle
+            if (-not $rect.IsEmpty) {
+                $hit = $automation::FromPoint([System.Windows.Point]::new($rect.Left + $rect.Width / 2, $rect.Top + $rect.Height / 2))
+                $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+                while ($hit) {
+                    if ($automation::Compare($hit, $control)) {
+                        Click-Control $Window $control -VerifyOnly
+                        return $control
+                    }
+                    $hit = $walker.GetParent($hit)
+                }
+            }
+        }
+        [void][ScheduleSmokeInput]::SetCursorPos($point.X, $point.Y)
+        [ScheduleSmokeInput]::mouse_event(0x0800, 0, 0, [uint32]4294967176, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 180
+    }
+    throw "Could not expose preference [$Label] by scrolling"
+}
+
+function Request-WorkspaceReset($Window, [switch]$ExpandSettings) {
+    $script:stage = 'request work-data reset from general settings'
+    Press-Control $Window '설정' $navigation
+    if ($ExpandSettings) { Click-Control $Window (Find-ResetPreference $Window '세부 설정') }
+    $entry = Find-ResetPreference $Window '업무 데이터 초기화…'
+    Click-Control $Window $entry
+    $row = Wait-Control $Window '^업무 데이터 초기화' $listItem -Regex
+    $rows = @($Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any) | Where-Object {
+        $_.Current.ControlType -eq $listItem -and -not $_.Current.IsOffscreen -and $_.Current.Name -match '^업무 데이터 초기화'
+    })
+    if ($rows.Count -ne 1) { throw "Expected only one work-data reset confirmation, saw $($rows.Count)" }
+    return $row
+}
+
+function Open-WorkspaceReset($Window, $Row) {
+    Click-Control $Window $Row
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    $dialog = Wait-Window '업무 데이터 초기화 확인'
+    $content = ($dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any) | ForEach-Object {
+        if (-not $_.Current.IsOffscreen) { $_.Current.Name }
+    }) -join "`n"
+    $database = Join-Path $local 'ScheduleHelper\data\schedule.db'
+    foreach ($fragment in @($database, '원본 사본', '업무 이력', '반복', '습관', '사용자 설정', '업무 구분', '연결 경로의 원래 파일', '30일', '복구', '종료')) {
+        if ($content.IndexOf($fragment, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+            throw "Reset confirmation did not show [$fragment]"
+        }
+    }
+    return $dialog
+}
+
+function Test-WorkspaceReset {
+    $script:stage = 'seed an isolated synthetic work database'
+    Check-ResetDatabase 'seed'
+    Start-Application
+    $window = Wait-Window $script:caption
+    $row = Request-WorkspaceReset $window -ExpandSettings
+    Save-Window $window '01-confirmation-inbox'
+    Check-ResetDatabase 'requested'
+
+    $script:stage = 'open and cancel workspace reset'
+    $dialog = Open-WorkspaceReset $window $row
+    Save-Window $dialog '02-reset-scope-and-cancel'
+    Press-Control $dialog '취소' $button
+    [void](Wait-For 'Reset confirmation closes after cancellation' { -not (Get-Window '업무 데이터 초기화 확인') })
+    if (Find-Control $window '^업무 데이터 초기화' $listItem -Regex) { throw 'Cancelled reset remains in confirmation inbox' }
+    Check-ResetDatabase 'cancelled'
+    Save-Window $window '03-cancelled'
+
+    $row = Request-WorkspaceReset $window
+    $script:stage = 'approve displayed work-data reset and wait for normal packaged exit'
+    $dialog = Open-WorkspaceReset $window $row
+    Check-ResetDatabase 'requested'
+    Save-Window $dialog '04-before-approval'
+    Press-Control $dialog '업무 데이터 초기화' $button
+    if (-not $script:child.WaitForExit(40000)) { throw 'Packaged application did not exit after approved reset' }
+    if ($script:child.ExitCode -ne 0) { throw "Reset exit code was $($script:child.ExitCode)" }
+    Stop-Application
+    Check-ResetDatabase 'approved'
+
+    $script:stage = 'relaunch the same isolated work database'
+    Start-Application
+    $window = Wait-Window $script:caption
+    if (Get-Window $script:intro) { throw 'Completed onboarding reopened after workspace reset' }
+    Press-Control $window 'AI 대화' $button
+    Ask-Chat $window '오늘 할 일 알려줘' '찾은 업무가 없습니다.'
+    Save-Window $window '05-restarted-empty-workspace'
+    Press-Control $window '설정' $navigation
+    [void](Wait-Control $window '근무 종료 시각' $null)
+    Save-Window $window '06-restarted-settings'
+    Press-Control $window '업무 구분·습관' $tab
+    [void](Wait-Control $window '초기화 시험 구분' $listItem)
+    Save-Window $window '07-restarted-work-categories'
+    Check-ResetDatabase 'restarted'
+    Write-Host 'Packaged F workspace reset verified after cancellation, approval and restart.'
+}
+
 $button = [System.Windows.Automation.ControlType]::Button
 $navigation = [System.Windows.Automation.ControlType]::CheckBox
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -344,6 +457,10 @@ $listItem = [System.Windows.Automation.ControlType]::ListItem
 $clipboard = [Windows.Forms.Clipboard]::GetDataObject()
 $cursor = [Windows.Forms.Cursor]::Position
 try {
+    if ($Scenario -eq 'Reset') {
+        Test-WorkspaceReset
+        return
+    }
     $script:stage = 'complete first-run setup without a subscription'
     Start-Application
     $setup = Wait-Window $script:intro

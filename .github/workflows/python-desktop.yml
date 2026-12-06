@@ -97,6 +97,13 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m windows_python.verify_capture_recovery (Join-Path $profile 'Local/ScheduleHelper/data/schedule.db')
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify packaged workspace reset and restart in an isolated profile
+        id: packaged_reset
+        continue-on-error: true
+        run: |
+          $profile = Join-Path $env:RUNNER_TEMP ("ScheduleHelper-reset-" + [Guid]::NewGuid().ToString('N'))
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -File windows_python/packaged_ui_smoke.ps1 -Executable dist/ScheduleHelper/ScheduleHelper.exe -EvidenceDirectory release -IsolatedProfile $profile -Scenario Reset
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify packaged subscription diagnostics with official Windows CLI
         run: python -m windows_python.subscription_smoke dist/ScheduleHelper/ScheduleHelper.exe
       - name: Build and verify the optional self-signed WinRT voice kit
@@ -125,7 +132,7 @@ jobs:
           name: python-desktop-windows
           path: release/*
       - name: Check packaged desktop interaction result
-        if: always() && steps.packaged_ui.outcome == 'failure'
+        if: always() && (steps.packaged_ui.outcome == 'failure' || steps.packaged_reset.outcome == 'failure')
         run: throw 'The packaged desktop interaction test failed. See the step log and captured evidence.'
   publish:
     needs: [regression, windows]
