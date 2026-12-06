@@ -1004,7 +1004,7 @@ class PlanningStore:
             raise OSError("자동 백업 폴더에 링크나 재분석 경로가 있습니다.")
         threshold = current - timedelta(days=min(29, (current - date.min).days))
         for path in directory.iterdir():
-            match = re.fullmatch(r"automatic-(\d{4}-\d{2}-\d{2})\.sqlite3", path.name)
+            match = re.fullmatch(r"automatic-(\d{4}-\d{2}-\d{2})(?:-reset-[0-9a-f]{32})?\.sqlite3", path.name)
             if match and path.is_file():
                 try:
                     snapshot_date = _day(match[1])
