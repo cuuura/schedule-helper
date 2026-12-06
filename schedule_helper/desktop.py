@@ -1015,7 +1015,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path)
     parser.add_argument("--dashboard",action="store_true")
-    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","advanced","planning","chat","inbox","reminder","connection","subscription","duplicate","materials","unverified","omitted","history","setup","records"))
+    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","advanced","planning","chat","inbox","reminder","connection","subscription","duplicate","materials","unverified","omitted","history","setup","records","deletion"))
     parser.add_argument("--output",type=Path)
     args = parser.parse_args(argv)
     if args.snapshot and (not args.output or args.db is None or args.db.resolve() == default_path().resolve()):
@@ -1114,11 +1114,16 @@ def main(argv=None):
                 window.overlay.show_reminder(task["title"], "마감 10분 전 · 확인서를 모두 취합했나요?",
                     mode="persistent", task_id=task["id"], snooze=lambda: window.runtime.snooze(task["id"]))
                 target = window.overlay._alert
+            elif args.snapshot == "deletion":
+                window.navigate("확인함")
+                window.toggle_chat()
+                request = next(row for row in window.chat.commands.pending() if row["permanent"])
+                window.chat.show_command_review(request["id"])
             elif args.snapshot == "chat":
                 window.select_task(next(task["id"] for task in store.tasks() if task["status"] == "하는 중"))
                 window.toggle_chat()
-                if pending := window.chat.commands.pending():
-                    window.chat.show_command_review(pending[0]["id"])
+                if pending := next((row for row in window.chat.commands.pending() if not row["permanent"]), None):
+                    window.chat.show_command_review(pending["id"])
             def capture():
                 try:
                     if args.snapshot == "advanced":
@@ -1138,9 +1143,13 @@ def main(argv=None):
                         painter.drawPixmap(0,image.height(),body)
                         painter.end()
                         image = composed
-                    elif args.snapshot == "duplicate":
+                    elif args.snapshot in ("duplicate", "deletion"):
                         prompt = QApplication.activeModalWidget()
-                        if not prompt or prompt.windowTitle() != "공문 중복 후보 확인":
+                        title = "업무 영구 삭제 확인" if args.snapshot == "deletion" else "공문 중복 후보 확인"
+                        if not prompt or prompt.windowTitle() != title:
+                            app.exit(2)
+                            return
+                        if args.snapshot == "deletion" and prompt.defaultButton() != prompt.button(QMessageBox.No):
                             app.exit(2)
                             return
                         image = prompt.grab()
@@ -1161,6 +1170,9 @@ def main(argv=None):
                 target._finished.connect(checked, Qt.QueuedConnection)
                 QTimer.singleShot(0, target.offline.click)
                 QTimer.singleShot(15000, lambda: app.exit(2))
+            elif args.snapshot == "deletion":
+                QTimer.singleShot(0, window.chat.confirm)
+                QTimer.singleShot(700, capture)
             elif args.snapshot == "duplicate":
                 target.results.item(0).setCheckState(Qt.Checked)
                 QTimer.singleShot(0, target.approve)

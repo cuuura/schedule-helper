@@ -12,7 +12,7 @@ def main(executable: Path, database: Path, destination: Path) -> None:
     if not database.is_file():
         raise FileNotFoundError(database)
     destination.mkdir(parents=True, exist_ok=True)
-    for screen in ("dashboard", "review", "capture", "overlay", "settings", "advanced", "planning", "chat", "inbox", "reminder", "connection", "subscription", "duplicate", "materials", "unverified", "omitted", "history", "setup", "records"):
+    for screen in ("dashboard", "review", "capture", "overlay", "settings", "advanced", "planning", "chat", "inbox", "reminder", "connection", "subscription", "duplicate", "materials", "unverified", "omitted", "history", "setup", "records", "deletion"):
         png = destination / f"ScheduleHelper-{screen}.png"
         log = database.parent / f"capture-{screen}.log"
         png.unlink(missing_ok=True)

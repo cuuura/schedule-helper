@@ -129,6 +129,15 @@ def main(folder):
         assert store.dismiss_source(excluded)
         retry = store.create_source("교과목 변경 신청서 제출")
         store.mark_analysis_failed(retry, store.source(retry)["revision"])
+        from schedule_helper.command_store import CommandService
+        commands = CommandService(store)
+        task = store.add_manual("시험 회의실 예약")
+        deletion = commands.begin("시험 회의실 예약 업무를 영구 삭제해 줘", [task])
+        result = commands.save(deletion["id"], {
+            "schema_version": 1, "request_id": deletion["request_key"],
+            "operations": [{"id": "remove", "action": "DELETE_TASK", "target": "t1", "payload": {}}],
+        })
+        assert (result["pending"], result["applied"]) == (1, 0)
     print("PASS Qt paste, local receipt, selected approval, durable linked task after restart")
 if __name__=="__main__":
     errors = []
