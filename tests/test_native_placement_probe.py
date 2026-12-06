@@ -1,16 +1,50 @@
 import ctypes
 from ctypes import wintypes
 from importlib.util import find_spec
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
+from unittest.mock import patch
 
 if find_spec("PySide6") is not None:
     from schedule_helper.qt_overlay import _WindowsEvents
-    from windows_python.placement_smoke import _assert_aligned, _passive_taps
+    from windows_python.placement_smoke import _assert_aligned, _passive_taps, main
 
 
 @skipUnless(find_spec("PySide6") is not None, "PySide6 is required to load the native placement probe")
 class NativePlacementProbeTests(TestCase):
+    def test_dashboard_stage_runs_after_primary_checks_in_an_isolated_process(self):
+        calls = []
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def primary(path):
+                self.assertEqual(path, root)
+                calls.append("primary")
+                return {"foreground": {"passive_panel": {"unexpected_events": 0}}}
+
+            def child(command, *, check, timeout):
+                self.assertEqual(calls, ["primary"])
+                self.assertEqual(command[1:4], ["-m", "windows_python.placement_smoke", "--workspace-yield"])
+                child_root = Path(command[4])
+                self.assertNotEqual(child_root, root)
+                self.assertTrue(check)
+                self.assertGreater(timeout, 0)
+                calls.append("child")
+                (child_root / "workspace-yield-result.json").write_text(
+                    json.dumps({"passive_restore": {"unexpected_events": 0}}), encoding="utf-8")
+
+            with patch("windows_python.placement_smoke._probe", side_effect=primary), patch(
+                "windows_python.placement_smoke.subprocess.run", side_effect=child
+            ):
+                main(root)
+            self.assertEqual(calls, ["primary", "child"])
+            result = json.loads((root / "placement-result.json").read_text(encoding="utf-8"))["foreground"]
+            self.assertEqual(result["passive_panel"], {"unexpected_events": 0})
+            self.assertEqual(result["workspace_yield"], {"passive_restore": {"unexpected_events": 0}})
+
     def test_rectangles_accept_one_pixel_rounding_on_negative_origin_monitor(self):
         monitor = (-1920, -80, 0, 1000)
         header = (-452, -64, -12, -4)

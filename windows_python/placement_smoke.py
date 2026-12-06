@@ -65,13 +65,14 @@ def external(root: Path) -> int:
     return app.exec()
 
 
-def main(root: Path) -> None:
+def _probe(root: Path, *, workspace_only: bool = False) -> dict:
     if sys.platform != "win32":
         raise RuntimeError("The placement regression needs an interactive Windows Shell.")
     root.mkdir(parents=True, exist_ok=True)
     for name in ("external-hwnd.txt", "external-click.txt", "placement-result.json"):
         (root / name).unlink(missing_ok=True)
     app = QApplication([sys.argv[0]])
+    app.setQuitOnLastWindowClosed(False)
     if app.platformName() != "windows":
         raise RuntimeError("The placement regression needs the Qt Windows platform.")
     user = ctypes.WinDLL("user32", use_last_error=True)
@@ -272,6 +273,10 @@ def main(root: Path) -> None:
 
         overlay.update([{"id": 1, "title": "작업 영역 테스트", "due": "2030-01-01", "status": "할 일"}])
         target_monitor = monitor_under_pointer()
+        if workspace_only:
+            observe_foreground(overlay.show, external_hwnd, "workspace fixture overlay")
+            tick_until(overlay.body.isVisible, "floating workspace fixture body did not appear")
+            return workspace_yield(external_hwnd, overlay._screen, target_monitor)
         foreground_evidence = {"passive_panel": observe_foreground(overlay.show, external_hwnd, "passive overlay")}
         tick_until(lambda: overlay.body.isVisible(), "floating body did not appear")
         first_screen = overlay._screen
@@ -310,14 +315,7 @@ def main(root: Path) -> None:
         if overlay._alert is None or not overlay._alert.isVisible():
             raise AssertionError("persistent reminder did not stay visible during foreground observation")
         overlay._alert.hide()
-        initial_display = first_screen.name()
-        foreground_evidence["workspace_yield"] = workspace_yield(external_hwnd, first_screen, target_monitor)
-
-        # Destroying the temporary dashboard can invalidate a borrowed PySide
-        # QScreen wrapper. Resolve the same monitor again from the application.
-        displays = {screen.name(): screen for screen in app.screens()}
-        first_screen = displays[initial_display]
-        other_screens = [screen for name, screen in displays.items() if name != initial_display]
+        other_screens = [screen for screen in app.screens() if screen != first_screen]
         if other_screens:
             # Launch the same floating panel on each real screen by selecting it with
             # the pointer. This does not change DPI settings or simulate another display.
@@ -377,8 +375,8 @@ def main(root: Path) -> None:
                                 "live drag between monitors"]}
         if not evidence["mixed_dpi_observed"]:
             evidence["not_run"].append("mixed-DPI monitors unavailable in the session")
-        (root / "placement-result.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
         print("PASS Windows native click-through, activation tracking, monitor geometry and targeted TaskbarCreated recovery", flush=True)
+        return evidence
     finally:
         overlay.close()
         if child.poll() is None:
@@ -388,9 +386,29 @@ def main(root: Path) -> None:
         overlay._windows.restore(original_foreground, original_identity)
 
 
+def main(root: Path) -> None:
+    evidence = _probe(root)
+    # A dashboard owns additional top-level Qt windows. Its destruction must
+    # not run inside the Shell/monitor test's QApplication lifetime.
+    with tempfile.TemporaryDirectory(prefix="schedule-placement-yield-") as isolated:
+        path = Path(isolated).resolve()
+        subprocess.run([sys.executable, "-m", "windows_python.placement_smoke", "--workspace-yield", str(path)],
+                       check=True, timeout=75)
+        evidence["foreground"]["workspace_yield"] = json.loads((path / "workspace-yield-result.json").read_text(
+            encoding="utf-8"))
+    (root / "placement-result.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--external":
         sys.exit(external(Path(sys.argv[2]).resolve()))
+    if len(sys.argv) == 3 and sys.argv[1] == "--workspace-yield":
+        root = Path(sys.argv[2]).resolve()
+        result = _probe(root, workspace_only=True)
+        (root / "workspace-yield-result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        print("PASS Windows dashboard yields its panel and a genuine external click restores it without focus theft",
+              flush=True)
+        sys.exit(0)
     if len(sys.argv) == 2:
         main(Path(sys.argv[1]).resolve())
     else:
