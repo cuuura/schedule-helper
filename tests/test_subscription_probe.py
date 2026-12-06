@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from schedule_helper import subscription_probe as probe
-from schedule_helper.claude import ClaudeError
+from schedule_helper.claude import ClaudeError, parse_receipt
 import schedule_helper_app
 
 
@@ -45,6 +45,60 @@ class SubscriptionProbeTests(unittest.TestCase):
         first, second = parsed["tasks"]
         first["title"], second["title"] = second["title"], first["title"]
         self.assertFalse(probe._matches_task_deadlines(case, parsed))
+
+    def test_ko08_current_receipt_forms_and_single_quote_fixture(self):
+        case = next(c for c in probe.load_fixtures()[0] if c["id"] == "KO-08")
+        one, two = case["expected"]["condition_phrases"]
+        fixture = parse_receipt(probe._fixture_reply(case))
+        self.assertEqual(fixture["tasks"][0]["condition"], one)
+        task = {key: value for key, value in fixture["tasks"][0].items() if key != "condition"}
+        examples = {
+            "single": ([dict(task, condition=one)], True, 1, 0),
+            "array in condition": ([dict(task, condition=[one, two])], False, 0, 0),
+            "new conditions key": ([dict(task, conditions=[one, two])], False, 0, 0),
+            "duplicated task": ([dict(task, condition=one), dict(task, condition=two)], False, 0, 0),
+            "slash-joined": ([dict(task, condition=f"{one} / {two}")], True, 0, 1),
+        }
+        for name, (tasks, valid, correct, unsupported) in examples.items():
+            with self.subTest(form=name):
+                raw = json.dumps({"tasks": tasks}, ensure_ascii=False)
+                if valid:
+                    parsed = parse_receipt(raw)
+                    score = probe._deadline_detail_score([case], [(case, parsed)])["grounded_condition_phrases"]
+                    self.assertEqual((score["total"], score["correct"], score["missing"], score["unsupported_claims"]),
+                                     (2, correct, 2 - correct, unsupported))
+                else:
+                    with self.assertRaises(ClaudeError):
+                        parse_receipt(raw)
+
+    def test_fixed_sample_report_separates_eligible_cases_deadline_rows_and_provider_calls(self):
+        status, report = probe.run_probe("offline")
+        self.assertEqual(status, 0)
+        text, image = report["text"], report["image"]
+        self.assertEqual(report["source_cases_attempted"], 0)
+        self.assertEqual((text["cases"], text["valid_receipts"], text["readable_document_numbers"],
+                          text["matched_document_numbers"]), (20, 20, 17, 17))
+        self.assertEqual((text["cases_with_explicit_dates"], text["matched_cases_with_explicit_dates"],
+                          text["expected_explicit_deadlines"], text["matched_explicit_deadlines"]), (14, 14, 17, 17))
+        self.assertEqual((image["cases"], image["valid_receipts"], image["deadline"]["total"],
+                          image["document_number"]["total"]), (5, 5, 3, 4))
+
+    def test_shared_score_does_not_credit_conditions_inside_one_long_grounded_quote(self):
+        case = next(c for c in probe.load_fixtures()[0] if c["id"] == "KO-08")
+        first, second = case["expected"]["condition_phrases"]
+        source = case["document"]
+        long_quote = source[source.index(first):source.index(second) + len(second)]
+        self.assertIn("2026. 12. 16.까지 변경표를 제출합니다.", long_quote)
+        for quote, correct in ((long_quote, 0), (first.replace(" ", "\n"), 1), (second, 1)):
+            with self.subTest(quote=quote):
+                reply = json.loads(probe._fixture_reply(case))
+                reply["tasks"][0]["condition"] = quote
+                parsed = parse_receipt(json.dumps(reply, ensure_ascii=False))
+                report = probe.score_parsed_fixtures([case], [], {case["id"]: parsed}, {},
+                                                     tried_text=1, tried_image=0)
+                self.assertEqual(report["deadline_details"]["grounded_condition_phrases"], {
+                    "correct": correct, "total": 2, "missing": 2 - correct, "unsupported_claims": 0,
+                })
 
     def test_auth_failure_report_sanitized_and_never_transmits_material(self):
         with (

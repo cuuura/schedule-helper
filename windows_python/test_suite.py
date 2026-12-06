@@ -5,6 +5,9 @@ import sys
 
 
 def main():
+    if sys.prefix != sys.base_prefix:
+        print("WARNING: A Windows virtual-environment launcher can exceed the Windows Job's one-process limit. "
+              "Use standalone Python 3.12 for Windows acceptance testing.", file=sys.stderr, flush=True)
     modules = sorted(Path("tests").glob("test_*.py"))
     if not modules:
         raise SystemExit("No test modules found")

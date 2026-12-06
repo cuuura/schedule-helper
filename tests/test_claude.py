@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import sys
@@ -65,6 +66,32 @@ class ClaudeTransportTests(unittest.TestCase):
                            ("unexpected_plugin", "isolation")):
             with self.subTest(mode=mode), patch.object(claude, "_SESSION", claude._SessionPolicy()):
                 self.assert_failure(mode, code)
+                self.assertFalse(self.marker.exists())
+
+    def test_auth_probe_reports_detected_version_and_only_presence_of_ignored_profile(self):
+        from schedule_helper import subscription_probe
+
+        @contextmanager
+        def fixture_binary(_deadline):
+            yield ([sys.executable, "-I", "-S", str(self.fixture), "auth_profile", str(self.marker)],
+                   sys.executable, None)
+
+        for profile in ("", "fixture-auth-directory"):
+            with (
+                self.subTest(custom=bool(profile)),
+                patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": profile}),
+                patch.object(claude, "_verified_binary", fixture_binary),
+                patch.object(claude, "_check_policy"),
+            ):
+                status, report = subscription_probe.run_probe("auth-only", timeout=5)
+                self.assertEqual((status, report["subscription_check"], report["source_cases_attempted"]), (3, "auth", 0))
+                self.assertEqual((report.get("cli_version"), report["protocol_baseline"]), ("2.1.337", "2.1.332"))
+                self.assertIs(report.get("custom_config_ignored"), bool(profile))
+                self.assertNotIn("fixture-", json.dumps(report))
+                with self.assertRaises(claude.ClaudeError) as raised:
+                    self.call("auth_profile")
+                self.assertEqual("CLAUDE_CONFIG_DIR" in str(raised.exception), bool(profile))
+                self.assertNotIn("fixture-", str(raised.exception))
                 self.assertFalse(self.marker.exists())
 
     def test_tool_isolation_blocks_next_workflow_without_sending_source(self):

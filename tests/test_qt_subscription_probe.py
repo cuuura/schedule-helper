@@ -105,12 +105,27 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
         self.assertTrue(dialog.offline.isVisible())
 
     def test_failed_login_names_next_step_and_preserves_manual_work(self):
-        dialog = self.make_dialog(lambda **_: (3, {"mode": "auth-only", "subscription_check": "auth"}))
+        report = {"mode": "auth-only", "subscription_check": "auth", "cli_version": "2.1.337",
+                  "protocol_baseline": "2.1.332", "custom_config_ignored": True,
+                  "configDirectory": "fixture-private-directory", "email": "fixture-user@example.invalid",
+                  "accessToken": "fixture-token"}
+        dialog = self.make_dialog(lambda **_: (3, report))
         dialog.auth.click()
         self.wait_for(dialog.save.isEnabled, dialog)
         self.assertIn("AI 연결·등록", dialog.guidance.text())
         self.assertIn("수동", dialog.guidance.text())
+        self.assertIn("CLAUDE_CONFIG_DIR", dialog.guidance.text())
+        self.assertIn("설치 확인 버전 · Claude Code 2.1.337", dialog.summary.toPlainText())
+        self.assertIn("프로토콜 기준 버전 · Claude Code 2.1.332", dialog.summary.toPlainText())
+        self.assertIs(dialog._report["custom_config_ignored"], True)
+        self.assertNotIn("fixture-", json.dumps(dialog._report))
         self.assertTrue(dialog.registration.isEnabled())
+
+        report["custom_config_ignored"] = "fixture-private-directory"
+        dialog.auth.click()
+        self.wait_for(dialog.save.isEnabled, dialog)
+        self.assertNotIn("custom_config_ignored", dialog._report)
+        self.assertNotIn("fixture-", dialog.guidance.text())
 
     def test_live_confirmation_and_cancellation_preserve_safe_partial_aggregate(self):
         calls = []

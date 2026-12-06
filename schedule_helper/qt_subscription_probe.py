@@ -101,6 +101,8 @@ def _aggregate_report(report):
         value = report.get(key)
         if isinstance(value, str) and re.fullmatch(r"[0-9][A-Za-z0-9.+-]{0,39}", value):
             cleaned[key] = value
+    if cleaned.get("subscription_check") == "auth" and isinstance(report.get("custom_config_ignored"), bool):
+        cleaned["custom_config_ignored"] = report["custom_config_ignored"]
     for key in ("source_cases_attempted", "elapsed_seconds"):
         cleaned.update(_numeric_fields(report, {key}))
     recorded = report.get("utc")
@@ -467,6 +469,8 @@ class SubscriptionProbeDialog(QDialog):
             self.status.setText("합성 자료 검증 집계" if outcome == "complete" else "합성 자료 검증 중간 집계")
         if failure and failure != "cancelled":
             next_step = _NEXT_STEPS.get(failure, "연결을 다시 확인한 뒤 합성 공문 1건으로 시험하세요.")
+            if auth_status == "auth" and result.get("custom_config_ignored") is True:
+                next_step += " " + claude.CUSTOM_CONFIG_GUIDANCE
             self.guidance.setText(next_step + " 업무는 수동으로 계속 등록할 수 있습니다.")
             self.guidance.show()
         summary = self._summary_text(result)
@@ -481,7 +485,9 @@ class SubscriptionProbeDialog(QDialog):
     def _summary_text(result: dict) -> str:
         lines = []
         if result.get("cli_version"):
-            lines.append(f"Claude Code {result['cli_version']}")
+            lines.append(f"설치 확인 버전 · Claude Code {result['cli_version']}")
+        if result.get("protocol_baseline"):
+            lines.append(f"프로토콜 기준 버전 · Claude Code {result['protocol_baseline']}")
         if "source_cases_attempted" in result:
             lines.append(f"전송을 시도한 합성 자료 {result['source_cases_attempted']}건")
         text, images = result.get("text", {}), result.get("image", {})

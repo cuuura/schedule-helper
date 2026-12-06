@@ -90,7 +90,7 @@ def _expected_dates(case):
     return {item["date"] for item in case["expected"]["explicit_deadlines"] or ()}
 
 
-def _matches_task_deadlines(case, parsed):
+def _task_deadline_pairs(case, parsed):
     # Keep duplicate deadlines distinct, with the annotated owner of each date.
     def owner(title):
         return "".join(title.casefold().split())
@@ -98,6 +98,11 @@ def _matches_task_deadlines(case, parsed):
                      for row in case["expected"]["explicit_deadlines"] or ())
     observed = Counter((owner(row["title"]), row["due_date"])
                        for row in parsed["tasks"] if row["date_status"] == "explicit")
+    return wanted, observed
+
+
+def _matches_task_deadlines(case, parsed):
+    wanted, observed = _task_deadline_pairs(case, parsed)
     return wanted == observed
 
 
@@ -119,10 +124,9 @@ def _fixture_reply(case, *, image=False):
         if phrases:
             if not reply["tasks"]:
                 reply["tasks"].append(dict(title="합성 조건부 업무", due_date=None, date_status="none", date_evidence=None))
-            original = case["document"]
-            start = min(original.index(phrase) for phrase in phrases)
-            end = max(original.index(phrase) + len(phrase) for phrase in phrases)
-            reply["tasks"][0]["condition"] = original[start:end]
+            # The product receipt can store one condition quote per task. Do not
+            # span intervening non-condition prose to fill multiple gold labels.
+            reply["tasks"][0]["condition"] = phrases[0]
     if number is not None:
         reply["document"] = dict(number=number, sender=None, issued=None, evidence=number)
     if case["id"] == "KO-04":
@@ -197,6 +201,7 @@ def score_parsed_fixtures(text_cases, image_cases, valid_text, valid_image, *, t
     """Score the fixed corpus consistently for both live probes and saved-receipt replay."""
     verified_text = [(case, valid_text[case["id"]]) for case in text_cases if case["id"] in valid_text]
     details = _deadline_detail_score(text_cases, verified_text)
+    explicit_comparisons = [_task_deadline_pairs(case, parsed) for case, parsed in verified_text]
     observed_image = {}
     ambiguous = 0
     for case, _ in image_cases:
@@ -211,8 +216,12 @@ def score_parsed_fixtures(text_cases, image_cases, valid_text, valid_image, *, t
     return {
         "text": {
             "cases": len(text_cases), "attempted": tried_text, "valid_receipts": len(valid_text),
-            "exact_explicit_date_cases": sum(_matches_task_deadlines(case, parsed)
-                                             for case, parsed in verified_text),
+            "exact_explicit_date_cases": sum(wanted == observed for wanted, observed in explicit_comparisons),
+            "cases_with_explicit_dates": sum(bool(case["expected"]["explicit_deadlines"]) for case in text_cases),
+            "matched_cases_with_explicit_dates": sum(bool(wanted) and wanted == observed
+                                                     for wanted, observed in explicit_comparisons),
+            "expected_explicit_deadlines": sum(len(case["expected"]["explicit_deadlines"] or ()) for case in text_cases),
+            "matched_explicit_deadlines": sum(sum((wanted & observed).values()) for wanted, observed in explicit_comparisons),
             "unexpected_calendar_dates_when_none_expected": sum(
                 not _expected_dates(case) and bool(_dates(parsed)) for case, parsed in verified_text
             ),
@@ -238,7 +247,7 @@ def _deadline_detail_score(all_cases, successful):
     conditions = {"correct": 0, "total": sum(len(case["expected"]["condition_phrases"]) for case in all_cases),
                   "unsupported_claims": 0}
     for case, parsed in successful:
-        times, phrases = set(), []
+        times, phrases = set(), set()
         for item in parsed["tasks"]:
             details = normalize_details(item)
             if not details:
@@ -249,16 +258,19 @@ def _deadline_detail_score(all_cases, successful):
             elif details["due_time"]:
                 timings["unsupported_claims"] += 1
             if validated["condition_grounded"]:
-                phrases.append(validated["condition"])
+                phrases.add(validated["condition"])
             elif details["condition"]:
                 conditions["unsupported_claims"] += 1
         expected = expected_times(case)
         timings["correct"] += len(times & expected)
         timings["unexpected_grounded_times"] += len(times - expected)
-        conditions["correct"] += sum(
-            any(" ".join(phrase.split()) in proposed for proposed in phrases)
-            for phrase in case["expected"]["condition_phrases"]
-        )
+        # Grounding checks the source; coverage requires an exact annotated quote.
+        for phrase in case["expected"]["condition_phrases"]:
+            normalized = " ".join(phrase.split())
+            if normalized in phrases:
+                conditions["correct"] += 1
+                phrases.remove(normalized)
+    conditions["missing"] = conditions["total"] - conditions["correct"]
     return {"explicit_times": timings, "grounded_condition_phrases": conditions}
 
 
@@ -323,6 +335,10 @@ def run_probe(mode="offline", *, timeout=150.0, cancel_after=5.0, cancel=None, p
                 report["cli_version"] = version
         except ClaudeError as failure:
             report["subscription_check"] = failure.code
+            if failure.cli_version is not None:
+                report["cli_version"] = failure.cli_version
+            if failure.code == "auth":
+                report["custom_config_ignored"] = failure.custom_config_ignored
             if failure.code == "cancelled":
                 return 130, dict(report, cancelled=True)
             return 3, report

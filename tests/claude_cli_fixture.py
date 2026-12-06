@@ -25,16 +25,21 @@ def main():
     mode, marker, *args = sys.argv[1:]
     assert all(name not in os.environ for name in (
         "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
-        "ANTHROPIC_BASE_URL", "PYTHONPATH",
+        "ANTHROPIC_BASE_URL", "PYTHONPATH", "CLAUDE_CONFIG_DIR",
     ))
     if args == ["--version"]:
-        print("2.1.332 (Claude Code)")
+        print("2.1.337 (Claude Code)" if mode == "auth_profile" else "2.1.332 (Claude Code)")
         return 0
     if "auth" in args:
         if mode == "auth_exit":
             return 2
         if mode == "auth":
             emit(dict(loggedIn=False))
+            return 1
+        if mode == "auth_profile":
+            assert all("fixture-auth-directory" not in value for value in args)
+            emit(dict(loggedIn=False, configDirectory="fixture-auth-directory",
+                      email="fixture-account@example.invalid", accessToken="fixture-token"))
             return 1
         emit(dict(loggedIn=True, authMethod="claude.ai", apiProvider="firstParty",
                   subscriptionType="pro", apiKeySource="none"))

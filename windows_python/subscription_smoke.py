@@ -11,10 +11,13 @@ import tempfile
 
 from schedule_helper.claude import BINARIES, OFFICIAL_VERSION, SUBSCRIPTION_LOGIN_ARGS
 
-# The baseline takes the pinned-hash path. This version exercises Windows publisher verification.
+# The baseline takes the pinned-hash path. Other releases exercise Windows publisher verification.
 SIGNED_UPDATE_VERSION = "2.1.337"
 SIGNED_UPDATE_SIZE = 381035680
 SIGNED_UPDATE_SHA256 = "22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a"
+SIGNED_OLDER_VERSION = "2.1.311"
+SIGNED_OLDER_SIZE = 298870432
+SIGNED_OLDER_SHA256 = "966f4b2ce962298f5dee6a942e8c47c8f97392e69e728e622319a98b259c0680"
 
 
 def profile_environment(profile):
@@ -61,16 +64,23 @@ def verify_signed_out(executable, root, binary, version, expected, *, env):
     with staged.open("rb") as stream:
         assert staged.stat().st_size == size and hashlib.file_digest(stream, "sha256").hexdigest() == digest
     staged.rename(binary)  # Both paths are inside this test's private directory.
-    login_help = subprocess.run([binary, *SUBSCRIPTION_LOGIN_ARGS, "--help"], cwd=root, env=env,
+    help_env = {name: value for name, value in env.items() if name != "CLAUDE_CONFIG_DIR"}
+    login_help = subprocess.run([binary, *SUBSCRIPTION_LOGIN_ARGS, "--help"], cwd=root, env=help_env,
                                 capture_output=True, check=True, timeout=30)
     assert b"--claudeai" in login_help.stdout
     # The read-only check must prove the profile signed out before registration is attempted.
     for mode in ("--auth-only", "--registration-only"):
         report = probe(executable, mode, root / f"{version}-{mode[2:]}.json", 3, env=env)
-        outcome = (report.get("subscription_check"), report.get("source_cases_attempted"))
-        if outcome != ("auth", 0):
-            raise AssertionError(f"{version} {mode}: expected signed-out auth before submission, observed {outcome}")
-    print(f"Packaged Claude {version} detected signed-out state before sending any fixture", flush=True)
+        if (report.get("subscription_check"), report.get("source_cases_attempted")) != ("auth", 0):
+            raise AssertionError(f"{version} {mode}: expected signed-out auth with zero source attempts")
+        if (report.get("cli_version"), report.get("protocol_baseline")) != (version, OFFICIAL_VERSION):
+            raise AssertionError(f"{version} {mode}: installed version and protocol baseline were not retained")
+        config = env.get("CLAUDE_CONFIG_DIR")
+        if report.get("custom_config_ignored") is not bool(config):
+            raise AssertionError(f"{version} {mode}: ignored custom profile indicator is incorrect")
+        if config and Path(config).name in json.dumps(report, ensure_ascii=False):
+            raise AssertionError(f"{version} {mode}: report contained the custom profile path")
+    print(f"Packaged Claude {version} retained version and signed-out state before sending any fixture", flush=True)
 
 
 def main(executable):
@@ -84,7 +94,8 @@ def main(executable):
         assert offline["source_cases_attempted"] == 0
         assert offline["text"]["valid_receipts"] == 20 and offline["image"]["valid_receipts"] == 5
         assert offline["deadline_details"]["explicit_times"]["correct"] == 9
-        assert offline["deadline_details"]["grounded_condition_phrases"]["correct"] == 13
+        conditions = offline["deadline_details"]["grounded_condition_phrases"]
+        assert (conditions["correct"], conditions["total"], conditions["missing"]) == (8, 13, 5)
         print("Packaged offline scorer validated 20 notices and 5 image cases", flush=True)
 
         binary = home / ".local" / "bin" / "claude.exe"
@@ -96,6 +107,7 @@ def main(executable):
         # A PATH installation must take the same production signer and auth checks.
         path_home = root / "PATH Profile"
         path_env = profile_environment(path_home)
+        path_env["CLAUDE_CONFIG_DIR"] = str(root / "fixture-custom-config-profile")
         external = path_home / "WinGet Links"
         external.mkdir()
         path_env["PATH"] = os.pathsep.join((str(external), path_env["PATH"]))
@@ -105,6 +117,13 @@ def main(executable):
         assert wrapped["subscription_check"] == "native_required" and wrapped["source_cases_attempted"] == 0
         verify_signed_out(executable, root, external / "claude.exe", SIGNED_UPDATE_VERSION,
                           (SIGNED_UPDATE_SIZE, SIGNED_UPDATE_SHA256), env=path_env)
+
+        older_home = root / "Older Profile"
+        older_env = profile_environment(older_home)
+        older_binary = older_home / ".local" / "bin" / "claude.exe"
+        older_binary.parent.mkdir(parents=True)
+        verify_signed_out(executable, root, older_binary, SIGNED_OLDER_VERSION,
+                          (SIGNED_OLDER_SIZE, SIGNED_OLDER_SHA256), env=older_env)
 
 
 if __name__ == "__main__":

@@ -9,15 +9,16 @@ import sqlite3
 from threading import Event, Thread
 
 from PySide6.QtCore import Qt, Signal, Slot
-from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QMessageBox, QPushButton, QTextBrowser,
+    QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
 from .claude import ClaudeError, disable_ai_for_session, propose_task_commands, session_block_reason
 from .ai_selection import CLAUDE, SELECTION_CHANGED, engine_label, engine_problem, selection_snapshot
+from .command_intent import direct_user_input, workspace_reset_requested
 from .command_store import CommandReceiptError, CommandService, can_begin_without_task, change_requested
+from .qt_chat_input import ChatDraft, ChatInput
 from . import recurrence_commands
 
 
@@ -34,7 +35,7 @@ class _ChatJob:
     request_id: int
     cancel: Event
     scope: tuple | None
-    question: str
+    draft: ChatDraft
     selection: tuple[str | None, str | None]
     command: bool = False
     followup: tuple | None = None
@@ -54,63 +55,6 @@ def _local_conversation(question):
     if _summary_requested(question) and not question.partition("\n")[2].strip():
         return "요약할 공문 본문을 이 질문 아래에 붙여넣어 주세요."
     return None
-
-
-class ChatInput(QPlainTextEdit):
-    paste_capture = Signal()
-    pasted_document_changed = Signal()
-    returnPressed = Signal()
-
-    def __init__(self):
-        super().__init__()
-        self._pasted_document = None
-        self.has_pasted_text = False
-        self.textChanged.connect(self._clear_paste_on_edit)
-
-    def text(self):
-        return self.toPlainText()
-
-    def setText(self, value, *, pasted=False):
-        self._pasted_document = None
-        self.setPlainText(value)
-        self.has_pasted_text = pasted
-
-    def insertFromMimeData(self, mime):
-        super().insertFromMimeData(mime)
-        text = self.toPlainText().strip()
-        raw = mime.text().replace("\r\n", "\n").replace("\r", "\n").strip() if mime.hasText() else ""
-        if raw:
-            self.has_pasted_text = True
-        if not raw or text != raw:
-            return
-        head = raw.splitlines()[0]
-        request = re.search(r"[?？]|(?:해\s*줘|해\s*주세요|알려줘|보여줘|바꿔줘)\s*[.!]?$", head)
-        heading = re.search(r"^(?:제목|문서번호|시행일)\s*[:：]|(?:안내|공고|통지|공문)$", head)
-        deadline = re.search(r"(?:마감|기한)(?:일)?\s*[:：]?\s*\d{4}-\d{2}-\d{2}", head)
-        self._pasted_document = raw if not request and (heading or deadline) else None
-        self.pasted_document_changed.emit()
-
-    def is_pasted_document(self):
-        return self._pasted_document is not None and self.text().strip() == self._pasted_document
-
-    def _clear_paste_on_edit(self):
-        if not self.is_pasted_document():
-            self._pasted_document = None
-        if not self.text().strip():
-            self.has_pasted_text = False
-
-    def keyPressEvent(self, event):
-        if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
-                and not event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier):
-            self.returnPressed.emit()
-            event.accept()
-            return
-        mime = QApplication.clipboard().mimeData() if event.matches(QKeySequence.StandardKey.Paste) else None
-        if mime is not None and mime.hasImage():
-            self.paste_capture.emit()
-            event.accept()
-        else:
-            super().keyPressEvent(event)
 
 
 class TaskChat(QWidget):
@@ -266,18 +210,19 @@ class TaskChat(QWidget):
         target = self._target()
         scope = (target["id"], target["created_utc"]) if target else None
         if self._scope != scope:
-            if draft := self.question.text():
-                self._drafts[self._scope] = (draft, self.question.has_pasted_text)
+            draft = self.question.draft()
+            if draft.text:
+                self._drafts[self._scope] = draft
             self._scope = scope
-            draft, pasted = self._drafts.pop(scope, ("", False))
-            self.question.setText(draft, pasted=pasted)
+            self.question.restore(self._drafts.pop(scope, ChatDraft()))
         self.available = bool(target and not target["completed_utc"])
         if target:
             badge = target["title"] + "\n" + (f"마감 {target['due']}" if target["due"] else "마감일 없음")
-        elif self.engine is None and (followup := self._followup_target(self.question.text().strip())):
-            badge = f"앞선 확인 요청 · {followup['title']}"
         else:
-            badge = "업무명과 요청을 입력하세요."
+            draft = self.question.draft()
+            direct, _ = draft.split()
+            followup = self._followup_target(direct, draft) if self.engine is None and (direct or not draft.text.strip()) else None
+            badge = f"앞선 확인 요청 · {followup['title']}" if followup else "업무명과 요청을 입력하세요."
         self.selected.setText(badge)
         commands = self.commands.conversation(self.limit)
         legacy_rows = self.store.shared_chat_rows(limit=self.limit)[:self.limit-len(commands)]
@@ -340,18 +285,18 @@ class TaskChat(QWidget):
 
     @Slot()
     def send(self):
-        question = self.question.text().strip()
-        if self.job is not None or self._dispatching or not question:
+        if self.job is not None or self._dispatching or not self.question.text().strip():
             return
         if self._should_register_document():
             self.open_registration()
             return
         self._dispatching = True
         try:
+            draft = self.question.draft()
             if self.engine is None:
-                self._send_operations(question)
+                self._send_operations(draft)
             elif self.available:
-                self._send_task_chat(question)
+                self._send_task_chat(draft)
         except (ValueError, OSError, sqlite3.Error) as error:
             self.notice.setText(str(error))
         finally:
@@ -361,9 +306,13 @@ class TaskChat(QWidget):
     def _should_register_document(self):
         return self.engine is None and self.register is not None and self.task_id is None and self.question.is_pasted_document()
 
-    def _send_task_chat(self, question):
+    def _send_task_chat(self, draft):
         from .transmission import TransmissionError, authorize
 
+        if draft.has_material:
+            self.notice.setText("붙여넣은 자료는 일정 등록에서 검토하세요. 업무 변경 요청은 직접 입력해 주세요.")
+            return
+        question = draft.text.strip()
         if session_block_reason():
             self.notice.setText(session_block_reason())
             self._enable()
@@ -378,7 +327,7 @@ class TaskChat(QWidget):
             safe, _, guard = authorize(self.store, self, {key: request[key] for key in ("title", "question", "context", "due_date")},
                                        scope=f"업무 #{request['task_id']}의 질문과 최근 대화",
                                        still_current=lambda: (selection_snapshot(self.store) == selection and
-                                                              self._scope == selected and self.question.text().strip() == question),
+                                                              self._scope == selected and self.question.draft() == draft),
                                        include_guard=True, expected_engine=CLAUDE)
         except TransmissionError as error:
             self.store.finish_task_chat_without_response(request["id"], str(error))
@@ -387,7 +336,7 @@ class TaskChat(QWidget):
             return
 
         event = Event()
-        self.job = _ChatJob(request["id"], event, selected, question, selection)
+        self.job = _ChatJob(request["id"], event, selected, draft, selection)
         self.question.clear()
         self.notice.setText("Claude Code의 구독과 도구 격리를 확인하고 있습니다.")
         self._refresh()
@@ -409,26 +358,34 @@ class TaskChat(QWidget):
 
         Thread(target=run, name="ScheduleHelper task chat", daemon=True).start()
 
-    def _send_operations(self, question):
+    def _send_operations(self, draft):
         from PySide6.QtWidgets import QInputDialog
-        from .command_intent import workspace_reset_requested
         from .transmission import TransmissionError, authorize
 
-        if workspace_reset_requested(question):
-            if self.question.has_pasted_text or self.reset_workspace is None:
+        question = draft.text.strip()
+        direct, material = draft.split()
+        if _summary_requested(direct):
+            # A summary prompt can be followed by a document entered in the same field.
+            direct, _, body = direct.partition("\n")
+            material = "\n".join(part for part in (body.strip(), material) if part)
+        direct = direct_user_input(question, direct_text=direct)
+        if not direct:
+            material = question
+        if workspace_reset_requested(direct) or workspace_reset_requested(question):
+            if not direct or self.reset_workspace is None:
                 self.notice.setText("설정의 업무 데이터 초기화에서 직접 요청하세요.")
-            elif self.reset_workspace(question):
+            elif self.reset_workspace(direct):
                 self.question.clear()
                 self._refresh()
                 self.notice.setText("확인함에서 초기화 범위를 확인하세요.")
             return
 
-        local = _local_conversation(question)
-        summarize = _summary_requested(question)
-        if local is None and not summarize:
-            local = self.commands.local_read(question)
+        summarize = _summary_requested(direct)
+        local = _local_conversation(direct) if direct and not (summarize and material) else None
+        if local is None and direct and not summarize:
+            local = self.commands.local_read(direct)
         if local is not None:
-            self.commands.record_local_read(question, local)
+            self.commands.record_local_read(direct, local)
             self.question.clear()
             self._refresh()
             self.notice.clear()
@@ -440,19 +397,19 @@ class TaskChat(QWidget):
         if problem := engine_problem(selection[0]):
             self.notice.setText(problem)
             return
-        selected = self._target() if not summarize else None
+        selected = self._target() if direct and not summarize else None
         scope = self._scope
-        writing = not summarize and change_requested(question)
-        repeat = writing and recurrence_commands.is_question(question)
-        standalone = writing and can_begin_without_task(question)
-        task_matches = self.commands.candidates(question) if writing and not repeat else []
-        context_task = self._followup_target(question) if not (summarize or standalone or task_matches) else None
+        writing = bool(direct and not summarize and change_requested(direct))
+        repeat = writing and recurrence_commands.is_question(direct)
+        standalone = writing and can_begin_without_task(direct)
+        task_matches = self.commands.candidates(direct) if writing and not repeat else []
+        context_task = self._followup_target(direct, draft) if direct and not (summarize or standalone or task_matches) else None
         followup = context_task if not selected else None
         if followup:
             task_matches = [followup]
         elif selected and not repeat and not task_matches:
             task_matches = [selected]
-        repeat_matches = recurrence_commands.candidates(self.store, question) if repeat else []
+        repeat_matches = recurrence_commands.candidates(self.store, direct) if repeat else []
         if writing and not (task_matches or repeat_matches or standalone):
             self.notice.setText("대상을 확인할 수 없습니다. 업무를 선택하거나 정확한 업무명을 입력하세요.")
             return
@@ -473,14 +430,15 @@ class TaskChat(QWidget):
         request = None
         def current():
             return (selection_snapshot(self.store) == selection and self._scope == scope
-                    and self.question.text().strip() == question)
+                    and self.question.draft() == draft)
 
         if not current():
             return
         try:
             keep_context = bool(not writing and context_task and identifiers == [context_task["id"]])
             request = self.commands.begin(question, identifiers if not repeat else (), repeat_ids=identifiers if repeat else (),
-                                          conversation_only=not writing, include_clarification=keep_context)
+                                          conversation_only=not writing, include_clarification=keep_context,
+                                          direct_text=direct, material_text=material)
             transmission_scope = f"업무 명령 요청 #{request['id']}의 질문·선택 업무·업무 규칙"
             payload = {key: value for key, value in request.items() if key != "id"}
             if summarize:
@@ -499,7 +457,7 @@ class TaskChat(QWidget):
             return
         cancel = Event()
         followup_key = (context_task["id"], context_task["created_utc"]) if followup or keep_context else None
-        self.job = _ChatJob(request["id"], cancel, scope, question, selection, command=True, followup=followup_key)
+        self.job = _ChatJob(request["id"], cancel, scope, draft, selection, command=True, followup=followup_key)
         self._retry_followup = None
         self.question.clear()
         notice = ("구독과 도구 격리를 확인한 뒤 업무 명령을 제안합니다." if writing else
@@ -526,10 +484,10 @@ class TaskChat(QWidget):
 
         Thread(target=run, name="ScheduleHelper command", daemon=True).start()
 
-    def _followup_target(self, question):
+    def _followup_target(self, question, draft):
         if question and not _FOLLOW_UP.fullmatch(question):
             return None
-        if self._retry_followup and self._retry_followup[0] == question:
+        if self._retry_followup and self._retry_followup[0] == draft:
             key = self._retry_followup[1]
             return next((row for row in self.store.tasks() if (row["id"], row["created_utc"]) == key
                          and not row["completed_utc"]), None)
@@ -581,12 +539,12 @@ class TaskChat(QWidget):
 
     def _restore_draft(self, job):
         if job.followup:
-            self._retry_followup = (job.question, job.followup)
+            self._retry_followup = (job.draft, job.followup)
         if job.scope == self._scope:
             if not self.question.text():
-                self.question.setText(job.question)
+                self.question.restore(job.draft)
         else:
-            self._drafts.setdefault(job.scope, (job.question, False))
+            self._drafts.setdefault(job.scope, job.draft)
 
     def _receive_operations(self, job, proposal, error, *, cancelled):
         request_id = job.request_id

@@ -13,7 +13,7 @@ from uuid import uuid4
 from . import recurrence_commands as repetition
 from .ai_selection import CLAUDE, SELECTION_CHANGED, selection_snapshot
 from .command_contract import READ_ACTIONS, RESET_WORKSPACE, TIMELINE_STATUS, parse_operations
-from .command_intent import explicit_user_text, explicitly_completed, workspace_reset_requested
+from .command_intent import direct_user_input, explicit_user_text, explicitly_completed, workspace_reset_requested
 from .task_chat import requested_deadlines
 from . import task_deletion
 from .task_semantics import save_deadline
@@ -56,6 +56,12 @@ _ACTION_NAMES = {
     "DELETE_TASK": "업무 영구 삭제", RESET_WORKSPACE: "업무 데이터 초기화",
 }
 _RESET_OPERATION = dict(id="reset", action=RESET_WORKSPACE, target=None, depends_on=[], payload={})
+_DIRECT_INPUT_REQUIRED = "직접 입력한 지시를 확인할 수 없습니다. 업무를 변경하려면 새 메시지로 요청하세요."
+
+
+def _direct_input(question, targets):
+    stored = targets.get("_direct_text")
+    return direct_user_input(question, direct_text=stored) if isinstance(stored, str) else ""
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS command_batches (
@@ -560,11 +566,11 @@ class CommandService:
         db = self.store._connection
         if not _exists(db, "command_batches"):
             return None
-        row = db.execute("SELECT state,clarifications,targets FROM command_batches ORDER BY id DESC LIMIT 1").fetchone()
+        row = db.execute("SELECT state,question,clarifications,targets FROM command_batches ORDER BY id DESC LIMIT 1").fetchone()
         if row is None or row["state"] not in ("applied", "review") or not json.loads(row["clarifications"]):
             return None
         targets = json.loads(row["targets"])
-        if set(targets) - {"_engine"} != {"t1", "_policy"}:
+        if set(targets) - {"_engine", "_direct_text", "_material"} != {"t1", "_policy"} or not _direct_input(row["question"], targets):
             return None
         selected = targets["t1"]
         if selected.get("session", "initial") != self.store.get_setting("chat_session", "initial"):
@@ -575,26 +581,38 @@ class CommandService:
             return None
         return next((task for task in self.store.tasks() if task["id"] == task_id), None)
 
-    def begin(self, question, task_ids=(), *, repeat_ids=(), conversation_only=False, include_clarification=False):
+    def begin(self, question, task_ids=(), *, repeat_ids=(), conversation_only=False, include_clarification=False,
+              direct_text=None, material_text=None):
         if not isinstance(question, str) or not question.strip() or len(question) > 4000 or "\0" in question:
             raise ValueError("대화 요청을 4,000자 이내로 입력하세요.")
+        direct = direct_user_input(question, direct_text=direct_text)
+        if material_text is None:
+            before, _, after = question.partition(direct) if direct else (question, "", "")
+            material = (before + after).strip()
+        elif not isinstance(material_text, str) or len(material_text) > len(question) or "\0" in material_text:
+            raise ValueError("현재 메시지에 붙여넣은 자료를 확인하세요.")
+        else:
+            material = material_text
         task_ids = tuple(dict.fromkeys(task_ids))
         repeat_ids = tuple(dict.fromkeys(repeat_ids))
         if len(task_ids) + len(repeat_ids) > 20 or any(type(key) is not int for key in (*task_ids, *repeat_ids)):
             raise ValueError("명령 대상을 확인하세요.")
         if (type(conversation_only) is not bool or type(include_clarification) is not bool
-                or (conversation_only and (len(task_ids) > 1 or repeat_ids))
+                or ((conversation_only or not direct) and (len(task_ids) > 1 or repeat_ids))
                 or (include_clarification and (not conversation_only or len(task_ids) != 1))):
             raise ValueError("대화의 업무 범위를 확인하세요.")
+        conversation_only = conversation_only or not direct
         with self.store._write() as db:
-            category_command = not conversation_only and bool(re.search(r"구분|분류|카테고리", question))
-            habit_command = not conversation_only and "습관" in question
+            category_command = not conversation_only and bool(re.search(r"구분|분류|카테고리", direct))
+            habit_command = not conversation_only and "습관" in direct
             if category_command or habit_command:
                 from .workspace_metadata import ensure_workspace_metadata
                 ensure_workspace_metadata(db)
             _ensure(db)
             session = self.store.get_setting("chat_session", "initial")
-            targets = {}
+            targets = {"_direct_text": direct}
+            if material:
+                targets["_material"] = material
             payload = []
             for index, task_id in enumerate(task_ids, 1):
                 state = _snapshot(db, task_id)
@@ -612,7 +630,7 @@ class CommandService:
                 targets[token] = dict(repeat_id=repeat_id, snapshot=state)
                 payload.append(repetition.public_target(self.store, state["rule"], token))
             options, categories, habits = {}, [], []
-            phrase = _plain(question)
+            phrase = _plain(direct)
             if category_command or habit_command:
                 for candidate in db.execute("SELECT id,name FROM work_categories WHERE archived=0 ORDER BY sort_order,id"):
                     if _plain(candidate["name"]) in phrase and len(categories) < 20:
@@ -638,32 +656,41 @@ class CommandService:
                 scope = [session, selected["task_id"] if selected else None,
                          selected["snapshot"]["instance"] if selected else None]
                 targets["_conversation"] = scope
-                previous = db.execute("""SELECT id,question,summary FROM command_batches
+                previous = db.execute("""SELECT id,json_extract(targets,'$._direct_text') AS direct,summary FROM command_batches
                     WHERE state='applied' AND summary<>'' AND json_extract(targets,'$._conversation')=?
+                      AND json_type(targets,'$._direct_text')='text'
+                      AND json_type(targets,'$._material') IS NULL
                     ORDER BY id DESC LIMIT 3""", (_json(scope),))
-                turns = [(row["id"], row["question"], row["summary"]) for row in previous]
+                turns = [(row["id"], row["direct"], row["summary"]) for row in previous]
                 followup = self.clarification_target() if include_clarification else None
                 if followup and followup["id"] == selected["task_id"]:
-                    row = db.execute("SELECT id,question,clarifications FROM command_batches ORDER BY id DESC LIMIT 1").fetchone()
-                    turns.append((row["id"], row["question"], " ".join(json.loads(row["clarifications"]))))
+                    row = db.execute("""SELECT id,json_extract(targets,'$._direct_text') AS direct,clarifications
+                        FROM command_batches WHERE id=(SELECT MAX(id) FROM command_batches)
+                          AND json_type(targets,'$._material') IS NULL""").fetchone()
+                    if row is not None:
+                        turns.append((row["id"], row["direct"], " ".join(json.loads(row["clarifications"]))))
                 prior_turns = [dict(question=question[:200], reply=reply[:300]) for _, question, reply in sorted(turns)[-3:]]
             elif len(task_ids) == 1 and not repeat_ids:
                 from .task_chat import CONTEXT_TURNS
                 previous = db.execute("""
-                    SELECT question, clarifications FROM command_batches
+                    SELECT json_extract(targets,'$._direct_text') AS direct, clarifications FROM command_batches
                     WHERE state IN ('applied','review') AND clarifications <> '[]'
                       AND json_extract(targets,'$.t1.snapshot.instance')=?
                       AND COALESCE(json_extract(targets,'$.t1.session'),'initial')=?
                       AND json_type(targets,'$._conversation') IS NULL
+                      AND json_type(targets,'$._direct_text')='text'
+                      AND json_type(targets,'$._material') IS NULL
                       AND json_type(targets,'$.t2') IS NULL AND json_type(targets,'$.r1') IS NULL
                     ORDER BY id DESC LIMIT ?""", (targets["t1"]["snapshot"]["instance"], session, CONTEXT_TURNS))
-                prior_turns = [dict(question=row["question"][:200],
+                prior_turns = [dict(question=row["direct"][:200],
                                     reply=" ".join(json.loads(row["clarifications"]))[:200])
                                for row in reversed(list(previous))]
             request_key = uuid4().hex
             cursor = db.execute("INSERT INTO command_batches(request_key,question,targets,mode,state,created_utc) "
                                 "VALUES (?,?,?,?,'pending',?)", (request_key, question, _json(targets), mode if mode in MODES else "risk", _stamp()))
-            return dict(id=cursor.lastrowid, request_key=request_key, question=question, targets=payload,
+            return dict(id=cursor.lastrowid, request_key=request_key,
+                        question=direct or "첨부한 메시지 자료를 읽고 간단히 설명해 주세요.",
+                        **({"material": material} if material else {}), targets=payload,
                         categories=categories, habits=habits, prior_turns=prior_turns, conversation_only=conversation_only)
 
     def _batch(self, db, identifier):
@@ -694,6 +721,9 @@ class CommandService:
         db = self.store._connection
         if not _exists(db, "command_receipts"):
             return
+        db.execute("""UPDATE command_batches SET state='dismissed',summary=?,fingerprint=NULL
+            WHERE state='review' AND json_type(targets,'$._direct_text') IS NULL
+            AND json_type(targets,'$._reset') IS NULL""", (_DIRECT_INPUT_REQUIRED,))
         identifiers = [row[0] for row in db.execute("""SELECT b.id FROM command_batches b
             JOIN command_receipts r ON r.batch_id=b.id WHERE b.state='pending' ORDER BY b.id""")]
         for identifier in identifiers:
@@ -717,14 +747,19 @@ class CommandService:
             except (ValueError, TypeError, RecursionError) as error:
                 raise CommandReceiptError("업무 명령 응답의 형식 또는 요청 번호를 확인할 수 없습니다.") from error
             operations = parsed["operations"]
-            if any(item["action"] == RESET_WORKSPACE for item in operations) or workspace_reset_requested(batch["question"]):
+            direct = _direct_input(batch["question"], targets)
+            if not direct and operations:
+                db.execute("UPDATE command_batches SET state='dismissed',summary=? WHERE id=?",
+                           (_DIRECT_INPUT_REQUIRED, identifier))
+                return dict(applied=0, pending=0, summary=_DIRECT_INPUT_REQUIRED)
+            if any(item["action"] == RESET_WORKSPACE for item in operations) or workspace_reset_requested(direct):
                 message = "업무 데이터 초기화는 별도로 요청한 뒤 확인함에서 승인하세요. 이 응답은 적용하지 않았습니다."
                 db.execute("UPDATE command_batches SET state='dismissed',summary=? WHERE id=?", (message, identifier))
                 return dict(applied=0, pending=0, summary=message)
             if "_conversation" in targets and (operations or not (parsed.get("message") or parsed["clarifications"])):
                 raise CommandReceiptError("대화 응답에서 표시할 텍스트를 확인할 수 없습니다.")
-            if any(item["action"] == "DELETE_TASK" for item in operations) or task_deletion.is_delete_request(batch["question"]):
-                return self._offer_deletion(db, batch, targets, operations, parsed["clarifications"])
+            if any(item["action"] == "DELETE_TASK" for item in operations) or task_deletion.is_delete_request(direct):
+                return self._offer_deletion(db, batch, targets, direct, operations, parsed["clarifications"])
             options = targets.get("_options", {})
             new_tasks = {"new:" + item["client_ref"]: _planned_snapshot(item["payload"])
                          for item in operations if "client_ref" in item}
@@ -735,7 +770,7 @@ class CommandService:
             auto, held, blocked, summaries, reads = [], [], set(), [], []
             mode = batch["mode"] if targets.get("_policy", [batch["mode"], None]) == _policy(self.store) else "confirm"
             by_target = {item["target"] for item in operations if item["target"]}
-            read_only = _local_read_request(batch["question"]) is not None
+            read_only = _local_read_request(direct) is not None
             requested_on = datetime.fromisoformat(batch["created_utc"]).astimezone(KST).date()
             guarded = {item["target"] for item in operations if item["target"] and item["target"] not in new_tasks and (
                 item["action"] in _REVIEWED or item["payload"].get("status") == "CANCELLED"
@@ -748,9 +783,9 @@ class CommandService:
                 elif read_only:
                     explicit = False
                 elif action in repetition.MUTATIONS:
-                    explicit = repetition.intent(batch["question"], item, snapshot)
+                    explicit = repetition.intent(direct, item, snapshot)
                 else:
-                    explicit = _explicit(batch["question"], item, snapshot, options, requested_on)
+                    explicit = _explicit(direct, item, snapshot, options, requested_on)
                 if not explicit or blocked.intersection(item["depends_on"]):
                     state = "blocked"
                     blocked.add(item["id"])
@@ -786,7 +821,7 @@ class CommandService:
                        (state, fingerprint, summary, _json(parsed["clarifications"]), identifier))
             return dict(applied=applied, pending=len(held), summary=summary)
 
-    def _offer_deletion(self, db, batch, targets, operations, clarifications):
+    def _offer_deletion(self, db, batch, targets, direct, operations, clarifications):
         reason = "영구 삭제는 업무 한 건을 지정해 별도로 요청하세요."
         if len(operations) == 1 and not clarifications and operations[0]["action"] == "DELETE_TASK":
             command = operations[0]
@@ -795,7 +830,7 @@ class CommandService:
             task = target.get("task_id")
             current = _snapshot(db, task) if task is not None else None
             if current is not None and _matches_snapshot("task", current, target["snapshot"]) and task_deletion.explicit_delete(
-                batch["question"], _title(current)
+                direct, _title(current)
             ):
                 try:
                     sources = task_deletion.examine(db, task)
@@ -936,6 +971,8 @@ class CommandService:
             targets = json.loads(row["targets"])
             if "_reset" in targets:
                 raise ValueError("업무 데이터 초기화 확인 창에서 승인하세요.")
+            if not _direct_input(row["question"], targets):
+                raise ValueError(_DIRECT_INPUT_REQUIRED)
             if not self._current_engine(targets):
                 raise ValueError(SELECTION_CHANGED)
             if targets.get("_policy", [row["mode"], None]) != _policy(self.store):

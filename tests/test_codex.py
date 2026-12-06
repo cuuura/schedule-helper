@@ -237,11 +237,14 @@ class CodexFallbackTests(unittest.TestCase):
             settings = AiSettings(store, lambda: None)
             settings.show()
             try:
-                with (patch.object(claude, "check_subscription", side_effect=claude.ClaudeError("auth")),
+                failure = claude.ClaudeError("auth", cli_version="2.1.337", custom_config_ignored=True)
+                with (patch.object(claude, "check_subscription", side_effect=failure),
                       patch.object(claude, "login_subscription", return_value="2.1.337") as login):
                     settings.claude_check.click()
                     self.wait(settings.claude_check.isEnabled)
                     self.assertIn("구독 로그인이 필요", settings.claude_status.text())
+                    self.assertIn("2.1.337", settings.claude_status.text())
+                    self.assertIn("CLAUDE_CONFIG_DIR", settings.claude_status.text())
                     self.assertTrue(settings.claude_login.property("primary"))
                     self.assertIsNone(store.get_setting("claude_login_verified_utc"))
                     login.assert_not_called()

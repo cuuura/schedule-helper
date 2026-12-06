@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 try:
     from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtGui import QInputMethodEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
 except ImportError:
@@ -367,7 +368,9 @@ class NativeTaskChatTests(unittest.TestCase):
             self._until(lambda: pane.job is None)
         self.assertEqual(len(requests), 1)
         self.assertTrue(requests[0]["conversation_only"])
-        self.assertEqual(requests[0]["question"], text)
+        instruction, material = text.split("\n", 1)
+        self.assertEqual(requests[0]["question"], instruction)
+        self.assertEqual(requests[0]["material"], material)
         self.assertEqual(requests[0]["targets"], [])
         self.assertIn("5월까지 회신해야", pane.history.toPlainText())
         self.assertIsNone(self.store.tasks()[0]["completed_utc"])
@@ -406,6 +409,27 @@ class NativeTaskChatTests(unittest.TestCase):
         self.assertEqual(registration, [(notice, None)])
         pane.question.setText(notice)
         self.assertEqual(pane.send_button.text(), "보내기")
+
+    def test_undo_restores_pasted_registration_but_retyping_does_not(self):
+        registration = []
+        pane = self._pane(None, register=lambda *args: registration.append(args) or True)
+        notice = "합성 공문 안내\n제출 기한 2028-05-12"
+        self.app.clipboard().setText(notice)
+        QTest.keyClick(pane.question, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClicks(pane.question, "x")
+        self.assertEqual(pane.send_button.text(), "보내기")
+        pane.question.undo()
+        self.assertEqual(pane.question.text(), notice)
+        self.assertEqual(pane.send_button.text(), "일정 등록…")
+        pane.question.selectAll()
+        event = QInputMethodEvent()
+        event.setCommitString(notice)
+        self.app.sendEvent(pane.question, event)
+        self.assertEqual(pane.question.text(), notice)
+        self.assertEqual(pane.send_button.text(), "보내기")
+        pane.question.undo()
+        QTest.mouseClick(pane.send_button, Qt.MouseButton.LeftButton)
+        self.assertEqual(registration, [(notice, None)])
 
     def test_named_completion_uses_only_the_named_task_and_implicit_completion_uses_selection(self):
         other = self.store.add_manual("연간 자료 정리")

@@ -17,11 +17,24 @@ _WORKSPACE_RESET = re.compile(
     r"(?:(?:현재\s+)?작업\s*공간(?:의)?\s+)?(?:모든\s+)?업무\s*데이터"
     r"(?:\s*전체)?(?:를|만)?\s*초기화(?:\s*해\s*(?:줘(?:요)?|주세요|주십시오))?\s*[.!。]*"
 )
+_MATERIAL_LINE = re.compile(r"^\s*(?:[>＞]|(?:from|to|sent|subject|date|보낸\s*사람|받는\s*사람|보낸\s*날짜)\s*[:：])", re.I)
+
+
+def direct_user_input(text, *, direct_text=None):
+    """Return a single user-authored line suitable for local authorization."""
+    if not isinstance(text, str) or (direct_text is not None and not isinstance(direct_text, str)):
+        raise ValueError("직접 입력한 지시를 확인하세요.")
+    if direct_text is not None and direct_text.strip() not in text:
+        raise ValueError("직접 입력한 지시가 현재 메시지와 일치하지 않습니다.")
+    candidate = (text if direct_text is None else direct_text).strip()
+    if len(candidate.splitlines()) != 1 or _MATERIAL_LINE.match(candidate):
+        return ""
+    return candidate
 
 
 def explicit_user_text(text):
     """Drop quoted material and decline uncertain, conditional or negative speech."""
-    content = _QUOTED.sub(" ", text).strip()
+    content = _QUOTED.sub(" ", direct_user_input(text)).strip()
     return "" if _NON_COMMAND.search(content) else content
 
 

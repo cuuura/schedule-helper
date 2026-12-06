@@ -129,7 +129,8 @@ class DeadlineDetailsTests(unittest.TestCase):
         text_cases, image_cases = load_fixtures()
         report = measure(text_cases, image_cases)
         self.assertEqual(report["deadline_details"]["explicit_times"]["correct"], 9)
-        self.assertEqual(report["deadline_details"]["grounded_condition_phrases"]["correct"], 13)
+        conditions = report["deadline_details"]["grounded_condition_phrases"]
+        self.assertEqual((conditions["correct"], conditions["total"], conditions["missing"]), (8, 13, 5))
         self.assertEqual(report["source_cases_attempted"], 0)
 
 

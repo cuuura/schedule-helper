@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QComboBox, QLabel, QFormLayout, QGroupBox, QHBoxLa
 
 from .ai_selection import CLAUDE, CODEX, engine_label, select_engine, selected_engine
 from .capture_ocr import installed_languages
-from .claude import ClaudeError
+from .claude import CUSTOM_CONFIG_GUIDANCE, ClaudeError
 from .codex import ISOLATION_MESSAGE
 from .operations import undo_auto
 from .qt_input import button
@@ -164,6 +164,11 @@ class AiSettings(QGroupBox):
             except ClaudeError as error:
                 outcome = error.code
                 message = _CONNECTION_GUIDANCE.get(outcome, str(error))
+                if provider != "codex":
+                    if error.cli_version:
+                        message = f"Claude Code {error.cli_version} · {message}"
+                    if outcome == "auth" and error.custom_config_ignored:
+                        message += " " + CUSTOM_CONFIG_GUIDANCE
             except (OSError, RuntimeError, ValueError):
                 message = "연결을 확인하지 못했습니다. 설치 안내를 확인한 뒤 다시 시도하세요."
             try:
