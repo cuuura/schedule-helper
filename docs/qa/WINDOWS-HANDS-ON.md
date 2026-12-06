@@ -83,14 +83,40 @@
 | 설정·창 | qt_general_preferences → qt_theme → qt_subscription_probe → workspace_window_movement → qt_dashboard_board |
 | 저장·복구 | attachment_objects → profile_migration → qt_backup_jobs → poc6_product_recovery → transmission_policy |
 
-예를 들어 PowerShell에서 대화 분기를 실행할 때는 다음과 같이 첫 실패 모듈에서 멈추고 재현 로그를 남긴다.
+저장소 루트에서 Windows PowerShell로 아래 블록을 실행한다. 같은 Python 환경의 작업 다섯 개를 시작하고, 각 작업 안에서는 첫 실패 모듈에서 멈춘다. 다른 작업은 끝까지 실행한다. 종료 코드는 하나로 모으고 로그는 실행별 임시 폴더에 분기별로 남긴다.
 
 ```powershell
-$env:QT_QPA_PLATFORM = 'offscreen'
-foreach ($module in 'qt_chat','command_ui','chat_command_context','command_queries') {
-    python -m unittest discover -s tests -p "test_$module.py" -v
-    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$qaRoot = (Get-Location).Path
+$qaPython = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+$qaLogs = Join-Path ([IO.Path]::GetTempPath()) ("ScheduleHelper-QA-" + [guid]::NewGuid())
+New-Item -ItemType Directory $qaLogs | Out-Null
+$tracks = [ordered]@{
+    chat = 'qt_chat,command_ui,chat_command_context,command_queries'
+    intake = 'quick_input_cancel,quick_input_design,registration_usability,command_operations,qt_materials_inbox'
+    timing = 'recurrence_schedule,desktop_timing,annual_intake,academic_impact,reference_notices'
+    desktop = 'qt_general_preferences,qt_theme,qt_subscription_probe,workspace_window_movement,qt_dashboard_board'
+    storage = 'attachment_objects,profile_migration,qt_backup_jobs,poc6_product_recovery,transmission_policy'
 }
+$jobs = foreach ($track in $tracks.GetEnumerator()) {
+    Start-Job -Name $track.Key -ArgumentList $qaRoot,$qaPython,$qaLogs,$track.Key,$track.Value -ScriptBlock {
+        param($root,$exe,$logs,$name,$modules)
+        Set-Location -LiteralPath $root
+        $env:QT_QPA_PLATFORM = 'offscreen'
+        $log = Join-Path $logs "$name.log"
+        foreach ($module in $modules.Split(',')) {
+            $pattern = "test_$module.py"
+            if (!(Test-Path -LiteralPath (Join-Path tests $pattern))) { throw "Missing: $pattern" }
+            & $exe -m unittest discover -s tests -p $pattern -v >> $log 2>&1
+            if ($LASTEXITCODE) { throw "$module failed. See $log" }
+        }
+    }
+}
+$jobs | Wait-Job | Out-Null
+$jobs | Select-Object Name,State | Format-Table
+$failed = @($jobs | Where-Object State -ne 'Completed')
+$jobs | Remove-Job
+Write-Output "Logs: $qaLogs"
+if ($failed.Count) { throw "Failed tracks: $($failed.Name -join ', ')" }
 ```
 
 대화형 Windows 시험은 별도 세션에서 기본 Windows Qt 플랫폼을 사용한다. 빌드가 끝나면 패키지에 포함된 실행 파일로 [Windows UI 조작 시험](../../windows_python/packaged_ui_smoke.ps1)을 실행한다. 새 프로필에서 마법사 완료 → 빈 일정 조회 → 설정·탭 왕복 → 직접 등록 → 프로세스 재시작 → 같은 업무 조회 순서로 진행한다. 그 뒤 설치·업그레이드와 화면 캡처를 수행한다. [빌드와 실행 명령](../../.github/workflows/python-desktop.yml)
