@@ -212,6 +212,15 @@ class _AnalysisAttempt:
     habit_defaults: tuple[int | None, str | None, str | None, str | None] | None = None
 
 
+class _SourceLineEdit(QLineEdit):
+    def keyPressEvent(self, event):
+        super().keyPressEvent(event)
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            # QLineEdit has already handled the keystroke and its signals.
+            # Keep it from also activating the dialog's default button.
+            event.accept()
+
+
 class QuickInput(QDialog):
     finished_analysis = Signal(object, object, object)
     updated = Signal()
@@ -302,7 +311,7 @@ class QuickInput(QDialog):
         self.preview.setAlignment(Qt.AlignLeft)
         self.previews.setWidget(thumbnails)
         source.addWidget(self.previews)
-        self.typed = QLineEdit()
+        self.typed = _SourceLineEdit()
         self.typed.setMaxLength(12000)
         self.typed.setPlaceholderText("업무 내용을 직접 입력한 뒤 Enter")
         self.typed.setAccessibleName("직접 입력할 원문")
@@ -310,7 +319,7 @@ class QuickInput(QDialog):
         self.typed.returnPressed.connect(self.commit_typed)
         self.typed.textChanged.connect(self.typed_changed)
         source.addWidget(self.typed)
-        self.memo = QLineEdit()
+        self.memo = _SourceLineEdit()
         self.memo.setPlaceholderText("이 자료에 덧붙일 메모")
         self.memo.setAccessibleName("자료 메모")
         self.memo.installEventFilter(self)

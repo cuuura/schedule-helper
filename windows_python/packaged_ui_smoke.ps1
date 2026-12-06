@@ -420,9 +420,19 @@ try {
     Save-Window $quick '06-capture-preview'
 
     $script:stage = 'keep the analysis button exposed when the draft also contains original text'
+    $captureBounds = $quick.Current.BoundingRectangle
+    $chatInputName = [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, '업무 대화 입력')
+    $descendants = [System.Windows.Automation.TreeScope]::Descendants
+    if ($quick.FindFirst($descendants, $chatInputName)) { throw 'Quick Input unexpectedly starts with chat docked' }
     Enter-Text $quick (Wait-Control $quick '직접 입력할 원문' $edit) $captureText
     [Windows.Forms.SendKeys]::SendWait('{ENTER}')
     Confirm-Capture $quick -Mixed
+    $afterEnter = $quick.Current.BoundingRectangle
+    if ($afterEnter.Width -ne $captureBounds.Width -or $afterEnter.Height -ne $captureBounds.Height) {
+        throw "Saving original text with Enter resized Quick Input: $captureBounds -> $afterEnter"
+    }
+    if ($quick.FindFirst($descendants, $chatInputName)) { throw 'Saving original text with Enter docked chat' }
+    Write-Host "Quick Input Enter saved the original with chat closed and window bounds unchanged in size: $afterEnter"
     Click-Control $quick (Wait-Control $quick 'Claude Code로 분석' $button) -VerifyOnly
     Save-Window $quick '10-capture-mixed-preview'
 
@@ -468,6 +478,10 @@ try {
     $quick = Wait-Window $script:quickCaption
     Confirm-Capture $quick -Mixed
     Save-Window $quick '09-capture-reopened-after-restart'
+    $script:stage = 'open capture chat through its explicit button'
+    Press-Control $quick '업무 대화' $button
+    [void](Wait-For 'Only an explicit click docks the chat input' { $quick.FindFirst($descendants, $chatInputName) })
+    Save-Window $quick '11-capture-chat-opened-explicitly'
     Write-Host 'Packaged GUI smoke passed: first setup, local lookup, settings, direct registration, two-page capture and draft recovery.'
 } catch {
     Write-Host "Packaged GUI smoke failed during '$script:stage': $_"

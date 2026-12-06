@@ -5,10 +5,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 try:
     from PySide6.QtCore import QRect, Qt
-    from PySide6.QtGui import QImage
+    from PySide6.QtGui import QImage, QInputMethodEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionViewItem
 except ImportError:
@@ -93,6 +94,60 @@ class QuickInputDesignTests(unittest.TestCase):
                 self.assertFalse(store.source(mixed)["has_receipt"])
             finally:
                 dialog.close()
+
+    def test_enter_saves_original_once_without_docking_chat_or_resizing(self):
+        from PySide6.QtWidgets import QPushButton
+        from schedule_helper.desktop import Workspace
+        from schedule_helper.desktop_store import DesktopStore
+
+        root = Path(__file__).resolve().parents[1] / "examples" / "registration"
+        images = [("image/png", (root / f"notice-page-{index}.png").read_bytes()) for index in (1, 2)]
+        original = "교육자료 배부 대상은 2학년입니다"
+        with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "workspace.db") as store, patch(
+            "schedule_helper.claude.analyze_receipt"
+        ) as analyze, patch("schedule_helper.qt_chat.propose_task_commands") as send_chat:
+            store.set_setting("ai_engine", "claude-code")
+            source = store.create_source("", images, "두 페이지를 한 공문으로 등록")
+            window = Workspace(store)
+            window.show()
+            window.toggle_chat()
+            window.chat.question.setPlainText("이전 대화의 미전송 초안")
+            window.open_input(source)
+            dialog = window.dialog
+            try:
+                self.app.processEvents()
+                before = dialog.size()
+                dialog.typed.setFocus()
+                composition = QInputMethodEvent()
+                composition.setCommitString(original)
+                self.app.sendEvent(dialog.typed, composition)
+                QTest.keyClick(dialog.typed, Qt.Key.Key_Return)
+                self.app.processEvents()
+                saved = store.source(source)
+                self.assertEqual(saved["input"], original)
+                self.assertEqual(saved["images"], images)
+                self.assertEqual(dialog.workspace.indexOf(window.chat), -1)
+                self.assertEqual(dialog.size(), before)
+                QTest.keyClick(dialog.typed, Qt.Key.Key_Enter)
+                self.assertEqual(store.source(source)["input"], original)
+                self.assertEqual(dialog.workspace.indexOf(window.chat), -1)
+                dialog.memo.setFocus()
+                dialog.memo.setText("보충 메모")
+                QTest.keyClick(dialog.memo, Qt.Key.Key_Return)
+                self.assertEqual(store.source(source)["memo"], "보충 메모")
+                self.assertEqual(dialog.workspace.indexOf(window.chat), -1)
+                open_chat = next(button for button in dialog.findChildren(QPushButton) if button.text() == "업무 대화")
+                open_chat.setFocus()
+                QTest.keyClick(open_chat, Qt.Key.Key_Return)
+                self.assertGreaterEqual(dialog.workspace.indexOf(window.chat), 0)
+                self.assertTrue(window.chat.isVisible())
+                self.assertEqual(window.chat.question.toPlainText(), "이전 대화의 미전송 초안")
+                analyze.assert_not_called()
+                send_chat.assert_not_called()
+            finally:
+                dialog.close()
+                window.clock.stop()
+                window.close()
 
     def test_minimum_width_keeps_source_actions_and_native_checking_available(self):
         from schedule_helper.desktop_store import DesktopStore
