@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+    from PySide6.QtWidgets import QApplication, QDialog, QPlainTextEdit, QPushButton
 except ImportError:
     QApplication = None
 
@@ -69,7 +69,7 @@ class WorkspaceResetQtTests(TestCase):
             if modal is None:
                 return
             try:
-                self.assertIsInstance(modal, QMessageBox)
+                self.assertIsInstance(modal, QDialog)
                 self.assertTrue(pending, modal.windowTitle())
                 action = pending.pop(0)
                 action(modal)
@@ -89,13 +89,15 @@ class WorkspaceResetQtTests(TestCase):
 
     def _assert_scope(self, modal, task_count=1):
         self.assertEqual(modal.windowTitle(), "업무 데이터 초기화 확인")
-        self.assertEqual(modal.defaultButton().text(), "취소")
-        self.assertEqual(modal.button(QMessageBox.StandardButton.Yes).text(), "업무 데이터 초기화")
-        text = " ".join((modal.text(), modal.informativeText(), modal.detailedText()))
+        self.assertEqual(modal.cancel_button.text(), "취소")
+        self.assertTrue(modal.cancel_button.isDefault())
+        self.assertEqual(modal.approve_button.text(), "업무 데이터 초기화")
+        self.assertFalse(modal.approve_button.isDefault())
+        text = " ".join((modal.scope.text(), modal.exit_notice.text(), modal.path_details.toPlainText()))
         for fragment in (str(self.store.path), "원본 사본", "업무 이력", "반복", "습관", "사용자 설정",
                          "업무 구분", "원래 파일", "30일", "복구", "종료", "학사 일정", "연간"):
             self.assertIn(fragment, text)
-        self.assertIn(str(self.window.planning.backup_directory), modal.detailedText())
+        self.assertIn(str(self.window.planning.backup_directory), modal.path_details.toPlainText())
         self.assertEqual(len(self.store.tasks()), task_count)
 
     def test_settings_requests_one_review_and_escape_does_not_reset(self):
@@ -113,6 +115,29 @@ class WorkspaceResetQtTests(TestCase):
         self.assertEqual(self.store.source(self.source_id)["input"], "기존 미처리 자료")
         self.assertEqual(len(self.store.tasks()), 1)
         self.assertTrue(self.window.isVisible())
+
+    def test_path_disclosure_keeps_its_korean_label_and_toggles_both_paths(self):
+        index = self._request_from_settings()
+
+        def check_paths(modal):
+            toggle = next((button for button in modal.findChildren(QPushButton)
+                           if button.isVisible() and button.text() == "경로 자세히 보기"), None)
+            self.assertIsNotNone(toggle)
+            details = modal.findChild(QPlainTextEdit)
+            self.assertIsNotNone(details)
+            self.assertFalse(details.isVisible())
+            toggle.click()
+            self.assertEqual(toggle.text(), "경로 자세히 보기")
+            self.assertTrue(details.isVisible())
+            self.assertTrue(details.isReadOnly())
+            self.assertIn(str(self.store.path), details.toPlainText())
+            self.assertIn(str(self.window.planning.backup_directory), details.toPlainText())
+            toggle.click()
+            self.assertFalse(details.isVisible())
+            QTest.keyClick(modal, Qt.Key.Key_Return)
+
+        self._activate_row(index, [check_paths])
+        self.assertEqual(len(self.store.tasks()), 1)
 
     def test_active_backup_blocks_review_and_error_leaves_request_retryable(self):
         from schedule_helper.command_store import CommandService
@@ -134,7 +159,7 @@ class WorkspaceResetQtTests(TestCase):
 
         def approve(modal):
             self._assert_scope(modal)
-            modal.button(QMessageBox.StandardButton.Yes).click()
+            modal.approve_button.click()
 
         def dismiss_failure(modal):
             self.assertIn("복구 사본", modal.text())
@@ -153,7 +178,7 @@ class WorkspaceResetQtTests(TestCase):
         def change_then_approve(modal):
             self._assert_scope(modal)
             self.store.add_manual("확인창을 연 뒤 추가한 업무")
-            modal.button(QMessageBox.StandardButton.Yes).click()
+            modal.approve_button.click()
 
         def dismiss_stale(modal):
             self.assertIn("초기화를 다시 요청", modal.text())
@@ -178,7 +203,7 @@ class WorkspaceResetQtTests(TestCase):
 
         def approve(modal):
             self._assert_scope(modal)
-            modal.button(QMessageBox.StandardButton.Yes).click()
+            modal.approve_button.click()
 
         self._activate_row(index, [approve])
         self.assertEqual(exited, [True])
@@ -203,7 +228,7 @@ class WorkspaceResetQtTests(TestCase):
 
         def approve(modal):
             self._assert_scope(modal, task_count=0)
-            modal.button(QMessageBox.StandardButton.Yes).click()
+            modal.approve_button.click()
 
         self._activate_row(index, [approve])
         self.assertEqual(exited, [True])
@@ -241,7 +266,7 @@ class WorkspaceResetQtTests(TestCase):
 
         def approve(modal):
             self._assert_scope(modal)
-            modal.button(QMessageBox.StandardButton.Yes).click()
+            modal.approve_button.click()
 
         def acknowledge_pending(modal):
             self.assertEqual(modal.windowTitle(), "원본 사본 정리 대기")

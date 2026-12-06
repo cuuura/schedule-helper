@@ -501,6 +501,7 @@ class Workspace(QMainWindow):
 
     def _review_workspace_reset(self, identifier):
         from .command_store import CommandService
+        from .qt_workspace_reset import WorkspaceResetDialog
 
         if self._workspace_reset_active:
             return
@@ -515,28 +516,12 @@ class Workspace(QMainWindow):
         self._workspace_reset_active = True
         applied = False
         try:
-            prompt = QMessageBox(QMessageBox.Icon.Warning, "업무 데이터 초기화 확인", "",
-                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
-            prompt.setTextFormat(Qt.TextFormat.PlainText)
-            workspace = str(self.store.path)
             backup_folder = str(commands.reset_backup_directory())
             summary = row["summary"]
             if backup_folder not in summary:
                 summary += f"\n복구 사본 폴더 · {backup_folder}"
-            width = min(440, self.screen().availableGeometry().width() // 2)
-            for path in (workspace, backup_folder):
-                summary = summary.replace(path, prompt.fontMetrics().elidedText(path, Qt.TextElideMode.ElideMiddle, width))
-            prompt.setText(summary)
-            prompt.setDetailedText(f"작업공간 · {workspace}\n복구 사본 폴더 · {backup_folder}")
-            for button in prompt.buttons():
-                if prompt.buttonRole(button) == QMessageBox.ButtonRole.ActionRole:
-                    button.setText("경로 자세히 보기")
-            prompt.setInformativeText("초기화를 마치면 앱이 종료됩니다. 다시 열어 사용하세요.")
-            prompt.button(QMessageBox.StandardButton.Yes).setText("업무 데이터 초기화")
-            prompt.button(QMessageBox.StandardButton.Cancel).setText("취소")
-            prompt.setDefaultButton(QMessageBox.StandardButton.Cancel)
-            prompt.setEscapeButton(QMessageBox.StandardButton.Cancel)
-            if prompt.exec() != QMessageBox.StandardButton.Yes:
+            prompt = WorkspaceResetDialog(self, summary, str(self.store.path), backup_folder)
+            if prompt.exec() != QDialog.DialogCode.Accepted:
                 commands.dismiss(identifier)
                 return
             if reason := self._workspace_reset_blocker():
