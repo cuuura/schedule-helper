@@ -58,4 +58,4 @@ AI 연결 화면의 기본 확인은 설치 서명과 버전, 개인 구독 로�
 
 빌드 커밋 `180c2c7`에서 독립 Windows Python으로 `python -m windows_python.test_suite`를 실행했다. 514건 통과, 실패 0건, 건너뜀 0건이다. 패키징한 실행 파일로 UI 조작, 업무 데이터 초기화 후 재시작, 공식 CLI의 무자료 진단, 설치판과 포터블의 PDF 처리를 확인했다. 대화 시험에서는 사용자 지시를 키보드로 입력하고 자료를 클립보드로 전달했다. 로그인한 구독에서 실제 모델 응답으로 일정을 등록하는 과정은 이번 배포에서 미검증이다. [Windows 작업 로그](https://github.com/cuuura/schedule-helper/actions/runs/47636006492)
 
-Windows 실행 화면은 빌드의 `python-desktop-windows` 산출물에 포함된다. 설치 EXE, 포터블 ZIP, 음성 키트 ZIP을 게시 후 다시 내려받아 세 파일의 SHA-256이 GitHub 릴리스에 기록된 값과 일치하는지 확인했다. [Windows 화면 캡처가 포함된 산출물](https://github.com/cuuura/schedule-helper/actions/runs/47636006492/artifacts/15982386141) · [RC18 배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc18)
+Windows 실행 화면은 빌드의 `python-desktop-windows` 산출물에 포함된다. 설치 EXE, 포터블 ZIP, 음성 키트 ZIP을 게시 후 다시 내려받아 세 파일의 SHA-256이 GitHub 릴리스에 기록된 값과 일치하는지 확인했다. [Windows 화면 캡처가 포함된 산출물](https://github.com/cuuura/schedule-helper/actions/runs/47636006492/artifacts/15982386141) · [RC18 배포 파일](https://github.com/cuuura/schedule-helper/tree/python-v1.0.0-rc18)

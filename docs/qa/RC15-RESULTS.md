@@ -27,7 +27,7 @@ Windows x64의 1024×768 화면에서 `windows_python/packaged_ui_smoke.ps1 -Sce
 
 ## 공개 배포 파일 대조
 
-`gh release download python-v1.0.0-rc15`로 공개 파일 세 개를 다시 받아 크기·SHA-256을 확인했다. 모두 태그 빌드 산출물과 바이트 단위로 일치한다. 이 문서의 캡처 7장도 같은 태그에서 가져왔다. [RC15 릴리즈](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc15) · [태그 빌드와 시험](https://github.com/cuuura/schedule-helper/actions/runs/47619267294)
+`gh release download python-v1.0.0-rc15`로 공개 파일 세 개를 다시 받아 크기·SHA-256을 확인했다. 모두 태그 빌드 산출물과 바이트 단위로 일치한다. 이 문서의 캡처 7장도 같은 태그에서 가져왔다. [RC15 릴리즈](https://github.com/cuuura/schedule-helper/tree/python-v1.0.0-rc15) · [태그 빌드와 시험](https://github.com/cuuura/schedule-helper/actions/runs/47619267294)
 
 | 파일 | 바이트 | SHA-256 |
 |---|---:|---|

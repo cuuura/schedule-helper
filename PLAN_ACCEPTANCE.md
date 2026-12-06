@@ -37,7 +37,7 @@ Windows 실행 기준은 `python-v1.0.0-rc9`의 제품 커밋 `cfe70f5`이다. �
 | `python -m windows_python.capture`, `gh release download` 및 SHA-256 대조 | 패키징된 Windows EXE에서 화면 19장 생성. 설치 EXE, 포터블, 음성 도구, 시험 자료, PNG와 체크섬 등 공개 자산 24개 확인. 공개 URL에서 EXE와 ZIP을 다시 다운로드해 검증본과 바이트 일치를 확인했다. |
 | 미실시 | 실제 로그인된 구독·기관 공문 배치의 등록 정확도, 실제 마이크 수음·PTT 지연, 기관 PC의 멀티모니터·절전 및 장기 실사용. Codex 실분석 개방 조건은 아래 G절을 따른다. |
 
-[Windows CI 원본 기록](https://github.com/cuuura/schedule-helper/actions/runs/47544639081) · [공개 EXE·포터블 및 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc9)
+[Windows CI 원본 기록](https://github.com/cuuura/schedule-helper/actions/runs/47544639081) · [공개 EXE·포터블 및 화면](https://github.com/cuuura/schedule-helper/tree/python-v1.0.0-rc9)
 
 **판정 기준.** 구현됨은 해당 행의 제품 경로가 있고, 일부는 기능 범위·연동 중 남은 부분이 있으며, 미구현은 요청한 제품 실행 경로가 없는 경우다. 실제 기관 PC나 구독 시험이 남은 사실은 별도 열에 표시한다.
 

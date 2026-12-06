@@ -35,4 +35,4 @@ XLS의 1900/1904 날짜 체계를 따로 시험했다. 1900 체계의 일련번�
 | 직접 등록하고 앱 재시작 후 조회 | [저장된 업무 조회](../ux/rc12/ScheduleHelper-ui-smoke-03-restarted-local-query.png) |
 | 단일 업무 삭제 요청의 최종 확인 | [대상 업무·원본 범위·백업 안내](../ux/rc12/ScheduleHelper-deletion.png) |
 
-릴리즈에서 설치 EXE(31,397,604바이트), 포터블 ZIP(44,658,881바이트), 선택형 음성 ZIP(39,943,211바이트)을 다시 내려받아 각 SHA-256과 Windows 태그 산출물의 바이트가 일치함을 확인했다. [RC12 릴리즈](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc12)
+릴리즈에서 설치 EXE(31,397,604바이트), 포터블 ZIP(44,658,881바이트), 선택형 음성 ZIP(39,943,211바이트)을 다시 내려받아 각 SHA-256과 Windows 태그 산출물의 바이트가 일치함을 확인했다. [RC12 릴리즈](https://github.com/cuuura/schedule-helper/tree/python-v1.0.0-rc12)

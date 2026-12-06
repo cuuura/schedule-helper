@@ -4,7 +4,7 @@
 
 ## v7.2 샘플과 릴리스 검증
 
-v7.2 배포 대상은 포터블 Windows x64 EXE와 SHA-256, 현재 사용자용 설치 프로그램, 자체 서명 음성 MSIX 키트다. Windows 워크플로는 EXE 자가검사, 빠른 입력·대시보드·오버레이·문서 가져오기 시험, CLI 계약·전송 검사, 음성 패키지와 설치 프로그램 빌드를 실행한다. 결과 파일과 화면 캡처는 릴리스에서 확인한다. [v7.2 릴리스](https://github.com/cuuura/schedule-helper/releases/tag/v0.7.2-sample) · [Windows 워크플로](.github/workflows/windows-sample-release.yml)
+v7.2 배포 대상은 포터블 Windows x64 EXE와 SHA-256, 현재 사용자용 설치 프로그램, 자체 서명 음성 MSIX 키트다. Windows 워크플로는 EXE 자가검사, 빠른 입력·대시보드·오버레이·문서 가져오기 시험, CLI 계약·전송 검사, 음성 패키지와 설치 프로그램 빌드를 실행한다. 결과 파일과 화면 캡처는 릴리스에서 확인한다. v7.2 릴리스(게시하지 않은 초안, 2026-12-07 이전 릴리즈 정리 때 삭제) · [Windows 워크플로](.github/workflows/windows-sample-release.yml)
 
 - 빠른 입력은 붙여넣은 캡처·텍스트·첨부를 로컬에 먼저 저장한다. HWPX·DOCX·XLSX와 텍스트 PDF의 본문은 로컬에서 추출하고, 이미지 PDF·구형 HWP·누락 영역은 원본을 보관해 캡처 또는 수동 입력을 이어갈 수 있다. 분석 결과는 원문 명시·추정·판독 불가를 구분한다.
 - 대시보드, 기본 상시 오버레이, 가장자리 접힘과 AppBar를 제공한다. 앞선 Windows 러너에서 오버레이 표시 전후의 포커스, 본문 통과 클릭, 헤더 조작·복원, 지속 알림의 포커스 유지를 확인했다. [Windows 러너 기록](https://github.com/cuuura/schedule-helper/actions/runs/47511847142)

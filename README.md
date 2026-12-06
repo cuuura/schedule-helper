@@ -4,7 +4,7 @@
 
 ## Windows 실행
 
-Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc18/ScheduleHelper-Python-Setup.exe) · [RC18 배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc18) · [RC18 Windows 실행 화면과 시험 결과](docs/qa/CLAUDE-21309-REGISTRATION.md#rc18-windows-배포-검증) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
+Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽의 **≡**를 누르면 대시보드가 열립니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc20/ScheduleHelper-Python-Setup.exe) · [RC20 배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc20) · [RC18 Windows 실행 화면과 시험 결과](docs/qa/CLAUDE-21309-REGISTRATION.md#rc18-windows-배포-검증) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
 
 첫 실행 마법사에서 평소 근무 종료 시각을 직접 입력합니다. 음성 확인과 기존 자료 가져오기는 건너뛸 수 있습니다. 업무 기록은 상단 **업무 기록** 탭에서 열고, 달력은 월간과 주간 보기를 전환할 수 있습니다.
 
@@ -71,7 +71,7 @@ CSV·Markdown은 로컬에서 읽습니다. 구형 XLS, DOC의 Word 97 이후 �
 #### 업데이트 또는 업무 DB 열기에 실패한 경우
 
 1. 실행 중인 ScheduleHelper를 모두 종료하세요. **업무 저장소 열기 실패 → 세부 정보**에서 열려고 한 업무 DB, 업데이트 전에 사용한 원본 DB, 백업 후보를 확인하세요. 이전 형식의 기본 원본은 `%LOCALAPPDATA%\ScheduleHelperSample\tasks.sqlite3`입니다. 이전 버전에서 다른 복원 파일을 선택했다면 실제 원본 경로가 다를 수 있습니다. 앱은 선택한 DB가 사라졌거나 비어 있거나 읽을 수 없으면 새 DB를 만들어 시작하는 대신 실패를 표시합니다.
-2. 표시된 원본과 백업을 그대로 보존하고, 업데이트 전에 정상적으로 사용하던 **같은 Python 버전의 포터블 ZIP**을 별도 폴더에 풀어 주세요. 0.8.5에서 업데이트했다면 0.8.5를, 1.0 RC5에서 업데이트했다면 RC5를 사용하세요. [Python 배포 목록](https://github.com/cuuura/schedule-helper/releases) · [Python 0.8.5](https://github.com/cuuura/schedule-helper/releases/tag/python-v0.8.5) · [Python 1.0 RC5](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc5)
+2. 표시된 원본과 백업을 그대로 보존하고, 업데이트 전에 정상적으로 사용하던 **같은 Python 버전의 포터블 ZIP**을 별도 폴더에 풀어 주세요. 0.8.5에서 업데이트했다면 0.8.5를, 1.0 RC5에서 업데이트했다면 RC5를 사용하세요. [Python 배포 목록](https://github.com/cuuura/schedule-helper/releases) · [Python 0.8.5](https://github.com/cuuura/schedule-helper/releases/tag/python-v0.8.5) · [Python 1.0 RC5](https://github.com/cuuura/schedule-helper/tree/python-v1.0.0-rc5)
 3. 그 버전에서 사용하던 원본의 복구 사본이나 그 버전으로 만든 검증된 백업 사본에 `--db`로 연결하세요. 프로그램이 만든 백업은 첨부를 포함한 단일 SQLite 파일입니다. 작동 중이던 데이터 폴더를 복사하는 경우에는 앱을 모두 종료한 뒤 DB 파일 이름을 유지하고 `attachments` 폴더와 `-wal`, `-shm`, `-journal` 파일이 있으면 그 배치를 함께 보존하세요. 복구 사본에서 업무와 원본이 열리는지 확인한 뒤 다시 업데이트하세요.
 
 ```powershell
@@ -91,7 +91,7 @@ Python 구현별 검증과 실제 구독·기관 장비에서 확인할 항목�
 
 ## 이전 C# 샘플
 
-공개한 0.7.1은 WinForms 기반 기술 샘플입니다. 아래는 해당 계열의 사용 설명입니다. [0.7.1 릴리스](https://github.com/cuuura/schedule-helper/releases/tag/v0.7.1-sample)
+공개한 0.7.1은 WinForms 기반 기술 샘플입니다. 아래는 해당 계열의 사용 설명입니다. [0.7.1 릴리스](https://github.com/cuuura/schedule-helper/tree/v0.7.1-sample)
 
 실행하면 상시 패널과 알림 영역 아이콘이 표시됩니다. 패널 오른쪽 메뉴 또는 알림 영역의 **대시보드 열기**로 전체 화면을 열 수 있습니다. 헤더를 클릭하면 패널 조작 모드로 들어가고 `Esc`로 이전 작업 창에 돌아갑니다. 기본 `Ctrl+Alt+H`로 패널을 숨기거나 다시 표시하며, **설정 → 패널 숨김 단축키…**에서 바꿀 수 있습니다. 기본 SQLite 파일은 `%LOCALAPPDATA%\ScheduleHelper\data\schedule.db`에 있습니다.
 
