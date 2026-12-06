@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 from .qt_preferences import PreferencesPanel
 
 _CONTROLS = (
-    (QComboBox, "패널 위치"),
+    (QComboBox, "패널 높이"),
     (QSpinBox, "마우스를 올렸을 때 보이는 정도"),
     (QKeySequenceEdit, "패널 숨김 단축키"),
     (QLineEdit, "근무 종료 시각"),
@@ -91,6 +91,8 @@ def check_advanced(general, panel):
             raise RuntimeError(f"Insufficient settings text contrast ({ratio:.2f}:1)")
         ratios.append(ratio)
         painted.append(_painted_text(editor, background))
+        # The panel section is long (monitor picture, size steps), so each control is scrolled into view in turn.
+        general.ensureWidgetVisible(field, 0, 24)
         center = field.mapTo(viewport, field.rect().center())
         visible += viewport.rect().contains(center)
     if visible < 3:

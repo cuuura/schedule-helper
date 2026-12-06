@@ -65,6 +65,18 @@ DEFAULT_ANCHOR = "top-right"
 DEFAULT_OFFSET = (16, 16)
 _MAX_OFFSET = 10000
 
+# Panel size steps (logical px). 자동 is what the panel always did: 352 wide, 420 high body below the 48 px header.
+PANEL_WIDTH = 352
+PANEL_BODY_HEIGHT = 420
+PANEL_HEADER_HEIGHT = 48
+HEIGHT_STEPS = ("auto", "small", "normal", "large")
+HEIGHT_LABELS = {"auto": "자동", "small": "작게", "normal": "보통", "large": "크게"}
+HEIGHT_BODY_PX = {"auto": PANEL_BODY_HEIGHT, "small": 300, "normal": 520, "large": 700}
+WIDTH_STEPS = ("default", "wide")
+WIDTH_LABELS = {"default": "기본", "wide": "넓게"}
+WIDTH_PX = {"default": PANEL_WIDTH, "wide": 480}
+SIZE_KEYS = ("overlay_height", "overlay_width")
+
 
 @dataclass(frozen=True)
 class ScreenInfo:
@@ -130,12 +142,18 @@ class OverlaySettings:
     screen_rule: str = "last"
     monitor: MonitorRef | None = None
     return_original: bool = True
+    height_step: str = "auto"
+    width_step: str = "default"
 
     def __post_init__(self):
         side = self.side if self.side in ("left", "right") else "right"
         anchor = self.anchor if self.anchor in ANCHORS else f"top-{side}"
         object.__setattr__(self, "anchor", anchor)
         object.__setattr__(self, "side", anchor.rsplit("-", 1)[1])
+        if self.height_step not in HEIGHT_STEPS:
+            object.__setattr__(self, "height_step", "auto")
+        if self.width_step not in WIDTH_STEPS:
+            object.__setattr__(self, "width_step", "default")
 
     @classmethod
     def read(cls, store):
@@ -169,12 +187,15 @@ class OverlaySettings:
                    offset=_decode_offset(store.get_setting("overlay_offset")),
                    screen_rule=rule if rule in SCREEN_RULES else "last",
                    monitor=MonitorRef.decode(store.get_setting("overlay_monitor")),
-                   return_original=store.get_setting("overlay_return_original", "1") != "0")
+                   return_original=store.get_setting("overlay_return_original", "1") != "0",
+                   height_step=store.get_setting("overlay_height", "auto"),
+                   width_step=store.get_setting("overlay_width", "default"))
 
     @property
     def position_key(self) -> tuple:
         """Everything that decides where the panel goes."""
-        return (self.placement, self.anchor, self.offset, self.screen_rule, self.monitor, self.return_original)
+        return (self.placement, self.anchor, self.offset, self.screen_rule, self.monitor, self.return_original,
+                self.height_step, self.width_step)
 
 
 def anchor_values(anchor: str) -> dict[str, str]:
@@ -195,7 +216,33 @@ def position_text(settings: OverlaySettings) -> str:
         text += " · " + SCREEN_RULE_LABELS[settings.screen_rule]
     if not settings.return_original:
         text += " · 원래 화면으로 복귀 끔"
+    if settings.monitor is not None:
+        text += " · 기억한 화면 있음"
+    if settings.height_step != "auto":
+        text += f" · 높이 {HEIGHT_LABELS[settings.height_step]}"
+    if settings.width_step != "default":
+        text += f" · 너비 {WIDTH_LABELS[settings.width_step]}"
     return text
+
+
+def size_text(settings: OverlaySettings) -> str:
+    return f"높이 {HEIGHT_LABELS[settings.height_step]} · 너비 {WIDTH_LABELS[settings.width_step]}"
+
+
+def panel_size(area: Rect, settings: OverlaySettings | None = None) -> tuple[int, int, int]:
+    """(width, header height, body height) in logical pixels for a work area; never larger than the area."""
+    settings = settings or OverlaySettings()
+    width = min(WIDTH_PX[settings.width_step], area[2])
+    header_height = min(PANEL_HEADER_HEIGHT, max(1, area[3] // 4))
+    return width, header_height, min(HEIGHT_BODY_PX[settings.height_step], max(1, area[3] - header_height - 24))
+
+
+def screen_values(settings: OverlaySettings, screen: ScreenInfo) -> dict[str, str | None]:
+    """Settings rows for "show the panel on this screen" (menu, settings picture)."""
+    values: dict[str, str | None] = {"overlay_monitor": MonitorRef.of(screen).encode()}
+    if settings.screen_rule == "primary":
+        values["overlay_screen_rule"] = None  # picking a screen means "last used" again
+    return values
 
 
 # -- screen choice and placement math (pure: no Qt, so that monitor layouts can be faked in tests) ----------------

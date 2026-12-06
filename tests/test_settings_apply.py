@@ -215,10 +215,10 @@ class ImmediateApplyTests(AppliedSettingsBase):
         self.assertIsNone(self.store.get_setting("notification_group_minutes"))  # not committed yet
         self.commit(minutes)
         self.assertEqual(self.store.get_setting("notification_group_minutes"), "12")
-        side = self.field(panel, "prefs.side", QComboBox)
-        side.setCurrentIndex(side.findData("left"))
-        self.assertEqual(self.store.get_setting("overlay_side"), "left")
-        self.assertEqual(self.live.calls[-1].side, "left")
+        height = self.field(panel, "prefs.heightStep", QComboBox)
+        height.setCurrentIndex(height.findData("large"))
+        self.assertEqual(self.store.get_setting("overlay_height"), "large")
+        self.assertEqual(self.live.calls[-1].height_step, "large")
         limit = self.field(panel, "prefs.preparationLimit", QSpinBox)
         limit.setValue(8)
         self.commit(limit)
@@ -235,7 +235,7 @@ class ImmediateApplyTests(AppliedSettingsBase):
         field = self.field(panel, "prefs.transparency", QSpinBox)
         self.assertEqual(field.accessibleName(), "마우스를 올렸을 때 보이는 정도")
         self.assertEqual(field.value(), 15)
-        self.assertEqual(panel.section_summary("panel").split(" · ")[1], "마우스를 올리면 15%만 보임")
+        self.assertIn("마우스를 올리면 15%만 보임", panel.section_summary("panel").split(" · "))
         self.assertIsNone(self.store.get_setting("overlay_hover_transparency"))
         toggle = expand_section(panel, "panel")
         toggle.click()  # collapse, then open again
@@ -245,7 +245,7 @@ class ImmediateApplyTests(AppliedSettingsBase):
         field.setValue(40)
         self.commit(field)
         self.assertEqual(self.store.get_setting("overlay_hover_transparency"), "60")
-        self.assertEqual(panel.section_summary("panel").split(" · ")[1], "마우스를 올리면 40%만 보임")
+        self.assertIn("마우스를 올리면 40%만 보임", panel.section_summary("panel").split(" · "))
         self.assertTrue(self.log.undo("general").ok)
         self.assertEqual(field.value(), 15)
         self.store.set_setting("overlay_hover_transparency", "70")
@@ -436,11 +436,11 @@ class InvalidInputTests(AppliedSettingsBase):
         self.assertEqual(QKeySequence.listToString([editor.keySequence()], QKeySequence.PortableText).lower(),
                          "ctrl+alt+h")
         self.assertEqual(self.log.entries, ())
-        side = self.field(panel, "prefs.side", QComboBox)
-        side.setCurrentIndex(side.findData("left"))
-        self.assertEqual(side.currentData(), "right")
-        self.assertIsNone(self.store.get_setting("overlay_side"))
-        self.assertNotEqual(self.error(panel, "side"), "")
+        width = self.field(panel, "prefs.widthStep", QComboBox)
+        width.setCurrentIndex(width.findData("wide"))
+        self.assertEqual(width.currentData(), "default")
+        self.assertIsNone(self.store.get_setting("overlay_width"))
+        self.assertNotEqual(self.error(panel, "widthStep"), "")
         preset_option(panel, "panelPlacement", 1).click()
         self.assertTrue(preset_option(panel, "panelPlacement", 0).isChecked())
         self.assertIsNone(self.store.get_setting("overlay_placement"))
@@ -534,15 +534,15 @@ class UndoTests(AppliedSettingsBase):
 
     def test_undoing_a_panel_change_reconfigures_the_live_panel_and_rolls_back_on_failure(self):
         panel = self.panel()
-        side = self.field(panel, "prefs.side", QComboBox)
-        side.setCurrentIndex(side.findData("left"))
+        height = self.field(panel, "prefs.heightStep", QComboBox)
+        height.setCurrentIndex(height.findData("small"))
         self.live.fail = "작업 영역을 확보하지 못했습니다."
         result = self.log.undo("general")
         self.assertFalse(result.ok)
-        self.assertEqual(self.store.get_setting("overlay_side"), "left")
+        self.assertEqual(self.store.get_setting("overlay_height"), "small")
         self.live.fail = None
         self.assertTrue(self.log.undo("general").ok)
-        self.assertIsNone(self.store.get_setting("overlay_side"))
+        self.assertIsNone(self.store.get_setting("overlay_height"))
 
     def test_undoing_the_review_mode_restores_the_mode(self):
         panel = self.panel()

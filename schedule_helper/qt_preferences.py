@@ -30,8 +30,12 @@ from .desktop_timing import (
     DEFAULT_AGGRESSIVE_MINUTES, DEFAULT_DATE_ONLY_ALERT_TIME, KST, MODE_LABELS, NotificationPreferences, reminder_stages,
 )
 from .korean_holidays import KOREAN_HOLIDAYS
-from .overlay_placement import (ANCHOR_LABELS, DEFAULT_HOTKEY, FILTERS, PLACEMENTS, POSITION_KEYS, OverlaySettings,
-                                anchor_values, hotkey_text, parse_hotkey, position_text)
+from .overlay_placement import (ANCHOR_LABELS, DEFAULT_HOTKEY, FILTERS, HEIGHT_LABELS, HEIGHT_STEPS, PLACEMENTS,
+                                POSITION_KEYS, SCREEN_RULE_LABELS, SCREEN_RULES, SIZE_KEYS, WIDTH_LABELS, WIDTH_STEPS,
+                                MonitorRef, OverlaySettings, ScreenInfo, anchor_values, find_monitor, hotkey_text,
+                                panel_size, parse_hotkey, place_panel, position_text, resolve_screen, screen_label,
+                                screen_values, size_text)
+from .qt_monitor_map import MonitorMap
 from .qt_settings_nav import confirm_reset
 from .settings_changes import SettingsChangeLog
 
@@ -59,9 +63,10 @@ _WORK_END_HINT = ("비워 두면 ‘설정 안 함’입니다. 날짜만 있는
 # Pseudo setting names for values that are not plain rows of the settings table.
 _LOGIN = "startup.login"
 _REVIEW = "command_review_mode"
-_OVERLAY_FIELDS = {"placement": "overlay_placement", "content": "overlay_content", "side": "overlay_side",
+_OVERLAY_FIELDS = {"placement": "overlay_placement", "content": "overlay_content",
                    "hotkey": "overlay_hotkey", "hover_transparency": "overlay_hover_transparency",
                    "preparation_limit": "overlay_preparation_limit"}
+_SIZE_STORAGE = {"heightStep": "overlay_height", "widthStep": "overlay_width"}
 _STYLE = """
 QLabel#presetTitle {color:#263f5b;font-weight:700;}
 QLabel#presetHint {color:#54667b;font-size:9pt;}
@@ -205,9 +210,10 @@ class PreferencesPanel(QWidget):
                  diagnose: Callable[[], Any] | None = None, setup: Callable[[], Any] | None = None,
                  reset_workspace: Callable[[], Any] | None = None,
                  retry_reset_cleanup: Callable[[], Any] | None = None, notice: QLabel | None = None,
-                 log: SettingsChangeLog | None = None):
+                 log: SettingsChangeLog | None = None, screens: Callable[[], Any] | None = None):
         super().__init__(parent)
         self.store = store
+        self._screens_source = screens
         self.changed = changed
         self.log = log if log is not None else SettingsChangeLog()
         self._overlay = overlay
@@ -388,7 +394,7 @@ class PreferencesPanel(QWidget):
         live = self._overlay() if self._overlay else None
         summary = getattr(live, "placement_summary", None)
         where = summary() if summary else ANCHOR_LABELS[value.anchor]
-        return f"위치 {where} · 마우스를 올리면 {100 - value.hover_transparency}%만 보임 · 준비 업무 최대 {value.preparation_limit}건"
+        return f"위치 {where} · 크기 {size_text(value)} · 마우스를 올리면 {100 - value.hover_transparency}%만 보임 · 준비 업무 최대 {value.preparation_limit}건"
 
     def _workday_summary(self) -> str:
         connection = self.store._connection
@@ -497,6 +503,11 @@ class PreferencesPanel(QWidget):
         old = {key: self._read_value(key) for key in values}
         if all(old[key] == value for key, value in values.items()):
             return True
+        live = self._overlay() if self._overlay else None
+        target = live.target_screen() if live is not None and hasattr(live, "target_screen") else None
+        if (target is not None and "overlay_monitor" in values and old["overlay_monitor"] is None
+                and values["overlay_monitor"] not in (None, MonitorRef.of(target).encode())):
+            old["overlay_monitor"] = MonitorRef.of(target).encode()  # nothing was remembered: undo goes back to this screen
         try:
             self._apply_values(values)  # live.configure first; a failure restores the panel and writes nothing
         except (OSError, ValueError, DatabaseError) as error:
@@ -552,7 +563,7 @@ class PreferencesPanel(QWidget):
             ("notification_quiet_hours", "조용한 시간", None, (store.get_setting("notification_quiet_hours") or "없음"), "없음"),
             ("notification_date_only_time", "시각 미명시 마감 알림", None,
              current_values.date_only_alert.strftime("%H:%M"), DEFAULT_DATE_ONLY_ALERT_TIME.strftime("%H:%M")),
-            ("overlay_side", "패널 위치", None, position_text(current_overlay), position_text(default_overlay)),
+            ("overlay_side", "패널 위치·크기", None, position_text(current_overlay), position_text(default_overlay)),
             ("overlay_hover_transparency", _VISIBLE_TITLE, None, f"{100 - current_overlay.hover_transparency}%",
              f"{100 - default_overlay.hover_transparency}%"),
             ("overlay_preparation_limit", "일반 준비 업무 최대 건수", None, f"{current_overlay.preparation_limit}건",
@@ -583,8 +594,8 @@ class PreferencesPanel(QWidget):
                 "되돌리기로 한 번에 취소할 수 있습니다."):
             return False
         values = {key: default for key, _, default, _, _ in plan}
-        if "overlay_side" in values:  # the position row stands for the corner, gaps and screen rule together
-            values.update(dict.fromkeys(POSITION_KEYS))
+        if "overlay_side" in values:  # the position row stands for corner, gaps, screen rule, monitor and size together
+            values.update(dict.fromkeys((*POSITION_KEYS, *SIZE_KEYS)))
         old = {key: self._read_value(key) for key in values}
         try:
             self._apply_values(values)
@@ -960,6 +971,29 @@ class PreferencesPanel(QWidget):
             form.addWidget(legacy)
         layout.addWidget(group)
 
+    def screen_list(self) -> tuple[ScreenInfo, ...]:
+        """The monitors the settings picture and the chooser show (the live panel's list, else Qt's)."""
+        if self._screens_source is not None:
+            return tuple(self._screens_source())
+        live = self._overlay() if self._overlay else None
+        if live is not None and hasattr(live, "screens"):
+            return tuple(live.screens())
+        from .qt_overlay import qt_screen_infos
+        return tuple(qt_screen_infos())
+
+    def _panel_spot(self, infos: tuple[ScreenInfo, ...], settings: OverlaySettings):
+        """(index of the panel's screen, the panel's rectangle in desktop coordinates) for the picture."""
+        if not infos:
+            return None, None
+        live = self._overlay() if self._overlay else None
+        screen = live.target_screen() if live is not None and hasattr(live, "target_screen") else None
+        if screen is None:
+            screen = resolve_screen(infos, settings.screen_rule, settings.monitor)
+        width, header, body = panel_size(screen.available, settings)
+        x, y = place_panel(screen.available, (width, header + body), settings.anchor, settings.offset)
+        index = next((i for i, info in enumerate(infos) if info.name == screen.name and info.geometry == screen.geometry), None)
+        return index, (x, y, width, header + body)
+
     def _panel_settings(self) -> QWidget:
         group = QWidget()
         form = QFormLayout(group)
@@ -971,19 +1005,86 @@ class PreferencesPanel(QWidget):
         limit.setObjectName("prefs.preparationLimit")
         limit.setRange(0, 99)
         limit.setAccessibleName("일반 준비 업무 최대 건수")
-        side = QComboBox()
-        side.setObjectName("prefs.side")
-        side.addItem("오른쪽", "right")
-        side.addItem("왼쪽", "left")
-        side.setAccessibleName("패널 위치")
         transparency = QSpinBox()
         transparency.setObjectName("prefs.transparency")
         transparency.setRange(0, 100)
         transparency.setSuffix(" %")
         transparency.setAccessibleName(_VISIBLE_TITLE)
         self._bind("preparationLimit", lambda: OverlaySettings.read(store).preparation_limit, limit.setValue)
-        self._bind("side", lambda: OverlaySettings.read(store).side, lambda value: side.setCurrentIndex(side.findData(value)))
         self._bind("transparency", lambda: 100 - OverlaySettings.read(store).hover_transparency, transparency.setValue)
+
+        # -- which screen -----------------------------------------------------------------------------------
+        rule_row = QWidget()
+        rule_row.setAccessibleName("표시할 화면")
+        rule_layout = QHBoxLayout(rule_row)
+        rule_layout.setContentsMargins(0, 0, 0, 0)
+        rule_group = QButtonGroup(rule_row)
+        rule_buttons = {}
+        for rule in SCREEN_RULES:
+            radio = QRadioButton(SCREEN_RULE_LABELS[rule])
+            radio.setObjectName(f"prefs.screenRule.{rule}")
+            radio.setAccessibleName(f"표시할 화면 · {SCREEN_RULE_LABELS[rule]}")
+            rule_group.addButton(radio)
+            rule_layout.addWidget(radio)
+            rule_buttons[rule] = radio
+        rule_layout.addStretch()
+        monitor = QComboBox()
+        monitor.setObjectName("prefs.screenMonitor")
+        monitor.setAccessibleName("고정할 모니터")
+        monitor.setAccessibleDescription("‘특정 모니터 고정’을 고르면 쓸 수 있습니다.")
+        monitor.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        returning = QCheckBox("원래 모니터가 다시 연결되면 돌아가기")
+        returning.setObjectName("prefs.returnOriginal")
+        returning.setAccessibleName("원래 모니터가 다시 연결되면 돌아가기")
+        picture = MonitorMap()
+        picture_hint = _hint("화면을 누르면 패널이 그 화면으로, 화면 모서리의 작은 네모를 누르면 그 모서리로 옮겨 갑니다. "
+                             "키보드: Tab으로 들어와 ←→ 화면, ↑↓ 화면·모서리, Enter 적용. "
+                             "작은 파란 네모가 지금 패널입니다.")
+        height = QComboBox()
+        height.setObjectName("prefs.heightStep")
+        height.setAccessibleName("패널 높이")
+        for step in HEIGHT_STEPS:
+            height.addItem(HEIGHT_LABELS[step], step)
+        width = QComboBox()
+        width.setObjectName("prefs.widthStep")
+        width.setAccessibleName("패널 너비")
+        for step in WIDTH_STEPS:
+            width.addItem(WIDTH_LABELS[step], step)
+
+        def show_rule(value):
+            rule_buttons[value].setChecked(True)
+            monitor.setEnabled(value == "fixed")
+
+        def show_monitor(_value):
+            infos = self.screen_list()
+            settings = OverlaySettings.read(store)
+            monitor.clear()
+            for info in infos:
+                monitor.addItem(screen_label(infos, info), MonitorRef.of(info).encode())
+            chosen = find_monitor(infos, settings.monitor)
+            if chosen is None:
+                live = self._overlay() if self._overlay else None
+                chosen = live.target_screen() if live is not None and hasattr(live, "target_screen") else None
+            index = infos.index(chosen) if chosen in infos else 0
+            if infos:
+                monitor.setCurrentIndex(index)
+
+        def show_picture(_value):
+            infos = self.screen_list()
+            settings = OverlaySettings.read(store)
+            index, rect = self._panel_spot(infos, settings)
+            picture.set_layout(infos, index, rect, settings.anchor)
+
+        self._bind("screenRule", lambda: OverlaySettings.read(store).screen_rule, show_rule)
+        self._bind("screenMonitor", lambda: (OverlaySettings.read(store).monitor, self.screen_list()), show_monitor)
+        self._bind("returnOriginal", lambda: OverlaySettings.read(store).return_original, returning.setChecked)
+        self._bind("monitorMap", lambda: (OverlaySettings.read(store).position_key, self.screen_list(),
+                                          self._overlay().target_screen() if self._overlay and self._overlay() is not None
+                                          and hasattr(self._overlay(), "target_screen") else None), show_picture)
+        self._bind("heightStep", lambda: OverlaySettings.read(store).height_step,
+                   lambda value: height.setCurrentIndex(height.findData(value)))
+        self._bind("widthStep", lambda: OverlaySettings.read(store).width_step,
+                   lambda value: width.setCurrentIndex(width.findData(value)))
 
         def toggle():
             live = self._overlay() if self._overlay else None
@@ -995,10 +1096,40 @@ class PreferencesPanel(QWidget):
                 self._commit("preparationLimit", "일반 준비 업무 최대 건수",
                              {_OVERLAY_FIELDS["preparation_limit"]: str(limit.value())})
 
-        def commit_side(_index):
-            if not self._syncing and side.currentData() != OverlaySettings.read(store).side:
-                vertical = OverlaySettings.read(store).anchor.split("-")[0]
-                self._commit("side", "패널 위치", anchor_values(f"{vertical}-{side.currentData()}"))
+        def commit_rule(rule):
+            if self._syncing or rule == OverlaySettings.read(store).screen_rule:
+                return
+            values = {"overlay_screen_rule": None if rule == "last" else rule}
+            if rule == "fixed" and OverlaySettings.read(store).monitor is None and monitor.currentData():
+                values["overlay_monitor"] = monitor.currentData()  # pin the screen the panel is on
+            self._commit("screenRule", "표시할 화면", values)
+
+        def commit_monitor(_index):
+            data = monitor.currentData()
+            if not self._syncing and data and monitor.isEnabled():
+                self._commit("screenMonitor", "고정할 모니터", {"overlay_monitor": data})
+
+        def commit_return(checked):
+            if not self._syncing and checked != OverlaySettings.read(store).return_original:
+                self._commit("returnOriginal", "원래 모니터로 돌아가기", {"overlay_return_original": None if checked else "0"})
+
+        def commit_size(field, label, key, combo, default):
+            def commit(_index):
+                value = combo.currentData()
+                if not self._syncing and value != getattr(OverlaySettings.read(store), field):
+                    self._commit(key, label, {_SIZE_STORAGE[key]: None if value == default else value})
+            return commit
+
+        def commit_picture(index, corner):
+            infos = picture.screens
+            if not 0 <= index < len(infos):
+                return
+            values = screen_values(OverlaySettings.read(store), infos[index])
+            if corner:
+                values.update(anchor_values(corner))
+                values["overlay_offset"] = None  # a corner means the standard 16 px gaps
+            if not self.commit_placement("패널 위치", values):
+                self._bindings["monitorMap"](True)
 
         def commit_transparency():
             stored = 100 - transparency.value()
@@ -1006,15 +1137,27 @@ class PreferencesPanel(QWidget):
                 self._commit("transparency", _VISIBLE_TITLE, {_OVERLAY_FIELDS["hover_transparency"]: str(stored)})
 
         limit.editingFinished.connect(commit_limit)
-        side.currentIndexChanged.connect(commit_side)
+        for rule, radio in rule_buttons.items():
+            radio.toggled.connect(lambda checked, chosen=rule: commit_rule(chosen) if checked else None)
+        monitor.currentIndexChanged.connect(commit_monitor)
+        returning.toggled.connect(commit_return)
+        picture.chosen.connect(commit_picture)
+        height.currentIndexChanged.connect(commit_size("height_step", "패널 높이", "heightStep", height, "auto"))
+        width.currentIndexChanged.connect(commit_size("width_step", "패널 너비", "widthStep", width, "default"))
         transparency.editingFinished.connect(commit_transparency)
 
         def restore_default_hotkey():
             self._shortcut.setKeySequence(QKeySequence(hotkey_text(DEFAULT_HOTKEY)))
             self._commit_hotkey()
 
+        form.addRow("표시할 화면", self._with_error("screenRule", rule_row, rule_buttons["last"]))
+        form.addRow("고정할 모니터", self._with_error("screenMonitor", monitor, monitor))
+        form.addRow(self._with_error("returnOriginal", returning, returning))
+        form.addRow("모니터 배치", picture)
+        form.addRow(picture_hint)
+        form.addRow("패널 높이", self._with_error("heightStep", height, height))
+        form.addRow("패널 너비", self._with_error("widthStep", width, width))
         form.addRow("일반 준비 업무 최대 건수", self._with_error("preparationLimit", limit, limit))
-        form.addRow("패널 위치", self._with_error("side", side, side))
         form.addRow(_VISIBLE_TITLE, self._with_error("transparency", transparency, transparency))
         form.addRow("기본 단축키 복원", _line(_button("기본 단축키", restore_default_hotkey, "prefs.hotkeyDefault")))
         if self._overlay is not None:

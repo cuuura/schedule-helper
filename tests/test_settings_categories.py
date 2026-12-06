@@ -153,14 +153,16 @@ class SettingsCategoryTests(unittest.TestCase):
         expected = {
             "general": {
                 "ids": ["prefs.hotkey", "prefs.hotkeyDefault", "prefs.panelToggle", "prefs.workEnd", "prefs.login",
-                        "prefs.stages", "prefs.dateOnly", "prefs.side", "prefs.transparency", "prefs.workdayKind",
+                        "prefs.stages", "prefs.dateOnly", "prefs.screenRule.last", "prefs.screenRule.primary",
+                        "prefs.screenRule.fixed", "prefs.screenMonitor", "prefs.returnOriginal", "prefs.monitorMap",
+                        "prefs.heightStep", "prefs.widthStep", "prefs.transparency", "prefs.workdayKind",
                         "prefs.error.workEnd", "prefs.error.hotkey", "prefs.error.stages", "prefs.error.quiet",
                         "settings.resetDefaults.general"],
                 "names": ["근무 종료 시각", "패널 숨김 단축키",
                           "시각 미명시 마감 알림 기준", "여러 업무 알림을 묶는 시간", "적극적 알림 마감 전 분",
                           "조용한 시간 시작", "조용한 시간 종료", "분류별 알림 대상", "분류별 알림 강도",
                           "업무별 알림 대상", "업무별 알림 강도", "근무 예외 날짜", "단축 근무 종료 시각",
-                          "일반 준비 업무 최대 건수", "패널 위치", "마우스를 올렸을 때 보이는 정도"],
+                          "일반 준비 업무 최대 건수", "표시할 화면", "고정할 모니터", "모니터 배치", "패널 높이", "패널 너비", "마우스를 올렸을 때 보이는 정도"],
             },
             "categories": {"ids": ["meta.categoryAdd", "meta.categoryEdit", "meta.categoryMove", "meta.categoryArchive",
                                    "meta.categoryRestore", "meta.categoryDelete"], "names": ["등록된 업무 구분"]},
@@ -195,7 +197,7 @@ class SettingsCategoryTests(unittest.TestCase):
         window = self.open_window()
         show_settings_category(window, "general")
         names = {"notify": "알림 세부", "panel": "상시 패널 세부", "workday": "근무일·휴일 예외"}
-        hidden = {"notify": "적극적 알림 마감 전 분", "panel": "패널 위치", "workday": "근무 예외 날짜"}
+        hidden = {"notify": "적극적 알림 마감 전 분", "panel": "패널 높이", "workday": "근무 예외 날짜"}
         for key, title in names.items():
             toggle = self.find(window, f"prefs.sectionToggle.{key}", QToolButton)
             body = self.find(window, f"prefs.sectionBody.{key}")

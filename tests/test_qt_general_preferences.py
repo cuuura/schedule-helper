@@ -29,7 +29,7 @@ class GeneralPreferencesTests(unittest.TestCase):
             panel.resize(650, 600)
             panel.show()
             app.processEvents()
-            radios = panel.findChildren(QRadioButton)
+            radios = panel.findChildren(QRadioButton, "preferenceOption")  # the 표시할 화면 radios sit in a folded section
             self.assertEqual(len(radios), 14)
             self.assertTrue(all(option.isVisible() for option in radios))
             self.assertEqual(sum(option.isChecked() for option in radios), 4)

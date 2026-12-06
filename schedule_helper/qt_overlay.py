@@ -30,18 +30,21 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .overlay_placement import (ANCHORS, ANCHOR_LABELS, DEFAULT_HOTKEY, DEFAULT_OFFSET, POSITION_KEYS, MonitorRef, OverlaySettings,
+from .overlay_placement import (ANCHORS, ANCHOR_LABELS, DEFAULT_HOTKEY, DEFAULT_OFFSET, PANEL_BODY_HEIGHT,
+                                PANEL_HEADER_HEIGHT, PANEL_WIDTH, POSITION_KEYS, WIDTH_PX, MonitorRef, OverlaySettings,
                                 ScreenInfo, WindowsAppBar, anchor_values, find_monitor, hotkey_native, hotkey_text,
-                                place_panel, placement_summary, resolve_screen, screen_at, screen_label, screen_number,
-                                select_tasks)
+                                panel_size, place_panel, placement_summary, resolve_screen, screen_at, screen_label,
+                                screen_number, screen_values, select_tasks)
 from .display_text import current_day, is_overdue_label, schedule_date, schedule_from_iso, split_overdue
 from .waiting import recheck_text
 
-_PANEL_WIDTH = 352
-_PANEL_HEIGHT = 420
-_HEADER_HEIGHT = 48
+_PANEL_WIDTH = PANEL_WIDTH
+_PANEL_HEIGHT = PANEL_BODY_HEIGHT
+_HEADER_HEIGHT = PANEL_HEADER_HEIGHT
 _QT_MAX_WIDGET_SIZE = 16777215
 _DRAG_THRESHOLD = 6  # logical px a header press must move before it is a drag instead of a click
+_ADJUST_HINT = "방향키로 이동 · Enter 확정 · Esc 취소"
+_ADJUST_STEP, _ADJUST_FINE_STEP, _ADJUST_EDGE_MARGIN = 10, 1, DEFAULT_OFFSET[0]
 _SNAP_DISTANCE = 12  # logical px from a work-area edge inside which a dragged panel sticks to it
 _DRAG_HINT = "헤더를 끌어 패널을 옮길 수 있습니다. 키보드는 ≡ 메뉴의 패널 위치를 사용하세요."
 # Status labels the "마감 … · 오늘/내일" date line already says.
@@ -127,6 +130,41 @@ def _visual_state(widget: QWidget, name: str, value: bool) -> None:
 def _period_text(period: str, day: date) -> str:
     start, _, end = period.partition(" ~ ")
     return f"{schedule_date(start, day)} ~ {schedule_date(end, day)}" if end else period
+
+
+def qt_screen_infos(app: QApplication | None = None) -> list[ScreenInfo]:
+    """The monitors Qt reports, as the placement math sees them."""
+    app = app or QApplication.instance()
+    primary = app.primaryScreen()
+    result = []
+    for screen in app.screens():
+        geometry, area = screen.geometry(), screen.availableGeometry()
+        result.append(ScreenInfo(screen.name(), (geometry.x(), geometry.y(), geometry.width(), geometry.height()),
+                                 (area.x(), area.y(), area.width(), area.height()), screen.devicePixelRatio(),
+                                 screen == primary, screen))
+    return result
+
+
+class _AdjustKeys(QWidget):
+    """Takes the keyboard while 직접 조정 runs; the controller decides what each key does."""
+
+    def __init__(self, parent: QWidget, handler: Callable[[Any], bool]) -> None:
+        super().__init__(parent)
+        self._handler = handler
+        self.setObjectName("overlayAdjustKeys")
+        self.setAccessibleName("패널 위치 직접 조정")
+        self.setAccessibleDescription("방향키 10px, Shift+방향키 1px, Ctrl+방향키 가장자리, PgUp·PgDn 다른 화면, Enter 확정, Esc 취소")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setGeometry(0, 0, 1, 1)
+
+    def focusNextPrevChild(self, _next: bool) -> bool:
+        return True  # Tab stays here
+
+    def keyPressEvent(self, event) -> None:
+        if self._handler(event):
+            event.accept()
+        else:
+            super().keyPressEvent(event)
 
 
 class _WindowsInput:
@@ -326,6 +364,8 @@ class OverlayController(QObject):
         self._acknowledge: Callable[[], Any] | None = None
         self._press: tuple[QPoint, bool] | None = None  # header press: global point, on the 업무 비서 button
         self._drag: dict[str, Any] | None = None
+        self._adjust: dict[str, Any] | None = None  # keyboard 직접 조정 in progress
+        self._adjust_seen_active = False
         self._capture_lost_at: float | None = None
         # Signals that end a drag without a mouse release: returns "esc" or "capture" (see _native_drag_signal).
         self.drag_signal: Callable[[], str | None] = self._native_drag_signal
@@ -404,6 +444,8 @@ class OverlayController(QObject):
         if self._queue_buttons:
             footer_layout.addLayout(queues)
         layout.addWidget(footer)
+        self._adjust_keys = _AdjustKeys(self.body, self._adjust_key)
+        self.body.installEventFilter(self)
 
         escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.body)
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -476,6 +518,11 @@ class OverlayController(QObject):
     def eventFilter(self, watched, event):
         if (watched is self.header or watched is self._heading) and self._header_mouse(watched, event):
             return True
+        if self._adjust is not None and watched is self.body:
+            if event.type() == QEvent.Type.WindowActivate:
+                self._adjust_seen_active = True
+            elif event.type() == QEvent.Type.WindowDeactivate and self._adjust_seen_active:
+                QTimer.singleShot(0, lambda: self._leave_edit(False))  # focus went elsewhere: cancel, nothing saved
         if (self._visible and not self._workspace_poll_pending and isinstance(watched, QWidget)
                 and watched.isWindow() and event.type() in (
                     QEvent.Type.WindowActivate, QEvent.Type.WindowDeactivate, QEvent.Type.Move, QEvent.Type.Resize,
@@ -624,7 +671,7 @@ class OverlayController(QObject):
         QTimer.singleShot(0, apply)
 
     def _place(self, *, point: QPoint | None = None) -> bool:
-        if self._placing or self._drag is not None:
+        if self._placing or self._drag is not None or self._adjust is not None:
             return True
         self._placing = True
         try:
@@ -638,14 +685,7 @@ class OverlayController(QObject):
 
     # -- screens ---------------------------------------------------------------------------------------------
     def _qt_screens(self) -> list[ScreenInfo]:
-        primary = self._app.primaryScreen()
-        result = []
-        for screen in self._app.screens():
-            geometry, area = screen.geometry(), screen.availableGeometry()
-            result.append(ScreenInfo(screen.name(), (geometry.x(), geometry.y(), geometry.width(), geometry.height()),
-                                     (area.x(), area.y(), area.width(), area.height()), screen.devicePixelRatio(),
-                                     screen == primary, screen))
-        return result
+        return qt_screen_infos(self._app)
 
     def _layout_changed(self, infos: Sequence[ScreenInfo]) -> bool:
         if self._actual_placement != 2:
@@ -688,12 +728,15 @@ class OverlayController(QObject):
     def screens(self) -> tuple[ScreenInfo, ...]:
         return tuple(self._screens_source())
 
-    def placement_summary(self) -> str:
-        infos = self.screens()
+    def target_screen(self) -> ScreenInfo | None:
+        """The screen the panel is on, as the current screen list knows it."""
         target = self._target
-        if target is not None:
-            target = next((info for info in infos if info.name == target.name and info.geometry == target.geometry), None)
-        return placement_summary(infos, target, self._preferences.anchor)
+        if target is None:
+            return None
+        return next((info for info in self.screens() if info.name == target.name and info.geometry == target.geometry), None)
+
+    def placement_summary(self) -> str:
+        return placement_summary(self.screens(), self.target_screen(), self._preferences.anchor)
 
     # -- placement menus and their changes -------------------------------------------------------------------
     def set_placement_committer(self, committer: Callable[..., bool] | None) -> None:
@@ -728,10 +771,7 @@ class OverlayController(QObject):
         return {}
 
     def choose_screen(self, screen: ScreenInfo) -> bool:
-        values: dict[str, str | None] = {"overlay_monitor": MonitorRef.of(screen).encode()}
-        if self._preferences.screen_rule == "primary":
-            values["overlay_screen_rule"] = None  # picking a screen means "last used" again
-        return self._commit_placement(values)
+        return self._commit_placement(screen_values(self._preferences, screen))
 
     def choose_corner(self, anchor: str) -> bool:
         return self._commit_placement({**anchor_values(anchor), "overlay_offset": None,
@@ -787,6 +827,11 @@ class OverlayController(QObject):
             action.setChecked(anchor == self._preferences.anchor)
             action.triggered.connect(lambda _checked=False, chosen=anchor: self.choose_corner(chosen))
         menu.addSeparator()
+        adjust = menu.addAction("직접 조정…")
+        adjust.setObjectName(f"{prefix}.adjust")
+        adjust.setEnabled(self._preferences.placement == 0)  # floating mode only, like dragging
+        adjust.setToolTip("방향키로 패널을 옮깁니다. Enter 확정, Esc 취소")
+        adjust.triggered.connect(lambda _checked=False: QTimer.singleShot(0, self.begin_adjust))
         default = menu.addAction("기본 위치로 되돌리기")
         default.setObjectName(f"{prefix}.position.reset" if prefix == "overlay.menu" else f"{prefix}.default")
         default.triggered.connect(lambda _checked=False: self.reset_position())
@@ -832,7 +877,8 @@ class OverlayController(QObject):
                 self._place_floating(0)
             self._reserved_for = reserved_for
             scale = self._target.ratio
-            reserved = self._appbar.reserve(self._hotkey_window, self._preferences.side, round(_PANEL_WIDTH * scale))
+            reserved = self._appbar.reserve(self._hotkey_window, self._preferences.side,
+                                            round(WIDTH_PX[self._preferences.width_step] * scale))
             if reserved:
                 x, y, width, height = reserved
                 head = min(round(_HEADER_HEIGHT * scale), max(1, height - 1))
@@ -851,12 +897,9 @@ class OverlayController(QObject):
         self._place_floating(self._actual_placement)
         return requested != 2
 
-    @staticmethod
-    def _panel_size(area: tuple[int, int, int, int]) -> tuple[int, int, int]:
-        """(width, header height, body height) in logical pixels for a screen's work area."""
-        width = min(_PANEL_WIDTH, area[2])
-        header_height = min(_HEADER_HEIGHT, max(1, area[3] // 4))
-        return width, header_height, min(_PANEL_HEIGHT, max(1, area[3] - header_height - 24))
+    def _panel_size(self, area: tuple[int, int, int, int]) -> tuple[int, int, int]:
+        """(width, header height, body height) in logical pixels for a screen's work area and the size steps."""
+        return panel_size(area, self._preferences)
 
     def _place_floating(self, mode: int) -> None:
         area = self._target.available
@@ -1102,6 +1145,17 @@ class OverlayController(QObject):
         elif self.drag_signal() is not None:
             self._end_drag(commit=False)
 
+    def _drop_values(self, screen: ScreenInfo, anchor: str, offset: tuple[int, int]) -> dict[str, str | None]:
+        """Settings rows for a panel put down on ``screen`` at ``offset`` from ``anchor`` (drag and keyboard)."""
+        values: dict[str, str | None] = {**anchor_values(anchor),
+                                         "overlay_offset": None if offset == DEFAULT_OFFSET else f"{offset[0]},{offset[1]}"}
+        if self._preferences.screen_rule != "primary":
+            values["overlay_monitor"] = MonitorRef.of(screen).encode()
+        elif not screen.primary:
+            values["overlay_monitor"] = MonitorRef.of(screen).encode()
+            values["overlay_screen_rule"] = None  # putting it on another screen means "last used" again
+        return values
+
     def _end_drag(self, *, commit: bool) -> None:
         drag, self._drag, self._press = self._drag, None, None
         if drag is None:
@@ -1111,15 +1165,7 @@ class OverlayController(QObject):
             self._windows.win.ReleaseCapture()
         self._heading.setText(drag["text"])
         if commit and drag["drop"] is not None:
-            screen, anchor, offset = drag["drop"]
-            values: dict[str, str | None] = {**anchor_values(anchor),
-                                             "overlay_offset": None if offset == DEFAULT_OFFSET else f"{offset[0]},{offset[1]}"}
-            if self._preferences.screen_rule != "primary":
-                values["overlay_monitor"] = MonitorRef.of(screen).encode()
-            elif not screen.primary:
-                values["overlay_monitor"] = MonitorRef.of(screen).encode()
-                values["overlay_screen_rule"] = None  # dropping on another screen means "last used" again
-            self._commit_placement(values)  # a refusal leaves the settings alone; the place below restores
+            self._commit_placement(self._drop_values(*drag["drop"]))  # a refusal leaves the settings alone; the place below restores
         self._place()  # the spot from the stored settings: the drop, or the original one
         self._poll_pointer()
 
@@ -1142,9 +1188,109 @@ class OverlayController(QObject):
             self._windows.win.SetForegroundWindow(int(self.body.winId()))
         (self._complete_buttons[0] if self._complete_buttons else self._quick_button).setFocus()
 
+    # -- keyboard 직접 조정 ----------------------------------------------------------------------------------
+    def begin_adjust(self) -> bool:
+        """Move the panel with the keyboard. It takes the keyboard like 조작 모드 does; the window that had it gets it back."""
+        if self._preferences.placement != 0 or self._drag is not None or self._adjust is not None:
+            return False
+        if not self._visible:
+            self.show()
+        if self._editing:
+            self._leave_edit(True)
+        if self._target is None or self._actual_placement != 0 or not self.header.isVisible():
+            return False
+        self._toggle_edit()  # remembers the window that had the keyboard and activates the panel
+        self._adjust, self._adjust_seen_active = {"screen": self._target, "pos": (self.header.x(), self.header.y())}, False
+        self._count.hide()
+        self._heading.setText(_ADJUST_HINT)
+        self._describe_adjust()
+        self._adjust_keys.setFocus()
+        return True
+
+    def _describe_adjust(self) -> None:
+        adjust = self._adjust
+        infos = tuple(self._screens_source())
+        width, header_height, body_height = self._panel_size(adjust["screen"].available)
+        anchor, _ = self._drop_anchor(adjust["screen"].available, adjust["pos"], (width, header_height + body_height))
+        self._heading.setAccessibleDescription(
+            f"패널 위치 직접 조정 중. 지금 {placement_summary(infos, adjust['screen'], anchor)}. {_ADJUST_HINT}")
+
+    def _adjust_to(self, screen: ScreenInfo, x: int, y: int) -> None:
+        sizes = self._panel_size(screen.available)
+        width, header_height, body_height = sizes
+        left, top, area_width, area_height = screen.available
+        x = max(left, min(x, left + area_width - width))
+        y = max(top, min(y, top + area_height - header_height - body_height))
+        self._adjust.update(screen=screen, pos=(x, y))
+        self._move_panel(x, y, sizes, screen, True)
+        self._describe_adjust()
+
+    def _adjust_key(self, event) -> bool:
+        adjust = self._adjust
+        if adjust is None:
+            return False
+        key, modifiers = event.key(), event.modifiers()
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._finish_adjust()
+        elif key == Qt.Key.Key_Escape:
+            self._leave_edit(True)
+        elif key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+            self._adjust_screen(-1 if key == Qt.Key.Key_PageUp else 1)
+        elif key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
+            dx = {Qt.Key.Key_Left: -1, Qt.Key.Key_Right: 1}.get(key, 0)
+            dy = {Qt.Key.Key_Up: -1, Qt.Key.Key_Down: 1}.get(key, 0)
+            screen, (x, y) = adjust["screen"], adjust["pos"]
+            left, top, area_width, area_height = screen.available
+            width, header_height, body_height = self._panel_size(screen.available)
+            if modifiers & Qt.KeyboardModifier.ControlModifier:  # to that edge, with the margin snapping uses
+                if dx:
+                    x = left + _ADJUST_EDGE_MARGIN if dx < 0 else left + area_width - width - _ADJUST_EDGE_MARGIN
+                if dy:
+                    y = (top + _ADJUST_EDGE_MARGIN if dy < 0
+                         else top + area_height - header_height - body_height - _ADJUST_EDGE_MARGIN)
+            else:
+                step = _ADJUST_FINE_STEP if modifiers & Qt.KeyboardModifier.ShiftModifier else _ADJUST_STEP
+                x, y = x + dx * step, y + dy * step
+            self._adjust_to(screen, x, y)
+        else:
+            return False
+        return True
+
+    def _adjust_screen(self, step: int) -> None:
+        """Previous or next screen, at the same corner and gaps."""
+        adjust = self._adjust
+        infos = tuple(self._screens_source())
+        current = adjust["screen"]
+        index = next((i for i, info in enumerate(infos) if info.name == current.name and info.geometry == current.geometry), None)
+        if index is None or len(infos) < 2:
+            return
+        width, header_height, body_height = self._panel_size(current.available)
+        anchor, offset = self._drop_anchor(current.available, adjust["pos"], (width, header_height + body_height))
+        screen = infos[(index + step) % len(infos)]
+        new_width, new_header, new_body = self._panel_size(screen.available)
+        x, y = place_panel(screen.available, (new_width, new_header + new_body), anchor, offset)
+        self._adjust_to(screen, x, y)
+
+    def _finish_adjust(self) -> None:
+        adjust = self._adjust
+        if adjust is None:
+            return
+        screen, (x, y) = adjust["screen"], adjust["pos"]
+        values = None
+        if any(info.name == screen.name and info.geometry == screen.geometry for info in self._screens_source()):
+            width, header_height, body_height = self._panel_size(screen.available)
+            anchor, offset = self._drop_anchor(screen.available, (x, y), (width, header_height + body_height))
+            values = self._drop_values(screen, anchor, offset)
+        self._adjust = None  # _place may run again: the commit below puts the panel at the new spot
+        if values is not None:
+            self._commit_placement(values)  # one settings entry; a refusal leaves the settings as they were
+        self._adjust = {}  # _leave_edit still sees an adjustment and puts the panel at the stored spot
+        self._leave_edit(True)
+
     def _leave_edit(self, restore_focus: bool, *, refresh: bool = True) -> None:
         if not self._editing:
             return
+        adjusting, self._adjust = self._adjust is not None, None
         was_foreground = bool(self._windows and self._windows.foreground() == int(self.body.winId()))
         self._editing = False
         self._heading.setText("업무 비서")
@@ -1153,6 +1299,10 @@ class OverlayController(QObject):
         if restore_focus and was_foreground and self._windows:
             self._windows.restore(*self._previous)
         self._previous = 0, None
+        if adjusting:  # cancelled or finished: the panel goes to the stored spot
+            self._count.show()
+            self._adjust_keys.clearFocus()
+            self._place()
         if refresh:
             self._poll_pointer()
 
