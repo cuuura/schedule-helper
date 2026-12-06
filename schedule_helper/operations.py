@@ -5,7 +5,7 @@ import unicodedata
 
 from .desktop_store import _utc_now, completion_question
 from .deadline_evidence import requires_date_confirmation
-from .waiting import recheck_clock, set_recheck_clock
+from .waiting import auto_return_enabled, recheck_clock, set_auto_return, set_recheck_clock
 from .workspace_metadata import attach_work_group
 from .habit_learning import record_task_habit_corrections
 
@@ -52,7 +52,7 @@ def deadline_change(original, due, cutoff):
     return due, cutoff, change
 
 
-def save_details(store,original,title,due,details,category,recheck=None,reminder=None,status=None, *, recheck_time=None):
+def save_details(store,original,title,due,details,category,recheck=None,reminder=None,status=None, *, recheck_time=None, auto_return=None):
     from .command_store import record_task_change, task_change_before
     from .task_semantics import save_deadline, save_importance
 
@@ -73,6 +73,7 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
         if actual != original:
             raise ValueError("업무가 변경되었습니다. 상세 화면을 다시 여세요.")
         before = task_change_before(db, task_id)
+        keep_auto_return = auto_return_enabled(db, task_id)
         db.execute("UPDATE tasks SET title=?,reminder_at=?,scheduled_utc=CASE WHEN reminder_at IS ? THEN scheduled_utc ELSE NULL END WHERE id=?",
                    (title,reminder,reminder,task_id))
         if due:
@@ -101,6 +102,7 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
             """, (category, check_day, waiting, check_day, original.get("recheck_time") != clock, task_id))
         record_task_habit_corrections(db, task_id, title, actual, category, details)
         set_recheck_clock(db, task_id, clock)
+        set_auto_return(db, task_id, waiting and (keep_auto_return if auto_return is None else bool(auto_return)))
         db.execute("""INSERT OR REPLACE INTO task_plan(task_id,internal_due,due_time,condition,completion_check,priority,
                     lead_days,anchor_task,anchor_event) VALUES(?,?,?,?,?,?,?,?,?)""",
                    (task_id,internal,cutoff,details["condition"][:500],details["completion_check"][:500],

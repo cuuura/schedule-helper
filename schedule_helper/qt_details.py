@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHB
     QLineEdit, QMessageBox, QScrollArea, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 from .operations import deadline_change, save_details, task_plan
 from .qt_input import button, heading
+from .waiting import WAIT_MODES, auto_return_enabled
 
 
 def confirm_completion(parent, question):
@@ -213,9 +214,18 @@ def show_task(parent,store,task):
     status.setCurrentText(task["status"])
     form.addRow("상태",status)
     recheck=entry("대기 재확인 날짜",task["recheck_date"],"YYYY-MM-DD")
+    recheck.setAccessibleName("대기 재확인 날짜")
     check_clock=entry("재확인 시각 (한국 시각)",task.get("recheck_time"),"HH:MM · 선택")
+    wait_mode=QComboBox()
+    wait_mode.setAccessibleName("대기 방식")
+    wait_mode.addItems(WAIT_MODES)
+    wait_mode.setCurrentIndex(1 if auto_return_enabled(store._connection, task["id"]) else 0)
+    form.addRow("대기 방식",wait_mode)
     def update_recheck(*_):
         waiting = status.currentText() == "기다리는 중"
+        wait_mode.setEnabled(waiting)
+        wait_mode.setVisible(waiting)
+        form.labelForField(wait_mode).setVisible(waiting)
         recheck.setEnabled(waiting)
         check_clock.setEnabled(waiting)
     status.currentTextChanged.connect(update_recheck)
@@ -250,7 +260,8 @@ def show_task(parent,store,task):
                          "habit_clock": habit_clock.text().strip() or None, "habit_split": habit_split.currentData()}
             updated.update((key, value) for key, value in corrected.items() if value != task.get(key))
             transaction = save_details(store,task,name.text(),due.text(),updated,category.currentData(),recheck.text(),instant,
-                                       status=status.currentText(), recheck_time=check_clock.text().strip())
+                                       status=status.currentText(), recheck_time=check_clock.text().strip(),
+                                       auto_return=wait_mode.currentIndex()==1)
             owner = parent.window() if parent is not None else None
             if transaction and hasattr(owner, "offer_task_undo"):
                 owner.offer_task_undo(transaction)

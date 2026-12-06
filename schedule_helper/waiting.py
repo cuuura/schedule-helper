@@ -71,6 +71,17 @@ def set_recheck_clock(db, task_id: int, clock: str | None) -> None:
         """, (recheck_clock(clock), task_id))
 
 
+WAIT_MODES = ("회신·결재 대기 (재확인)", "지정 시각까지 대기 (자동 복귀)")  # index 1 = auto-return
+
+
+def auto_return_enabled(db, task_id) -> bool:
+    """True when the task currently waits in auto-return mode (row keyed to its waiting revision)."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='waiting_auto_returns'").fetchone():
+        return False
+    return db.execute("""SELECT 1 FROM waiting_auto_returns a JOIN task_board b ON b.task_id=a.task_id
+        AND a.revision=b.waiting_revision WHERE a.task_id=? AND b.state='기다리는 중'""", (task_id,)).fetchone() is not None
+
+
 def set_auto_return(db, task_id, enabled):
     if not enabled and not db.execute("SELECT 1 FROM sqlite_master WHERE name='waiting_auto_returns'").fetchone():
         return

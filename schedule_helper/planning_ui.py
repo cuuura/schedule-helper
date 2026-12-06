@@ -135,7 +135,8 @@ def ask_wait_settings(parent, default_text):
     text.setAccessibleName("재확인 날짜와 선택 시각")
     kind = QComboBox()
     kind.setAccessibleName("대기 방식")
-    kind.addItems(["회신·결재 대기 (재확인)", "지정 시각까지 대기 (자동 복귀)"])
+    from .waiting import WAIT_MODES
+    kind.addItems(WAIT_MODES)
     layout.addRow("대기 방식", kind)
     layout.addRow("재확인 날짜와 선택 시각 (YYYY-MM-DD HH:MM, 한국 시각)", text)
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
