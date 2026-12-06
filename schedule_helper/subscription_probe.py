@@ -183,6 +183,18 @@ def measure(text_cases, image_cases, *, live=False, timeout=150.0, cancel=None, 
             if not attempt(case, IMAGE_PROMPT, attachments, image=True, results=valid_image):
                 break
 
+    metrics = score_parsed_fixtures(text_cases, image_cases, valid_text, valid_image,
+                                    tried_text=tried_text, tried_image=tried_image)
+    metrics.update(errors=dict(sorted(errors.items())), source_cases_attempted=tried_text + tried_image if live else 0)
+    if elapsed:
+        metrics["valid_receipt_seconds"] = {
+            "median": round(median(elapsed), 3), "max": round(max(elapsed), 3),
+        }
+    return metrics
+
+
+def score_parsed_fixtures(text_cases, image_cases, valid_text, valid_image, *, tried_text, tried_image):
+    """Score the fixed corpus consistently for both live probes and saved-receipt replay."""
     verified_text = [(case, valid_text[case["id"]]) for case in text_cases if case["id"] in valid_text]
     details = _deadline_detail_score(text_cases, verified_text)
     observed_image = {}
@@ -196,7 +208,7 @@ def measure(text_cases, image_cases, *, live=False, timeout=150.0, cancel=None, 
 
     image_scores = score([case for case, _ in image_cases], observed_image)
     image_scores.update(attempted=tried_image, valid_receipts=len(valid_image), ambiguous_deadline_cases=ambiguous)
-    metrics = {
+    return {
         "text": {
             "cases": len(text_cases), "attempted": tried_text, "valid_receipts": len(valid_text),
             "exact_explicit_date_cases": sum(_matches_task_deadlines(case, parsed)
@@ -212,14 +224,8 @@ def measure(text_cases, image_cases, *, live=False, timeout=150.0, cancel=None, 
                                                 and _number(parsed) is not None for case, parsed in verified_text),
             "reference_only_valid": "no_action_required" in valid_text.get("KO-04", {}),
         },
-        "deadline_details": details, "image": image_scores, "errors": dict(sorted(errors.items())),
-        "source_cases_attempted": tried_text + tried_image if live else 0,
+        "deadline_details": details, "image": image_scores,
     }
-    if elapsed:
-        metrics["valid_receipt_seconds"] = {
-            "median": round(median(elapsed), 3), "max": round(max(elapsed), 3),
-        }
-    return metrics
 
 
 def _deadline_detail_score(all_cases, successful):

@@ -62,3 +62,19 @@ python -m schedule_helper.field_quality --annotations answers.json --receipts re
 ```
 
 보고서는 엔진·버전과 집계 수를 새 파일에 저장합니다. 업무는 제목 또는 정답 별칭으로 대응시키므로 서로 다른 업무의 마감일을 바꿔 붙이면 오류로 나옵니다. 날짜 일치와 날짜·판독 상태·시각의 일치를 따로 세며, 판독 불가 사례의 날짜 주장도 구분합니다. 공문번호·발신처·시행일과 업무·공문 판정의 누락 및 잘못된 추가를 각각 집계합니다.
+
+## 고정 합성 공문으로 Codex 경로 검증
+
+저장소의 한글 공문 20건과 이미지 5개 사례를 Codex 어댑터의 메모리 전송 경로에서 시험하려면 아래 명령을 실행합니다. 준비된 응답으로 테스트하며 네이티브 CLI와 구독 계정은 사용하지 않습니다. 각 응답을 임시 SQLite에 저장한 뒤 다시 열어 파서와 확인 경로를 실행합니다. 표본 정답으로 확인 가능한 날짜만 확정하며, 추정일은 실제 마감과 분리합니다.
+
+```text
+python -m schedule_helper.sample_replay --synthetic --output synthetic-report.json
+```
+
+같은 표본에 대해 이미 보관한 내부 응답 JSON은 위의 기록 파일 형식으로 재생할 수 있습니다. `KO-01`부터 `KO-20`, `table`, `multi-page`, `cropped`, `low-resolution`, `unreadable`을 응답 ID로 사용합니다. 기존 표본에서 만든 `mixed-text`와 `mixed-images`는 각각 서로 다른 공문을 섞은 추가 사례입니다. 혼합 사례의 고정 응답이 없어 기본 합성 실행에서는 미실행으로 표시합니다.
+
+```text
+python -m schedule_helper.sample_replay --receipts recorded-receipts.json --output replay-report.json
+```
+
+보고서의 `fixture_transport`는 시험 전송과 유효한 응답의 건수를 보여 줍니다. `cases`에는 응답의 스키마 검증, 날짜 확인 대기, 묶음 수, 새 업무·원본 연결의 재열기, 반복 적용 방지 및 기존 업무 불변 여부가 표시됩니다. 엔진 호출은 항상 0회이며, 보관된 응답의 출처나 버전은 이 명령으로 독립 검증하지 않습니다. 실제 모델의 해석 정확도와 공식 CLI 도구 격리는 별도 확인 항목입니다. [Codex 인수 시나리오](docs/qa/F-G-O-REGISTRATION.md)
