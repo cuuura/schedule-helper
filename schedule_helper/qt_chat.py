@@ -190,7 +190,7 @@ class TaskChat(QWidget):
         layout.addLayout(actions)
         layout.addWidget(self._label("AI 대화에는 현재 메시지와 관련 업무·최근 대화가 Claude Code로 전송됩니다.", "muted"))
         self.notice = self._label("", "muted")
-        self.notice.setAccessibleName("업무 대화 상태")
+        self.notice.setAccessibleDescription("업무 대화 상태")
         layout.addWidget(self.notice)
 
         self.finished.connect(self.receive, Qt.ConnectionType.QueuedConnection)

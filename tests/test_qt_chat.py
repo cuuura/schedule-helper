@@ -97,6 +97,13 @@ class NativeTaskChatTests(unittest.TestCase):
                         owner.close()
                     window.close()
 
+    def test_screen_reader_receives_visible_chat_error(self):
+        from PySide6.QtGui import QAccessible
+        pane = self._pane(None)
+        pane.notice.setText("공식 Claude Code CLI를 찾지 못했습니다.")
+        accessible = QAccessible.queryAccessibleInterface(pane.notice)
+        self.assertEqual(accessible.text(QAccessible.Text.Name), pane.notice.text())
+
     def test_review_can_be_cancelled_then_confirmed(self):
         engine_calls = []
 

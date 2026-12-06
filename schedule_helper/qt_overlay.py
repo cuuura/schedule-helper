@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QPoint, QRect, QTimer, Qt, Signal
+from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QPoint, QRect, QTimer, Qt, Signal
 from PySide6.QtGui import QCursor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -134,6 +134,7 @@ class _WindowsInput:
             ("SetWindowPos", (hwnd, hwnd, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT), wintypes.BOOL),
             ("ShowWindow", (hwnd, ctypes.c_int), wintypes.BOOL),
             ("GetForegroundWindow", (), hwnd),
+            ("GetAncestor", (hwnd, wintypes.UINT), hwnd),
             ("SetForegroundWindow", (hwnd,), wintypes.BOOL),
             ("IsWindowVisible", (hwnd,), wintypes.BOOL),
             ("GetWindowThreadProcessId", (hwnd, ctypes.POINTER(wintypes.DWORD)), wintypes.DWORD),
@@ -158,6 +159,16 @@ class _WindowsInput:
 
     def foreground(self) -> int:
         return int(self.win.GetForegroundWindow() or 0)
+
+    def foreground_widget(self) -> QWidget | None:
+        foreground = self.foreground()
+        if not foreground:
+            return None
+        widget = QWidget.find(foreground)
+        if widget is not None:
+            return widget.window()
+        owner = int(self.win.GetAncestor(foreground, 3) or 0)  # GA_ROOTOWNER
+        return QWidget.find(owner) if owner else None
 
     def identity(self, hwnd: int) -> tuple[int, int]:
         process = wintypes.DWORD()
@@ -243,6 +254,8 @@ class OverlayController(QObject):
         self._fallbacks: list[QShortcut] = []
         self._editing = False
         self._visible = False
+        self._workspace: QWidget | None = None
+        self._workspace_poll_pending = False
         self._hovered = False
         self._showing_from = 0
         self._previous = (0, None)
@@ -353,23 +366,66 @@ class OverlayController(QObject):
             self._install_shortcuts()
         self._screen = self._app.screenAt(QCursor.pos()) or self._app.primaryScreen()
         self._place()
+        self._visible = True
+        self._timer.start()
+        self._poll_pointer()
+
+    def _show_panel(self, body_visible: bool) -> None:
         self._showing_from = self._windows.foreground() if self._windows else 0
         try:
             self._set_input(False)
             self.header.show()
-            if self._actual_placement != 1:
+            if body_visible:
                 self.body.show()
             if self._windows:
                 self._set_input(False)
-                if self._actual_placement != 1:
+                if body_visible:
                     self._windows.win.ShowWindow(self._body_hwnd, 4)
                 self._windows.win.ShowWindow(self._hotkey_window, 4)
                 self._restore_if_taken(self._showing_from)
         finally:
             self._showing_from = 0
-        self._visible = True
-        self._timer.start()
+
+    def set_workspace(self, workspace: QWidget) -> None:
+        if self._workspace is None:
+            self._app.installEventFilter(self)
+        self._workspace = workspace
         self._poll_pointer()
+
+    def _workspace_windows(self, widget: QWidget | None) -> tuple[QWidget, ...]:
+        if self._workspace is None:
+            return ()
+        windows = []
+        while widget is not None:
+            if widget.isWindow():
+                windows.append(widget)
+            if widget is self._workspace:
+                return tuple(windows)
+            widget = widget.parentWidget()
+        return ()
+
+    def eventFilter(self, watched, event):
+        if (self._visible and not self._workspace_poll_pending and isinstance(watched, QWidget)
+                and watched.isWindow() and event.type() in (
+                    QEvent.Type.WindowActivate, QEvent.Type.WindowDeactivate, QEvent.Type.Move, QEvent.Type.Resize,
+                    QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.WindowStateChange,
+                ) and self._workspace_windows(watched)):
+            self._workspace_poll_pending = True
+            QTimer.singleShot(0, self._poll_workspace)
+        return False
+
+    def _poll_workspace(self) -> None:
+        self._workspace_poll_pending = False
+        self._poll_pointer()
+
+    def _overlaps_workspace(self, body_visible: bool) -> bool:
+        if self._workspace is None or self._actual_placement == 2:
+            return False
+        active = self._windows.foreground_widget() if self._windows else self._app.activeWindow()
+        frames = (self.header.frameGeometry(), self.body.frameGeometry()) if body_visible else (self.header.frameGeometry(),)
+        return any(window.isVisible() and not window.isMinimized()
+                   and any(frame.intersects(window.frameGeometry()) for frame in frames)
+                   for window in self._workspace_windows(active))
 
     def hide(self) -> None:
         self._leave_edit(True)
@@ -382,6 +438,9 @@ class OverlayController(QObject):
 
     def close(self) -> None:
         self.hide()
+        if self._workspace is not None:
+            self._app.removeEventFilter(self)
+            self._workspace = None
         for hotkey in self._hotkeys:
             if self._windows:
                 self._windows.win.UnregisterHotKey(self._hotkey_window, hotkey)
@@ -592,6 +651,13 @@ class OverlayController(QObject):
         cursor = QCursor.pos()
         should_show = (self._actual_placement != 1 or self._editing or self.header.frameGeometry().contains(cursor) or
                        (self.body.isVisible() and self.body.frameGeometry().contains(cursor)))
+        if self._overlaps_workspace(should_show):
+            self._leave_edit(False, refresh=False)
+            self.header.hide()
+            self.body.hide()
+            return
+        if not self.header.isVisible():
+            self._show_panel(should_show)
         if should_show and not self.body.isVisible():
             self.body.show()
             if self._windows and not self._editing:
@@ -624,7 +690,7 @@ class OverlayController(QObject):
             self._windows.win.SetForegroundWindow(int(self.body.winId()))
         (self._complete_buttons[0] if self._complete_buttons else self._quick_button).setFocus()
 
-    def _leave_edit(self, restore_focus: bool) -> None:
+    def _leave_edit(self, restore_focus: bool, *, refresh: bool = True) -> None:
         if not self._editing:
             return
         was_foreground = bool(self._windows and self._windows.foreground() == int(self.body.winId()))
@@ -635,7 +701,8 @@ class OverlayController(QObject):
         if restore_focus and was_foreground and self._windows:
             self._windows.restore(*self._previous)
         self._previous = 0, None
-        self._poll_pointer()
+        if refresh:
+            self._poll_pointer()
 
     def _visit_dashboard(self) -> None:
         self._visit(self._open_dashboard)

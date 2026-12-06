@@ -25,6 +25,7 @@ public static class ScheduleSmokeInput {
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(ScheduleSmokePoint point);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out ScheduleSmokeRectangle rectangle);
@@ -115,12 +116,23 @@ function Click-Control($Owner, $Control) {
     $x = [int]($bounds.Left + $bounds.Width / 2)
     $y = [int]($bounds.Top + $bounds.Height / 2)
     $point = [ScheduleSmokePoint]::new($x, $y)
-    $handle = [ScheduleSmokeInput]::WindowFromPoint($point)
-    [uint32]$targetProcess = 0
-    [void][ScheduleSmokeInput]::GetWindowThreadProcessId($handle, [ref]$targetProcess)
-    if ($targetProcess -ne $script:child.Id) {
-        throw "Control [$($Control.Current.Name)] at $x,$y is covered by process $targetProcess"
-    }
+    $expected = [IntPtr]$Owner.Current.NativeWindowHandle
+    [void](Wait-For "Expose [$($Control.Current.Name)] in [$($Owner.Current.Name)] at $x,$y" {
+        $handle = [ScheduleSmokeInput]::WindowFromPoint($point)
+        [uint32]$targetProcess = 0
+        [void][ScheduleSmokeInput]::GetWindowThreadProcessId($handle, [ref]$targetProcess)
+        $rootHandle = [ScheduleSmokeInput]::GetAncestor($handle, 2)
+        if ($targetProcess -ne $script:child.Id) { return $false }
+        if ($expected -ne [IntPtr]::Zero) { return $rootHandle -eq $expected }
+        # Some owned Qt dialogs expose only a UIA fragment without a native HWND.
+        $hit = $automation::FromPoint([System.Windows.Point]::new($x, $y))
+        $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+        while ($hit) {
+            if ($automation::Compare($hit, $Control)) { return $true }
+            $hit = $walker.GetParent($hit)
+        }
+        return $false
+    } 5)
     [void][ScheduleSmokeInput]::SetCursorPos($x, $y)
     [ScheduleSmokeInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
     [ScheduleSmokeInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
@@ -272,6 +284,22 @@ try {
     [void](Wait-Control $window '검색·기록·보고' $tab)
     Press-Control $window '통합 현황' $navigation
     [void](Read-Chat $window '찾은 업무가 없습니다.')
+
+    $script:stage = 'failed AI message, connection test and draft recovery'
+    $draft = '업무를 작게 나누면 어떤 장점이 있어?'
+    Enter-Text $window (Wait-Control $window '업무 대화 입력' $null) $draft
+    Press-Control $window '보내기' $button
+    [void](Wait-Control $window '공식 Claude Code CLI를 찾지 못했습니다.' $null)
+    Press-Control $window 'AI 연결 설정…' $button
+    Press-Control $window '합성 공문 등록 시험…' $button
+    $probe = Wait-Window 'Claude 등록 시험'
+    Press-Control $probe 'Claude 로그인만 확인' $button
+    [void](Wait-Control $probe '공식 Claude Code를 실행하지 못했습니다.' $null)
+    Save-Window $probe '04-signed-out-test-guidance'
+    Press-Control $probe '닫기' $button
+    Press-Control $window '작성하던 대화로 돌아가기' $button
+    $restored = Read-Control (Wait-Control $window '업무 대화 입력' $null)
+    if ($restored.Trim() -ne $draft) { throw 'Connection settings lost the original unsent draft' }
 
     $script:stage = 'direct registration through the packaged dialog'
     Press-Control $window '직접 등록' $button

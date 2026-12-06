@@ -941,6 +941,7 @@ class Workspace(QMainWindow):
 
     def attach_overlay(self, overlay):
         self.overlay = overlay
+        overlay.set_workspace(self)
         overlay.recovery_available_changed.connect(self.recovery_button.setVisible)
         self.recovery_button.setVisible(overlay.recovery_available)
 

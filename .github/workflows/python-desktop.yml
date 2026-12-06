@@ -89,6 +89,8 @@ jobs:
           Compress-Archive -Path dist/ScheduleHelper -DestinationPath release/ScheduleHelper-Python-Portable.zip
           Compress-Archive -Path examples/field-quality/*,FIELD_QUALITY.md -DestinationPath release/ScheduleHelper-Quality-Notices.zip
       - name: Exercise the packaged desktop with Windows UI Automation
+        id: packaged_ui
+        continue-on-error: true
         run: |
           $profile = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString('N'))
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -File windows_python/packaged_ui_smoke.ps1 -Executable dist/ScheduleHelper/ScheduleHelper.exe -EvidenceDirectory release -IsolatedProfile $profile
@@ -120,6 +122,9 @@ jobs:
         with:
           name: python-desktop-windows
           path: release/*
+      - name: Check packaged desktop interaction result
+        if: always() && steps.packaged_ui.outcome == 'failure'
+        run: throw 'The packaged desktop interaction test failed. See the step log and captured evidence.'
   publish:
     needs: [regression, windows]
     if: startsWith(github.ref, 'refs/tags/python-v')
