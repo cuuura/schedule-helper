@@ -415,8 +415,8 @@ class TaskChat(QWidget):
         followup = context_task if not selected else None
         if followup:
             task_matches = [followup]
-        elif selected and not repeat:
-            task_matches = [selected, *(row for row in task_matches if row["title"] != selected["title"])]
+        elif selected and not repeat and not task_matches:
+            task_matches = [selected]
         repeat_matches = recurrence_commands.candidates(self.store, question) if repeat else []
         if writing and not (task_matches or repeat_matches or standalone):
             self.notice.setText("대상을 확인할 수 없습니다. 업무를 선택하거나 정확한 업무명을 입력하세요.")
@@ -468,7 +468,11 @@ class TaskChat(QWidget):
         self.question.clear()
         notice = ("구독과 도구 격리를 확인한 뒤 업무 명령을 제안합니다." if writing else
                   "구독과 도구 격리를 확인한 뒤 답변합니다.")
-        self.notice.setText(f"후속 대상 · {followup['title']}\n{notice}" if followup else notice)
+        if followup:
+            notice = f"후속 대상 · {followup['title']}\n{notice}"
+        elif selected and len(identifiers) == 1 and identifiers[0] != selected["id"] and not repeat:
+            notice = f"요청 대상 · {request['targets'][0]['title']}\n{notice}"
+        self.notice.setText(notice)
         self._refresh()
 
         def run():

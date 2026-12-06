@@ -298,7 +298,7 @@ def _matches_query(row, query):
 def _local_read_request(question):
     text = " ".join(question.strip().split())
     tail = _READ_END.search(text)
-    if not text or _registration_requested(text) or _WRITE_IN_READ.search(text):
+    if not text or _registration_requested(text) or _WRITE_IN_READ.search(text) or explicitly_completed(text):
         return None
     if tail:
         body = text[:tail.start()].strip()

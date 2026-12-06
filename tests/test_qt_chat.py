@@ -406,6 +406,12 @@ class NativeTaskChatTests(unittest.TestCase):
         pane.set_task(self.task)
         targets = []
 
+        pane.question.setText("시설 안전 점검 완료했어?")
+        with patch("schedule_helper.qt_chat.propose_task_commands") as provider:
+            QTest.keyClick(pane.question, Qt.Key.Key_Return)
+            provider.assert_not_called()
+        self.assertIsNone(self.store.tasks()[0]["completed_utc"])
+
         def provider(request, *, cancel, transmission_guard):
             transmission_guard()
             targets.append([row["title"] for row in request["targets"]])
@@ -448,6 +454,20 @@ class NativeTaskChatTests(unittest.TestCase):
         self.assertTrue(any(label.endswith(f"#{duplicate}") for label in labels))
         self.assertIsNone(pane.job)
         self.assertEqual(pane.question.text(), "시설 안전 점검 완료했어")
+
+        def provider(request, *, cancel, transmission_guard):
+            transmission_guard()
+            return {"schema_version": 1, "request_id": request["request_key"], "operations": [],
+                    "clarifications": ["완료하려는 업무를 확인하세요."]}
+
+        second = next(label for label in labels if label.endswith(f"#{duplicate}"))
+        with patch.object(QInputDialog, "getItem", return_value=(second, True)), \
+             patch("schedule_helper.qt_chat.propose_task_commands", side_effect=provider) as seen:
+            QTest.keyClick(pane.question, Qt.Key.Key_Return)
+            self._until(lambda: pane.job is None)
+        payload = seen.call_args.args[0]
+        self.assertEqual([(row["title"], row["due_date"]) for row in payload["targets"]],
+                         [("시설 안전 점검", "2028-06-20")])
 
 
 if __name__ == "__main__":

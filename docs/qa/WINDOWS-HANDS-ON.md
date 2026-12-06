@@ -71,6 +71,30 @@
 | 31 · §2,3,6 (현장+합성) | 참고 학사일정과 확정 업무를 같은 날짜·시각으로 만들고 알림을 기다린다. | 달력에서 유형이 구분되고 참고 일정은 기본 무알림, 확정 업무의 마감 알림과 완료 상태는 독립이다. |
 | 32 · §6,7,14 (현장+합성) | 기본 설정으로 재시작하고 브리핑 탭을 연다. 선택 알림을 켠 뒤 도래→확인→다시 열기를 수행한다. | 기본 자동 팝업 없이 사용자가 조회하고, 선택한 경우만 상기한다. 브리핑 확인으로 업무가 완료되지 않는다. |
 
+## 같은 빌드에서 다시 실행하기
+
+회귀 시험은 아래 각 행을 독립 프로세스에서 동시에 시작할 수 있다. 각 행 안의 모듈은 순서대로 실행한다. 이 단계는 임시 DB와 Qt offscreen을 쓰므로 실제 Windows 입력·포커스 증거는 다음 단계에서 얻는다.
+
+| 작업 | 순서대로 실행할 시험 모듈 (`tests/test_…py`의 가운데 이름) |
+| --- | --- |
+| 대화 | qt_chat → command_ui → chat_command_context → command_queries |
+| 접수·승인 | quick_input_cancel → quick_input_design → registration_usability → command_operations → qt_materials_inbox |
+| 일정·알림 | recurrence_schedule → desktop_timing → annual_intake → academic_impact → reference_notices |
+| 설정·창 | qt_general_preferences → qt_theme → qt_subscription_probe → workspace_window_movement → qt_dashboard_board |
+| 저장·복구 | attachment_objects → profile_migration → qt_backup_jobs → poc6_product_recovery → transmission_policy |
+
+예를 들어 PowerShell에서 대화 분기를 실행할 때는 다음과 같이 첫 실패 모듈에서 멈추고 재현 로그를 남긴다.
+
+```powershell
+$env:QT_QPA_PLATFORM = 'offscreen'
+foreach ($module in 'qt_chat','command_ui','chat_command_context','command_queries') {
+    python -m unittest discover -s tests -p "test_$module.py" -v
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
+```
+
+대화형 Windows 시험은 별도 세션에서 기본 Windows Qt 플랫폼을 사용한다. 빌드가 끝나면 패키지에 포함된 실행 파일로 [Windows UI 조작 시험](../../windows_python/packaged_ui_smoke.ps1)을 실행한다. 새 프로필에서 마법사 완료 → 빈 일정 조회 → 설정·탭 왕복 → 직접 등록 → 프로세스 재시작 → 같은 업무 조회 순서로 진행한다. 그 뒤 설치·업그레이드와 화면 캡처를 수행한다. [빌드와 실행 명령](../../.github/workflows/python-desktop.yml)
+
 ## 실행 도구와 결과 판정
 
 - 자동 회귀는 저장소 루트에서 `python -m windows_python.test_suite`로 모듈별 로그를 얻는다. Windows 패키지·PDF·업그레이드, 별도 프로세스 클릭/작업 영역, 실제 서명 CLI의 미설치·미로그인은 각각 별도 시험이다. [Qt 실행기](../../windows_python/test_suite.py) · [설치/포터블](../../windows_python/package_smoke.py) · [셸 조작](../../windows_python/placement_smoke.py) · [구독 진단](../../windows_python/subscription_smoke.py)

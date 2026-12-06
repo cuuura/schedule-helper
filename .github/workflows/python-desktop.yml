@@ -75,7 +75,7 @@ jobs:
       - name: Exercise the packaged desktop with Windows UI Automation
         run: |
           $profile = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString('N'))
-          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File windows_python/packaged_ui_smoke.ps1 -Executable dist/ScheduleHelper/ScheduleHelper.exe -EvidenceDirectory release -Profile $profile
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -File windows_python/packaged_ui_smoke.ps1 -Executable dist/ScheduleHelper/ScheduleHelper.exe -EvidenceDirectory release -IsolatedProfile $profile
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify packaged subscription diagnostics with official Windows CLI
         run: python -m windows_python.subscription_smoke dist/ScheduleHelper/ScheduleHelper.exe

@@ -1,29 +1,33 @@
 ﻿param(
     [Parameter(Mandatory = $true)][string]$Executable,
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
-    [Parameter(Mandatory = $true)][string]$Profile
+    [Parameter(Mandatory = $true)][string]$IsolatedProfile
 )
 
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
+foreach ($assembly in @('UIAutomationClient', 'UIAutomationTypes', 'System.Drawing', 'System.Windows.Forms')) {
+    Add-Type -AssemblyName $assembly
+}
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
+[StructLayout(LayoutKind.Sequential)]
+public struct ScheduleSmokeRectangle { public int Left, Top, Right, Bottom; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct ScheduleSmokePoint {
+    public int X, Y;
+    public ScheduleSmokePoint(int x, int y) { X = x; Y = y; }
+}
+
 public static class ScheduleSmokeInput {
-    [StructLayout(LayoutKind.Sequential)]
-    public struct Rectangle { public int Left, Top, Right, Bottom; }
-    [StructLayout(LayoutKind.Sequential)]
-    public struct Point {
-        public int X, Y;
-        public Point(int x, int y) { X = x; Y = y; }
-    }
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(ScheduleSmokePoint point);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rectangle rectangle);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out ScheduleSmokeRectangle rectangle);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
 }
@@ -32,10 +36,10 @@ public static class ScheduleSmokeInput {
 
 $application = (Resolve-Path -LiteralPath $Executable).Path
 $results = (New-Item -ItemType Directory -Force -Path $EvidenceDirectory).FullName
-$local = Join-Path $Profile 'Local'
-$roaming = Join-Path $Profile 'Roaming'
-if (Test-Path -LiteralPath $Profile) { throw "Smoke profile already exists: $Profile" }
-New-Item -ItemType Directory -Path $Profile, $local, $roaming | Out-Null
+$local = Join-Path $IsolatedProfile 'Local'
+$roaming = Join-Path $IsolatedProfile 'Roaming'
+if (Test-Path -LiteralPath $IsolatedProfile) { throw "Smoke profile already exists: $IsolatedProfile" }
+New-Item -ItemType Directory -Path $IsolatedProfile, $local, $roaming | Out-Null
 $script:child = $null
 $script:stage = 'start'
 $script:caption = '업무 비서 · ScheduleHelper'
@@ -98,14 +102,14 @@ function Activate-Window($Owner) {
 }
 
 function Click-Control($Owner, $Control) {
-    Activate-Window $Owner
+    [void][ScheduleSmokeInput]::SetForegroundWindow([IntPtr]$Owner.Current.NativeWindowHandle)
     $bounds = $Control.Current.BoundingRectangle
     if ($bounds.IsEmpty -or $bounds.Width -lt 2 -or $bounds.Height -lt 2) {
         throw "Control [$($Control.Current.Name)] has no clickable bounds"
     }
     $x = [int]($bounds.Left + $bounds.Width / 2)
     $y = [int]($bounds.Top + $bounds.Height / 2)
-    $point = [ScheduleSmokeInput+Point]::new($x, $y)
+    $point = [ScheduleSmokePoint]::new($x, $y)
     $handle = [ScheduleSmokeInput]::WindowFromPoint($point)
     [uint32]$targetProcess = 0
     [void][ScheduleSmokeInput]::GetWindowThreadProcessId($handle, [ref]$targetProcess)
@@ -151,12 +155,13 @@ function Read-Control($Control) {
     return [string]$Control.Current.Name
 }
 
-function Read-Chat($Window, [string]$Expected) {
+function Read-Chat($Window, [string]$Expected, [string]$After = '') {
     Wait-For "Chat reply [$Expected]" {
         $history = Find-Control $Window '공유 업무 대화 기록' $null
         if ($history) {
             $text = Read-Control $history
-            if ($text.Contains($Expected)) { return $text }
+            $index = if ($After) { $text.LastIndexOf($After, [StringComparison]::Ordinal) } else { 0 }
+            if ($index -ge 0 -and $text.Substring($index).Contains($Expected)) { return $text }
         }
     }
 }
@@ -165,7 +170,7 @@ function Ask-Chat($Window, [string]$Prompt, [string]$Reply) {
     $entry = Wait-Control $Window '업무 대화 입력' $null
     Enter-Text $Window $entry $Prompt
     Press-Control $Window '보내기' $button
-    $text = Read-Chat $Window $Reply
+    $text = Read-Chat $Window $Reply $Prompt
     if (-not $text.Contains($Prompt) -or -not $text.Contains('로컬 조회')) {
         throw "Read reply did not record the prompt and local lookup: $text"
     }
@@ -174,7 +179,7 @@ function Ask-Chat($Window, [string]$Prompt, [string]$Reply) {
 
 function Save-Window($Owner, [string]$Name) {
     Activate-Window $Owner
-    $rectangle = [ScheduleSmokeInput+Rectangle]::new()
+    $rectangle = [ScheduleSmokeRectangle]::new()
     $handle = [IntPtr]$Owner.Current.NativeWindowHandle
     if (-not [ScheduleSmokeInput]::GetWindowRect($handle, [ref]$rectangle)) {
         throw 'Could not retrieve window dimensions for the evidence capture'
@@ -201,10 +206,10 @@ function Save-Window($Owner, [string]$Name) {
 function Start-Application {
     $options = [Diagnostics.ProcessStartInfo]::new($application, '--dashboard')
     $options.UseShellExecute = $false
-    $options.WorkingDirectory = $Profile
+    $options.WorkingDirectory = $IsolatedProfile
     $options.EnvironmentVariables['LOCALAPPDATA'] = $local
     $options.EnvironmentVariables['APPDATA'] = $roaming
-    $options.EnvironmentVariables['USERPROFILE'] = $Profile
+    $options.EnvironmentVariables['USERPROFILE'] = $IsolatedProfile
     $options.EnvironmentVariables['PATH'] = Join-Path $env:SystemRoot 'System32'
     $script:child = [Diagnostics.Process]::Start($options)
     Write-Host "Started packaged EXE (PID $($script:child.Id))"
@@ -275,7 +280,7 @@ try {
     Start-Application
     $window = Wait-Window $script:caption
     Press-Control $window 'AI 대화' $button
-    Ask-Chat $window '업무 목록 보여줘' '합성 시설점검 · 할 일 · 기한 없음'
+    Ask-Chat $window '합성 시설점검 찾아줘' '합성 시설점검 · 할 일 · 기한 없음'
     if (Get-Window $script:intro) { throw 'Completed setup unexpectedly reopened after restart' }
     Save-Window $window '03-restarted-local-query'
     Write-Host 'Packaged GUI smoke passed: first setup, empty local lookup, settings, direct registration and persisted lookup.'
@@ -304,7 +309,12 @@ try {
     throw
 } finally {
     Stop-Application
-    if ($clipboard) { [Windows.Forms.Clipboard]::SetDataObject($clipboard) }
-    else { [Windows.Forms.Clipboard]::Clear() }
-    [Windows.Forms.Cursor]::Position = $cursor
+    try {
+        if ($clipboard) { [Windows.Forms.Clipboard]::SetDataObject($clipboard) }
+        else { [Windows.Forms.Clipboard]::Clear() }
+    } catch {
+        Write-Host "Could not restore the test desktop clipboard: $_"
+    } finally {
+        [Windows.Forms.Cursor]::Position = $cursor
+    }
 }
