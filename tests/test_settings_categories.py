@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QKeySequenceEdit, QLabel, QPushButton, QTabWidget, QTimeEdit, QToolButton, QWidget,
+    QAbstractButton, QApplication, QGroupBox, QKeySequenceEdit, QLabel, QLineEdit, QPushButton, QTabWidget, QToolButton, QWidget,
 )
 from schedule_helper.desktop import Workspace
 from schedule_helper.desktop_store import DesktopStore
@@ -152,9 +152,11 @@ class SettingsCategoryTests(unittest.TestCase):
         window = self.open_window()
         expected = {
             "general": {
-                "ids": ["prefs.hotkeySave", "prefs.hotkeyDefault", "prefs.panelSave", "prefs.panelToggle",
-                        "prefs.overrideSave.notification_category", "prefs.overrideSave.notification_task"],
-                "names": ["근무 종료 시각", "일반 근무 종료 저장", "패널 숨김 단축키", "패널 숨김 단축키 저장",
+                "ids": ["prefs.hotkey", "prefs.hotkeyDefault", "prefs.panelToggle", "prefs.workEnd", "prefs.login",
+                        "prefs.stages", "prefs.dateOnly", "prefs.side", "prefs.transparency", "prefs.workdayKind",
+                        "prefs.error.workEnd", "prefs.error.hotkey", "prefs.error.stages", "prefs.error.quiet",
+                        "settings.resetDefaults.general"],
+                "names": ["근무 종료 시각", "패널 숨김 단축키",
                           "시각 미명시 마감 알림 기준", "여러 업무 알림을 묶는 시간", "적극적 알림 마감 전 분",
                           "조용한 시간 시작", "조용한 시간 종료", "분류별 알림 대상", "분류별 알림 강도",
                           "업무별 알림 대상", "업무별 알림 강도", "근무 예외 날짜", "단축 근무 종료 시각",
@@ -217,18 +219,24 @@ class SettingsCategoryTests(unittest.TestCase):
         self.assertIn("조용한 시간 22:00–07:00", self.find(window, "prefs.section.notify").findChild(
             QLabel, "presetHint").text())
 
-    def test_hotkey_edit_lives_in_the_work_card_and_saves_the_panel_hotkey_only(self):
+    def test_hotkey_edit_lives_in_the_work_card_and_applies_the_panel_hotkey_only(self):
         from schedule_helper.overlay_placement import OverlaySettings
 
         window = self.open_window()
         editor = self.find(window, "settingsPage.general").findChild(QKeySequenceEdit)
         self.assertTrue(editor.isVisible())
-        work_end = next(w for w in window.findChildren(QTimeEdit) if w.accessibleName() == "근무 종료 시각")
-        self.assertIs(editor.parentWidget().parentWidget(), work_end.parentWidget().parentWidget())
+        work_end = next(w for w in window.findChildren(QLineEdit) if w.accessibleName() == "근무 종료 시각")
+        def card(widget):
+            while widget is not None and not isinstance(widget, QGroupBox):
+                widget = widget.parentWidget()
+            return widget
+
+        self.assertIsNotNone(card(editor))
+        self.assertIs(card(editor), card(work_end))
         before = OverlaySettings.read(self.store)
         from PySide6.QtGui import QKeySequence
         editor.setKeySequence(QKeySequence("Ctrl+Alt+J"))
-        self.find(window, "prefs.hotkeySave", QPushButton).click()
+        editor.editingFinished.emit()
         after = OverlaySettings.read(self.store)
         self.assertNotEqual(after.hotkey, before.hotkey)
         self.assertEqual((after.side, after.hover_transparency, after.preparation_limit),

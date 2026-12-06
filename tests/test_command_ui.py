@@ -28,8 +28,7 @@ class CommandWindowTests(TestCase):
             try:
                 mode = next(field for field in window.findChildren(QComboBox)
                             if field.accessibleName() == "업무별 알림 강도")
-                mode.setCurrentIndex(1)
-                mode.parentWidget().findChild(QPushButton, "prefs.overrideSave.notification_task").click()
+                mode.setCurrentIndex(1)  # applies immediately; the task change record is the existing undo path
                 key = f"notification_task:{task}"
                 self.assertEqual(store.get_setting(key), "0")
                 window.navigate("업무 기록")

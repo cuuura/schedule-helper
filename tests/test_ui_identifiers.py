@@ -73,9 +73,21 @@ class UiIdentifierTests(unittest.TestCase):
             self.assertEqual(plan_tab(self.window), key)
             self.assertEqual(self.window.plan_panel.tabs.tabText(self.window.plan_panel.tabs.currentIndex()), text)
 
+    def test_every_settings_page_has_its_own_footer_ids(self):
+        for key in SETTINGS_CATEGORIES:
+            page = self.window.settings_pages[key]
+            for name in ("settings.changeLine", "settings.undo", "settings.undoScope"):
+                self.assertEqual(len(page.findChildren(QWidget, name)), 1, (key, name))
+        for name in ("settings.changeLine", "settings.undo", "settings.undoScope"):
+            self.assertEqual(len(self.window.findChildren(QWidget, name)), len(SETTINGS_CATEGORIES), name)
+
     def test_preference_and_ai_ids_exist(self):
         for name in ("prefs.sectionToggle.notify", "prefs.sectionToggle.panel", "prefs.sectionToggle.workday",
-                     "prefs.hotkeySave", "prefs.workspaceReset", "prefs.resetCleanupRetry", "prefs.panelSave",
+                     "prefs.hotkey", "prefs.workspaceReset", "prefs.resetCleanupRetry", "prefs.workEnd", "prefs.login",
+                     "prefs.error.workEnd", "prefs.error.hotkey", "prefs.error.stages", "prefs.error.quiet",
+                     "prefs.error.login", "prefs.error.side", "prefs.error.transmissionPolicy",
+                     "settings.resetDefaults.general",
+                     "settings.resetDefaults.backup", "settings.resetDefaults.ai",
                      "prefs.setup", "prefs.diagnose", "ai.claudeCheck", "ai.codexCheck", "ai.useClaude",
                      "ai.useCodex", "ai.diagnosticTools", "ai.registrationCheck", "ai.copyDiagnostics",
                      "ai.openTroubleshoot", "ai.openConnection", "ai.autoUndo", "ai.ocrGuide",

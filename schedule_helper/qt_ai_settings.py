@@ -17,6 +17,8 @@ from .claude import CUSTOM_CONFIG_GUIDANCE, MESSAGES, ClaudeError
 from .codex import ISOLATION_MESSAGE
 from .operations import undo_auto
 from .qt_input import button
+from .qt_settings_nav import confirm_reset
+from .settings_changes import SettingsChangeLog
 from .transmission import POLICIES, set_policy
 
 _LINK_STYLE = ("QPushButton {border:0;background:transparent;color:#205889;text-align:left;padding:3px 0;}"
@@ -111,10 +113,12 @@ class AiSettings(QGroupBox):
     troubleshoot_requested = Signal()
     connection_requested = Signal()
 
-    def __init__(self, store, changed, *, inline_troubleshooting=True):
+    def __init__(self, store, changed, *, inline_troubleshooting=True, log: SettingsChangeLog | None = None):
         super().__init__("AI 연결")
         self.store = store
         self.changed = changed
+        self.log = log
+        self._policy_syncing = 0
         self._outcomes = {}
         self._connection_mask = None
         self._connection_cancel = None
@@ -182,8 +186,18 @@ class AiSettings(QGroupBox):
         for label, value in POLICIES:
             self.transmission_policy.addItem(label, value)
         self.transmission_policy.setCurrentIndex(self.transmission_policy.findData(store.get_setting("transmission_policy", "plain")))
+        self.transmission_policy.setObjectName("ai.transmissionPolicy")
+        self._policy_shown = self.transmission_policy.currentData()
         self.transmission_policy.currentIndexChanged.connect(self._save_transmission_policy)
         form.addRow("AI 전송 정책", self.transmission_policy)
+        self.policy_error = QLabel()
+        self.policy_error.setObjectName("prefs.error.transmissionPolicy")
+        self.policy_error.setAccessibleName("입력 오류")
+        self.policy_error.setStyleSheet("color:#a1261f;font-size:9pt;")
+        self.policy_error.setWordWrap(True)
+        self.policy_error.setTextFormat(Qt.PlainText)
+        self.policy_error.hide()
+        form.addRow(self.policy_error)
         form.addRow(_line("분석을 선택하면 지정한 자료가 외부 AI 서비스로 전송됩니다. "
                           "가림을 선택하면 로컬에서 감지한 민감정보를 가리고 캡처를 새 이미지로 만듭니다. "
                           "가림이나 확인에서 캡처 글자를 판독할 수 없으면 전송을 중단합니다. "
@@ -243,12 +257,70 @@ class AiSettings(QGroupBox):
         self._connection_completed.connect(self._finish_connection, Qt.ConnectionType.QueuedConnection)
 
     def _save_transmission_policy(self):
+        if self._policy_syncing:
+            return
         value = self.transmission_policy.currentData()
-        if value is not None:
+        if value is None or value == self._policy_shown:
+            return
+        old = self._policy_shown
+        try:
             set_policy(self.store, value)
-            self._refresh_ocr_warning()
-            if getattr(self, "_subscription_probe", None) is not None:
-                self._subscription_probe.refresh_live_policy()
+        except (ValueError, OSError, DatabaseError) as error:
+            self._show_policy(old)
+            self.policy_error.setText(f"적용하지 못했습니다. {error}")
+            self.policy_error.show()
+            return
+        self._policy_applied(old, value, "AI 전송 정책")
+
+    def _show_policy(self, value):
+        self._policy_syncing += 1
+        try:
+            self.transmission_policy.setCurrentIndex(max(0, self.transmission_policy.findData(value)))
+        finally:
+            self._policy_syncing -= 1
+        self._policy_shown = value
+
+    def _policy_applied(self, old, value, label):
+        self._policy_shown = value
+        self.policy_error.clear()
+        self.policy_error.hide()
+        self._refresh_ocr_warning()
+        if getattr(self, "_subscription_probe", None) is not None:
+            self._subscription_probe.refresh_live_policy()
+        if self.log is not None:
+            self.log.record("ai", "transmission_policy", label, old, value,
+                            read=lambda: self.store.get_setting("transmission_policy", "plain"),
+                            write=self._undo_policy)
+
+    def _undo_policy(self, value):
+        set_policy(self.store, value)
+        self._show_policy(value)
+        self._refresh_ocr_warning()
+        if getattr(self, "_subscription_probe", None) is not None:
+            self._subscription_probe.refresh_live_policy()
+
+    def reset_transmission_default(self) -> bool:
+        """Restore only the outbound transmission policy to its default; the selected AI engine stays."""
+        default = POLICIES[0][1]
+        current = self.store.get_setting("transmission_policy", default)
+        labels = {value: label for label, value in POLICIES}
+        if current == default:
+            return False
+        if not confirm_reset(
+            self, "이 화면 기본값으로",
+            "AI 연결 화면에서 기본값이 있는 설정은 AI 전송 정책 하나입니다.\n\n"
+            + f"• AI 전송 정책: {labels.get(current, current)} → {labels[default]}\n\n"
+            + "사용할 AI 선택과 연결 상태는 바뀌지 않습니다. 되돌리기로 취소할 수 있습니다."):
+            return False
+        try:
+            set_policy(self.store, default)
+        except (ValueError, OSError, DatabaseError) as error:
+            self.policy_error.setText(f"기본값으로 되돌리지 못했습니다. {error}")
+            self.policy_error.show()
+            return False
+        self._show_policy(default)
+        self._policy_applied(current, default, "AI 전송 정책 기본값 복원")
+        return True
 
     def _show_advanced(self, shown):
         self.advanced_toggle.setArrowType(Qt.DownArrow if shown else Qt.RightArrow)

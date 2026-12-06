@@ -4,7 +4,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QComboBox, QDateEdit, QKeySequenceEdit, QLineEdit, QRadioButton, QScrollArea,
-    QSpinBox, QTimeEdit, QToolButton, QWidget,
+    QSpinBox, QToolButton, QWidget,
 )
 
 from .qt_preferences import PreferencesPanel
@@ -13,7 +13,7 @@ _CONTROLS = (
     (QComboBox, "패널 위치"),
     (QSpinBox, "포인터가 본문 위에 있을 때 패널 투명도"),
     (QKeySequenceEdit, "패널 숨김 단축키"),
-    (QTimeEdit, "근무 종료 시각"),
+    (QLineEdit, "근무 종료 시각"),
     (QDateEdit, "근무 예외 날짜"),
 )
 
@@ -45,6 +45,11 @@ def open_advanced(window):
     # The panel and workday sections hold four of the five measured controls; the work card holds the fifth.
     for key in ("panel", "workday"):
         panel.findChild(QToolButton, f"prefs.sectionToggle.{key}").setChecked(True)
+    # The work-end field is empty by design (설정 안 함) and then paints only its placeholder. Show typed text so the
+    # contrast measurement sees real input; setText does not commit, so the fixture database is not changed.
+    work_end = next(field for field in panel.findChildren(QLineEdit) if field.accessibleName() == "근무 종료 시각")
+    if not work_end.text():
+        work_end.setText("18:00")
     return general, panel
 
 

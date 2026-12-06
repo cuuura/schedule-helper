@@ -7,9 +7,12 @@ follows), Tab leaves the list and enters the page (roving focus: only the curren
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
+
+from .settings_changes import SettingsChangeLog
 
 # key, visible name. The order is the contract of README section 4.
 CATEGORIES = (("general", "일반"), ("categories", "업무 구분"), ("habits", "AI 업무 습관"),
@@ -27,6 +30,7 @@ QPushButton[settingsCategory="true"]:checked QLabel#settingsCategoryStatus {colo
 QFrame#settingsCard,QGroupBox#settingsCard {background:#ffffff;border:1px solid #d0dbe7;border-radius:6px;}
 QGroupBox#settingsDanger {background:#fff;border:2px solid #c8362e;border-radius:6px;}
 QGroupBox#settingsDanger::title {color:#9b1f19;}
+QWidget#settingsFooter {background:#f6f9fc;border-top:1px solid #d0dbe7;}
 """
 
 
@@ -138,3 +142,80 @@ class SettingsCategoryBar(QWidget):
 
     def set_status(self, key: str, text: str):
         self.buttons[key].set_status(text)
+
+
+UNDO_SCOPE = "되돌리기는 이번 실행 중 마지막 변경에만 쓸 수 있습니다."
+RESET_CONFIRM, RESET_CANCEL = "기본값으로 되돌리기", "취소"
+
+
+def confirm_reset(parent, title: str, text: str) -> bool:
+    """Korean-captioned confirmation of a defaults reset; 취소 is the default and the Escape button."""
+    box = QMessageBox(QMessageBox.Icon.Question, title, text, QMessageBox.StandardButton.NoButton, parent)
+    box.setObjectName("settings.resetConfirm")
+    confirm = box.addButton(RESET_CONFIRM, QMessageBox.ButtonRole.AcceptRole)
+    cancel = box.addButton(RESET_CANCEL, QMessageBox.ButtonRole.RejectRole)
+    confirm.setObjectName("settings.resetConfirm.accept")
+    cancel.setObjectName("settings.resetConfirm.cancel")
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    box.exec()
+    return box.clickedButton() is confirm
+
+
+class SettingsFooter(QWidget):
+    """Footer of a settings page: the last applied change of the category, its undo, and the optional reset."""
+
+    def __init__(self, category: str, log: SettingsChangeLog, reset: Callable[[], object] | None = None, parent=None):
+        super().__init__(parent)
+        self.category, self.log = category, log
+        self.setObjectName("settingsFooter")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(SETTINGS_NAV_STYLE)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setSpacing(2)
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        self.line = QLabel()
+        self.line.setObjectName("settings.changeLine")
+        self.line.setAccessibleName("설정 저장 결과")
+        self.line.setTextFormat(Qt.TextFormat.PlainText)
+        self.line.setWordWrap(True)
+        self.line.setStyleSheet("color:#243951;")
+        self.undo_button = QPushButton("되돌리기")
+        self.undo_button.setObjectName("settings.undo")
+        self.undo_button.setAccessibleName("마지막 설정 변경 되돌리기")
+        self.undo_button.setFlat(True)
+        self.undo_button.setStyleSheet("QPushButton {border:0;color:#1f5a99;text-decoration:underline;padding:2px 4px;}")
+        self.undo_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.undo_button.clicked.connect(lambda *_: self.log.undo(self.category))
+        row.addWidget(self.line, 1)
+        row.addWidget(self.undo_button)
+        self.reset_button = None
+        if reset is not None:
+            self.reset_button = QPushButton("이 화면 기본값으로")
+            self.reset_button.setObjectName(f"settings.resetDefaults.{category}")
+            self.reset_button.clicked.connect(lambda *_: reset())
+            row.addWidget(self.reset_button)
+        layout.addLayout(row)
+        self.scope = QLabel(UNDO_SCOPE)
+        self.scope.setObjectName("settings.undoScope")
+        self.scope.setWordWrap(True)
+        self.scope.setStyleSheet("color:#54667b;font-size:8pt;")
+        layout.addWidget(self.scope)
+        log.subscribe(self.refresh)
+        self.refresh()
+
+    def refresh(self) -> None:
+        change = self.log.latest(self.category)
+        undone = self.log.last_undo if self.log.last_undo and self.log.last_undo[0] == self.category else None
+        if undone is not None:
+            result = undone[1]
+            self.line.setText(f"↩ {datetime.now():%H:%M} {result.message}" if result.ok else result.message)
+            self.undo_button.setVisible(not result.ok and change is not None)
+        elif change is not None:
+            self.line.setText(f"✓ {change.clock} ‘{change.label}’ 적용됨 ·")
+            self.undo_button.setVisible(True)
+        else:
+            self.line.clear()
+            self.undo_button.hide()

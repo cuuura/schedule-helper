@@ -82,7 +82,7 @@ class OverlayNotificationTests(unittest.TestCase):
                     self.assertEqual(field.value(), 85)
                     overlay._hovered = True
                     field.setValue(60)
-                    panel.findChild(QPushButton, "prefs.panelSave").click()
+                    field.editingFinished.emit()
                     self.assertAlmostEqual(overlay.body.windowOpacity(), 0.4, delta=0.01)
                     overlay._set_input(True)
                     self.assertGreater(overlay.body.windowOpacity(), 0.98)

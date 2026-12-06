@@ -1,12 +1,18 @@
-"""Embeddable workday, notification and Windows startup settings panel."""
+"""Embeddable workday, notification and Windows startup settings panel.
+
+Every control applies when its value is committed (README sections 4 and 9): choices on change, time, spin, text and
+hotkey edits when the editor is left or Enter is pressed. A value is validated before anything is written; an invalid
+value shows its error directly under the field, writes nothing and keeps the typed text. Each applied change is
+recorded in the shared ``SettingsChangeLog`` so that the page footer can undo it.
+"""
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
 from typing import Any
@@ -15,13 +21,18 @@ from PySide6.QtCore import QDate, QTime, Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout, QKeySequenceEdit, QLabel,
-    QLineEdit, QPushButton, QRadioButton, QSizePolicy, QSpinBox, QTimeEdit, QToolButton, QVBoxLayout, QWidget,
+    QLineEdit, QMessageBox, QPushButton, QRadioButton, QSizePolicy, QSpinBox, QTimeEdit, QToolButton, QVBoxLayout,
+    QWidget,
 )
 
-from .workspace_settings import settings_table
-from .desktop_timing import KST, MODE_LABELS, NotificationPreferences, reminder_stages
+from .workspace_settings import settings_table, write_setting
+from .desktop_timing import (
+    DEFAULT_AGGRESSIVE_MINUTES, DEFAULT_DATE_ONLY_ALERT_TIME, KST, MODE_LABELS, NotificationPreferences, reminder_stages,
+)
 from .korean_holidays import KOREAN_HOLIDAYS
 from .overlay_placement import DEFAULT_HOTKEY, FILTERS, PLACEMENTS, OverlaySettings, hotkey_text, parse_hotkey
+from .qt_settings_nav import confirm_reset
+from .settings_changes import SettingsChangeLog
 
 
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -29,9 +40,19 @@ _RUN_NAME = "ScheduleHelper"
 _LEGACY_RUN_NAME = "ScheduleHelperSample"
 _ALERT_EFFECTS = ("패널에서만 표시합니다.", "패널과 Windows 알림에 표시합니다.",
                   "마감 전에 단계별로 알립니다.", "확인할 때까지 알림 창을 표시합니다.")
+_WORK_END_PATTERN = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+_WORK_END_HINT = ("비워 두면 ‘설정 안 함’입니다. 날짜만 있는 마감은 그 날짜가 지난 뒤에 초과로 표시하고, "
+                  "오늘 마감 알림은 ‘시각 미명시 마감 알림’ 시각에만 나갑니다.")
+# Pseudo setting names for values that are not plain rows of the settings table.
+_LOGIN = "startup.login"
+_REVIEW = "command_review_mode"
+_OVERLAY_FIELDS = {"placement": "overlay_placement", "content": "overlay_content", "side": "overlay_side",
+                   "hotkey": "overlay_hotkey", "hover_transparency": "overlay_hover_transparency",
+                   "preparation_limit": "overlay_preparation_limit"}
 _STYLE = """
 QLabel#presetTitle {color:#263f5b;font-weight:700;}
 QLabel#presetHint {color:#54667b;font-size:9pt;}
+QLabel[fieldError="true"] {color:#a1261f;font-size:9pt;}
 QGroupBox#preferencesOverview {padding:9px 10px 4px;}
 QRadioButton#preferenceOption {
     background:#fff;color:#243951;border:1px solid #bdcbd9;border-radius:5px;padding:4px 8px;spacing:0;
@@ -141,18 +162,36 @@ def _form(group: QGroupBox) -> QFormLayout:
     return form
 
 
+class _Overlaid:
+    """A read-only view of the settings in which some raw values are replaced (None = not stored)."""
+
+    def __init__(self, store: Any, raw: dict[str, str | None]):
+        self.store, self.raw = store, raw
+
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        if key in self.raw:
+            return default if self.raw[key] is None else self.raw[key]
+        return self.store.get_setting(key, default)
+
+
 class PreferencesPanel(QWidget):
-    """Persistent settings only change when the user invokes a control."""
+    """Settings apply when committed; ``log`` receives every applied change for the footer's undo."""
 
     def __init__(self, store: Any, changed: Callable[[], Any], parent: QWidget | None = None, *,
                  overlay: Callable[[], Any] | None = None, ordinary_workspace: bool | None = None,
                  diagnose: Callable[[], Any] | None = None, setup: Callable[[], Any] | None = None,
                  reset_workspace: Callable[[], Any] | None = None,
-                 retry_reset_cleanup: Callable[[], Any] | None = None, notice: QLabel | None = None):
+                 retry_reset_cleanup: Callable[[], Any] | None = None, notice: QLabel | None = None,
+                 log: SettingsChangeLog | None = None):
         super().__init__(parent)
         self.store = store
         self.changed = changed
+        self.log = log if log is not None else SettingsChangeLog()
+        self._overlay = overlay
         self._loaders = []
+        self._bindings: dict[str, Callable[..., None]] = {}
+        self._errors: dict[str, tuple[QLabel, QWidget | None, str]] = {}
+        self._syncing = 0
         self.setStyleSheet(_STYLE)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -162,15 +201,16 @@ class PreferencesPanel(QWidget):
         self._notice.setAccessibleName("설정 저장 결과")
         self._notice.hide()
         self._shortcut = QKeySequenceEdit()
+        self._shortcut.setObjectName("prefs.hotkey")
         self._shortcut.setMaximumSequenceLength(1)
         self._shortcut.setAccessibleName("패널 숨김 단축키")
         self._summaries = {}
-        self._general_settings(root, overlay)
-        self._operating_settings(root, ordinary_workspace, overlay)
+        self._general_settings(root)
+        self._operating_settings(root, ordinary_workspace)
         if notice is None:
             root.addWidget(self._notice)
         root.addWidget(self._section("notify", "알림 세부", self._notification_settings(), self._notification_summary))
-        root.addWidget(self._section("panel", "상시 패널 세부", self._panel_settings(overlay), self._panel_summary))
+        root.addWidget(self._section("panel", "상시 패널 세부", self._panel_settings(), self._panel_summary))
         root.addWidget(self._section("workday", "근무일·휴일 예외", self._workday_settings(), self._workday_summary))
         root.addStretch()
         # Troubleshooting controls are built here (they need the window callbacks) and placed on the
@@ -197,6 +237,63 @@ class PreferencesPanel(QWidget):
             danger.addWidget(hint)
             danger.addWidget(_line(_button("업무 데이터 초기화…", lambda: reset_workspace(), "prefs.workspaceReset")))
         self.refresh_saved_settings()
+
+    # -- layout helpers -------------------------------------------------------------------------------------
+    def _error_line(self, key: str, field: QWidget | None = None) -> QLabel:
+        label = QLabel()
+        label.setObjectName(f"prefs.error.{key}")
+        label.setProperty("fieldError", True)
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setAccessibleName("입력 오류")
+        label.hide()
+        self._errors[key] = (label, field, field.accessibleDescription() if field is not None else "")
+        return label
+
+    def _with_error(self, key: str, row: QWidget, field: QWidget | None = None) -> QWidget:
+        holder = QWidget()
+        layout = QVBoxLayout(holder)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(1)
+        layout.addWidget(row)
+        layout.addWidget(self._error_line(key, field))
+        return holder
+
+    def _fail(self, key: str, text: str) -> None:
+        label, field, _ = self._errors[key]
+        label.setText(text)
+        label.show()
+        if field is not None:
+            field.setAccessibleDescription(text)
+
+    def _clear_error(self, key: str) -> None:
+        if key not in self._errors:  # the error line of a field is added after its first load
+            return
+        label, field, description = self._errors[key]
+        label.clear()
+        label.hide()
+        if field is not None:
+            field.setAccessibleDescription(description)
+
+    def _bind(self, name: str, read: Callable[[], Any], show: Callable[[Any], None]) -> Callable[..., None]:
+        """Show stored values in a field; reload only when they changed so an edit in progress survives page changes."""
+        state = {"last": object()}
+
+        def load(force: bool = False) -> None:
+            value = read()
+            if not force and value == state["last"]:
+                return
+            state["last"] = value
+            self._syncing += 1
+            try:
+                show(value)
+            finally:
+                self._syncing -= 1
+            self._clear_error(name)
+
+        self._loaders.append(load)
+        self._bindings[name] = load
+        return load
 
     def _section(self, key, title, body, summary):
         """A collapsed-by-default section whose header keeps a one-line summary of the current values."""
@@ -229,7 +326,7 @@ class PreferencesPanel(QWidget):
                 self.refresh_saved_settings()
             body.setVisible(expanded)
 
-        def load():
+        def load(force=False):
             text = summary()
             label.setText(text)
             toggle.setAccessibleDescription(text)
@@ -270,6 +367,193 @@ class PreferencesPanel(QWidget):
             f"SELECT COUNT(*) FROM {settings_table(connection)} WHERE key GLOB 'workday_override:*'").fetchone()[0]
         return f"날짜별 예외 {count}건" if count else "날짜별 예외 없음"
 
+    # -- applying and undoing -------------------------------------------------------------------------------
+    def _login_enabled(self) -> bool:
+        try:
+            return (_read_login() or "").casefold() == _launch_command().casefold()
+        except (OSError, ValueError):
+            return False
+
+    def _read_value(self, key: str) -> Any:
+        if key == _LOGIN:
+            return self._login_enabled()
+        if key == _REVIEW:
+            from .command_store import review_mode
+            return review_mode(self.store)
+        return self.store.get_setting(key)
+
+    def _apply_values(self, values: dict[str, Any], *, rollback: bool = True) -> None:
+        """Write every value through its own path (registry, live panel, database); undo what was done on failure."""
+        previous = {key: self._read_value(key) for key in values}
+        parts = (
+            {key: value for key, value in values.items() if key == _LOGIN},
+            {key: value for key, value in values.items() if key.startswith("overlay_")},
+            {key: value for key, value in values.items()
+             if key != _LOGIN and key != _REVIEW and not key.startswith("overlay_")},
+            {key: value for key, value in values.items() if key == _REVIEW},
+        )
+        done = []
+        try:
+            for part in parts:
+                if not part:
+                    continue
+                if _LOGIN in part:
+                    _set_login(bool(part[_LOGIN]))
+                elif _REVIEW in part:
+                    from .command_store import set_review_mode
+                    set_review_mode(self.store, part[_REVIEW])
+                elif next(iter(part)).startswith("overlay_"):
+                    self._apply_overlay(part)
+                else:
+                    self._apply_plain(part)
+                done.append(part)
+        except Exception:
+            if rollback:
+                for part in reversed(done):
+                    try:
+                        self._apply_values({key: previous[key] for key in part}, rollback=False)
+                    except Exception:
+                        pass
+            raise
+
+    def _apply_plain(self, values: dict[str, str | None]) -> None:
+        if any(key.startswith("notification_task:") or key == "ai_engine" for key in values):
+            for key, value in values.items():  # these keys write their own change records
+                self.store.set_setting(key, value)
+            return
+        with self.store._write():
+            for key, value in values.items():
+                self.store.set_setting(key, value)
+
+    def _apply_overlay(self, raw: dict[str, str | None]) -> None:
+        live = self._overlay() if self._overlay else None
+        before = OverlaySettings.read(self.store)
+        requested = OverlaySettings.read(_Overlaid(self.store, raw))
+        if live is not None:
+            live.configure(requested)
+        try:
+            with self.store._write() as connection:
+                for key, value in raw.items():
+                    write_setting(connection, key, value)
+        except DatabaseError:
+            if live is not None:
+                try:
+                    live.configure(before)
+                except Exception:
+                    pass
+            raise
+
+    def _commit(self, field: str, label: str, values: dict[str, Any], *, logged: bool = True,
+                log_key: str | None = None) -> bool:
+        """Apply ``values`` as one change named ``label``. False means nothing changed and the error is shown."""
+        old = {key: self._read_value(key) for key in values}
+        if all(old[key] == value for key, value in values.items()):
+            self._clear_error(field)
+            return True
+        try:
+            self._apply_values(values)
+        except (OSError, ValueError, DatabaseError) as error:
+            self._bindings[field](True)
+            self._fail(field, f"적용하지 못했습니다. {error}")
+            return False
+        self._clear_error(field)
+        if logged:
+            self._log_change(log_key, label, old, dict(values))
+        self.refresh_saved_settings()
+        self.changed()
+        return True
+
+    def _log_change(self, log_key: str | None, label: str, old: dict[str, Any], new: dict[str, Any]) -> None:
+        keys = tuple(new)
+        if len(keys) == 1:
+            key = keys[0]
+            self.log.record("general", log_key or key, label, old[key], new[key],
+                            read=lambda: self._read_value(key), write=lambda value: self._undo_write({key: value}))
+        else:
+            self.log.record("general", log_key or label, label, old, new, combined=True,
+                            read=lambda: {key: self._read_value(key) for key in keys},
+                            write=lambda values: self._undo_write(dict(values)))
+
+    def _undo_write(self, values: dict[str, Any]) -> None:
+        self._apply_values(values)
+        self.refresh_saved_settings()
+        self.changed()
+
+    # -- 이 화면 기본값으로 --------------------------------------------------------------------------------
+    def _default_plan(self) -> list[tuple[str, str, Any, str, str]]:
+        """(setting, label, default raw value, current text, default text) for every setting that is not at its default."""
+        from .command_store import MODES
+
+        store = self.store
+        review_text = dict(zip(MODES, ("확인 우선", "자동 처리 우선", "위험도 기반")))
+        current_overlay, default_overlay = OverlaySettings.read(store), OverlaySettings()
+
+        def notification_mode(source):
+            value = source.get_setting("notification_mode")
+            return MODE_LABELS[int(value) if value in {str(i) for i in range(len(MODE_LABELS))} else 1]
+
+        current_values = NotificationPreferences(store)
+        grouping = {"individual": "개별", "combined": "통합", "mixed": "혼합"}
+        rows = [
+            ("notification_mode", "알림 강도", None, notification_mode(store), MODE_LABELS[1]),
+            ("overlay_placement", "패널 표시 방식", None, PLACEMENTS[current_overlay.placement],
+             PLACEMENTS[default_overlay.placement]),
+            ("overlay_content", "패널에 표시할 업무", None, FILTERS[current_overlay.content], FILTERS[default_overlay.content]),
+            (_REVIEW, "AI 등록·대화 처리 방식", "risk", review_text[self._read_value(_REVIEW)], review_text["risk"]),
+            ("notification_grouping", "여러 업무 알림 방식", None,
+             grouping.get(store.get_setting("notification_grouping", "mixed"), "혼합"), "혼합"),
+            ("notification_group_minutes", "여러 업무 묶는 시간", None, f"{current_values.group_minutes}분", "5분"),
+            ("notification_aggressive_minutes", "적극적 알림 시간", None,
+             ", ".join(map(str, current_values.aggressive_minutes)) + "분 전",
+             ", ".join(map(str, DEFAULT_AGGRESSIVE_MINUTES)) + "분 전"),
+            ("notification_quiet_hours", "조용한 시간", None, (store.get_setting("notification_quiet_hours") or "없음"), "없음"),
+            ("notification_date_only_time", "시각 미명시 마감 알림", None,
+             current_values.date_only_alert.strftime("%H:%M"), DEFAULT_DATE_ONLY_ALERT_TIME.strftime("%H:%M")),
+            ("overlay_side", "패널 위치", None, "왼쪽" if current_overlay.side == "left" else "오른쪽", "오른쪽"),
+            ("overlay_hover_transparency", "마우스를 올렸을 때 투명도", None, f"{current_overlay.hover_transparency}%",
+             f"{default_overlay.hover_transparency}%"),
+            ("overlay_preparation_limit", "일반 준비 업무 최대 건수", None, f"{current_overlay.preparation_limit}건",
+             f"{default_overlay.preparation_limit}건"),
+            ("overlay_hotkey", "패널 숨김 단축키", None, hotkey_text(current_overlay.hotkey), hotkey_text(DEFAULT_HOTKEY)),
+        ]
+        prefix = "notification_category:"
+        connection = store._connection
+        for (key,) in connection.execute(f"SELECT key FROM {settings_table(connection)} WHERE key GLOB ? ORDER BY key",
+                                         (prefix + "*",)).fetchall():
+            value = store.get_setting(key)
+            rows.append((key, f"분류별 알림 예외 ‘{key[len(prefix):] or '미분류'}’", None,
+                         MODE_LABELS[int(value)] if value in {"0", "1", "2", "3"} else "상속", "상속"))
+        return [row for row in rows if row[3] != row[4]]
+
+    def reset_defaults(self) -> bool:
+        """Ask, then restore this page's settings to their code defaults as one undoable change."""
+        plan = self._default_plan()
+        if not plan:
+            self._report("이 화면은 이미 기본값입니다.")
+            return False
+        listing = "\n".join(f"• {label}: {current} → {default}" for _, label, _, current, default in plan)
+        if not confirm_reset(
+                self, "이 화면 기본값으로",
+                f"일반 화면의 설정을 기본값으로 되돌립니다.\n\n{listing}\n\n"
+                "근무 종료 시각과 Windows 로그인 시 실행은 그대로 둡니다. "
+                "날짜별 근무 예외와 업무별 알림 예외, 업무 데이터도 바뀌지 않습니다. "
+                "되돌리기로 한 번에 취소할 수 있습니다."):
+            return False
+        values = {key: default for key, _, default, _, _ in plan}
+        old = {key: self._read_value(key) for key in values}
+        try:
+            self._apply_values(values)
+        except (OSError, ValueError, DatabaseError) as error:
+            self.refresh_saved_settings()
+            self._report(f"기본값으로 되돌리지 못했습니다. {error}")
+            return False
+        self._report("")
+        self._log_change("defaults", "일반 설정 기본값 복원", old, values)
+        self.refresh_saved_settings()
+        self.changed()
+        return True
+
+    # -- 알림 세부 -------------------------------------------------------------------------------------------
     def _workday_settings(self) -> QWidget:
         store = self.store
         work = QWidget()
@@ -280,12 +564,16 @@ class PreferencesPanel(QWidget):
         from datetime import datetime
         today = datetime.now(KST).date()
         day = QDateEdit(QDate(today.year, today.month, today.day))
+        day.setObjectName("prefs.workdayDate")
         day.setCalendarPopup(True)
         day.setDisplayFormat("yyyy-MM-dd")
         day.setAccessibleName("근무 예외 날짜")
         kind = QComboBox()
+        kind.setObjectName("prefs.workdayKind")
         kind.addItems(("기본 달력", "휴무일", "일반 근무일", "단축 근무일"))
+        kind.setAccessibleName("근무 예외 종류")
         special_end = _clock("", "16:30")
+        special_end.setObjectName("prefs.workdayShortEnd")
         special_end.setAccessibleName("단축 근무 종료 시각")
         holiday_label = QLabel()
         holiday_label.setObjectName("presetHint")
@@ -294,23 +582,27 @@ class PreferencesPanel(QWidget):
         def resolve_day() -> str:
             return day.date().toString("yyyy-MM-dd")
 
-        def load_day() -> None:
-            value = store.get_setting("workday_override:" + resolve_day()) or ""
+        def show(value):
             kind.setCurrentIndex(3 if value.startswith("short:") else {"holiday": 1, "workday": 2}.get(value, 0))
             if value.startswith("short:"):
                 special_end.setTime(QTime.fromString(value[6:], "HH:mm"))
             special_end.setEnabled(kind.currentIndex() == 3)
             holiday_label.setText(KOREAN_HOLIDAYS.get(resolve_day(), "토·일과 1948–2100년 한국 공휴일이 기본 휴무일입니다."))
 
-        def save_day() -> None:
-            value = (None, "holiday", "workday", "short:" + special_end.time().toString("HH:mm"))[kind.currentIndex()]
-            self._save("workday_override:" + resolve_day(), value)
+        load_day = self._bind("workday", lambda: (resolve_day(), store.get_setting("workday_override:" + resolve_day()) or ""),
+                              lambda value: show(value[1]))
 
-        day.dateChanged.connect(load_day)
-        kind.currentIndexChanged.connect(lambda index: special_end.setEnabled(index == 3))
-        form.addRow("날짜별 예외", _line(day, kind, special_end, _button("저장", save_day)))
+        def commit_day() -> None:
+            if self._syncing:
+                return
+            value = (None, "holiday", "workday", "short:" + special_end.time().toString("HH:mm"))[kind.currentIndex()]
+            self._commit("workday", "날짜별 근무 예외", {"workday_override:" + resolve_day(): value})
+
+        day.dateChanged.connect(lambda *_: load_day(True))
+        kind.currentIndexChanged.connect(lambda index: (special_end.setEnabled(index == 3), commit_day()))
+        special_end.editingFinished.connect(lambda: commit_day() if kind.currentIndex() == 3 else None)
+        form.addRow("날짜별 예외", self._with_error("workday", _line(day, kind, special_end), kind))
         form.addRow("", holiday_label)
-        load_day()
         return work
 
     def _notification_settings(self) -> QWidget:
@@ -321,59 +613,112 @@ class PreferencesPanel(QWidget):
         alert_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         alert_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         grouping = QComboBox()
+        grouping.setObjectName("prefs.grouping")
+        grouping.setAccessibleName("여러 업무 알림 방식")
         for text, value in (("개별", "individual"), ("통합", "combined"), ("혼합", "mixed")):
             grouping.addItem(text, value)
-        grouping.setCurrentIndex(max(0, grouping.findData(store.get_setting("notification_grouping", "mixed"))))
-        grouping.activated.connect(lambda _: self._save("notification_grouping", grouping.currentData()))
         minutes = QSpinBox()
+        minutes.setObjectName("prefs.groupMinutes")
         minutes.setRange(1, 99)
         minutes.setSuffix("분")
         minutes.setAccessibleName("여러 업무 알림을 묶는 시간")
-        minutes.setValue(NotificationPreferences(store).group_minutes)
-        minutes.setEnabled(grouping.currentData() != "individual")
-        grouping.currentIndexChanged.connect(lambda _: minutes.setEnabled(grouping.currentData() != "individual"))
-        minutes.editingFinished.connect(lambda: self._save("notification_group_minutes", str(minutes.value())))
-        alert_form.addRow("여러 업무의 알림", _line(grouping, minutes))
-        stages = QLineEdit(", ".join(map(str, NotificationPreferences(store).aggressive_minutes)))
+
+        def show_grouping(value):
+            grouping.setCurrentIndex(max(0, grouping.findData(value)))
+            minutes.setEnabled(grouping.currentData() != "individual")
+
+        self._bind("grouping", lambda: store.get_setting("notification_grouping", "mixed"), show_grouping)
+        self._bind("groupMinutes", lambda: NotificationPreferences(store).group_minutes, minutes.setValue)
+
+        def commit_grouping(_index):
+            minutes.setEnabled(grouping.currentData() != "individual")
+            if not self._syncing:
+                self._commit("grouping", "여러 업무 알림 방식", {"notification_grouping": grouping.currentData()})
+
+        def commit_minutes():
+            if not self._syncing and minutes.value() != NotificationPreferences(store).group_minutes:
+                self._commit("groupMinutes", "여러 업무 묶는 시간", {"notification_group_minutes": str(minutes.value())})
+
+        grouping.currentIndexChanged.connect(commit_grouping)
+        minutes.editingFinished.connect(commit_minutes)
+        alert_form.addRow("여러 업무의 알림", self._with_error("grouping", _line(grouping, minutes), grouping))
+        alert_form.addRow("", self._error_line("groupMinutes", minutes))
+        stages = QLineEdit()
+        stages.setObjectName("prefs.stages")
         stages.setAccessibleName("적극적 알림 마감 전 분")
         stages.setToolTip("마감 전에 알릴 시간을 분으로 입력하세요. 쉼표로 나눈 각 값마다 한 번 알립니다.")
+        self._bind("stages", lambda: NotificationPreferences(store).aggressive_minutes,
+                   lambda value: stages.setText(", ".join(map(str, value))))
 
-        def save_stages():
-            try:
-                minutes = reminder_stages(stages.text())
-            except ValueError as error:
-                self._report(str(error))
+        def commit_stages():
+            if self._syncing:
                 return
-            if self._save("notification_aggressive_minutes", ",".join(map(str, minutes))):
-                stages.setText(", ".join(map(str, minutes)))
+            try:
+                parsed = reminder_stages(stages.text())
+            except ValueError as error:
+                self._fail("stages", str(error))
+                return
+            self._clear_error("stages")
+            if parsed != NotificationPreferences(store).aggressive_minutes:
+                if not self._commit("stages", "적극적 알림 시간",
+                                    {"notification_aggressive_minutes": ",".join(map(str, parsed))}):
+                    return
+            stages.setText(", ".join(map(str, parsed)))
 
-        alert_form.addRow("적극적 알림 · 마감 전(분)", _line(stages, _button("저장", save_stages)))
-        quiet = (store.get_setting("notification_quiet_hours") or "").split("/")
+        stages.editingFinished.connect(commit_stages)
+        alert_form.addRow("적극적 알림 · 마감 전(분)", self._with_error("stages", stages, stages))
         quiet_enabled = QCheckBox("사용")
-        quiet_enabled.setChecked(len(quiet) == 2)
-        start = _clock(quiet[0] if len(quiet) == 2 else "", "22:00")
-        finish = _clock(quiet[1] if len(quiet) == 2 else "", "07:00")
+        quiet_enabled.setObjectName("prefs.quietEnabled")
+        quiet_enabled.setAccessibleName("조용한 시간 사용")
+        start = _clock("", "22:00")
+        finish = _clock("", "07:00")
+        start.setObjectName("prefs.quietStart")
+        finish.setObjectName("prefs.quietEnd")
         start.setAccessibleName("조용한 시간 시작")
         finish.setAccessibleName("조용한 시간 종료")
-        for ctrl in (start, finish):
-            ctrl.setEnabled(quiet_enabled.isChecked())
-            quiet_enabled.toggled.connect(ctrl.setEnabled)
 
-        def save_quiet() -> None:
+        def show_quiet(value):
+            parts = (value or "").split("/")
+            quiet_enabled.setChecked(len(parts) == 2)
+            if len(parts) == 2:
+                start.setTime(QTime.fromString(parts[0], "HH:mm"))
+                finish.setTime(QTime.fromString(parts[1], "HH:mm"))
+            for control in (start, finish):
+                control.setEnabled(quiet_enabled.isChecked())
+
+        self._bind("quiet", lambda: store.get_setting("notification_quiet_hours"), show_quiet)
+
+        def commit_quiet(*_):
+            for control in (start, finish):
+                control.setEnabled(quiet_enabled.isChecked())
+            if self._syncing:
+                return
             if quiet_enabled.isChecked() and start.time() == finish.time():
-                self._report("시작과 종료 시각을 다르게 설정하세요.")
+                self._fail("quiet", "시작과 종료 시각을 다르게 설정하세요.")
                 return
             rule = f"{start.time().toString('HH:mm')}/{finish.time().toString('HH:mm')}" if quiet_enabled.isChecked() else None
-            self._save("notification_quiet_hours", rule)
+            self._commit("quiet", "조용한 시간", {"notification_quiet_hours": rule})
 
-        alert_form.addRow("조용한 시간", _line(quiet_enabled, start, finish, _button("저장", save_quiet)))
-        date_only = _clock(NotificationPreferences(store).date_only_alert.strftime("%H:%M"), "17:00")
+        quiet_enabled.toggled.connect(commit_quiet)
+        start.editingFinished.connect(commit_quiet)
+        finish.editingFinished.connect(commit_quiet)
+        alert_form.addRow("조용한 시간", self._with_error("quiet", _line(quiet_enabled, start, finish), quiet_enabled))
+        date_only = _clock("", "17:00")
+        date_only.setObjectName("prefs.dateOnly")
         date_only.setAccessibleName("시각 미명시 마감 알림 기준")
         date_only.setToolTip("날짜만 명시된 마감의 내부 알림 시각입니다. 근무 종료가 이보다 이르면 근무 종료에 알립니다.")
-        alert_form.addRow("시각 미명시 마감 알림", _line(date_only, _button("저장", lambda: self._save(
-            "notification_date_only_time", date_only.time().toString("HH:mm")))))
-        self._add_override(alert_form, "분류별", "notification_category:",
-                           lambda: [("미분류", ""), *((name, name) for name in store.ai_categories())])
+        self._bind("dateOnly", lambda: NotificationPreferences(store).date_only_alert.strftime("%H:%M"),
+                   lambda value: date_only.setTime(QTime.fromString(value, "HH:mm")))
+
+        def commit_date_only():
+            value = date_only.time().toString("HH:mm")
+            if not self._syncing and value != NotificationPreferences(store).date_only_alert.strftime("%H:%M"):
+                self._commit("dateOnly", "시각 미명시 마감 알림", {"notification_date_only_time": value})
+
+        date_only.editingFinished.connect(commit_date_only)
+        alert_form.addRow("시각 미명시 마감 알림", self._with_error("dateOnly", date_only, date_only))
+        self._add_override(alert_form, "분류별", "notification_category:", "overrideCategory",
+                           lambda: [("미분류", ""), *((name, name) for name in store.ai_categories())], logged=True)
 
         def active_tasks():
             counts = {}
@@ -383,72 +728,102 @@ class PreferencesPanel(QWidget):
             return [(task["title"] if counts[task["title"]] == 1 else f"{task['title']} · #{task['id']}",
                      str(task["id"])) for task in tasks]
 
-        self._add_override(alert_form, "업무별", "notification_task:", active_tasks)
+        # Task-level exceptions keep their own task change record (offer_task_undo); not in the settings log.
+        self._add_override(alert_form, "업무별", "notification_task:", "overrideTask", active_tasks, logged=False)
         return alerts
 
-    def _operating_settings(self, layout, ordinary_workspace, overlay):
+    # -- 근무와 시작 -----------------------------------------------------------------------------------------
+    def _operating_settings(self, layout, ordinary_workspace):
         system = QGroupBox("근무와 시작")
         system.setObjectName("preferencesOverview")
         system_form = _form(system)
-        default_end = self.store.get_setting("work_end")
-        end_enabled = QCheckBox("시각 지정")
-        end_enabled.setChecked(bool(default_end))
-        end = _clock(default_end or "", "18:00")
+        store = self.store
+        end = QLineEdit()
+        end.setObjectName("prefs.workEnd")
+        end.setPlaceholderText("HH:MM")
+        end.setMaxLength(5)
+        end.setMaximumWidth(90)
         end.setAccessibleName("근무 종료 시각")
-        end.setAccessibleDescription("날짜만 있는 마감의 초과 판단에 적용하는 일반 근무 종료입니다.")
-        end.setEnabled(end_enabled.isChecked())
-        end_enabled.toggled.connect(end.setEnabled)
-        save = _button("저장", lambda: self._save(
-            "work_end", end.time().toString("HH:mm") if end_enabled.isChecked() else None))
-        save.setAccessibleName("일반 근무 종료 저장")
-        work_status = QLabel("미설정")
-        work_status.setObjectName("presetHint")
-        work_status.setHidden(end_enabled.isChecked())
-        end_enabled.toggled.connect(work_status.setHidden)
-        end_row = _line(end_enabled, end, save, work_status)
-        system_form.addRow("근무 종료 시각", end_row)
-        last_work_end = default_end
+        end.setAccessibleDescription("날짜만 있는 마감의 초과 판단에 적용하는 일반 근무 종료입니다. 비우면 설정 안 함입니다.")
+        end_hint = QLabel(_WORK_END_HINT)
+        end_hint.setObjectName("prefs.workEndHint")
+        end_hint.setProperty("presetHint", True)
+        end_hint.setStyleSheet("color:#54667b;font-size:9pt;")
+        end_hint.setWordWrap(True)
+        self._bind("workEnd", lambda: store.get_setting("work_end") or "", end.setText)
 
-        def sync_end():
-            nonlocal last_work_end
-            current = self.store.get_setting("work_end")
-            if current != last_work_end:
-                end_enabled.setChecked(bool(current))
-                end.setTime(QTime.fromString(current or "18:00", "HH:mm"))
-                last_work_end = current
+        def commit_end():
+            if self._syncing:
+                return
+            text = end.text().strip()
+            if text and not _WORK_END_PATTERN.fullmatch(text):
+                self._fail("workEnd", "근무 종료 시각은 24시간 형식 HH:MM으로 입력하세요.")
+                return
+            self._commit("workEnd", "근무 종료 시각", {"work_end": text or None})
 
-        self._loaders.append(sync_end)
+        end.editingFinished.connect(commit_end)
+        end_holder = QWidget()
+        end_layout = QVBoxLayout(end_holder)
+        end_layout.setContentsMargins(0, 0, 0, 0)
+        end_layout.setSpacing(1)
+        end_layout.addWidget(_line(end))
+        end_layout.addWidget(self._error_line("workEnd", end))
+        end_layout.addWidget(end_hint)
+        system_form.addRow("근무 종료 시각", end_holder)
         startup = QCheckBox("Windows 로그인 시 실행")
+        startup.setObjectName("prefs.login")
+        self._startup = startup
         can_use_startup = self._is_default_database(self.store) if ordinary_workspace is None else ordinary_workspace
         startup.setEnabled(sys.platform == "win32" and can_use_startup)
+        why = QLabel("기본 업무 저장소를 쓰는 Windows에서만 설정할 수 있습니다.")
+        why.setObjectName("presetHint")
+        why.setVisible(not startup.isEnabled())
         if not startup.isEnabled():
             startup.setAccessibleDescription("Windows에서 기본 업무 저장소를 사용할 때 설정할 수 있습니다.")
-        startup.toggled.connect(lambda enabled: self._save_login(startup, enabled))
         if startup.isEnabled():
             try:
                 _migrate_login()
                 current_command = _read_login() or ""
-                startup.blockSignals(True)
                 startup.setChecked(current_command.casefold() == _launch_command().casefold())
-                startup.blockSignals(False)
                 if current_command and not startup.isChecked():
                     self._report("다른 위치의 업무 비서가 등록되어 있습니다. 선택하면 이 위치로 바꿉니다.")
             except (OSError, ValueError) as error:
                 self._report(str(error))
                 startup.setEnabled(False)
-        system_form.addRow("PC 시작", startup)
-        def save_hotkey():
-            try:
-                hotkey = parse_hotkey(self._shortcut.keySequence().toString(QKeySequence.SequenceFormat.PortableText))
-            except ValueError as exc:
-                self._report(str(exc))
-                return
-            self._save_panel(overlay, hotkey=hotkey)
+        startup_holder = QWidget()
+        startup_layout = QVBoxLayout(startup_holder)
+        startup_layout.setContentsMargins(0, 0, 0, 0)
+        startup_layout.setSpacing(1)
+        startup_layout.addWidget(startup)
+        startup_layout.addWidget(why)
+        startup_layout.addWidget(self._error_line("login", startup))
+        self._bind("login", lambda: self._login_enabled() if startup.isEnabled() else startup.isChecked(),
+                   startup.setChecked)
 
-        hotkey_save = _button("저장", save_hotkey, "prefs.hotkeySave")
-        hotkey_save.setAccessibleName("패널 숨김 단축키 저장")
-        system_form.addRow("패널 숨김 단축키", _line(self._shortcut, hotkey_save))
+        def commit_login(enabled):
+            if not self._syncing:
+                self._commit("login", "Windows 로그인 시 실행", {_LOGIN: bool(enabled)})
+
+        startup.toggled.connect(commit_login)
+        system_form.addRow("PC 시작", startup_holder)
+        system_form.addRow("패널 숨김 단축키", self._with_error("hotkey", _line(self._shortcut), self._shortcut))
+        self._bind("hotkey", lambda: OverlaySettings.read(store).hotkey,
+                   lambda value: self._shortcut.setKeySequence(QKeySequence(hotkey_text(value))))
+        self._shortcut.editingFinished.connect(self._commit_hotkey)
         layout.addWidget(system)
+
+    def _commit_hotkey(self) -> None:
+        if self._syncing:
+            return
+        try:
+            hotkey = parse_hotkey(self._shortcut.keySequence().toString(QKeySequence.SequenceFormat.PortableText))
+        except ValueError as exc:
+            self._fail("hotkey", str(exc))
+            return
+        if hotkey == OverlaySettings.read(self.store).hotkey:
+            self._clear_error("hotkey")
+            return
+        self._commit("hotkey", "패널 숨김 단축키", {_OVERLAY_FIELDS["hotkey"]: str(hotkey)})
 
     def refresh_saved_settings(self):
         for load in self._loaders:
@@ -458,7 +833,7 @@ class PreferencesPanel(QWidget):
         self.refresh_saved_settings()
         super().showEvent(event)
 
-    def _general_settings(self, layout: QVBoxLayout, overlay: Callable[[], Any] | None) -> None:
+    def _general_settings(self, layout: QVBoxLayout) -> None:
         group = QGroupBox("기본 설정")
         group.setObjectName("preferencesOverview")
         form = QVBoxLayout(group)
@@ -495,48 +870,43 @@ class PreferencesPanel(QWidget):
                 hint.setObjectName("presetHint")
                 hint.setWordWrap(True)
                 form.addWidget(hint)
+            form.addWidget(self._error_line(key))
 
-            def load():
+            def load(force=False):
                 index = read()
                 buttons.button(index).setChecked(True)
                 if hint is not None:
                     hint.setText(effects[index])
 
             def set_index(index):
-                write(index)
+                if index != read():
+                    write(index)
                 load()
 
             load()
             self._loaders.append(load)
+            self._bindings[key] = load
             buttons.idClicked.connect(set_index)
 
         def saved_index(key: str, count: int, default: int) -> int:
             value = self.store.get_setting(key)
             return int(value) if value in {str(index) for index in range(count)} else default
 
+        def overlay_option(field, label, key, labels):
+            option(key, label, labels, lambda: getattr(OverlaySettings.read(self.store), field),
+                   lambda index: self._commit(key, label, {_OVERLAY_FIELDS[field]: str(index)}))
+
         option("notificationMode", "알림 강도", MODE_LABELS,
                lambda: saved_index("notification_mode", len(MODE_LABELS), 1),
-               lambda index: self._save("notification_mode", str(index)), _ALERT_EFFECTS)
-        option("panelPlacement", "패널 표시 방식", PLACEMENTS,
-               lambda: OverlaySettings.read(self.store).placement,
-               lambda index: self._save_panel(overlay, placement=index))
-        option("panelContent", "패널에 표시할 업무", FILTERS,
-               lambda: OverlaySettings.read(self.store).content,
-               lambda index: self._save_panel(overlay, content=index))
-        from .command_store import MODES, review_mode, set_review_mode
-
-        def save_review(index):
-            try:
-                set_review_mode(self.store, MODES[index])
-            except (OSError, ValueError, DatabaseError) as error:
-                self._report(str(error))
-                return False
-            self._report("설정을 저장했습니다.")
-            self.changed()
-            return True
+               lambda index: self._commit("notificationMode", "알림 강도", {"notification_mode": str(index)}),
+               _ALERT_EFFECTS)
+        overlay_option("placement", "패널 표시 방식", "panelPlacement", PLACEMENTS)
+        overlay_option("content", "패널에 표시할 업무", "panelContent", FILTERS)
+        from .command_store import MODES, review_mode
 
         option("reviewMode", "AI 등록·대화 처리 방식", ("확인 우선", "자동 처리 우선", "위험도 기반"),
-               lambda: MODES.index(review_mode(self.store)), save_review)
+               lambda: MODES.index(review_mode(self.store)),
+               lambda index: self._commit("reviewMode", "AI 등록·대화 처리 방식", {_REVIEW: MODES[index]}))
         if self.store.get_setting("ai_review_mode") in ("0", "1", "2"):
             legacy = QLabel("이전에 선택한 AI 등록 방식은 이 공통 설정을 적용할 때까지 유지됩니다.")
             legacy.setObjectName("presetHint")
@@ -544,137 +914,140 @@ class PreferencesPanel(QWidget):
             form.addWidget(legacy)
         layout.addWidget(group)
 
-    def _panel_settings(self, overlay: Callable[[], Any] | None) -> QWidget:
+    def _panel_settings(self) -> QWidget:
         group = QWidget()
         form = QFormLayout(group)
         form.setContentsMargins(0, 4, 0, 0)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        store = self.store
         limit = QSpinBox()
+        limit.setObjectName("prefs.preparationLimit")
         limit.setRange(0, 99)
         limit.setAccessibleName("일반 준비 업무 최대 건수")
-        limit.editingFinished.connect(lambda: self._save_panel(overlay, preparation_limit=limit.value()))
-        form.addRow("일반 준비 업무 최대 건수", limit)
         side = QComboBox()
+        side.setObjectName("prefs.side")
         side.addItem("오른쪽", "right")
         side.addItem("왼쪽", "left")
         side.setAccessibleName("패널 위치")
         transparency = QSpinBox()
+        transparency.setObjectName("prefs.transparency")
         transparency.setRange(0, 100)
         transparency.setSuffix(" %")
         transparency.setAccessibleName("포인터가 본문 위에 있을 때 패널 투명도")
-        shown = None
-
-        def load():
-            # The hotkey editor lives in the work card; reload only when the saved values changed so that an
-            # unsaved edit survives leaving and re-entering the page.
-            nonlocal shown
-            value = OverlaySettings.read(self.store)
-            if value == shown:
-                return
-            shown = value
-            limit.setValue(value.preparation_limit)
-            side.setCurrentIndex(side.findData(value.side))
-            transparency.setValue(value.hover_transparency)
-            self._shortcut.setKeySequence(QKeySequence(hotkey_text(value.hotkey)))
-
-        def save():
-            try:
-                hotkey = parse_hotkey(self._shortcut.keySequence().toString(QKeySequence.SequenceFormat.PortableText))
-            except ValueError as exc:
-                self._report(str(exc))
-                return
-            self._save_panel(overlay, side=side.currentData(), hotkey=hotkey, hover_transparency=transparency.value())
+        self._bind("preparationLimit", lambda: OverlaySettings.read(store).preparation_limit, limit.setValue)
+        self._bind("side", lambda: OverlaySettings.read(store).side, lambda value: side.setCurrentIndex(side.findData(value)))
+        self._bind("transparency", lambda: OverlaySettings.read(store).hover_transparency, transparency.setValue)
 
         def toggle():
-            live = overlay() if overlay else None
+            live = self._overlay() if self._overlay else None
             if live is not None:
                 live._toggle_visible()
 
-        form.addRow("패널 위치", side)
-        form.addRow("본문에 마우스를 올렸을 때 투명도", transparency)
-        form.addRow("기본 단축키 복원", _line(_button("기본 단축키", lambda: self._shortcut.setKeySequence(
-            QKeySequence(hotkey_text(DEFAULT_HOTKEY))), "prefs.hotkeyDefault")))
-        actions = [_button("패널 설정 저장", save, "prefs.panelSave")]
-        if overlay is not None:
-            actions.append(_button("패널 표시 / 숨김", toggle, "prefs.panelToggle"))
-        form.addRow(_line(*actions))
-        self._loaders.append(load)
-        load()
+        def commit_limit():
+            if not self._syncing and limit.value() != OverlaySettings.read(store).preparation_limit:
+                self._commit("preparationLimit", "일반 준비 업무 최대 건수",
+                             {_OVERLAY_FIELDS["preparation_limit"]: str(limit.value())})
+
+        def commit_side(_index):
+            if not self._syncing and side.currentData() != OverlaySettings.read(store).side:
+                self._commit("side", "패널 위치", {_OVERLAY_FIELDS["side"]: side.currentData()})
+
+        def commit_transparency():
+            if not self._syncing and transparency.value() != OverlaySettings.read(store).hover_transparency:
+                self._commit("transparency", "마우스를 올렸을 때 투명도",
+                             {_OVERLAY_FIELDS["hover_transparency"]: str(transparency.value())})
+
+        limit.editingFinished.connect(commit_limit)
+        side.currentIndexChanged.connect(commit_side)
+        transparency.editingFinished.connect(commit_transparency)
+
+        def restore_default_hotkey():
+            self._shortcut.setKeySequence(QKeySequence(hotkey_text(DEFAULT_HOTKEY)))
+            self._commit_hotkey()
+
+        form.addRow("일반 준비 업무 최대 건수", self._with_error("preparationLimit", limit, limit))
+        form.addRow("패널 위치", self._with_error("side", side, side))
+        form.addRow("본문에 마우스를 올렸을 때 투명도", self._with_error("transparency", transparency, transparency))
+        form.addRow("기본 단축키 복원", _line(_button("기본 단축키", restore_default_hotkey, "prefs.hotkeyDefault")))
+        if self._overlay is not None:
+            form.addRow(_line(_button("패널 표시 / 숨김", toggle, "prefs.panelToggle")))
         return group
 
-    def _save_panel(self, overlay: Callable[[], Any] | None, **changes: Any) -> bool:
-        live = overlay() if overlay else None
-        before = OverlaySettings.read(self.store)
-        requested = replace(before, **changes)
-        try:
-            if live is not None:
-                live.configure(requested)
-            try:
-                with self.store._write() as connection:
-                    connection.executemany(
-                        f"INSERT INTO {settings_table(connection)}(key,value) VALUES (?,?) "
-                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                        ((f"overlay_{name}", str(value)) for name, value in changes.items()),
-                    )
-            except DatabaseError:
-                if live is not None:
-                    live.configure(before)
-                raise
-        except (OSError, ValueError, DatabaseError) as exc:
-            self._report(str(exc))
-            return False
-        self._report("패널 설정을 저장했습니다.")
-        self.refresh_saved_settings()
-        self.changed()
-        return True
-
-    def _add_override(self, form: QFormLayout, label: str, prefix: str,
-                      records: Callable[[], list[tuple[str, str]]]) -> None:
+    def _add_override(self, form: QFormLayout, label: str, prefix: str, field: str,
+                      records: Callable[[], list[tuple[str, str]]], *, logged: bool) -> None:
         target, mode = QComboBox(), QComboBox()
+        which = prefix.rstrip(":")
+        target.setObjectName(f"prefs.overrideTarget.{which}")
+        mode.setObjectName(f"prefs.overrideMode.{which}")
         target.setAccessibleName(f"{label} 알림 대상")
         mode.setAccessibleName(f"{label} 알림 강도")
         target.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         target.setMinimumContentsLength(12)
         mode.addItems(("상속",) + MODE_LABELS)
+
         def key() -> str:
             return prefix + str(target.currentData())
 
-        def load() -> None:
-            value = self.store.get_setting(key())
+        def show_mode(value):
             mode.setCurrentIndex(int(value) + 1 if value in {"0", "1", "2", "3"} else 0)
 
-        target.currentIndexChanged.connect(load)
-        save = _button("저장", lambda: self._save(key(), str(mode.currentIndex() - 1) if mode.currentIndex() else None),
-                       "prefs.overrideSave." + prefix.rstrip(":"))
-        save.setAccessibleName(f"{label} 알림 예외 저장")
+        load = self._bind(field, lambda: (key(), self.store.get_setting(key())), lambda value: show_mode(value[1]))
         current_records = None
 
-        def load_records():
+        def load_records(force=False):
             nonlocal current_records
             updated = records()
             if current_records == updated:
                 return
             selected = target.currentData()
             current_records = updated
-            blocked = target.blockSignals(True)
-            target.clear()
-            for title, identifier in updated:
-                target.addItem(title, identifier)
-                target.setItemData(target.count() - 1, title, Qt.ItemDataRole.ToolTipRole)
+            self._syncing += 1
+            try:
+                target.clear()
+                for title, identifier in updated:
+                    target.addItem(title, identifier)
+                    target.setItemData(target.count() - 1, title, Qt.ItemDataRole.ToolTipRole)
+                if updated:
+                    target.setCurrentIndex(max(0, target.findData(selected)))
+                else:
+                    target.addItem("열린 업무 없음")
+            finally:
+                self._syncing -= 1
+            for control in (target, mode):
+                control.setEnabled(bool(updated))
             if updated:
-                target.setCurrentIndex(max(0, target.findData(selected)))
-            else:
-                target.addItem("열린 업무 없음")
-            target.blockSignals(blocked)
-            for field in (target, mode, save):
-                field.setEnabled(bool(updated))
-            if updated:
-                load()
+                load(True)
 
+        def commit_mode(index):
+            if self._syncing or not target.isEnabled():
+                return
+            value = str(index - 1) if index else None
+            if not logged:
+                self._commit_task_override(field, key(), value)
+                return
+            self._commit(field, f"{label} 알림 예외", {key(): value})
+
+        target.currentIndexChanged.connect(lambda *_: None if self._syncing else load(True))
+        mode.currentIndexChanged.connect(commit_mode)
         load_records()
-        self._loaders.append(load_records)
-        form.addRow(label, _line(target, mode, save))
+        self._loaders.insert(self._loaders.index(load), load_records)
+        form.addRow(label, self._with_error(field, _line(target, mode), mode))
+
+    def _commit_task_override(self, field: str, key: str, value: str | None) -> None:
+        """A task's notification setting writes its own task change record, so it stays out of the settings log."""
+        if self.store.get_setting(key) == value:
+            self._clear_error(field)
+            return
+        try:
+            self.store.set_setting(key, value)
+        except (OSError, ValueError, DatabaseError) as error:
+            self._bindings[field](True)
+            self._fail(field, f"적용하지 못했습니다. {error}")
+            return
+        self._clear_error(field)
+        self.refresh_saved_settings()
+        self.changed()
 
     @staticmethod
     def _is_default_database(store: Any) -> bool:
@@ -685,25 +1058,3 @@ class PreferencesPanel(QWidget):
     def _report(self, text: str) -> None:
         self._notice.setText(text)
         self._notice.setVisible(bool(text))
-
-    def _save(self, key: str, value: str | None) -> bool:
-        try:
-            self.store.set_setting(key, value)
-        except (OSError, ValueError, DatabaseError) as error:
-            self._report(str(error))
-            return False
-        self._report("설정을 저장했습니다.")
-        self.refresh_saved_settings()
-        self.changed()
-        return True
-
-    def _save_login(self, checkbox: QCheckBox, enabled: bool) -> None:
-        try:
-            _set_login(enabled)
-            self._report("로그인 시 실행 설정을 저장했습니다.")
-            self.changed()
-        except (OSError, ValueError) as error:
-            checkbox.blockSignals(True)
-            checkbox.setChecked(not enabled)
-            checkbox.blockSignals(False)
-            self._report(str(error))

@@ -9,9 +9,9 @@ import unittest
 from unittest.mock import patch
 
 try:
-    from PySide6.QtCore import QCoreApplication, QEvent, QTime
+    from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton, QRadioButton, QTimeEdit
+    from PySide6.QtWidgets import QApplication, QLineEdit, QRadioButton
 except ImportError:
     QApplication = None
 
@@ -86,12 +86,10 @@ class PreferencesIntegrationTests(unittest.TestCase):
                         self.assertEqual(tuple(map(len, fields)), tuple(map(len, LEVELS)))
                         for field, selected in zip(fields, values):
                             field[selected].click()
-                        clock = next(field for field in panel.findChildren(QTimeEdit)
+                        clock = next(field for field in panel.findChildren(QLineEdit)
                                      if field.accessibleName() == "근무 종료 시각")
-                        controls = clock.parentWidget()
-                        controls.findChild(QCheckBox).setChecked(True)
-                        clock.setTime(QTime(17, 30))
-                        controls.findChild(QPushButton).click()
+                        clock.setText("17:30")
+                        clock.editingFinished.emit()
                     with DesktopStore(path) as store, self.widget_lifetime(PreferencesPanel(store, lambda: None)) as panel:
                         store.set_setting("ai_engine", "claude-code")
                         self.assertEqual(tuple(next(i for i, option in enumerate(field) if option.isChecked())

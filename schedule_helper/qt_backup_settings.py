@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
 
 from .backup_guard import BUSY_MESSAGE, BackupGuard
 from .planning import KST, PlanningStore
+from .qt_settings_nav import confirm_reset
+from .settings_changes import SettingsChangeLog
 
 
 def backup_status_text(moment: datetime | None, now: datetime) -> str:
@@ -57,13 +59,16 @@ def _note(text, name=None):
 
 
 class BackupSettings(QWidget):
-    def __init__(self, store, guard: BackupGuard, changed, parent=None, *, adopt_restored=None):
+    def __init__(self, store, guard: BackupGuard, changed, parent=None, *, adopt_restored=None,
+                 log: SettingsChangeLog | None = None):
         super().__init__(parent)
         self.store = store
         self.planning = PlanningStore(store)
         self.guard = guard
         self.changed = changed
         self.adopt_restored = adopt_restored
+        self.log = log if log is not None else SettingsChangeLog()
+        self._syncing = 0
         self._snapshot_job = None
         layout = QVBoxLayout(self)
 
@@ -74,8 +79,8 @@ class BackupSettings(QWidget):
         self.automatic.addItem("자동 백업 사용", "on")
         self.automatic.addItem("자동 백업 중단", "off")
         self.automatic.setCurrentIndex(1 if store.get_setting("automatic_backup") == "off" else 0)
-        self.automatic.currentIndexChanged.connect(
-            lambda *_: self._run(lambda: store.set_setting("automatic_backup", self.automatic.currentData())))
+        self.automatic.currentIndexChanged.connect(lambda *_: self._apply_choice(
+            "자동 백업", {"automatic_backup": self.automatic.currentData()}, self._show_choices))
         box.addLayout(_row(self.automatic,
                            _button("오늘 자동 백업", lambda: self._backup_job(
                                lambda planning: planning.daily_backup(), "오늘 자동 백업을 확인했습니다."),
@@ -104,9 +109,9 @@ class BackupSettings(QWidget):
         self.retention.addItem("원본 파일 경로 연결", "path")
         self.retention.addItem("추출 결과만", "extracted")
         self.retention.setCurrentIndex(max(0, self.retention.findData(store.get_setting("source_retention"))))
-        self.retention.currentIndexChanged.connect(
-            lambda *_: self._run(lambda: store.set_setting("source_retention", self.retention.currentData()),
-                                 "선택한 방식은 다음에 접수하는 원본부터 적용합니다."))
+        self.retention.currentIndexChanged.connect(lambda *_: self._apply_choice(
+            "새 자료 보관 방식", {"source_retention": self.retention.currentData()}, self._show_choices,
+            "선택한 방식은 다음에 접수하는 원본부터 적용합니다."))
         box.addWidget(self.retention)
         layout.addWidget(card)
 
@@ -121,6 +126,90 @@ class BackupSettings(QWidget):
 
     def status_summary(self, now: datetime | None = None) -> str:
         return backup_status_text(self.planning.latest_backup_at(), now or datetime.now(KST))
+
+    def _show_choices(self):
+        """Show the stored automatic-backup and retention choices without applying anything."""
+        self._syncing += 1
+        try:
+            self.automatic.setCurrentIndex(1 if self.store.get_setting("automatic_backup") == "off" else 0)
+            self.retention.setCurrentIndex(max(0, self.retention.findData(self.store.get_setting("source_retention"))))
+        finally:
+            self._syncing -= 1
+        self._show_extra_label()
+
+    def _write(self, values):
+        with self.store._write():
+            for key, value in values.items():
+                self.store.set_setting(key, value)
+
+    def _undo_write(self, values):
+        self._write(values)
+        self._show_choices()
+        self.changed()
+
+    def _record(self, key, label, old, new):
+        keys = tuple(new)
+        if len(keys) == 1:
+            only = keys[0]
+            self.log.record("backup", key, label, old[only], new[only], read=lambda: self.store.get_setting(only),
+                            write=lambda value: self._undo_write({only: value}))
+        else:
+            self.log.record("backup", key, label, old, new, combined=True,
+                            read=lambda: {name: self.store.get_setting(name) for name in keys},
+                            write=lambda values: self._undo_write(dict(values)))
+
+    def _apply_choice(self, label, values, revert, message="저장했습니다."):
+        """Apply a choice when it is picked; on failure show the stored choice again and log nothing."""
+        if self._syncing:
+            return
+        old = {key: self.store.get_setting(key) for key in values}
+        if all(old[key] == value for key, value in values.items()):
+            return
+        try:
+            self._write(values)
+        except (ValueError, OSError, DatabaseError) as exc:
+            revert()
+            self.feedback.setText(f"적용하지 못했습니다. {exc}")
+            return
+        self.feedback.setText(message)
+        self._record(next(iter(values)), label, old, dict(values))
+        self.changed()
+
+    def reset_defaults(self) -> bool:
+        """Restore this page's settings (automatic backup, extra folder, retention) to their defaults, as one change."""
+        store = self.store
+        rows = []
+        if store.get_setting("automatic_backup") == "off":
+            rows.append(("automatic_backup", "자동 백업", "중단", "사용"))
+        if store.get_setting("source_retention") in ("path", "extracted"):
+            current = "원본 파일 경로 연결" if store.get_setting("source_retention") == "path" else "추출 결과만"
+            rows.append(("source_retention", "새 자료 보관 방식", current, "원본 복사 보관"))
+        if store.get_setting("additional_backup_root"):
+            rows.append(("additional_backup_root", "추가 자동 백업 폴더", store.get_setting("additional_backup_root"),
+                         "없음"))
+        if not rows:
+            self.feedback.setText("이 화면은 이미 기본값입니다.")
+            return False
+        listing = "\n".join(f"• {label}: {current} → {default}" for _, label, current, default in rows)
+        if not confirm_reset(self, "이 화면 기본값으로",
+                             f"백업·복구 화면의 설정을 기본값으로 되돌립니다.\n\n{listing}\n\n"
+                             "백업 파일과 업무 데이터는 바뀌지 않습니다. 되돌리기로 한 번에 취소할 수 있습니다."):
+            return False
+        values = {key: None for key, *_ in rows}
+        if "additional_backup_root" in values:
+            values["additional_backup_device"] = None
+        old = {key: store.get_setting(key) for key in values}
+        try:
+            self._write(values)
+        except (ValueError, OSError, DatabaseError) as exc:
+            self._show_choices()
+            self.feedback.setText(f"기본값으로 되돌리지 못했습니다. {exc}")
+            return False
+        self._show_choices()
+        self.feedback.setText("기본값으로 되돌렸습니다.")
+        self._record("defaults", "백업·복구 기본값 복원", old, values)
+        self.changed()
+        return True
 
     def _show_extra_label(self):
         self.extra_backup_label.setText(self.store.get_setting("additional_backup_root") or "추가 자동 백업 폴더 없음")
@@ -157,8 +246,20 @@ class BackupSettings(QWidget):
             self._save_extra_backup(path)
 
     def _save_extra_backup(self, path):
-        self._run(lambda: self.planning.set_additional_backup(path))
+        keys = ("additional_backup_root", "additional_backup_device")
+        old = {key: self.store.get_setting(key) for key in keys}
+        try:
+            self.planning.set_additional_backup(path)
+        except (ValueError, OSError, DatabaseError) as exc:
+            self.feedback.setText(f"적용하지 못했습니다. {exc}")
+            self._show_extra_label()
+            return
+        new = {key: self.store.get_setting(key) for key in keys}
+        self.feedback.setText("저장했습니다.")
+        if new != old:
+            self._record("additional_backup", "추가 자동 백업 폴더", old, new)
         self._show_extra_label()
+        self.changed()
 
     def _backup_job(self, action, message, *, success=None):
         from .qt_backups import BackupJob

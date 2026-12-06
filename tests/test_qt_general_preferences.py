@@ -7,7 +7,7 @@ import unittest
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QRadioButton, QTimeEdit, QToolButton, QWidget
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QRadioButton, QToolButton, QWidget
 except ImportError:
     QApplication = None
 
@@ -40,9 +40,10 @@ class GeneralPreferencesTests(unittest.TestCase):
             self.assertTrue(preset_option(panel, "notificationMode", 0).isChecked())
             self.assertTrue(any("패널" in label.text() and label.isVisible() and label.objectName() == "presetHint"
                                 for label in panel.findChildren(QLabel)))
-            work_end = next(field for field in panel.findChildren(QTimeEdit) if field.accessibleName() == "근무 종료 시각")
+            work_end = next(field for field in panel.findChildren(QLineEdit) if field.accessibleName() == "근무 종료 시각")
             self.assertTrue(work_end.isVisible())
-            self.assertFalse(work_end.isEnabled())
+            self.assertTrue(work_end.isEnabled())
+            self.assertEqual(work_end.text(), "")  # empty means 설정 안 함
             self.assertIsNone(store.get_setting("work_end"))
             disclosure = panel.findChild(QToolButton, "prefs.sectionToggle.notify")
             advanced = panel.findChild(QWidget, "prefs.sectionBody.notify")
@@ -54,7 +55,7 @@ class GeneralPreferencesTests(unittest.TestCase):
             panel.deleteLater()
             QCoreApplication.sendPostedEvents(panel, QEvent.Type.DeferredDelete)
 
-    def test_narrow_settings_keep_save_feedback_above_the_bottom_of_the_window_when_scrolled(self):
+    def test_narrow_settings_show_a_field_error_under_the_field_when_scrolled(self):
         from schedule_helper.desktop import Workspace, apply_theme
         from schedule_helper.desktop_store import DesktopStore
         from PySide6.QtWidgets import QLineEdit, QScrollArea
@@ -63,7 +64,7 @@ class GeneralPreferencesTests(unittest.TestCase):
         apply_theme(app)
         with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "settings.sqlite") as store:
             workspace = Workspace(store)
-            workspace.resize(680, 640)
+            workspace.resize(680, 720)  # the page footer (change line, undo scope) takes about 50 px
             workspace.navigate("설정")
             workspace.show()
             app.processEvents()
@@ -82,17 +83,17 @@ class GeneralPreferencesTests(unittest.TestCase):
             self.assertGreater(scroll.verticalScrollBar().value(), 0)
             self.assertTrue(scroll.viewport().rect().contains(stages.mapTo(scroll.viewport(), stages.rect().center())))
             stages.setText("X")
-            stages.parentWidget().findChild(QPushButton).click()
+            stages.editingFinished.emit()
             app.processEvents()
-            notice = panel._notice
-            page = workspace.settings_page.currentWidget()
-            center = notice.rect().center()
-            self.assertTrue(notice.isVisible())
-            self.assertFalse(notice.visibleRegion().isEmpty())
-            self.assertTrue(page.rect().contains(notice.mapTo(page, center)))
-            viewport_point = scroll.viewport().mapFromGlobal(notice.mapToGlobal(center))
-            self.assertFalse(scroll.viewport().rect().contains(viewport_point))
-            self.assertIn("쉼표", notice.text())
+            error = panel.findChild(QLabel, "prefs.error.stages")
+            self.assertTrue(error.isVisible())
+            self.assertIn("쉼표", error.text())
+            # The error sits directly under its field, so it scrolls into view with the field.
+            self.assertEqual(error.parentWidget(), stages.parentWidget())
+            self.assertGreater(error.mapTo(stages.parentWidget(), error.rect().topLeft()).y(), 0)
+            scroll.ensureWidgetVisible(error)
+            self.assertTrue(scroll.viewport().rect().contains(error.mapTo(scroll.viewport(), error.rect().center())))
+            self.assertEqual(stages.text(), "X")
             self.assertIsNone(store.get_setting("notification_aggressive_minutes"))
             self.assertGreater(scroll.verticalScrollBar().value(), 0)
             workspace.close()
@@ -124,9 +125,9 @@ class GeneralPreferencesTests(unittest.TestCase):
 
             with patch("schedule_helper.onboarding.SetupWizard.exec", side_effect=complete):
                 workspace.open_setup()
-            work_end = next(field for field in panel.findChildren(QTimeEdit) if field.accessibleName() == "근무 종료 시각")
+            work_end = next(field for field in panel.findChildren(QLineEdit) if field.accessibleName() == "근무 종료 시각")
             self.assertTrue(work_end.isEnabled())
-            self.assertEqual(work_end.time().toString("HH:mm"), "16:45")
+            self.assertEqual(work_end.text(), "16:45")
             self.assertEqual(target.currentData(), str(new_id))
             self.assertTrue(preset_option(panel, "notificationMode", 0).isChecked())
             workspace.close()

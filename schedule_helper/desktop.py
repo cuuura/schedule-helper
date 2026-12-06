@@ -23,7 +23,8 @@ from .desktop_store import DesktopStore
 from .desktop_timing import decorate_tasks, read_workday_calendar
 from .qt_input import QuickInput, button, fit_window_to_screen, heading
 from .qt_navigation import NAVIGATION_STYLE, NavigationBar
-from .qt_settings_nav import SETTINGS_NAV_STYLE, SettingsArea, SettingsCategoryBar
+from .qt_settings_nav import SETTINGS_NAV_STYLE, SettingsArea, SettingsCategoryBar, SettingsFooter
+from .settings_changes import SettingsChangeLog
 
 KST = timezone(timedelta(hours=9))
 STATES = ("할 일", "하는 중", "기다리는 중", "끝남")
@@ -345,9 +346,18 @@ class Workspace(QMainWindow):
         body.addWidget(self.settings_page, 1)
         area.addLayout(body, 1)
         self.settings_pages = {}
+        # One in-session log of applied settings changes; every page footer shows the last change of its category.
+        self.settings_log = SettingsChangeLog()
 
-        def add_page(key, page):
+        def add_page(key, content, reset=None):
+            page = QWidget()
             page.setObjectName(f"settingsPage.{key}")
+            page_layout = QVBoxLayout(page)
+            page_layout.setContentsMargins(0, 0, 0, 0)
+            page_layout.setSpacing(0)
+            page_layout.addWidget(content, 1)
+            page.footer = SettingsFooter(key, self.settings_log, reset)
+            page_layout.addWidget(page.footer)
             self.settings_pages[key] = page
             self.settings_page.addWidget(page)
             return page
@@ -375,18 +385,18 @@ class Workspace(QMainWindow):
             store, self.refresh, overlay=lambda: self.overlay, ordinary_workspace=adopt_restored is not None,
             diagnose=self.diagnose, setup=self.open_setup,
             reset_workspace=self.request_workspace_reset, retry_reset_cleanup=self.retry_workspace_reset_cleanup,
-            notice=notice,
+            notice=notice, log=self.settings_log,
         )
         settings_layout.addWidget(self.preferences_panel)
         general.setWidget(options)
         general_layout.addWidget(general, 1)
         general_layout.addWidget(notice)
-        add_page("general", general_page)
+        add_page("general", general_page, lambda: self.preferences_panel.reset_defaults())
         from .qt_workspace_metadata import WorkspaceMetadataPanel
         self.metadata_settings = WorkspaceMetadataPanel(store, self.refresh)
         add_page("categories", scrolled(self.metadata_settings.categories_section))
         add_page("habits", scrolled(self.metadata_settings.habits_section))
-        self.ai_settings = AiSettings(store, self.refresh, inline_troubleshooting=False)
+        self.ai_settings = AiSettings(store, self.refresh, inline_troubleshooting=False, log=self.settings_log)
         self.ai_settings.engine_changed.connect(self.refresh_input_engine)
         self.ai_settings.status_changed.connect(self._refresh_settings_status)
         self.ai_settings.troubleshoot_requested.connect(lambda: self.show_settings_category("troubleshoot"))
@@ -395,10 +405,11 @@ class Workspace(QMainWindow):
         ai_layout = QVBoxLayout(ai_options)
         ai_layout.addWidget(self.ai_settings)
         ai_layout.addStretch()
-        self.ai_page = add_page("ai", scrolled(ai_options))
+        self.ai_page = add_page("ai", scrolled(ai_options), lambda: self.ai_settings.reset_transmission_default())
         from .qt_backup_settings import BackupSettings
-        self.backup_settings = BackupSettings(store, self.backup_guard, self.refresh, adopt_restored=adopt_restored)
-        add_page("backup", scrolled(self.backup_settings))
+        self.backup_settings = BackupSettings(store, self.backup_guard, self.refresh, adopt_restored=adopt_restored,
+                                              log=self.settings_log)
+        add_page("backup", scrolled(self.backup_settings), lambda: self.backup_settings.reset_defaults())
         # 문제 해결: 진단 · 다시 시작 · 위험 영역. AiSettings owns the engine-dependent diagnostic
         # controls and keeps deciding their visibility (refresh_engine), whichever page they sit on.
         trouble = QWidget()

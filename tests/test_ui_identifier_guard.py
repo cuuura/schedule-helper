@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 VISIBLE = (
     "AI 연결·등록", "세부 설정", "업무 구분·습관", "검색·기록·보고", "직접 등록", "업무 데이터 초기화…",
     "상시 패널 세부 설정", "＋  빠른 입력", "원본 사본 정리 다시 시도", "구분 추가…", "패널 설정 저장",
-    "조용하게", "일반적으로", "AI 대화",
+    "조용하게", "일반적으로", "AI 대화", "이 화면 기본값으로", "되돌리기",
 )
 LOOKUP = re.compile(r"\.(?:text|title|windowTitle)\(\)\s*==|tabText\(")
 INDEX = re.compile(
