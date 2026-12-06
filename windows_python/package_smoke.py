@@ -122,6 +122,37 @@ def verify_update_failure_and_recovery(current, previous, profile, legacy_db, ex
             withheld.rename(current_db)
 
 
+def verify_reset_after_upgrade(profile, legacy_db, expected):
+    """Exercise a disposable copy migrated by the packaged app from a real 0.8.5 DB."""
+    from schedule_helper.command_store import CommandService
+    from schedule_helper.desktop_store import DesktopStore
+    from schedule_helper.planning import PlanningStore
+
+    active = profile / "ScheduleHelper" / "data" / "schedule.db"
+    previous = legacy_db.read_bytes()
+    isolated = profile / "초기화 검증 사본"
+    isolated.mkdir()
+    path = PlanningStore.copy_database(active, isolated / "migrated.db")
+    with DesktopStore(path, product_profile=True, require_existing=True) as store:
+        service = CommandService(store)
+        store.save_category("이관 확인용 구분", "#164E63")
+        categories = store.categories(include_archived=True)
+        request = service.request_workspace_reset()
+        assert [(task["id"], task["title"]) for task in store.tasks()] == list(expected)
+        assert service.apply(request["id"], request["fingerprint"], permanent=True) == 1
+        assert service.apply(request["id"], request["fingerprint"], permanent=True) == 0
+
+    with DesktopStore(path, product_profile=True, require_existing=True) as reopened:
+        assert not reopened.tasks()
+        assert reopened.categories(include_archived=True) == categories
+        assert reopened.get_setting("work_end") == "16:45"
+        assert reopened._connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    with DesktopStore(active, read_only=True) as original:
+        assert [(task["id"], task["title"]) for task in original.tasks()] == list(expected)
+    assert legacy_db.read_bytes() == previous
+    print("Disposable 0.8.5 migration reset preserved settings, categories and the original profile", flush=True)
+
+
 def check_installed_upgrade(previous, current, install, profile, expected, pdf, silent):
     import winreg
     registration = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{65966A63-A51F-479C-80A3-FE004E6D025F}_is1"
@@ -149,6 +180,7 @@ def check_installed_upgrade(previous, current, install, profile, expected, pdf, 
         verify(install / "ScheduleHelper.exe", profile, pdf, expected_tasks=expected)
         verify_update_failure_and_recovery(install / "ScheduleHelper.exe", prior_app / "ScheduleHelper.exe",
                                            profile, legacy_db, expected)
+        verify_reset_after_upgrade(profile, legacy_db, expected)
         print("Existing installation upgraded in place and legacy task preserved", flush=True)
     finally:
         subprocess.run([install / "unins000.exe", *silent], check=True, timeout=120)
