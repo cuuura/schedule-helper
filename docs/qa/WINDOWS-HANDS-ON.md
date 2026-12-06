@@ -106,8 +106,23 @@ $jobs = foreach ($track in $tracks.GetEnumerator()) {
         foreach ($module in $modules.Split(',')) {
             $pattern = "test_$module.py"
             if (!(Test-Path -LiteralPath (Join-Path tests $pattern))) { throw "Missing: $pattern" }
-            & $exe -m unittest discover -s tests -p $pattern -v >> $log 2>&1
-            if ($LASTEXITCODE) { throw "$module failed. See $log" }
+            $stdout = Join-Path $logs "$module.out"
+            $stderr = Join-Path $logs "$module.err"
+            $proc = Start-Process -FilePath $exe -ArgumentList @('-m','unittest','discover','-s','tests','-p',$pattern,'-v') -WorkingDirectory $root -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -NoNewWindow
+            if (!$proc.WaitForExit(180000)) {
+                Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+                throw "$module timed out after 180s. See $stderr"
+            }
+            $report = Get-Content -LiteralPath $stderr -Raw
+            Add-Content -LiteralPath $log -Value $report
+            $count = [regex]::Match($report, '(?m)^Ran ([1-9][0-9]*) tests? in ')
+            if ($proc.ExitCode -ne 0 -or !$count.Success) {
+                throw "$module failed or did not run tests. See $log"
+            }
+            $total = [int]$count.Groups[1].Value
+            if ($report -match '(?m)^OK .*skipped=([0-9]+)' -and [int]$Matches[1] -eq $total) {
+                throw "$module skipped every test. See $log"
+            }
         }
     }
 }
