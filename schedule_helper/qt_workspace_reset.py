@@ -35,9 +35,9 @@ class WorkspaceResetDialog(QDialog):
         layout.addWidget(self.path_details)
 
         self.path_toggle = QPushButton("경로 자세히 보기")
-        self.path_toggle.setAccessibleDescription("작업공간과 복구 사본 경로를 표시합니다.")
+        self.path_toggle.setCheckable(True)
         self.path_toggle.setAutoDefault(False)
-        self.path_toggle.clicked.connect(self._toggle_paths)
+        self.path_toggle.toggled.connect(self._show_paths)
         layout.addWidget(self.path_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
 
         actions = QDialogButtonBox()
@@ -50,11 +50,7 @@ class WorkspaceResetDialog(QDialog):
         actions.rejected.connect(self.reject)
         layout.addWidget(actions)
 
-    def _toggle_paths(self):
-        shown = not self.path_details.isVisible()
+    def _show_paths(self, shown):
         self.path_details.setVisible(shown)
-        self.path_toggle.setAccessibleDescription(
-            "작업공간과 복구 사본 경로를 숨깁니다." if shown else "작업공간과 복구 사본 경로를 표시합니다."
-        )
         self.layout().activate()
         self.adjustSize()
