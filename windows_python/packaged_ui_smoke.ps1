@@ -390,7 +390,10 @@ function Request-WorkspaceReset($Window, [switch]$ExpandSettings) {
 function Confirm-WorkspaceResetPaths($Dialog) {
     $database = Join-Path $local 'ScheduleHelper\data\schedule.db'
     $backupDirectory = Join-Path (Split-Path -Parent $database) 'schedule-automatic-backups'
-    $details = Wait-Control $Dialog '경로 자세히 보기' $button
+    $details = Wait-Control $Dialog '경로 자세히 보기' $null
+    if ($details.Current.ControlType -notin @($button, $navigation)) {
+        throw 'The reset path disclosure is not an accessible button or checkbox'
+    }
     Click-Control $Dialog $details
     $visiblePaths = {
         foreach ($control in $Dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any)) {
@@ -405,7 +408,6 @@ function Confirm-WorkspaceResetPaths($Dialog) {
         return $false
     }
     [void](Wait-For 'Expanded reset details contain both complete isolated paths' $visiblePaths)
-    # Qt changes the text on the same native action when its detail pane expands.
     Click-Control $Dialog $details
     [void](Wait-For 'Collapse reset paths before capturing the confirmation' { -not (& $visiblePaths) })
 }
