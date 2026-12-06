@@ -1,6 +1,6 @@
 # AI 연결과 단일 선택 설정의 선행 시험
 
-**제품 질문:** Claude Code와 Codex의 구독 연결을 각각 관리하면서, 사용자가 선택한 한 엔진에만 요청이 가는가? 새 사용자가 설정을 열었을 때 Claude가 이미 선택·인증된 것처럼 보이는 문제도 확인한다. 시험은 전부 **미실행**이다.
+**제품 질문:** Claude Code와 Codex의 구독 연결을 각각 관리하면서, 사용자가 선택한 한 엔진에만 요청이 가는가? 새 사용자가 설정을 열었을 때 Claude가 이미 선택·인증된 것처럼 보이는 문제도 확인한다. 아래는 구현 전에 작성한 합격 기준이다. RC12의 합성·Windows 실행 결과와 남은 현장 조건은 [RC12 결과](RC12-RESULTS.md)에 기록한다.
 
 기준은 §4, §9.2, §12~14, Q47·48·65, 목업 7쪽의 ‘사용할 AI’와 ‘연결 다시 확인’이다. 목업 3·4쪽의 빠른 입력과 업무 대화에서도 같은 선택을 유지해야 한다. API 키를 쓰지 않는다는 후속 결정을 적용한다. AT-01·14·16·24·28·30 및 [사용자 여정 01·03~05·08](USER-JOURNEY.md), [현장 체크리스트](DEVICE-CHECKLIST.md)와 함께 실행한다. [명세](../design/ScheduleHelper_Design_v2.0.md) · [결정](../design/ScheduleHelper_Design_Review_v2.0.md) · [목업](../design/ScheduleHelper_Mockup.pdf) · [승인안 G](../../IMPLEMENTATION_PLAN.md) · [현재 인수 근거](../../PLAN_ACCEPTANCE.md)
 
