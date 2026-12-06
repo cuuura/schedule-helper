@@ -70,8 +70,13 @@ function Process-Windows {
 }
 
 function Get-Window([string]$Name) {
-    foreach ($item in (Process-Windows)) {
-        if ($item.Current.Name -eq $Name -and -not $item.Current.IsOffscreen) { return $item }
+    $title = [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, $Name)
+    $kind = [System.Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+    $match = [System.Windows.Automation.AndCondition]::new($title, $kind)
+    # Qt exposes owned modal dialogs below their parent in the Windows UIA tree.
+    foreach ($root in (Process-Windows)) {
+        $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Subtree, $match)
+        if ($item -and -not $item.Current.IsOffscreen) { return $item }
     }
 }
 
@@ -230,6 +235,7 @@ function Stop-Application {
 }
 
 $button = [System.Windows.Automation.ControlType]::Button
+$navigation = [System.Windows.Automation.ControlType]::CheckBox
 $edit = [System.Windows.Automation.ControlType]::Edit
 $tab = [System.Windows.Automation.ControlType]::TabItem
 $clipboard = [Windows.Forms.Clipboard]::GetDataObject()
@@ -257,14 +263,14 @@ try {
     Save-Window $window '01-empty-local-query'
 
     $script:stage = 'navigate settings and preserve the shared chat'
-    Press-Control $window '설정' $button
+    Press-Control $window '설정' $navigation
     [void](Wait-Control $window '근무 종료 시각' $null)
     Press-Control $window 'AI 연결·등록' $tab
     [void](Wait-Control $window '연결 확인' $button)
     Save-Window $window '02-connection-settings'
-    Press-Control $window '업무 기록' $button
+    Press-Control $window '업무 기록' $navigation
     [void](Wait-Control $window '검색·기록·보고' $tab)
-    Press-Control $window '통합 현황' $button
+    Press-Control $window '통합 현황' $navigation
     [void](Read-Chat $window '찾은 업무가 없습니다.')
 
     $script:stage = 'direct registration through the packaged dialog'
