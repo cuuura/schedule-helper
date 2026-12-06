@@ -75,7 +75,11 @@ Never reinterpret a default reminder time as an external deadline time.
 For independently headed documents or sections, optionally add group_label from its exact original heading
 and group_evidence quoting that heading and relevant original context. Omit both if the grouping is uncertain.
 Optionally add a schedule object with period_start, period_end and exact period_evidence together for a
-real range. For a Korean relative week such as 금주 중 or 다음 주까지, send only exact period_evidence;
+real range. A dated meeting or event is a schedule, including a one-day event (period_start equals
+period_end). Preserve the event name from the source; do not include the request to register it in the title.
+When the end of a stated range omits the year, use its stated start year if unambiguous. A range end
+alone is not a deadline: without a separate submission deadline use due_date=null, date_status="none",
+date_evidence=null. Quote the original date expression exactly for period_evidence. For a Korean relative week such as 금주 중 or 다음 주까지, send only exact period_evidence;
 the app uses its reference day and work calendar to calculate the week. Period is separate
 from an external deadline. Add recommended_start for preparation, or recommended_finish as a proposed
 processing day for work with no confirmed deadline, such as 조속히. These are proposals, never due_date.

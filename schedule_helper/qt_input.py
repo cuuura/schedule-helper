@@ -215,12 +215,24 @@ class _AnalysisAttempt:
 
 
 class _SourceLineEdit(QLineEdit):
+    def __init__(self):
+        super().__init__()
+        self.composing = False
+
+    def inputMethodEvent(self, event):
+        self.composing = bool(event.preeditString())
+        super().inputMethodEvent(event)
+
     def keyPressEvent(self, event):
-        super().keyPressEvent(event)
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            # QLineEdit has already handled the keystroke and its signals.
-            # Keep it from also activating the dialog's default button.
+            if self.composing:
+                QApplication.inputMethod().commit()
+            else:
+                super().keyPressEvent(event)
+            # Enter in the field owns the action and cannot activate a second button.
             event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class QuickInput(QDialog):
@@ -242,6 +254,7 @@ class QuickInput(QDialog):
         self.attachment_job = None
         self.last_preview = None
         self.attempt = None
+        self._starting = False
         self.setWindowTitle("빠른 입력 · 업무 비서")
         self.setObjectName("quickInput")
         self.setStyleSheet(_QUICK_INPUT_STYLE)
@@ -316,11 +329,12 @@ class QuickInput(QDialog):
         self.previews.setWidget(thumbnails)
         source.addWidget(self.previews)
         self.typed = _SourceLineEdit()
+        self.typed.setObjectName("quick.originalInput")
         self.typed.setMaxLength(12000)
-        self.typed.setPlaceholderText("업무 내용을 직접 입력한 뒤 Enter")
+        self.typed.setPlaceholderText("등록할 일정을 입력한 뒤 Enter")
         self.typed.setAccessibleName("직접 입력할 원문")
         self.typed.installEventFilter(self)
-        self.typed.returnPressed.connect(self.commit_typed)
+        self.typed.returnPressed.connect(self.submit_typed)
         self.typed.textChanged.connect(self.typed_changed)
         source.addWidget(self.typed)
         self.memo = _SourceLineEdit()
@@ -394,6 +408,7 @@ class QuickInput(QDialog):
         self.manual = button("직접 등록", self.manual_task)
         self.check_date = button("날짜 확인", self.edit_date)
         self.analyze_button = button("AI 분석", self.start, True)
+        self.analyze_button.setObjectName("quick.submit")
         self.cancel_button = button("분석 취소", self.cancel_analysis)
         self.cancel_button.setAccessibleName("진행 중인 분석 취소")
         self.approve_button = button("선택 업무 등록", self.approve, True)
@@ -431,9 +446,12 @@ class QuickInput(QDialog):
 
     def typed_changed(self):
         engine, _ = selection_snapshot(self.store)
+        typed = bool(self.typed.text().strip())
+        engine_ready = engine_problem(engine, source_registration=True) is None
+        action = "로 등록" if typed else "로 분석"
+        self.analyze_button.setText(engine_label(engine) + action if engine_ready else "AI 분석")
         self.analyze_button.setEnabled(not self.cancel and session_block_reason() is None
-                                       and engine_problem(engine, source_registration=True) is None
-                                       and bool(self.source_id or self.typed.text().strip()))
+                                       and engine_ready and bool(self.source_id or typed))
 
     def refresh_analysis_engine(self):
         pending = not self.analyze_button.isHidden()
@@ -445,7 +463,6 @@ class QuickInput(QDialog):
             self._context_selection = selection
             self.include_analysis_context.setChecked(False)
         problem = engine_problem(engine, source_registration=True)
-        self.analyze_button.setText(f"{engine_label(engine)}로 분석" if problem is None else "AI 분석")
         self.typed_changed()
         blocked = problem or session_block_reason()
         self.include_analysis_context.setEnabled(not blocked and self.cancel is None)
@@ -457,7 +474,7 @@ class QuickInput(QDialog):
             self.message.setText(f"{blocked}\n{codex_diagnostic_notice(self.store)}" if checking_codex else blocked)
         else:
             extra = ", 기존 분류 이름과 관련 업무 습관" if self.include_analysis_context.isChecked() else ""
-            self.message.setText(f"공식 {engine_label(engine)} 구독 CLI의 연결·권한 확인 뒤 선택한 원본, 메모, 접수 기준일{extra}를 전송합니다.")
+            self.message.setText(f"공식 {engine_label(engine)} 구독 CLI의 연결·권한 확인 뒤 선택한 원본, 메모, 접수 기준일{extra}을 전송합니다.")
 
     def _copy_diagnostics(self):
         from .ai_diagnostics import format_report
@@ -487,6 +504,14 @@ class QuickInput(QDialog):
             self.typed.clear()
             return True
         return not text
+
+    def submit_typed(self):
+        if self._starting or self.cancel or not self.typed.text().strip():
+            return
+        if self.analyze_button.isEnabled():
+            self.start()
+        else:
+            self.commit_typed()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -702,7 +727,7 @@ class QuickInput(QDialog):
             show_work_groups(self, self.store, self.store.work_groups_for_source(self.source_id))
 
     def save_memo(self):
-        if self.source_id and not self.memo.isReadOnly() and not self.cancel:
+        if self.source_id and not self.store.closed and not self.memo.isReadOnly() and not self.cancel:
             record = self.store.source(self.source_id)
             if record and record["memo"] != self.memo.text():
                 self.store.set_source_memo(self.source_id, self.memo.text())
@@ -1008,6 +1033,20 @@ class QuickInput(QDialog):
         dialog.exec()
 
     def start(self):
+        if self._starting or self.cancel or self.store.closed:
+            return
+        if self.typed.composing or self.memo.composing:
+            self.message.setText("한글 입력을 마친 뒤 등록하세요.")
+            return
+        self._starting = True
+        try:
+            self._start_analysis()
+        except (DatabaseError, OSError):
+            self.message.setText("자료를 읽거나 저장하지 못했습니다. 자료함을 확인하고 다시 시도하세요.")
+        finally:
+            self._starting = False
+
+    def _start_analysis(self):
         if self.voice_capture_active() or self._editing_voice:
             self.message.setText("받아쓰기를 마친 뒤 분석하세요.")
             return
@@ -1018,10 +1057,12 @@ class QuickInput(QDialog):
         if record and record["has_receipt"]:
             replay = self.store.replay_receipt(self.source_id)
             if replay == "applied":
+                added = 0
                 if session_block_reason() is None:
                     from .operations import apply_auto
-                    apply_auto(self.store, self.source_id)
+                    added = apply_auto(self.store, self.source_id)
                 self.reload()
+                self._show_auto_registered(added)
                 self.updated.emit()
                 return
             if replay == "rejected":
@@ -1110,7 +1151,7 @@ class QuickInput(QDialog):
         self.dismiss_button.setEnabled(False)
         self.typed.setReadOnly(True)
         self.memo.setReadOnly(True)
-        self.message.setText("원본을 저장했습니다. 구독과 도구 차단 상태를 확인한 뒤 분석합니다.")
+        self.message.setText("등록 중 · 원본을 저장했습니다. 구독과 실행 권한을 확인한 뒤 분석합니다.")
 
         def run():
             try:
@@ -1147,7 +1188,7 @@ class QuickInput(QDialog):
             self.message.setText("분석을 취소하고 있습니다.")
 
     def receive(self, attempt, raw, error):
-        if self.attempt is not attempt:
+        if self.attempt is not attempt or self.store.closed:
             return
         self.attempt = None
         self.cancel = None
@@ -1190,8 +1231,7 @@ class QuickInput(QDialog):
             from .operations import apply_auto
             added = apply_auto(self.store, source)
             self.reload()
-            if added:
-                self.message.setText(f"자동 등록 {added}건 · 설정에서 취소할 수 있습니다.")
+            self._show_auto_registered(added)
             self.updated.emit()
         except (ValueError, RuntimeError, DatabaseError) as exc:
             self._report_analysis(attempt, getattr(exc, "code", "storage_failed"), received=raw is not None, error=exc)
@@ -1200,6 +1240,12 @@ class QuickInput(QDialog):
             self.copy_diagnostics.show()
         finally:
             self.analysis_changed.emit()
+
+    def _show_auto_registered(self, added):
+        if added:
+            pending = self.results.count()
+            review = f" · 확인 대기 {pending}건" if pending else ""
+            self.message.setText(f"자동 등록 {added}건{review}")
 
     def edit_date(self, *args):
         item = self.results.currentItem()

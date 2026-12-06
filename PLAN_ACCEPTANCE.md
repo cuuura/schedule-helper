@@ -6,6 +6,18 @@
 
 Codex·Claude Code 연결 버튼, 진행 표시, 지원용 진단 복사와 공식 CLI 무자료 확인 범위는 [에이전트 연결 시험 기록](docs/qa/CLAUDE-21309-REGISTRATION.md)에 정리했다.
 
+## Codex로 빠른 입력에서 일정 등록 (2026-12-06)
+
+§3.1·4.1·4.4·9·11, Q57·65, 목업 3쪽, AT-01·02. 위험도 기반 기본값에서 사용자가 직접 입력한 명확한 하루·기간 일정을 **Codex로 등록** 또는 Enter로 한 번에 등록하도록 구현했다. 업무·기간·원문 연결이 함께 저장되고, 별도 마감이 없으면 실제 마감은 비워 둔다. 확인 우선 모드와 불명확한 원문은 확인함으로 보낸다.
+
+| 검증 경로 | 확인한 결과 |
+|---|---|
+| 합성 응답 + PySide6 버튼 및 Enter | 각 경로에서 1건만 등록. DB를 다시 열어 2027-01-28 시작과 01-29 종료를 확인. 하루 일정, 부정문 보류, 취소도 회귀 시험으로 확인. [실행 화면](docs/qa/captures/codex-period-qt.png) |
+| 공식 Linux CLI 0.174.0 + 로컬 합성 응답기 | 텍스트·PNG·일시적 HTTP 503 복구 각 1회 성공. 앱이 시작한 턴은 각 1개. [재현 명령과 결과](docs/qa/AI-REGISTRATION-DELIVERY.md) |
+| Windows EXE + 로그인한 실제 Codex 구독 | 미실행. 현재 환경에는 해당 데스크톱과 시험 계정이 없다. 실제 버튼으로 등록하고 종료·재실행 후 날짜별 달력과 DB까지 검사하는 [Windows 실행 절차](docs/qa/CODEX-PERIOD-WINDOWS.md)를 추가했다. |
+
+전체 회귀는 Linux 독립 Python 3.12.14에서 `QT_QPA_PLATFORM=offscreen python -m windows_python.test_suite`로 실행했다. 총 769건 중 762건 통과, 3건 건너뜀, 4건 실패. 변경 전 기준과 같은 실패로, 설정 창 좁은 너비의 스크롤 1건과 Windows 시작프로그램 레지스트리 관련 3건이다.
+
 ## 설정·탐색 개편 (2026-12-06, 브랜치 claude/settings-nav-redesign)
 
 §7.1 탭 목적지와 설정 범주, §7.2 즉시 실행 취소·키보드·기본값 복원, Q48·Q53·Q54·Q56·Q61, 목업 4·6·7쪽, AT-12·13·14·16·24·25·27·28·30. 설계는 [설정 화면과 상단 탐색 고도화안](docs/ux/settings-nav/README.md), 시나리오와 SN-00~26 결과는 [SETTINGS-NAV-REDESIGN](docs/qa/SETTINGS-NAV-REDESIGN.md), 구현 캡처와 목업 대조는 README 10절이다. DB 구조 변경과 기능 삭제는 없다. **모두 합성 DB·offscreen Qt 시험과 Windows 스냅샷까지이며 실제 125·150% 모니터와 패키지 UI 스모크는 실행하지 못했다(실기 미검증).**

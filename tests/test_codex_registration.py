@@ -169,6 +169,24 @@ class CodexRegistrationTests(unittest.TestCase):
                 self.assertNotIn('private-trace', str(error.exception))
                 self.assertEqual(sum(f['method'] == 'turn/start' for f in pipe.sent), 1)
 
+    def test_official_reconnect_notice_can_complete_without_a_second_turn_start(self):
+        from schedule_helper import codex_registration as adapter
+
+        transient = {'message': 'private traceback',
+                     'codexErrorInfo': {'responseStreamDisconnected': {'httpStatusCode': 503}}}
+        reconnect = notice('error', threadId=THREAD, turnId=TURN, error=transient, willRetry=True)
+        pipe = ScriptedPipe(reconnect, item(), complete())
+        self.assertEqual(adapter._analyze_synthetic(pipe, TEXT), adapter._fixture_wire_receipt(RECEIPT))
+        self.assertEqual(sum(frame['method'] == 'turn/start' for frame in pipe.sent), 1)
+
+        for marker in (False, 'true', True):
+            details = transient if marker is not True else {'message': 'private traceback', 'codexErrorInfo': 'unauthorized'}
+            terminal = notice('error', threadId=THREAD, turnId=TURN, error=details, willRetry=marker)
+            with self.subTest(marker=marker), self.assertRaises(adapter.CodexRegistrationError) as failure:
+                adapter._analyze_synthetic(ScriptedPipe(terminal, item(), complete()), TEXT)
+            self.assertEqual(failure.exception.code, 'auth' if marker is True else 'network')
+            self.assertNotIn('private traceback', str(failure.exception))
+
     def test_reopen_preserves_raw_codex_receipt_until_validation(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

@@ -444,7 +444,12 @@ def _read_turn(wire, thread_id, turn_id, pending):
             if delta_size > MAX_RECEIPT_BYTES:
                 raise CodexRegistrationError('invalid_response')
         elif method == 'error':
-            raise _provider_error(params.get('error'))
+            failure = _provider_error(params.get('error'))
+            # The server can reconnect within this same turn. Only a recognized
+            # transient connection notice can precede a usable terminal reply.
+            if params.get('willRetry') is True and failure.code == 'network':
+                continue
+            raise failure
 
 
 def _append_final(item, previous):

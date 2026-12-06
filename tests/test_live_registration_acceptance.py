@@ -121,14 +121,46 @@ class LiveRegistrationAcceptanceTests(unittest.TestCase):
         with (patch.object(qa, "_is_windows", return_value=True),
               patch.object(codex, "check_subscription", return_value=connection),
               patch.object(codex, "registration_transport_available", return_value=True),
-              patch.object(codex_registration, "analyze_receipt", side_effect=analyze) as adapter):
+              patch.object(codex_registration, "analyze_receipt", side_effect=analyze) as adapter,
+              patch.object(qa.DesktopStore, "approve", side_effect=AssertionError("Period trial requested manual approval"))):
             status, report = qa.run("codex", suite="period", allow_synthetic_transmission=True)
         adapter.assert_called_once()
         self.assertEqual((status, report["status"], report["source_attempted"], report["live_receipts"]),
                          (0, "verified", 1, 1))
         case = report["cases"][0]
+        self.assertEqual((case["review_mode"], case["auto_registered"], case["registered"]), ("risk", 1, 1))
+        self.assertTrue(case["receipt_reopened"] and case["sources_verified"] and case["idempotent"])
+        self.assertTrue(case["period_evidence_verified"])
         self.assertEqual(case["calendar_period"], {"start": "2027-01-28", "end": "2027-01-29"})
         self.assertEqual(case["calendar_deadlines"], [])
+
+    def test_period_suite_reports_pending_review_after_policy_tightens(self):
+        product_apply_auto = qa.apply_auto
+
+        def analyze(*args, on_source_attempt, **options):
+            on_source_attempt()
+            return json.dumps({"tasks": [dict(title="1학기 예비수강신청", due_date=None, date_status="none", date_evidence=None,
+                                              schedule=dict(period_start="2027-01-28", period_end="2027-01-29",
+                                                            period_evidence="2027년 1월 28일부터 1월 29일까지"))]})
+
+        modes = []
+
+        def select_conservative_mode(store, source):
+            modes.append(qa.registration_review_mode(store))
+            qa.set_review_mode(store, "confirm")
+            return product_apply_auto(store, source)
+
+        with (patch.object(qa, "_is_windows", return_value=True),
+              patch.object(claude, "check_subscription", return_value="2.1.309"),
+              patch.object(claude, "analyze_receipt", side_effect=analyze),
+              patch.object(qa, "apply_auto", side_effect=select_conservative_mode),
+              patch.object(qa.DesktopStore, "approve", side_effect=AssertionError("Period trial requested manual approval"))):
+            status, report = qa.run("claude-code", suite="period", allow_synthetic_transmission=True)
+        case = report["cases"][0]
+        self.assertEqual(modes, [1, 0])
+        self.assertEqual((status, case["status"], case["review_mode"], case["auto_registered"], case["registered"]),
+                         (1, "review_required", "risk", 0, 0))
+        self.assertTrue(case["receipt_reopened"])
 
     def test_cli_does_not_contact_engines_without_windows_and_opt_in(self):
         with TemporaryDirectory() as folder, patch.object(claude, "check_subscription") as auth:

@@ -50,6 +50,12 @@ class AiDiagnosticsTests(unittest.TestCase):
             self.assertEqual(reopened.tasks(), [])
             self.assertEqual(reopened.sources(), [])
 
+    def test_restricted_codex_profile_is_in_support_report_after_restart(self):
+        with DesktopStore(self.path) as store:
+            diagnostics.record(store, "codex", "connection", status="verified", metadata_status="restricted")
+        with DesktopStore(self.path) as store:
+            self.assertIn("등록 사전 점검 확인 [restricted]", diagnostics.format_report(store, "codex"))
+
     def test_codex_connection_reasons_keep_fixed_codes_and_provider_label(self):
         with DesktopStore(self.path) as store:
             for status in ("unverified", "unsigned_cli", "login_unverified", "version_unreadable", "unsupported_platform"):

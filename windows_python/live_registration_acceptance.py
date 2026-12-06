@@ -14,8 +14,10 @@ from threading import Event
 
 from schedule_helper import __version__, claude, codex, codex_registration
 from schedule_helper.ai_selection import CLAUDE, CODEX
+from schedule_helper.command_store import registration_review_mode, set_review_mode
 from schedule_helper.deadline_evidence import requires_date_confirmation
 from schedule_helper.desktop_store import DesktopStore
+from schedule_helper.operations import apply_auto
 from schedule_helper.registration_probe import _matches_notice_task
 from schedule_helper.subscription_probe import load_fixtures, write_report
 from schedule_helper.task_chat import _mentioned_dates
@@ -71,19 +73,19 @@ def _matches_role(title, role):
     return _IMAGE_TITLES[role].fullmatch("".join(title.split()).rstrip(".")) is not None
 
 
+def _matches_period(fixture, proposals, claims):
+    if len(proposals) != 1 or len(claims) != 1:
+        return False
+    item = proposals[0]
+    schedule = item.get("schedule") or {}
+    return (item["date_status"] == "none" and item["due_date"] is None
+            and (schedule.get("period_start"), schedule.get("period_end")) == fixture.period
+            and "예비수강신청" in "".join(item["title"].split())
+            and claims[0].get("due_time") is None and claims[0].get("condition") is None)
+
+
 def _approval_choices(fixture, proposals, claims):
     """Require exact proposed dates and expected task roles before acting as fixture reviewer."""
-    if fixture.period:
-        if len(proposals) == 1:
-            item = proposals[0]
-            schedule = item.get("schedule") or {}
-            if (item["date_status"] == "none" and item["due_date"] is None
-                    and (schedule.get("period_start"), schedule.get("period_end")) == fixture.period
-                    and "예비수강신청" in "".join(item["title"].split())
-                    and not (claims[0].get("due_time") or claims[0].get("condition"))):
-                # The verified period is already persisted from the receipt. This only confirms no external deadline.
-                return {item["position"]: None} if requires_date_confirmation(item) else {}
-        return None
     expected = dict(fixture.due_roles)
     observed = Counter(proposal["due_date"] for proposal in proposals if proposal["date_status"] == "explicit")
     if len(proposals) != len(expected) or observed != Counter(expected.keys()):
@@ -150,13 +152,17 @@ def _registration(app, db, fixture, engine, version, timeout, cancel):
               "expected_deadlines": expected_dates, "source_attempted": 0, "receipt_received": False,
               "receipt_reopened": False, "registered": 0, "calendar_deadlines": [], "expected_groups": fixture.groups}
     if fixture.period:
-        result["expected_period"] = dict(zip(("start", "end"), fixture.period))
+        result.update(expected_period=dict(zip(("start", "end"), fixture.period)),
+                      review_mode="risk", auto_registered=0)
 
     def attempted():
         result["source_attempted"] = 1
 
     try:
         with DesktopStore(db) as store:
+            if fixture.period:
+                set_review_mode(store, "risk")
+            review_mode = registration_review_mode(store) if fixture.period else 0
             sentinel = store.add_manual("개발 인수 시험의 기존 업무", "2028-03-01")
             original_task = store.tasks()[0]
             source = store.create_source(fixture.text, images=fixture.images)
@@ -176,7 +182,8 @@ def _registration(app, db, fixture, engine, version, timeout, cancel):
                                                          on_source_attempt=attempted, transmission_guard=authorized,
                                                          required_version=version)
             result["receipt_received"] = True
-            if not store.save_receipt(source, raw, expected_revision=revision, codex_wire=engine == CODEX):
+            if not store.save_receipt(source, raw, expected_revision=revision, review_mode=review_mode,
+                                      codex_wire=engine == CODEX):
                 return result
         with DesktopStore(db) as reopened:
             source_data = reopened.source(source)
@@ -189,24 +196,35 @@ def _registration(app, db, fixture, engine, version, timeout, cancel):
                 return result
             proposals = reopened.source(source)["proposals"]
             parsed = codex_registration.parse_saved_receipt(raw) if engine == CODEX else claude.parse_receipt(raw)
-            confirmed = _approval_choices(fixture, proposals, parsed["tasks"])
-            if confirmed is None:
-                result["status"] = "proposal_mismatch"
-                return result
-            positions = [proposal["position"] for proposal in proposals]
-            result["reviewed_image_dates"] = len(confirmed) if fixture.images else 0
-            if reopened.approve(source, positions, confirmed_dates=confirmed) != len(positions):
-                return result
+            if fixture.period:
+                result["auto_registered"] = apply_auto(reopened, source)
+                period_matches = _matches_period(fixture, proposals, parsed["tasks"])
+            else:
+                confirmed = _approval_choices(fixture, proposals, parsed["tasks"])
+                if confirmed is None:
+                    result["status"] = "proposal_mismatch"
+                    return result
+                positions = [proposal["position"] for proposal in proposals]
+                result["reviewed_image_dates"] = len(confirmed) if fixture.images else 0
+                if reopened.approve(source, positions, confirmed_dates=confirmed) != len(positions):
+                    return result
         with DesktopStore(db) as reopened:
             rows = reopened.tasks()
             tasks = [row for row in rows if row["id"] != sentinel]
             result["registered"] = len(tasks)
-            result["idempotent"] = reopened.replay_receipt(source) == "missing" and reopened.approve(source, positions) == 0
+            result["idempotent"] = reopened.replay_receipt(source) == "missing" and (
+                apply_auto(reopened, source) if fixture.period else reopened.approve(source, positions)) == 0
             result["existing_task_unchanged"] = [row for row in rows if row["id"] == sentinel] == [original_task]
             stored = reopened.source(source)
             result["sources_verified"] = bool(stored and stored["input"] == fixture.text
                                               and stored["images"] == list(fixture.images) and all(
                 [item["id"] for item in reopened.linked_sources(row["id"])] == [source] for row in tasks))
+            if fixture.period and not period_matches:
+                result["status"] = "proposal_mismatch"
+                return result
+            if fixture.period and result["auto_registered"] == 0 and stored and stored["state"] == "ready":
+                result["status"] = "review_required"
+                return result
             if (not result["idempotent"] or not result["existing_task_unchanged"] or not result["sources_verified"]
                     or Counter(row["due"] for row in tasks if row["due"]) != Counter(expected_dates)):
                 return result
@@ -219,7 +237,13 @@ def _registration(app, db, fixture, engine, version, timeout, cancel):
                     key: next((day for _, kind, day in calendar if kind == caption), None)
                     for key, caption in (("start", "기간 시작"), ("end", "기간 끝"))
                 }
-                if len(tasks) != 1:
+                if len(tasks) != 1 or result["auto_registered"] != 1:
+                    return result
+                task = tasks[0]
+                evidence = task.get("period_evidence")
+                result["period_evidence_verified"] = bool(evidence and evidence in fixture.text)
+                if (not result["period_evidence_verified"] or task.get("deadline_precision") != "period"
+                        or (task.get("period_start"), task.get("period_end")) != fixture.period):
                     return result
                 expected.extend((tasks[0]["id"], caption, day)
                                 for caption, day in zip(("기간 시작", "기간 끝"), fixture.period))

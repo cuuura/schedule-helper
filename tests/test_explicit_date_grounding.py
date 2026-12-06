@@ -88,6 +88,7 @@ class ExplicitDateGroundingTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "omitted.sqlite"
             with DesktopStore(path) as store:
+                store.set_setting("command_review_mode", "auto")
                 sources = [store.create_source(line) for line in cases]
                 sources.append(store.create_source(TITLE, images=[("image/png", IMAGE.read_bytes())]))
                 sources.append(store.create_source(TITLE, documents=[{

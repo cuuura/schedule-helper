@@ -54,7 +54,7 @@ _PHASES = {
     "connection": "연결 확인", "preparation": "준비", "preflight": "자료 전송 전 점검",
     "response": "응답 수신", "validation": "응답 검증", "storage": "저장 확인", "complete": "완료",
 }
-_METADATA = {"unsupported": "조회 미지원", "unverified": "격리 미검증", "policy": "설정 또는 정책 제한",
+_METADATA = {"restricted": "등록 사전 점검 확인", "unsupported": "조회 미지원", "unverified": "격리 미검증", "policy": "설정 또는 정책 제한",
              "failed": "조회 실패", "cancelled": "취소"}
 _MISMATCHES = {"task_count": "업무 수", "task_identity": "업무 내용", "deadline": "마감일",
                "deadline_evidence": "마감 근거", "unexpected_time": "시각", "unexpected_condition": "조건"}
@@ -221,7 +221,7 @@ def _describe(provider, label, record, connection_version):
     if (check := record.get("isolation_check")):
         lines.append(f"  격리 확인 · {_isolation_checks(provider)[check]} [{check}]")
     if (metadata := record.get("metadata_status")):
-        lines.append(f"  도구 목록 진단 · {_METADATA[metadata]} [{metadata}]")
+        lines.append(f"  Codex 연결 진단 · {_METADATA[metadata]} [{metadata}]")
     if "custom_config_ignored" in record:
         lines.append(f"  사용자 설정 경로 지정 감지 · {_yes_no(record['custom_config_ignored'])}")
     if (mismatches := record.get("mismatch_fields")):

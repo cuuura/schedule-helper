@@ -35,7 +35,10 @@ ALLOWED_NAMES = {
     "원본 보관됨 · 캡처 2장": "' · '.join(['원본 보관됨', '캡처 2장']) in qt_input (checked separately below)",
     "원본 캡처 1": "f'원본 캡처 {idx}' in qt_input (checked separately below)",
     "원본 캡처 2": "f'원본 캡처 {idx}' in qt_input (checked separately below)",
-    "Claude Code로 분석": "f'{engine_label(engine)}로 분석' in qt_input (checked separately below)",
+    "Claude Code로 분석": "engine label with the no-typed-text analysis action in qt_input",
+    "Claude Code로 등록": "engine label with the typed registration action in qt_input",
+    "Codex로 등록": "engine label with the typed registration action in qt_input",
+    "자동 등록 1건": "f'자동 등록 {added}건{review}' in qt_input",
     "미처리 자료함, 1건": "f'{name}, {count}건' in qt_navigation._update_names (checked separately below)",
     "원본 캡처 $Number": "f'원본 캡처 {idx}' in qt_input (checked separately below)",
 }
@@ -64,6 +67,7 @@ def unquote(token):
 def literal_fragments(pattern):
     """Plain-text pieces of a literal or regex name: anchors and escapes removed, split at regex syntax."""
     text = re.sub(r"\\([.\-·()])", r"\1", pattern.removeprefix("^").removesuffix("$"))
+    text = re.sub(r"\{\d+(?:,\d*)?\}", "", text)
     pieces = re.split(r"\[[^\]]*\]|\\[a-zA-Z][*+?]?|[*+?|]", text)
     return [piece.strip() for piece in pieces if re.search(r"[가-힣A-Za-z]", piece)]
 
@@ -126,11 +130,24 @@ class PackagedSmokeStringTests(unittest.TestCase):
 
     def test_dynamic_names_still_have_their_producers(self):
         self.assertIn("로 분석", self.source)
+        self.assertIn("로 등록", self.source)
         self.assertIn('f"{name}, {count}건"', self.source)
         self.assertIn('f"원본 캡처 {idx}"', self.source)
         self.assertIn('" · ".join(["원본 보관됨", *amounts])', self.source)
-        for name in ("Claude Code로 분석", "미처리 자료함, 1건", "원본 캡처 $Number"):
+        self.assertIn('f"자동 등록 {added}건{review}"', self.source)
+        self.assertIn('f"{self.view_month.year}년 {self.view_month.month}월"', self.source)
+        for name in ("Claude Code로 분석", "Claude Code로 등록", "Codex로 등록", "자동 등록 1건",
+                     "미처리 자료함, 1건", "원본 캡처 $Number"):
             self.assertIn(name, ALLOWED_NAMES)
+
+    def test_live_codex_scenario_requires_opt_in_and_is_not_invoked_by_ci(self):
+        start = self.text.index("if ($Scenario -eq 'CodexPeriod')")
+        guard = self.text.index("if (-not $AllowSyntheticTransmission)", start)
+        self.assertLess(guard, self.text.index("Add-Type"))
+        for workflow in (ROOT / ".github" / "workflows").glob("*.yml"):
+            body = workflow.read_text(encoding="utf-8")
+            self.assertNotIn("-Scenario CodexPeriod", body)
+            self.assertNotIn("-AllowSyntheticTransmission", body)
 
     def test_allowlist_entries_are_actually_used(self):
         used = {name.removeprefix("^").removesuffix("$") for name in re.findall(r"'([^']*)'", self.text)}
