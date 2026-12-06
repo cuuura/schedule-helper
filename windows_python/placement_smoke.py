@@ -310,9 +310,14 @@ def main(root: Path) -> None:
         if overlay._alert is None or not overlay._alert.isVisible():
             raise AssertionError("persistent reminder did not stay visible during foreground observation")
         overlay._alert.hide()
+        initial_display = first_screen.name()
         foreground_evidence["workspace_yield"] = workspace_yield(external_hwnd, first_screen, target_monitor)
 
-        other_screens = [screen for screen in app.screens() if screen != first_screen]
+        # Destroying the temporary dashboard can invalidate a borrowed PySide
+        # QScreen wrapper. Resolve the same monitor again from the application.
+        displays = {screen.name(): screen for screen in app.screens()}
+        first_screen = displays[initial_display]
+        other_screens = [screen for name, screen in displays.items() if name != initial_display]
         if other_screens:
             # Launch the same floating panel on each real screen by selecting it with
             # the pointer. This does not change DPI settings or simulate another display.
