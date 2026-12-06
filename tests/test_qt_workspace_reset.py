@@ -114,6 +114,19 @@ class WorkspaceResetQtTests(TestCase):
         self.assertEqual(len(self.store.tasks()), 1)
         self.assertTrue(self.window.isVisible())
 
+    def test_reset_needs_the_same_cancel_default_approval_in_every_review_mode(self):
+        for mode in ("confirm", "risk", "auto"):
+            with self.subTest(mode=mode):
+                self.store.set_setting("command_review_mode", mode)
+                index = self._request_from_settings()
+
+                def cancel(modal):
+                    self._assert_scope(modal)
+                    QTest.keyClick(modal, Qt.Key.Key_Escape)
+
+                self._activate_row(index, [cancel])
+                self.assertEqual(len(self.store.tasks()), 1)
+
     def test_path_disclosure_keeps_its_korean_label_and_toggles_both_paths(self):
         index = self._request_from_settings()
 

@@ -60,7 +60,7 @@ class RecurrenceCommandTests(TestCase):
 
     def test_conversation_routes_create_read_update_skip_and_stop_through_review(self):
         service = CommandService(self.store)
-        self.store.set_setting("command_review_mode", "auto")
+        self.store.set_setting("command_review_mode", "risk")  # P8: 자동 처리 now applies these at once (test_auto_mode)
 
         def propose(question, action, payload, rule_id=None):
             request = service.begin(question, repeat_ids=(rule_id,) if rule_id else ())

@@ -264,6 +264,14 @@ def _caption(day, clock):
     return f"{day} {clock}" if day and clock else f"{day} (시각 미지정)" if day else "없음"
 
 
+def _annual_cancellation(db, item, token, targets):
+    """Cancelling a task converted from an annual forecast raises the Q64 question, so approval stays required."""
+    if item["action"] != "SET_STATUS" or item["payload"].get("status") != "CANCELLED" or not token or token.startswith("new:"):
+        return False
+    return db.execute("SELECT 1 FROM annual_decisions WHERE task_id=? AND state='올해도 진행'",
+                      (targets[token]["task_id"],)).fetchone() is not None
+
+
 def _planned_snapshot(payload):
     return {"state": {"tasks": {"title": payload["title"], "completed_at": None, "reminder_at": None},
                       "task_deadlines": {"due_date": payload.get("date")}, "task_plan": {"due_time": payload.get("time")},
@@ -797,9 +805,14 @@ class CommandService:
                         blocked.add(item["id"])
                 else:
                     state = "ready"
-                    candidate_auto = (mode != "confirm" and not parsed["clarifications"]
-                                      and len(by_target) <= 1 and action not in _REVIEWED
-                                      and token not in guarded and not item["depends_on"] and not held)
+                    # 자동 처리(§4.4): explicit commands apply at once, including reschedule, multi-target batches,
+                    # reopening, repetition and habit commands. Annual-converted cancellation (Q64) is still approved.
+                    if mode == "auto":
+                        candidate_auto = not parsed["clarifications"] and not _annual_cancellation(db, item, token, targets)
+                    else:
+                        candidate_auto = (mode != "confirm" and not parsed["clarifications"]
+                                          and len(by_target) <= 1 and action not in _REVIEWED
+                                          and token not in guarded and not item["depends_on"] and not held)
                     (auto if candidate_auto else held).append(item)
                     summaries.append(_summary(item, snapshot, options))
                 db.execute("INSERT INTO command_items VALUES (?,?,?,?,?)",
@@ -811,7 +824,8 @@ class CommandService:
                 details.append(f"확인할 수 없는 명령 {len(blocked)}건을 보류했습니다.")
             summary = "\n\n".join(details) or "변경할 내용을 확인해 주세요."
             fingerprint = sha256(_json(dict(request=batch["request_key"], targets=targets, commands=operations)).encode()).hexdigest()
-            if held and auto:
+            # All or nothing: a held command, or in 자동 처리 a blocked one, holds the whole batch for review.
+            if (held or (mode == "auto" and blocked)) and auto:
                 held_ids = {item["id"] for item in (*auto, *held)}
                 held = [item for item in operations if item["id"] in held_ids]
                 auto = []

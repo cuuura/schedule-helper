@@ -13,7 +13,7 @@ Codex·Claude Code 연결 버튼, 진행 표시, 지원용 진단 복사와 공�
 | 항목 | 상태 | 근거 (시험 · 캡처) | 미검증 |
 |---|---|---|---|
 | 설정 범주 6개·상태 줄·즉시 적용·되돌리기·이 화면 기본값으로 | 구현됨, 실기 미검증 | `tests/test_settings_categories.py` · `test_settings_apply.py` · [일반](docs/ux/settings-nav/after/settings.png) · [고급](docs/ux/settings-nav/after/advanced.png) · [AI 연결](docs/ux/settings-nav/after/connection.png) | Windows 로그인 시 실행(레지스트리)·전역 단축키의 실기 동작 |
-| 문구 정리: 사용할 AI · AI가 바꿀 때(항상 확인/중요한 것만 확인/자동 처리) · 화면 위에 띄우기 · 마우스를 올렸을 때 보이는 정도(표시 = 100 − 저장값) | 구현됨(저장값·키 불변) | `test_settings_apply.py`(SN-12 왕복, 모드 순서) · `test_qt_preferences_pairwise.py` | 자동 처리와 중요한 것만 확인은 현재 명령 처리에서 같은 후보를 쓴다(`command_store._REVIEWED`): 차이는 등록 쪽 `ai_review_mode`에만 있다. 안내 문구는 이 사실에 맞춰 썼다 |
+| 문구 정리: 사용할 AI · AI가 바꿀 때(항상 확인/중요한 것만 확인/자동 처리) · 화면 위에 띄우기 · 마우스를 올렸을 때 보이는 정도(표시 = 100 − 저장값) | 구현됨(저장값·키 불변) | `test_settings_apply.py`(SN-12 왕복, 모드 순서) · `test_qt_preferences_pairwise.py` | P8(SN-27~31)에서 자동 처리를 분리했다: 자동 처리는 명시성 검사를 통과한 명령을 마감일 변경·복수 업무·완료 재개·반복·습관까지 즉시 반영하고 변경 이력·되돌리기를 남긴다(`command_store.replay`, `test_auto_mode.py`). 영구 삭제·초기화·연간 전환 업무 취소는 모든 모드에서 승인. 중요한 것만 확인은 종전과 같다. 등록 쪽 `ai_review_mode`는 변경 없음 |
 | 상단 탐색(그룹·배지·좁은 창 접힘) | 구현됨, 실기 미검증 | `tests/test_qt_navigation.py` · [넓은 창](docs/ux/settings-nav/after/dashboard.png) · [좁은 창](docs/ux/settings-nav/after/compact.png) | 125·150% 배율에서의 접힘 폭, 포커스 표시 |
 | 백업·복구 범주와 보관된 업무(업무 기록) | 구현됨, 실기 미검증 | `tests/test_records_archive.py`(보관 시각 KST 표시 포함) · [백업·복구](docs/ux/settings-nav/after/backup.png) · [업무 기록](docs/ux/settings-nav/after/records.png) | 실제 외장·OneDrive 폴더, 복원 후 재시작 |
 | 확인함에서 대기 재확인·학습 제안 처리 | 구현됨 | `tests/test_review_actions.py` · [확인함](docs/ux/settings-nav/after/inbox.png) · [대기 재확인 선택](docs/ux/settings-nav/after/review-actions.png) | 실제 알림 시각 경과 후의 흐름 |

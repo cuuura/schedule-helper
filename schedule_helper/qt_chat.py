@@ -632,7 +632,8 @@ class TaskChat(QWidget):
             else:
                 result = self.commands.save(request_id, proposal)
                 self.command_review_id = request_id if self.commands.review(request_id) else None
-                self.notice.setText(f"{result['applied']}건 적용 · {result['pending']}건 확인 대기"
+                # What changed (before -> after) stays visible next to the undo button (§4.4).
+                self.notice.setText(f"{result['applied']}건 적용 · {result['pending']}건 확인 대기\n{result['summary']}"
                                     if result["applied"] else result["summary"])
         except CommandReceiptError:
             self.commands.dismiss(request_id, failed=True)
