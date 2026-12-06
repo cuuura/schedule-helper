@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from html import escape
+import re
 import sqlite3
 from threading import Event, Thread
 
@@ -14,23 +16,84 @@ from PySide6.QtWidgets import (
 )
 
 from .claude import ClaudeError, disable_ai_for_session, propose_task_commands, session_block_reason
-from .command_store import CommandReceiptError, CommandService, can_begin_without_task, command_requested
+from .command_store import CommandReceiptError, CommandService, can_begin_without_task, change_requested
 from . import recurrence_commands
+
+
+_FOLLOW_UP = re.compile(
+    r"(?:오늘|내일|모레|(?:이번|다음)\s*주(?:\s*[월화수목금토일]요일)?|"
+    r"\d{4}-\d{2}-\d{2}|(?:\d{1,2}\s*월\s*)?\d{1,2}\s*일|\d{1,2}\s*시|"
+    r"그대로|그날|그\s*업무|해당\s*업무|맞아요|네|응)"
+    r"(?:\s*(?:이야|야|이에요|까지|부터|로|으로|변경해\s*(?:줘|주세요)|부탁해(?:요)?))*[.!]?$"
+)
+
+
+@dataclass(frozen=True)
+class _ChatJob:
+    request_id: int
+    cancel: Event
+    scope: tuple | None
+    question: str
+    command: bool = False
+    followup: tuple | None = None
+
+
+def _summary_requested(question):
+    head = question.partition("\n")[0]
+    return "요약" in head and bool(re.search(r"공문|문서|본문|자료", head))
+
+
+def _local_conversation(question):
+    compact = re.sub(r"[\s.!?？]+", "", question)
+    if compact in {"안녕", "안녕하세요", "안녕하십니까", "반가워요", "반갑습니다"}:
+        return "안녕하세요. 업무나 일정에 대해 무엇을 도와드릴까요?"
+    if re.fullmatch(r"(?:도움말|사용법|(?:무슨일을|어떤일을|무엇을|뭘)할수있.*)", compact):
+        return "업무 조회와 브리핑, 일정 등록, 업무 마감·상태·알림 변경을 도와드릴 수 있습니다. ‘오늘 할 일 알려줘’처럼 요청하세요."
+    if _summary_requested(question) and not question.partition("\n")[2].strip():
+        return "요약할 공문 본문을 이 질문 아래에 붙여넣어 주세요."
+    return None
 
 
 class ChatInput(QPlainTextEdit):
     paste_capture = Signal()
+    pasted_document_changed = Signal()
     returnPressed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self._pasted_document = None
+        self.textChanged.connect(self._clear_paste_on_edit)
 
     def text(self):
         return self.toPlainText()
 
     def setText(self, value):
+        self._pasted_document = None
         self.setPlainText(value)
 
+    def insertFromMimeData(self, mime):
+        super().insertFromMimeData(mime)
+        text = self.toPlainText().strip()
+        raw = mime.text().replace("\r\n", "\n").replace("\r", "\n").strip() if mime.hasText() else ""
+        if not raw or text != raw:
+            return
+        head = raw.splitlines()[0]
+        request = re.search(r"[?？]|(?:해\s*줘|해\s*주세요|알려줘|보여줘|바꿔줘)\s*[.!]?$", head)
+        heading = re.search(r"^(?:제목|문서번호|시행일)\s*[:：]|(?:안내|공고|통지|공문)$", head)
+        deadline = re.search(r"(?:마감|기한)(?:일)?\s*[:：]?\s*\d{4}-\d{2}-\d{2}", head)
+        self._pasted_document = raw if not request and (heading or deadline) else None
+        self.pasted_document_changed.emit()
+
+    def is_pasted_document(self):
+        return self._pasted_document is not None and self.text().strip() == self._pasted_document
+
+    def _clear_paste_on_edit(self):
+        if not self.is_pasted_document():
+            self._pasted_document = None
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and event.modifiers() == Qt.KeyboardModifier.NoModifier:
+        if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and not event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier):
             self.returnPressed.emit()
             event.accept()
             return
@@ -46,7 +109,7 @@ class TaskChat(QWidget):
     updated = Signal()
     finished = Signal(int, object, object)
 
-    def __init__(self, store, parent=None, *, engine=None, register=None):
+    def __init__(self, store, parent=None, *, engine=None, register=None, open_connection=None):
         super().__init__(parent)
         self.store = store
         self.register = register
@@ -56,6 +119,10 @@ class TaskChat(QWidget):
         self.command_pending = None
         self.task_id = None
         self.job = None
+        self._dispatching = False
+        self._scope = None
+        self._drafts = {}
+        self._retry_followup = None
         self.pending = None
         self.review_id = None
         self.limit = 20
@@ -70,6 +137,9 @@ class TaskChat(QWidget):
         header = QHBoxLayout()
         header.addWidget(self._label("AI 대화", "subhead"))
         header.addStretch()
+        if open_connection is not None:
+            self.connection_button = self._button("AI 연결 설정…", open_connection)
+            header.addWidget(self.connection_button)
         header.addWidget(self._button("접기", self.hide))
         layout.addLayout(header)
         self.selected = self._label("", "material")
@@ -106,6 +176,7 @@ class TaskChat(QWidget):
         self.question.setPlaceholderText("마감 변경 또는 완료 요청")
         self.question.returnPressed.connect(self.send)
         self.question.textChanged.connect(self._enable)
+        self.question.pasted_document_changed.connect(self._enable)
         layout.addWidget(self.question)
         actions = QHBoxLayout()
         self.send_button = self._button("보내기", self.send, primary=True)
@@ -117,7 +188,7 @@ class TaskChat(QWidget):
         actions.addWidget(self.send_button)
         actions.addWidget(self.cancel_button)
         layout.addLayout(actions)
-        layout.addWidget(self._label("선택 업무명, 마감일, 현재 메시지와 같은 대화의 최근 문맥이 Claude Code로 전송됩니다.", "muted"))
+        layout.addWidget(self._label("AI 대화에는 현재 메시지와 관련 업무·최근 대화가 Claude Code로 전송됩니다.", "muted"))
         self.notice = self._label("", "muted")
         self.notice.setAccessibleName("업무 대화 상태")
         layout.addWidget(self.notice)
@@ -144,7 +215,7 @@ class TaskChat(QWidget):
         if task_id != self.task_id:
             self.task_id = task_id
             self.review_id = None
-            self.notice.setText("다른 업무의 대화가 진행 중입니다." if self.job and self.job[2] != task_id else "")
+            self.notice.setText("다른 업무의 대화가 진행 중입니다." if self.job else "")
         self._refresh()
 
     def show_review(self, request_id):
@@ -165,37 +236,51 @@ class TaskChat(QWidget):
         if not hasattr(self, "send_button"):
             return
         active = self.task_id is not None and getattr(self, "available", False) and session_block_reason() is None
-        conversational = self.engine is None and command_requested(self.question.text())
-        self.question.setEnabled((active or self.register is not None) and self.job is None)
-        self.send_button.setEnabled((active or conversational) and self.job is None and bool(self.question.text().strip()))
+        conversational = self.engine is None
+        document = self._should_register_document()
+        idle = self.job is None and not self._dispatching
+        self.question.setEnabled((active or conversational or self.register is not None) and idle)
+        self.send_button.setEnabled((active or conversational) and idle and bool(self.question.text().strip()))
         self.attach_button.setVisible(self.register is not None)
-        self.attach_button.setEnabled(self.job is None)
-        self.register_button.setVisible(self.register is not None)
-        self.register_button.setEnabled(self.job is None)
+        self.attach_button.setEnabled(idle)
+        self.register_button.setVisible(self.register is not None and not document)
+        self.register_button.setEnabled(idle)
         self.send_button.setVisible(active or conversational)
-        self.send_button.setText("대화 실행" if conversational else "Claude에 보내기")
+        self.send_button.setText("일정 등록…" if document else "보내기" if conversational else "Claude에 보내기")
         self.cancel_button.setVisible(self.job is not None)
-        self.cancel_button.setEnabled(self.job is not None and not self.job[1].is_set())
+        self.cancel_button.setEnabled(self.job is not None and not self.job.cancel.is_set())
 
     def _refresh(self):
         target = self._target()
+        scope = (target["id"], target["created_utc"]) if target else None
+        if self._scope != scope:
+            if draft := self.question.text():
+                self._drafts[self._scope] = draft
+            self._scope = scope
+            self.question.setText(self._drafts.pop(scope, ""))
         self.available = bool(target and not target["completed_utc"])
         if target:
             badge = target["title"] + "\n" + (f"마감 {target['due']}" if target["due"] else "마감일 없음")
+        elif self.engine is None and (followup := self._followup_target(self.question.text().strip())):
+            badge = f"앞선 확인 요청 · {followup['title']}"
         else:
             badge = "업무명과 요청을 입력하세요."
         self.selected.setText(badge)
         commands = self.commands.conversation(self.limit)
-        rows = commands + self.store.shared_chat_rows(limit=self.limit)[:self.limit-len(commands)]
+        legacy_rows = self.store.shared_chat_rows(limit=self.limit)[:self.limit-len(commands)]
+        rows = [(row, True) for row in commands] + [(row, False) for row in legacy_rows]
         self.question.setPlaceholderText("예: 시설 점검 마감을 12월 18일로 변경" if self.register else "선택 업무 변경 요청")
         history = []
-        for row in reversed(rows):
-            answer = row["answer"] or ("응답 대기" if self.job and self.job[0] == row["id"] else "응답이 저장되지 않았습니다.")
+        for row, command in reversed(rows):
+            answer = row["answer"] or (
+                "응답 대기" if self.job and self.job.request_id == row["id"] and
+                self.job.command == command else "응답이 저장되지 않았습니다."
+            )
             if row["state"] == "failed" and not row["answer"]:
                 answer = "처리에 실패했습니다."
             elif row["state"] == "dismissed" and not row["answer"]:
                 answer = "요청을 취소했습니다."
-            elif row["state"] == "applied" and row["title"] != "로컬 조회":
+            elif row["state"] == "applied" and (not command or row["title"] not in ("로컬 조회", "대화")):
                 answer += " · 적용됨"
             elif row["state"] == "review":
                 answer += " · 변경 확인 대기"
@@ -233,40 +318,52 @@ class TaskChat(QWidget):
 
     @Slot()
     def send(self):
-        from .transmission import TransmissionError, authorize
-
         question = self.question.text().strip()
-        if self.engine is None and question and self.job is None and (self.task_id is not None or command_requested(question)):
-            self._send_operations(question)
+        if self.job is not None or self._dispatching or not question:
             return
-        if not self.available and self.register is not None:
+        if self._should_register_document():
             self.open_registration()
             return
-        if not self.available or self.job is not None or not question:
-            return
+        self._dispatching = True
+        try:
+            if self.engine is None:
+                self._send_operations(question)
+            elif self.available:
+                self._send_task_chat(question)
+        except (ValueError, OSError, sqlite3.Error) as error:
+            self.notice.setText(str(error))
+        finally:
+            self._dispatching = False
+            self._enable()
+
+    def _should_register_document(self):
+        return self.engine is None and self.register is not None and self.task_id is None and self.question.is_pasted_document()
+
+    def _send_task_chat(self, question):
+        from .transmission import TransmissionError, authorize
+
         if session_block_reason():
             self.notice.setText(session_block_reason())
             self._enable()
             return
+        if self.store.get_setting("ai_engine", "claude-code").lower() == "codex":
+            self.notice.setText("Codex 자료 분석은 보류 중입니다. 업무를 직접 수정하거나 설정의 AI 연결·등록에서 Claude Code로 전환하세요.")
+            return
+        selected = self._scope
+        request = self.store.start_task_chat(self.task_id, question)
         try:
-            if self.store.get_setting("ai_engine", "claude-code").lower() == "codex":
-                self.notice.setText("Codex 자료 분석은 보류 중입니다. 업무를 직접 수정하거나 설정의 AI 연결·등록에서 Claude Code로 전환하세요.")
-                return
-            request = self.store.start_task_chat(self.task_id, question)
-            try:
-                safe, _, guard = authorize(self.store, self, {key: request[key] for key in ("title", "question", "context", "due_date")},
-                                           scope=f"업무 #{request['task_id']}의 질문과 최근 대화",
-                                           still_current=lambda: self.task_id == request["task_id"], include_guard=True)
-            except TransmissionError as error:
-                self.store.finish_task_chat_without_response(request["id"], str(error))
-                self.notice.setText(str(error))
-                return
-        except (ValueError, OSError, sqlite3.Error) as error:
+            safe, _, guard = authorize(self.store, self, {key: request[key] for key in ("title", "question", "context", "due_date")},
+                                       scope=f"업무 #{request['task_id']}의 질문과 최근 대화",
+                                       still_current=lambda: self._scope == selected and self.question.text().strip() == question,
+                                       include_guard=True)
+        except TransmissionError as error:
+            self.store.finish_task_chat_without_response(request["id"], str(error))
             self.notice.setText(str(error))
+            self._refresh()
             return
 
         event = Event()
-        self.job = (request["id"], event, request["task_id"])
+        self.job = _ChatJob(request["id"], event, selected, question)
         self.question.clear()
         self.notice.setText("Claude Code의 구독과 도구 격리를 확인하고 있습니다.")
         self._refresh()
@@ -292,7 +389,10 @@ class TaskChat(QWidget):
         from PySide6.QtWidgets import QInputDialog
         from .transmission import TransmissionError, authorize
 
-        local = self.commands.local_read(question)
+        local = _local_conversation(question)
+        summarize = _summary_requested(question)
+        if local is None and not summarize:
+            local = self.commands.local_read(question)
         if local is not None:
             self.commands.record_local_read(question, local)
             self.question.clear()
@@ -305,13 +405,20 @@ class TaskChat(QWidget):
         if self.store.get_setting("ai_engine", "claude-code").lower() == "codex":
             self.notice.setText("업무 대화에는 Claude Code 연결이 필요합니다. 직접 수정도 가능합니다.")
             return
-        selected = self._target()
-        repeat = recurrence_commands.is_question(question)
-        task_matches = self.commands.candidates(question) if not repeat else []
-        if selected and not repeat:
+        selected = self._target() if not summarize else None
+        scope = self._scope
+        writing = not summarize and change_requested(question)
+        repeat = writing and recurrence_commands.is_question(question)
+        standalone = writing and can_begin_without_task(question)
+        task_matches = self.commands.candidates(question) if writing and not repeat else []
+        context_task = self._followup_target(question) if not (summarize or standalone or task_matches) else None
+        followup = context_task if not selected else None
+        if followup:
+            task_matches = [followup]
+        elif selected and not repeat:
             task_matches = [selected, *(row for row in task_matches if row["title"] != selected["title"])]
         repeat_matches = recurrence_commands.candidates(self.store, question) if repeat else []
-        if not (task_matches or repeat_matches or can_begin_without_task(question)):
+        if writing and not (task_matches or repeat_matches or standalone):
             self.notice.setText("대상을 확인할 수 없습니다. 업무를 선택하거나 정확한 업무명을 입력하세요.")
             return
         identifiers = []
@@ -329,21 +436,39 @@ class TaskChat(QWidget):
                 return
             identifiers.append(rows[labels.index(chosen)]["id"])
         request = None
-        selection = self.task_id
+        def current():
+            return self._scope == scope and self.question.text().strip() == question
+
+        if not current():
+            return
         try:
-            request = self.commands.begin(question, identifiers if not repeat else (), repeat_ids=identifiers if repeat else ())
-            safe, _, guard = authorize(self.store, self, {key: value for key, value in request.items() if key != "id"},
-                                       scope=f"업무 명령 요청 #{request['id']}의 질문·선택 업무·업무 규칙",
-                                       still_current=lambda: self.task_id == selection, include_guard=True)
+            keep_context = bool(not writing and context_task and identifiers == [context_task["id"]])
+            request = self.commands.begin(question, identifiers if not repeat else (), repeat_ids=identifiers if repeat else (),
+                                          conversation_only=not writing, include_clarification=keep_context)
+            transmission_scope = f"업무 명령 요청 #{request['id']}의 질문·선택 업무·업무 규칙"
+            payload = {key: value for key, value in request.items() if key != "id"}
+            if summarize:
+                payload["prior_turns"] = []
+                transmission_scope = f"대화 요청 #{request['id']}의 요약 질문과 붙여넣은 본문"
+            if followup:
+                transmission_scope += f" · 후속 대상: {followup['title']}"
+            safe, _, guard = authorize(self.store, self, payload,
+                                       scope=transmission_scope,
+                                       still_current=current, include_guard=True)
         except (ValueError, OSError, sqlite3.Error) as error:
             if request:
                 self.commands.dismiss(request["id"], failed=True)
             self.notice.setText(str(error))
+            self._refresh()
             return
         cancel = Event()
-        self.job = (request["id"], cancel, self.task_id, "operations")
+        followup_key = (context_task["id"], context_task["created_utc"]) if followup or keep_context else None
+        self.job = _ChatJob(request["id"], cancel, scope, question, command=True, followup=followup_key)
+        self._retry_followup = None
         self.question.clear()
-        self.notice.setText("구독과 도구 격리를 확인한 뒤 업무 명령을 제안합니다.")
+        notice = ("구독과 도구 격리를 확인한 뒤 업무 명령을 제안합니다." if writing else
+                  "구독과 도구 격리를 확인한 뒤 답변합니다.")
+        self.notice.setText(f"후속 대상 · {followup['title']}\n{notice}" if followup else notice)
         self._refresh()
 
         def run():
@@ -361,30 +486,43 @@ class TaskChat(QWidget):
 
         Thread(target=run, name="ScheduleHelper command", daemon=True).start()
 
+    def _followup_target(self, question):
+        if question and not _FOLLOW_UP.fullmatch(question):
+            return None
+        if self._retry_followup and self._retry_followup[0] == question:
+            key = self._retry_followup[1]
+            return next((row for row in self.store.tasks() if (row["id"], row["created_utc"]) == key
+                         and not row["completed_utc"]), None)
+        return self.commands.clarification_target()
+
     @Slot()
     def cancel(self):
         if self.job:
-            self.job[1].set()
+            self.job.cancel.set()
             self.notice.setText("대화를 취소하고 있습니다.")
             self._enable()
 
     @Slot(int, object, object)
     def receive(self, request_id, proposal, error):
-        if not self.job or self.job[0] != request_id:
+        job = self.job
+        if not job or job.request_id != request_id:
             return
-        same_target = self.job[2] == self.task_id
-        command = len(self.job) == 4
-        if self.job[1].is_set():
+        same_target = job.scope == self._scope
+        cancelled = job.cancel.is_set()
+        if cancelled:
             error = "대화를 취소했습니다."
         self.job = None
-        if command:
-            self._receive_operations(request_id, proposal, error or (None if same_target else "대화 대상이 변경되었습니다."))
+        if job.command:
+            if not same_target:
+                error = error or "대화 대상이 변경되었습니다."
+            self._receive_operations(job, proposal, error, cancelled=cancelled)
             return
         message = ""
         try:
             if error:
                 self.store.finish_task_chat_without_response(request_id, error)
                 message = error
+                self._restore_draft(job)
             else:
                 try:
                     saved = self.store.save_task_chat(request_id, proposal)
@@ -393,15 +531,27 @@ class TaskChat(QWidget):
                     disable_ai_for_session("invalid_response")
                     message = session_block_reason()
                     self.store.finish_task_chat_without_response(request_id, message)
+                    self._restore_draft(job)
         except (OSError, sqlite3.Error):
             message = "대화 응답을 저장하지 못했습니다."
         self.notice.setText(message if same_target else "")
         self._refresh()
 
-    def _receive_operations(self, request_id, proposal, error):
+    def _restore_draft(self, job):
+        if job.followup:
+            self._retry_followup = (job.question, job.followup)
+        if job.scope == self._scope:
+            if not self.question.text():
+                self.question.setText(job.question)
+        else:
+            self._drafts.setdefault(job.scope, job.question)
+
+    def _receive_operations(self, job, proposal, error, *, cancelled):
+        request_id = job.request_id
         try:
             if error:
-                self.commands.dismiss(request_id, failed=True)
+                self.commands.dismiss(request_id, failed=not cancelled)
+                self._restore_draft(job)
                 self.notice.setText(error)
             else:
                 result = self.commands.save(request_id, proposal)
@@ -411,6 +561,7 @@ class TaskChat(QWidget):
         except CommandReceiptError:
             self.commands.dismiss(request_id, failed=True)
             disable_ai_for_session("invalid_response")
+            self._restore_draft(job)
             self.notice.setText(session_block_reason())
         except (ValueError, OSError, sqlite3.Error) as problem:
             self.commands.dismiss(request_id, failed=True)
@@ -420,7 +571,7 @@ class TaskChat(QWidget):
 
     @Slot()
     def open_registration(self, action=None):
-        if self.register is not None and self.job is None:
+        if self.register is not None and self.job is None and not self._dispatching:
             if self.register(self.question.text().strip(), action):
                 self.question.clear()
 

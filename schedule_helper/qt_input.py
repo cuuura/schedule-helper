@@ -11,7 +11,7 @@ from sqlite3 import DatabaseError
 from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut, QPixmap, QTextDocument, QTextOption
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
+    QApplication, QBoxLayout, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
     QFrame, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
     QScrollArea, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QVBoxLayout, QWidget,
 )
@@ -27,6 +27,21 @@ def button(label, action, primary=False):
     widget.setProperty("primary", primary)
     widget.clicked.connect(action)
     return widget
+
+
+def fit_window_to_screen(window, screen=None):
+    screen = screen or window.screen()
+    if screen is None:
+        return
+    area = screen.availableGeometry()
+    # Platform frame/title bar measurements can still be empty on first show.
+    chrome = window.frameGeometry().size() - window.size()
+    width = max(1, area.width() - max(14, chrome.width()))
+    height = max(1, area.height() - max(40, chrome.height()))
+    window.resize(min(window.width(), width), min(window.height(), height))
+    frame = window.frameGeometry()
+    window.move(max(area.left(), min(frame.left(), area.right() - frame.width() + 1)),
+              max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)))
 
 
 def manual_fields(parent, title="", due=""):
@@ -425,24 +440,25 @@ class QuickInput(QDialog):
         self._fit_to_screen()
 
     def _fit_to_screen(self, screen=None):
-        screen = screen or self.screen()
-        if screen is None:
-            return
-        area = screen.availableGeometry()
-        # Platform frame/title bar measurements can still be empty on first show.
-        chrome = self.frameGeometry().size() - self.size()
-        width = max(1, area.width() - max(14, chrome.width()))
-        height = max(1, area.height() - max(40, chrome.height()))
-        self.resize(min(self.width(), width), min(self.height(), height))
-        frame = self.frameGeometry()
-        self.move(max(area.left(), min(frame.left(), area.right() - frame.width() + 1)),
-                  max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)))
+        fit_window_to_screen(self, screen)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "workspace") and self.workspace.count() > 1:
+            self._arrange_chat()
+
+    def _arrange_chat(self):
+        # The conversation comes first vertically when the two panels no longer fit.
+        chat = self.workspace.itemAt(0).widget()
+        compact = self.width() < 500 + chat.minimumWidth() + 40
+        self.workspace.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.RightToLeft)
 
     def dock_chat(self, view):
         if self.workspace.indexOf(view) == -1:
-            self.workspace.addWidget(view)
-            self.resize(1100, self.height())
+            self.workspace.insertWidget(0, view)
+            self.resize(max(self.width(), 1100), self.height())
             self._fit_to_screen()
+        self._arrange_chat()
         view.show()
         view.question.setFocus()
         self.workspace.activate()

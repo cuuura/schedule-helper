@@ -57,7 +57,7 @@ class DashboardCalendarBoardTests(TestCase):
         self.assertEqual(window.grid.count(), 14)
         self.day_cell(window, date(2026, 8, 3))
         self.day_cell(window, date(2026, 8, 9))
-        window.move(1)
+        window.nxt.click()
         self.day_cell(window, date(2026, 8, 10))
         self.day_cell(window, date(2026, 8, 16))
         window.go_today()

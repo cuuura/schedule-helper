@@ -10,18 +10,19 @@ from threading import Event, Thread
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
-    QPushButton, QPlainTextEdit, QVBoxLayout,
+    QPushButton, QPlainTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
+from . import claude
 
 _CASES = 25
 _CASE_TIMEOUT = 150.0
-_AUTH_TIMEOUT = 15.0
 _FAILURES = {
     "auth": "공식 Claude Code에서 구독 로그인이 필요합니다.",
     "unavailable": "공식 Claude Code를 실행하지 못했습니다.",
     "native_required": "공식 Windows 네이티브 Claude Code 설치가 필요합니다.",
     "unsupported_cli": "이 Claude Code 버전의 실행 조건을 확인하지 못했습니다.",
+    "version_changed": "검사 도중 Claude Code 버전이 바뀌었습니다.",
     "isolation": "도구 차단과 실행 격리를 확인하지 못했습니다.",
     "limit": "구독 사용량 제한에 도달했습니다.",
     "timeout": "응답 제한 시간을 초과했습니다.",
@@ -40,6 +41,23 @@ _REGISTRATION_FAILURES = {
     "fixture_integrity": _FAILURES["fixture_error"],
 }
 _REGISTRATION_STATUSES = {"verified", *_REGISTRATION_FAILURES, *_FAILURES}
+_NEXT_STEPS = {
+    "auth": "설정의 ‘AI 연결·등록’에서 ‘구독 로그인’을 선택한 뒤 다시 시험하세요.",
+    "unavailable": "설정의 ‘AI 연결·등록’에서 ‘설치 안내’를 확인하세요.",
+    "native_required": "설정의 ‘AI 연결·등록’에서 공식 Windows용 설치 안내를 확인하세요.",
+    "unsupported_cli": "공식 Claude Code 업데이트를 확인한 뒤 연결을 다시 확인하세요.",
+    "version_changed": "Claude Code 업데이트가 완료된 뒤 앱을 다시 열어 시험하세요.",
+    "limit": "구독 사용량이 다시 제공된 뒤 시험하세요.",
+    "timeout": "네트워크 연결과 기관의 외부 서비스 정책을 확인한 뒤 다시 시험하세요.",
+    "isolation": "공식 Claude Code 버전과 기관 실행 정책을 확인하세요.",
+    "session_disabled": "Claude Code 상태를 확인하고 앱을 다시 열어 시험하세요.",
+    "invalid_response": "Claude Code 상태를 확인하고 앱을 다시 연 뒤 합성 공문 1건으로 다시 시험하세요.",
+    "fixture_error": "앱을 다시 설치한 뒤 오프라인 채점 검사부터 실행하세요.",
+    "fixture_integrity": "앱을 다시 설치한 뒤 오프라인 채점 검사부터 실행하세요.",
+    "storage_failed": "PC의 임시 저장 위치와 남은 공간을 확인한 뒤 다시 시험하세요.",
+    "mismatch": "집계를 저장해 시험 결과를 확인할 수 있습니다.",
+    "no_proposals": "집계를 저장해 시험 결과를 확인할 수 있습니다.",
+}
 _REPORT_METADATA = {
     "mode": {"offline", "offline-fixtures", "auth-only", "registration-only", "live"},
     "status": _STATUS,
@@ -123,12 +141,13 @@ class SubscriptionProbeDialog(QDialog):
 
     def __init__(self, parent=None, *, runner=None, writer=None):
         super().__init__(parent)
-        self.setWindowTitle("Claude 구독 검증")
+        self.setWindowTitle("Claude 등록 시험")
         self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.resize(660, 490)
+        self.resize(590, 420)
         self._runner = runner or _run_probe
         self._writer = writer
         self._event: Event | None = None
+        self._mode: str | None = None
         self._closing = False
         self._report: dict | None = None
         self._field_dialog = None
@@ -136,47 +155,69 @@ class SubscriptionProbeDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(12)
-        heading = _label("Claude 구독 검증")
+        heading = _label("Claude 등록 시험")
         heading.setObjectName("heading")
         layout.addWidget(heading)
-        layout.addWidget(_label("오프라인 검사는 저장된 합성 정답과 채점 절차를 확인합니다. "
-                                "로그인 확인은 공식 Claude Code와 구독 상태를 확인합니다."))
-        layout.addWidget(_label("실호출은 고정 합성 공문 20건과 이미지 5건을 Claude로 전송합니다. "
-                                "사전 검사와 분석을 포함해 최대 50회 호출하며 구독 사용량이 차감될 수 있습니다."))
-        layout.addWidget(_label("등록 1건 실측은 합성 자료 한 건을 분석하고 임시 DB를 다시 열어 업무 등록을 확인합니다."))
+        layout.addWidget(_label("합성 공문 1건을 Claude로 보내 분석하고 임시 DB를 다시 열어 등록을 확인합니다. "
+                                "구독 사용량이 차감될 수 있습니다."))
         controls = QHBoxLayout()
-        self.offline = QPushButton("오프라인 검사")
-        self.auth = QPushButton("로그인만 확인")
-        self.registration = QPushButton("등록 1건 실측…")
-        self.live = QPushButton("합성 자료 실호출…")
+        self.offline = QPushButton("오프라인 채점 검사")
+        self.auth = QPushButton("연결만 확인")
+        self.registration = QPushButton("합성 공문 1건 시험…")
+        self.registration.setProperty("primary", True)
+        self.live = QPushButton("합성 자료 25건 시험…")
         self.auth.setAccessibleName("Claude 로그인만 확인")
         self.live.setAccessibleName("Claude 합성 자료 실호출")
         self.offline.clicked.connect(lambda: self._start("offline"))
         self.auth.clicked.connect(lambda: self._start("auth-only"))
         self.registration.clicked.connect(self._confirm_registration)
         self.live.clicked.connect(self._confirm_live)
-        controls.addWidget(self.offline)
-        controls.addWidget(self.auth)
         controls.addWidget(self.registration)
-        controls.addWidget(self.live)
+        controls.addWidget(self.auth)
         controls.addStretch()
         layout.addLayout(controls)
+        self.advanced_toggle = QToolButton()
+        self.advanced_toggle.setText("고급 시험")
+        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        layout.addWidget(self.advanced_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.advanced = QWidget()
+        advanced = QVBoxLayout(self.advanced)
+        advanced.setContentsMargins(0, 0, 0, 0)
+        advanced.addWidget(_label("오프라인 검사는 저장된 합성 답안으로 채점 절차를 확인합니다. "
+                                  "25건 시험은 합성 공문 20건과 이미지 5건을 Claude로 전송합니다."))
+        modes = QHBoxLayout()
+        modes.addWidget(self.offline)
+        modes.addWidget(self.live)
+        modes.addStretch()
+        advanced.addLayout(modes)
         self.field_quality = QPushButton("현장 공문 오프라인 비교…")
         self.field_quality.setAccessibleDescription("비식별 공문의 정답과 기록된 응답을 이 PC에서 비교")
         self.field_quality.clicked.connect(self.open_field_quality)
-        layout.addWidget(self.field_quality, alignment=Qt.AlignmentFlag.AlignLeft)
+        advanced.addWidget(self.field_quality, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self.advanced)
+        self.advanced_toggle.toggled.connect(self._show_advanced)
+        self._show_advanced(False)
 
-        self.status = _label("검증 방법을 선택하세요.")
+        self.status = _label("설치와 구독 로그인부터 확인하려면 ‘연결만 확인’을 선택하세요. 이 검사는 자료를 전송하지 않습니다.")
+        self.status.setObjectName("material")
         layout.addWidget(self.status)
+        self.guidance = _label("")
+        self.guidance.hide()
+        layout.addWidget(self.guidance)
         self.progress = QProgressBar()
         self.progress.setAccessibleName("합성 자료 검증 진행률")
+        self.progress.setTextVisible(False)
+        self.progress.setStyleSheet("QProgressBar { background-color:#e1eaf4; border:1px solid #8da4bd; border-radius:4px; }"
+                                    "QProgressBar::chunk { background-color:#245c97; }")
         self.progress.hide()
         layout.addWidget(self.progress)
         self.summary = QPlainTextEdit()
         self.summary.setAccessibleName("구독 검증 집계")
         self.summary.setReadOnly(True)
-        self.summary.setPlaceholderText("실행 결과에서 시도 건수, 유효 응답, 기한·문서번호 비교를 확인할 수 있습니다.")
+        self.summary.hide()
         layout.addWidget(self.summary, 1)
+        layout.addStretch()
         actions = QHBoxLayout()
         actions.addStretch()
         self.save = QPushButton("집계 저장…")
@@ -187,6 +228,7 @@ class SubscriptionProbeDialog(QDialog):
         self.stop.hide()
         self.stop.clicked.connect(self.cancel)
         self.close_button = QPushButton("닫기")
+        self.close_button.setDefault(True)
         self.close_button.clicked.connect(self.reject)
         actions.addWidget(self.save)
         actions.addWidget(self.stop)
@@ -195,10 +237,15 @@ class SubscriptionProbeDialog(QDialog):
         self._finished.connect(self._show_report, Qt.ConnectionType.QueuedConnection)
         self._progressed.connect(self._update_progress, Qt.ConnectionType.QueuedConnection)
 
+    @Slot(bool)
+    def _show_advanced(self, shown: bool) -> None:
+        self.advanced_toggle.setArrowType(Qt.ArrowType.DownArrow if shown else Qt.ArrowType.RightArrow)
+        self.advanced.setVisible(shown)
+
     def _confirm_live(self) -> None:
         if QMessageBox.question(
             self, "합성 자료로 실호출", "고정 합성 자료 25건을 Claude에 전송합니다. 구독 사용량이 차감될 수 있습니다. "
-            "자료 한 건의 제한 시간은 150초입니다. 실행할까요?",
+            "사전 검사와 분석을 포함해 최대 50회 호출하며 자료 한 건의 제한 시간은 150초입니다. 실행할까요?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
         ) == QMessageBox.StandardButton.Yes:
             self._start("live")
@@ -228,6 +275,7 @@ class SubscriptionProbeDialog(QDialog):
         if self._event is not None:
             return
         event = self._event = Event()
+        self._mode = mode
         self._report = None
         sends_fixture = mode in {"live", "registration-only"}
         self._set_modes_enabled(False)
@@ -235,18 +283,20 @@ class SubscriptionProbeDialog(QDialog):
         self.stop.setEnabled(True)
         self.stop.show()
         self.stop.setFocus()
-        self.progress.setRange(0, _CASES if mode == "live" else 1 if mode == "registration-only" else 0)
-        self.progress.setValue(0)
+        self.progress.setRange(0, 0)
         self.progress.setVisible(True)
         self.summary.clear()
+        self.summary.hide()
+        self.guidance.hide()
         self.status.setText("고정 합성 자료와 채점 절차를 검사하고 있습니다." if mode == "offline" else
                             "공식 Claude Code와 구독 로그인 상태를 확인하고 있습니다.")
 
         def complete():
             try:
-                code, report = self._runner(mode=mode, timeout=_CASE_TIMEOUT if sends_fixture else _AUTH_TIMEOUT,
+                code, report = self._runner(mode=mode, timeout=_CASE_TIMEOUT if sends_fixture else claude.CONNECTION_TIMEOUT,
                                             cancel=event, progress=self._progressed.emit)
                 result = _aggregate_report(report)
+                result.setdefault("mode", mode)
                 if "status" not in result:
                     if report.get("error") == "fixture_integrity":
                         result["status"] = "fixture_error"
@@ -265,7 +315,10 @@ class SubscriptionProbeDialog(QDialog):
     def _update_progress(self, phase: str, attempted: int, total: int) -> None:
         if self._event is None or self._event.is_set() or total <= 0:
             return
-        if phase in {"text", "image"}:
+        if phase == "auth" and attempted == total:
+            if self._mode in {"live", "registration-only"}:
+                self.status.setText("구독 로그인 확인 완료 · 합성 자료 시험을 준비하고 있습니다.")
+        elif phase in {"text", "image"}:
             self.progress.setRange(0, _CASES)
             self.progress.setValue(attempted + (20 if phase == "image" else 0))
             section = "합성 공문" if phase == "text" else "합성 이미지"
@@ -302,10 +355,7 @@ class SubscriptionProbeDialog(QDialog):
     @Slot(object)
     def _show_report(self, result: dict) -> None:
         self._event = None
-        if self._closing:
-            self._closing = False
-            super().reject()
-            return
+        self._mode = None
         self._report = result
         self.report_completed.emit(result)
         self._set_modes_enabled(True)
@@ -314,9 +364,12 @@ class SubscriptionProbeDialog(QDialog):
         self.save.setEnabled(True)
         auth_status = result.get("subscription_check")
         outcome = result.get("status")
+        failure = None
         if outcome in _FAILURES:
+            failure = outcome
             self.status.setText(_FAILURES[outcome])
         elif auth_status in _FAILURES:
+            failure = auth_status
             self.status.setText(_FAILURES[auth_status])
         elif result.get("mode") == "auth-only" and auth_status == "verified":
             self.status.setText("공식 Claude Code · 구독 로그인 확인")
@@ -325,12 +378,23 @@ class SubscriptionProbeDialog(QDialog):
         elif result.get("mode") == "registration-only":
             registration = result.get("registration", {})
             code = registration.get("status")
+            if not registration.get("verified"):
+                failure = code or "failed"
             self.status.setText("임시 DB를 다시 열어 합성 업무 등록을 확인했습니다." if registration.get("verified") else
                                 _REGISTRATION_FAILURES.get(code, _FAILURES.get(code, "합성 업무의 임시 DB 등록을 확인하지 못했습니다.")))
         else:
             self.status.setText("합성 자료 검증 집계" if outcome == "complete" else "합성 자료 검증 중간 집계")
-        self.summary.setPlainText(self._summary_text(result))
+        if failure and failure != "cancelled":
+            next_step = _NEXT_STEPS.get(failure, "연결을 다시 확인한 뒤 합성 공문 1건으로 시험하세요.")
+            self.guidance.setText(next_step + " 업무는 수동으로 계속 등록할 수 있습니다.")
+            self.guidance.show()
+        summary = self._summary_text(result)
+        self.summary.setPlainText(summary)
+        self.summary.setVisible(bool(summary))
         self.close_button.setFocus()
+        if self._closing:
+            self._closing = False
+            super().reject()
 
     @staticmethod
     def _summary_text(result: dict) -> str:

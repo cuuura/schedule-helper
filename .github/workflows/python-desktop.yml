@@ -72,6 +72,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Compress-Archive -Path dist/ScheduleHelper -DestinationPath release/ScheduleHelper-Python-Portable.zip
           Compress-Archive -Path examples/field-quality/*,FIELD_QUALITY.md -DestinationPath release/ScheduleHelper-Quality-Notices.zip
+      - name: Exercise the packaged desktop with Windows UI Automation
+        run: |
+          $profile = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString('N'))
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File windows_python/packaged_ui_smoke.ps1 -Executable dist/ScheduleHelper/ScheduleHelper.exe -EvidenceDirectory release -Profile $profile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify packaged subscription diagnostics with official Windows CLI
         run: python -m windows_python.subscription_smoke dist/ScheduleHelper/ScheduleHelper.exe
       - name: Build and verify the optional self-signed WinRT voice kit
@@ -95,6 +100,7 @@ jobs:
             "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
           } | Set-Content -Encoding ascii release/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: python-desktop-windows
           path: release/*

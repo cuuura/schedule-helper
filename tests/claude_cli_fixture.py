@@ -31,6 +31,8 @@ def main():
         print("2.1.332 (Claude Code)")
         return 0
     if "auth" in args:
+        if mode == "auth_exit":
+            return 2
         if mode == "auth":
             emit(dict(loggedIn=False))
             return 1
@@ -51,6 +53,8 @@ def main():
     ):
         message = receive()
         assert message["type"] == "control_request" and message["request_id"] == command
+        if mode == "control_eof":
+            return 1
         emit(dict(type="control_response", response=dict(subtype="success", request_id=command,
                   pending_permission_requests=[], pending_user_dialog_requests=[], response=answer)))
 
@@ -64,6 +68,18 @@ def main():
     emit(dict(type="system", subtype="init", tools=["Read"] if mode == "tool_inventory" else [],
               plugins=plugins, mcp_servers=[], skills=[], apiKeySource="none",
               permissionMode="dontAsk", cwd=os.getcwd()))
+    if mode == "retry":
+        emit(dict(type="system", subtype="api_retry", attempt=1, max_retries=2, retry_delay_ms=100.5,
+                  error_status=None, error="unknown"))
+    if mode == "bad_retry":
+        emit(dict(type="system", subtype="api_retry", attempt="spoof", max_retries=2, retry_delay_ms=100,
+                  error_status=None, error="unknown"))
+    if mode == "startup_eof":
+        return 1
+    if mode == "startup_error":
+        emit(dict(type="result", subtype="error_during_execution", is_error=True, permission_denials=[],
+                  errors=["fake private diagnostic"]))
+        return 1
     if mode == "tool_block":
         emit(dict(type="assistant", message=dict(content=[dict(type="tool_use", name="Read")])))
     result('{"tasks":[]}')
@@ -77,6 +93,16 @@ def main():
     assert image == {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}
     if mode == "limit":
         emit(dict(type="rate_limit_event", rate_limit_info=dict(status="rejected")))
+    elif mode == "analysis_eof":
+        return 1
+    elif mode == "analysis_network":
+        emit(dict(type="assistant", error="server_error",
+                  message=dict(content=[dict(type="text", text="fake private provider diagnostic")])))
+        return 1
+    elif mode == "analysis_auth":
+        emit(dict(type="assistant", error="authentication_failed",
+                  message=dict(content=[dict(type="text", text="fake private provider diagnostic")])))
+        return 1
     elif mode == "oversized":
         sys.stdout.buffer.write(b"X" * (600 * 1024))
         sys.stdout.buffer.flush()

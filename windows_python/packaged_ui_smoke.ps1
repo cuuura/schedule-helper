@@ -1,0 +1,310 @@
+﻿param(
+    [Parameter(Mandatory = $true)][string]$Executable,
+    [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
+    [Parameter(Mandatory = $true)][string]$Profile
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class ScheduleSmokeInput {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Rectangle { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Point {
+        public int X, Y;
+        public Point(int x, int y) { X = x; Y = y; }
+    }
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rectangle rectangle);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+}
+'@
+[void][ScheduleSmokeInput]::SetProcessDpiAwarenessContext([IntPtr](-4))
+
+$application = (Resolve-Path -LiteralPath $Executable).Path
+$results = (New-Item -ItemType Directory -Force -Path $EvidenceDirectory).FullName
+$local = Join-Path $Profile 'Local'
+$roaming = Join-Path $Profile 'Roaming'
+if (Test-Path -LiteralPath $Profile) { throw "Smoke profile already exists: $Profile" }
+New-Item -ItemType Directory -Path $Profile, $local, $roaming | Out-Null
+$script:child = $null
+$script:stage = 'start'
+$script:caption = '업무 비서 · ScheduleHelper'
+$script:intro = '첫 실행 · 자료 처리 안내'
+$any = [System.Windows.Automation.Condition]::TrueCondition
+$automation = [System.Windows.Automation.AutomationElement]
+$desktop = $automation::RootElement
+
+function Wait-For([string]$Description, [scriptblock]$Predicate, [int]$Seconds = 20) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $script:child.Refresh()
+        if ($script:child.HasExited) { throw "$Description - ScheduleHelper exited $($script:child.ExitCode)" }
+        try {
+            $value = & $Predicate
+            if ($value) { return $value }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # A tab or modal changed tree ownership during enumeration.
+        }
+        Start-Sleep -Milliseconds 180
+    } while ($clock.Elapsed.TotalSeconds -lt $Seconds)
+    throw "$Description timed out after $Seconds seconds during '$script:stage'"
+}
+
+function Process-Windows {
+    $pidCondition = [System.Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $script:child.Id)
+    $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)
+}
+
+function Get-Window([string]$Name) {
+    foreach ($item in (Process-Windows)) {
+        if ($item.Current.Name -eq $Name -and -not $item.Current.IsOffscreen) { return $item }
+    }
+}
+
+function Wait-Window([string]$Name) {
+    Wait-For "Window [$Name]" { Get-Window $Name } 45
+}
+
+function Find-Control($Owner, [string]$Name, $Type) {
+    foreach ($item in $Owner.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any)) {
+        $current = $item.Current
+        if ($current.IsOffscreen -or -not $current.IsEnabled) { continue }
+        if (($Name -eq '' -or $current.Name -eq $Name) -and ($null -eq $Type -or $current.ControlType -eq $Type)) {
+            return $item
+        }
+    }
+}
+
+function Wait-Control($Owner, [string]$Name, $Type) {
+    Wait-For "Control [$Name] ($Type)" { Find-Control $Owner $Name $Type }
+}
+
+function Activate-Window($Owner) {
+    $handle = [IntPtr]$Owner.Current.NativeWindowHandle
+    [void][ScheduleSmokeInput]::SetForegroundWindow($handle)
+    [void](Wait-For "Activate [$($Owner.Current.Name)]" {
+        [ScheduleSmokeInput]::GetForegroundWindow() -eq $handle
+    } 4)
+}
+
+function Click-Control($Owner, $Control) {
+    Activate-Window $Owner
+    $bounds = $Control.Current.BoundingRectangle
+    if ($bounds.IsEmpty -or $bounds.Width -lt 2 -or $bounds.Height -lt 2) {
+        throw "Control [$($Control.Current.Name)] has no clickable bounds"
+    }
+    $x = [int]($bounds.Left + $bounds.Width / 2)
+    $y = [int]($bounds.Top + $bounds.Height / 2)
+    $point = [ScheduleSmokeInput+Point]::new($x, $y)
+    $handle = [ScheduleSmokeInput]::WindowFromPoint($point)
+    [uint32]$targetProcess = 0
+    [void][ScheduleSmokeInput]::GetWindowThreadProcessId($handle, [ref]$targetProcess)
+    if ($targetProcess -ne $script:child.Id) {
+        throw "Control [$($Control.Current.Name)] at $x,$y is covered by process $targetProcess"
+    }
+    [void][ScheduleSmokeInput]::SetCursorPos($x, $y)
+    [ScheduleSmokeInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    [ScheduleSmokeInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+}
+
+function Press-Control($Owner, [string]$Name, $Type) {
+    Click-Control $Owner (Wait-Control $Owner $Name $Type)
+}
+
+function Enter-Text($Owner, $Control, [string]$Text) {
+    Click-Control $Owner $Control
+    $Control.SetFocus()
+    [void](Wait-For 'Move keyboard focus to text field' { $Control.Current.HasKeyboardFocus } 5)
+    [void](Wait-For 'Put synthetic text on clipboard' {
+        try {
+            [Windows.Forms.Clipboard]::SetText($Text)
+            return $true
+        } catch [Runtime.InteropServices.ExternalException] {
+            return $false
+        }
+    } 5)
+    [Windows.Forms.SendKeys]::SendWait('^a^v')
+    [void](Wait-For 'Read back entered text through UI Automation' {
+        $value = Read-Control $Control
+        $value.Trim() -eq $Text
+    } 8)
+}
+
+function Read-Control($Control) {
+    $pattern = $null
+    if ($Control.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+        return [string]$pattern.DocumentRange.GetText(-1)
+    }
+    if ($Control.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+        return [string]$pattern.Current.Value
+    }
+    return [string]$Control.Current.Name
+}
+
+function Read-Chat($Window, [string]$Expected) {
+    Wait-For "Chat reply [$Expected]" {
+        $history = Find-Control $Window '공유 업무 대화 기록' $null
+        if ($history) {
+            $text = Read-Control $history
+            if ($text.Contains($Expected)) { return $text }
+        }
+    }
+}
+
+function Ask-Chat($Window, [string]$Prompt, [string]$Reply) {
+    $entry = Wait-Control $Window '업무 대화 입력' $null
+    Enter-Text $Window $entry $Prompt
+    Press-Control $Window '보내기' $button
+    $text = Read-Chat $Window $Reply
+    if (-not $text.Contains($Prompt) -or -not $text.Contains('로컬 조회')) {
+        throw "Read reply did not record the prompt and local lookup: $text"
+    }
+    Write-Host "Local chat reply confirmed: $Reply"
+}
+
+function Save-Window($Owner, [string]$Name) {
+    Activate-Window $Owner
+    $rectangle = [ScheduleSmokeInput+Rectangle]::new()
+    $handle = [IntPtr]$Owner.Current.NativeWindowHandle
+    if (-not [ScheduleSmokeInput]::GetWindowRect($handle, [ref]$rectangle)) {
+        throw 'Could not retrieve window dimensions for the evidence capture'
+    }
+    $width = $rectangle.Right - $rectangle.Left
+    $height = $rectangle.Bottom - $rectangle.Top
+    if ($width -le 0 -or $height -le 0) { throw "Invalid screenshot dimensions $width x $height" }
+    $image = [Drawing.Bitmap]::new($width, $height)
+    try {
+        $canvas = [Drawing.Graphics]::FromImage($image)
+        try {
+            $canvas.CopyFromScreen($rectangle.Left, $rectangle.Top, 0, 0, $image.Size)
+            $path = Join-Path $results "ScheduleHelper-ui-smoke-$Name.png"
+            $image.Save($path, [Drawing.Imaging.ImageFormat]::Png)
+            Write-Host "Captured $Name at ${width}x${height}: $path"
+        } finally {
+            $canvas.Dispose()
+        }
+    } finally {
+        $image.Dispose()
+    }
+}
+
+function Start-Application {
+    $options = [Diagnostics.ProcessStartInfo]::new($application, '--dashboard')
+    $options.UseShellExecute = $false
+    $options.WorkingDirectory = $Profile
+    $options.EnvironmentVariables['LOCALAPPDATA'] = $local
+    $options.EnvironmentVariables['APPDATA'] = $roaming
+    $options.EnvironmentVariables['USERPROFILE'] = $Profile
+    $options.EnvironmentVariables['PATH'] = Join-Path $env:SystemRoot 'System32'
+    $script:child = [Diagnostics.Process]::Start($options)
+    Write-Host "Started packaged EXE (PID $($script:child.Id))"
+}
+
+function Stop-Application {
+    if ($null -eq $script:child) { return }
+    try {
+        $script:child.Refresh()
+        if (-not $script:child.HasExited) {
+            $script:child.Kill()
+            if (-not $script:child.WaitForExit(10000)) { throw 'The isolated smoke process did not close' }
+        }
+    } finally {
+        $script:child.Dispose()
+        $script:child = $null
+    }
+}
+
+$button = [System.Windows.Automation.ControlType]::Button
+$edit = [System.Windows.Automation.ControlType]::Edit
+$tab = [System.Windows.Automation.ControlType]::TabItem
+$clipboard = [Windows.Forms.Clipboard]::GetDataObject()
+$cursor = [Windows.Forms.Cursor]::Position
+try {
+    $script:stage = 'complete first-run setup without a subscription'
+    Start-Application
+    $setup = Wait-Window $script:intro
+    Press-Control $setup '다음' $button
+    [void](Wait-Control $setup '연결 확인' $button)
+    Press-Control $setup '다음' $button
+    [void](Wait-Control $setup '음성 입력 확인' $null)
+    Press-Control $setup '다음' $button
+    [void](Wait-Control $setup '업무일지 가져오기' $button)
+    Press-Control $setup '다음' $button
+    [void](Wait-Control $setup '패널과 근무 시간' $null)
+    Enter-Text $setup (Wait-Control $setup '' $edit) '17:30'
+    Press-Control $setup '설정 완료' $button
+    [void](Wait-For 'First-run setup closes' { -not (Get-Window $script:intro) })
+    $window = Wait-Window $script:caption
+
+    $script:stage = 'empty local lookup'
+    Press-Control $window 'AI 대화' $button
+    Ask-Chat $window '오늘 할 일 알려줘' '찾은 업무가 없습니다.'
+    Save-Window $window '01-empty-local-query'
+
+    $script:stage = 'navigate settings and preserve the shared chat'
+    Press-Control $window '설정' $button
+    [void](Wait-Control $window '근무 종료 시각' $null)
+    Press-Control $window 'AI 연결·등록' $tab
+    [void](Wait-Control $window '연결 확인' $button)
+    Save-Window $window '02-connection-settings'
+    Press-Control $window '업무 기록' $button
+    [void](Wait-Control $window '검색·기록·보고' $tab)
+    Press-Control $window '통합 현황' $button
+    [void](Read-Chat $window '찾은 업무가 없습니다.')
+
+    $script:stage = 'direct registration through the packaged dialog'
+    Press-Control $window '직접 등록' $button
+    $manual = Wait-Window '직접 등록'
+    Enter-Text $manual (Wait-Control $manual '' $edit) '합성 시설점검'
+    Press-Control $manual '등록' $button
+    [void](Wait-For 'Direct registration closes' { -not (Get-Window '직접 등록') })
+    Ask-Chat $window '합성 시설점검 업무 목록 보여줘' '합성 시설점검 · 할 일 · 기한 없음'
+
+    $script:stage = 'restart and verify persisted task by a new local query'
+    Stop-Application
+    Start-Application
+    $window = Wait-Window $script:caption
+    Press-Control $window 'AI 대화' $button
+    Ask-Chat $window '업무 목록 보여줘' '합성 시설점검 · 할 일 · 기한 없음'
+    if (Get-Window $script:intro) { throw 'Completed setup unexpectedly reopened after restart' }
+    Save-Window $window '03-restarted-local-query'
+    Write-Host 'Packaged GUI smoke passed: first setup, empty local lookup, settings, direct registration and persisted lookup.'
+} catch {
+    Write-Host "Packaged GUI smoke failed during '$script:stage': $_"
+    if ($script:child -and -not $script:child.HasExited) {
+        foreach ($window in (Process-Windows)) {
+            Write-Host "Window [$($window.Current.Name)] visible=$(-not $window.Current.IsOffscreen)"
+            if ($window.Current.IsOffscreen) { continue }
+            $controls = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any)
+            $shown = 0
+            foreach ($control in $controls) {
+                $current = $control.Current
+                if (-not $current.IsOffscreen -and $current.Name) {
+                    Write-Host "  $($current.ControlType.ProgrammaticName) [$($current.Name)] enabled=$($current.IsEnabled)"
+                    if ((++$shown) -ge 60) { break }
+                }
+            }
+        }
+        try {
+            $visibleWindow = Get-Window $script:intro
+            if (-not $visibleWindow) { $visibleWindow = Get-Window $script:caption }
+            if ($visibleWindow) { Save-Window $visibleWindow 'failure' }
+        } catch { Write-Host "Failure screenshot unavailable: $_" }
+    }
+    throw
+} finally {
+    Stop-Application
+    if ($clipboard) { [Windows.Forms.Clipboard]::SetDataObject($clipboard) }
+    else { [Windows.Forms.Clipboard]::Clear() }
+    [Windows.Forms.Cursor]::Position = $cursor
+}

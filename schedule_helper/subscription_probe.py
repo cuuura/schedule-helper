@@ -16,7 +16,7 @@ from time import monotonic
 
 from score_image_poc import score
 
-from .claude import ClaudeError, OFFICIAL_VERSION, analyze_receipt, check_subscription, parse_receipt
+from .claude import CONNECTION_TIMEOUT, ClaudeError, OFFICIAL_VERSION, analyze_receipt, check_subscription, parse_receipt
 from .deadline_evidence import ground_details, normalize_details
 
 # PyInstaller includes the original assets at the same paths relative to its data root.
@@ -288,7 +288,7 @@ def run_probe(mode="offline", *, timeout=150.0, cancel_after=5.0, cancel=None, p
         if progress is not None:
             progress("auth", 0, 1)
         try:
-            version = check_subscription(timeout=min(45.0, timeout), cancel=cancel)
+            version = check_subscription(timeout=min(CONNECTION_TIMEOUT, timeout), cancel=cancel)
             report["subscription_check"] = "verified"
             if version is not None:
                 report["cli_version"] = version

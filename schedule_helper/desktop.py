@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from .working_database import validate_existing_workspace, working_database
 from .desktop_store import DesktopStore
 from .desktop_timing import decorate_tasks, read_workday_calendar
-from .qt_input import QuickInput, button, heading
+from .qt_input import QuickInput, button, fit_window_to_screen, heading
 
 KST = timezone(timedelta(hours=9))
 STATES = ("할 일", "하는 중", "기다리는 중", "끝남")
@@ -131,6 +131,7 @@ class Workspace(QMainWindow):
         from .confirmations import install
         install(store)
         self.runtime = self.chat = None
+        self._chat_return_state = None
         self.habit_signature = None
         self.backup_day = None
         self.backup_failure = ""
@@ -144,7 +145,9 @@ class Workspace(QMainWindow):
         self.week_anchor = today()
         self.dialog = self.overlay = self.tray = None
         self.setWindowTitle("업무 비서 · ScheduleHelper")
-        self.resize(1240, 820)
+        area = self.screen().availableGeometry()
+        self.resize(min(1240, area.width() - 16), min(820, area.height() - 48))
+        self._screen_tracking = False
         base = QWidget()
         self.setCentralWidget(base)
         shell = QVBoxLayout(base)
@@ -216,9 +219,9 @@ class Workspace(QMainWindow):
         layout.addLayout(bar)
 
         tools = QHBoxLayout()
-        self.prev = button("‹", lambda: self.move(-1))
+        self.prev = button("‹", lambda: self.navigate_period(-1))
         self.month_title = label("", "subhead")
-        self.nxt = button("›", lambda: self.move(1))
+        self.nxt = button("›", lambda: self.navigate_period(1))
         self.current = button("오늘", self.go_today)
         for control, accessible_name in ((self.prev, "이전 달"), (self.nxt, "다음 달")):
             control.setObjectName("monthArrow")
@@ -273,16 +276,27 @@ class Workspace(QMainWindow):
         self.plan_panel = PlanningPanel(store, self.refresh, adopt_restored=adopt_restored)
         layout.addWidget(self.plan_panel, 1)
         self.settings_page = QTabWidget()
+        general_page = QWidget()
+        general_layout = QVBoxLayout(general_page)
+        general_layout.setContentsMargins(0, 0, 0, 0)
+        general_layout.setSpacing(0)
         general = QScrollArea()
+        general.setObjectName("preferencesScroll")
         general.setWidgetResizable(True)
         options = QWidget()
         settings_layout = QVBoxLayout(options)
-        settings_layout.addWidget(PreferencesPanel(store, self.refresh, overlay=lambda: self.overlay,
-                                                   ordinary_workspace=adopt_restored is not None, diagnose=self.diagnose))
-        settings_layout.addWidget(button("처음 설정 다시 열기…", self.open_setup))
-        settings_layout.addWidget(button("보관 및 백업…", self.open_backup))
+        notice = QLabel()
+        notice.setObjectName("muted")
+        notice.setContentsMargins(12, 2, 12, 4)
+        self.preferences_panel = PreferencesPanel(
+            store, self.refresh, overlay=lambda: self.overlay, ordinary_workspace=adopt_restored is not None,
+            diagnose=self.diagnose, setup=self.open_setup, backup=self.open_backup, notice=notice,
+        )
+        settings_layout.addWidget(self.preferences_panel)
         general.setWidget(options)
-        self.settings_page.addTab(general,"일반")
+        general_layout.addWidget(general, 1)
+        general_layout.addWidget(notice)
+        self.settings_page.addTab(general_page,"일반")
         ai = QScrollArea()
         ai.setWidgetResizable(True)
         ai_options = QWidget()
@@ -292,6 +306,9 @@ class Workspace(QMainWindow):
         self.input_return = button("입력하던 일정으로 돌아가기", self._resume_input)
         self.input_return.hide()
         ai_layout.addWidget(self.input_return, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.chat_return = button("작성하던 대화로 돌아가기", self._resume_chat)
+        self.chat_return.hide()
+        ai_layout.addWidget(self.chat_return, alignment=Qt.AlignmentFlag.AlignLeft)
         ai_layout.addWidget(self.ai_settings)
         ai_layout.addStretch()
         ai.setWidget(ai_options)
@@ -314,13 +331,13 @@ class Workspace(QMainWindow):
         if not isinstance(ident, int):
             return
         self.task_selection = ident
-        if self.chat:
+        if self.chat and self._chat_return_state is None:
             self.chat.set_task(ident)
 
     def _ensure_chat(self):
         if self.chat is None:
             from .qt_chat import TaskChat
-            self.chat = TaskChat(self.store, self, register=self._register_from_chat)
+            self.chat = TaskChat(self.store, self, register=self._register_from_chat, open_connection=self._configure_chat)
             self.chat.setFixedWidth(315)
             self.chat.updated.connect(self.refresh)
             self.chat.set_task(self.task_selection)
@@ -328,6 +345,9 @@ class Workspace(QMainWindow):
         return self.chat
 
     def toggle_chat(self):
+        if self._chat_return_state is not None:
+            self._resume_chat()
+            return
         self._ensure_chat()
         if self.chat_layout.indexOf(self.chat) < 0:
             self.chat_layout.addWidget(self.chat)
@@ -365,17 +385,45 @@ class Workspace(QMainWindow):
 
     def _chat_in_quick_input(self):
         if self.dialog and self.dialog.isVisible():
-            self.dialog.dock_chat(self._ensure_chat())
+            chat = self._ensure_chat()
+            if self.dialog.workspace.indexOf(chat) < 0:
+                self.dialog.restore_dashboard_chat = self.chat_layout.indexOf(chat) >= 0 and not chat.isHidden()
+            self.dialog.dock_chat(chat)
 
     def _restore_chat_from_input(self, owner):
         if self.chat and owner.workspace.indexOf(self.chat) >= 0:
             self.chat_layout.addWidget(self.chat)
+            self.chat.setVisible(owner.restore_dashboard_chat)
+
+    def _configure_chat(self):
+        owner = self.dialog if self.dialog and self.dialog.workspace.indexOf(self.chat) >= 0 else None
+        self._chat_return_state = (self.section, self.task_selection, owner)
+        (owner or self.chat).hide()
+        self.chat_return.show()
+        self._show_ai_settings()
+
+    def _resume_chat(self):
+        section, task, owner = self._chat_return_state
+        self._chat_return_state = None
+        self.chat_return.hide()
+        self.task_selection = task
+        self.navigate(section)
+        if owner:
+            owner.refresh_analysis_engine()
+            owner.show()
+            owner.raise_()
+            owner.activateWindow()
+            owner.dock_chat(self.chat)
+        else:
             self.chat.show()
+            self.open_dashboard()
+            self.chat.question.setFocus()
 
     def open_setup(self):
         from .onboarding import SetupWizard
         wizard = SetupWizard(self)
         wizard.exec()
+        self.preferences_panel.refresh_saved_settings()
         self.refresh_input_engine()
         wizard.deleteLater()
 
@@ -399,7 +447,18 @@ class Workspace(QMainWindow):
                 self.week_anchor = self.view_month
         self.refresh()
 
-    def move(self, amount):
+    def showEvent(self, event):
+        super().showEvent(event)
+        handle = self.windowHandle()
+        if handle and not self._screen_tracking:
+            handle.screenChanged.connect(self._on_screen_changed)
+            self._screen_tracking = True
+
+    def _on_screen_changed(self, screen):
+        if screen and not self.isMaximized() and not self.isFullScreen():
+            fit_window_to_screen(self, screen)
+
+    def navigate_period(self, amount):
         if self.section == "달력" and self.calendar_period.currentIndex() == 1:
             self.week_anchor += timedelta(weeks=amount)
             self.view_month = self.week_anchor.replace(day=1)
@@ -707,9 +766,12 @@ class Workspace(QMainWindow):
         self.dialog.save_memo()
         self._input_source = self.dialog.source_id
         self.dialog.reject()
+        self.input_return.show()
+        self._show_ai_settings()
+
+    def _show_ai_settings(self):
         self.navigate("설정")
         self.settings_page.setCurrentIndex(1)
-        self.input_return.show()
         self.open_dashboard()
 
     def _resume_input(self):
@@ -721,6 +783,9 @@ class Workspace(QMainWindow):
             self.dialog.refresh_analysis_engine()
 
     def open_input(self, ident=None):
+        if self._chat_return_state is not None and self._chat_return_state[2] is not None:
+            self._resume_chat()
+            return
         if self.dialog and self.dialog.isVisible():
             self.dialog.raise_()
             self.dialog.activateWindow()
@@ -1043,6 +1108,10 @@ def main(argv=None):
                 try:
                     if args.snapshot == "advanced":
                         check_advanced(*advanced_view)
+                    elif args.snapshot == "settings":
+                        from ._advanced_snapshot import check_general
+
+                        check_general(window.preferences_panel)
                     if args.snapshot == "overlay":
                         image = window.overlay.header.grab()
                         body = window.overlay.body.grab()

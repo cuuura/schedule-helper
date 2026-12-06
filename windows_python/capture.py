@@ -33,6 +33,8 @@ def main(executable: Path, database: Path, destination: Path) -> None:
             raise RuntimeError(f"{screen}: packaged GUI exited {run.returncode} (0x{run.returncode & 0xffffffff:08x})")
         if screen == "advanced" and "advanced-contrast dark-input controls=5" not in diagnostic:
             raise RuntimeError("advanced: packaged settings did not produce text contrast measurements")
+        if screen == "settings" and "general-contrast presets=14 selected=4" not in diagnostic:
+            raise RuntimeError("settings: packaged presets did not produce text contrast measurements")
         with png.open("rb") as image:
             header = image.read(24)
         if len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":

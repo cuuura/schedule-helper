@@ -187,6 +187,7 @@ class CliProcess:
         self.job = None
         self.reader = self.writer = None
         try:
+            self.deadline.check()
             options = {}
             if os.name == "nt":
                 self.job = _WindowsJob(memory_limit)
@@ -242,9 +243,15 @@ class CliProcess:
         return item
 
     def send(self, packet):
+        self.deadline.check()
         completed = Queue(maxsize=1)
 
         def write():
+            try:
+                self.deadline.check()
+            except Exception as error:
+                completed.put(error)
+                return
             try:
                 if packet is None:
                     self.process.stdin.close()

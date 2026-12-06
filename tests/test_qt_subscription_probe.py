@@ -12,6 +12,7 @@ try:
 except ModuleNotFoundError:
     QApplication = None
 else:
+    from schedule_helper.claude import CONNECTION_TIMEOUT
     from schedule_helper.qt_subscription_probe import SubscriptionProbeDialog
 
 
@@ -63,7 +64,7 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
             self.assertEqual(json.loads(previous)["mode"], "offline-fixtures")
             self.assertIn("이미 있는 파일", dialog.status.text())
 
-    def test_direct_auth_uses_short_timeout_and_reports_no_material(self):
+    def test_direct_auth_uses_shared_connection_timeout_and_reports_no_material(self):
         calls = []
 
         def runner(**options):
@@ -74,10 +75,28 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
         dialog = self.make_dialog(runner)
         dialog.auth.click()
         self.wait_for(dialog.save.isEnabled, dialog)
-        self.assertEqual(calls, [("auth-only", 15.0)])
+        self.assertEqual(calls, [("auth-only", CONNECTION_TIMEOUT)])
         self.assertIn("제한 시간", dialog.status.text())
         self.assertIn("0건", dialog.summary.toPlainText())
         self.assertNotIn("fixture-personal", str(dialog._report))
+
+    def test_intro_emphasizes_one_registration_and_collapses_diagnostics(self):
+        dialog = self.make_dialog()
+        self.assertTrue(dialog.registration.isVisible())
+        self.assertTrue(dialog.auth.isVisible())
+        self.assertFalse(dialog.summary.isVisible())
+        self.assertFalse(dialog.live.isVisible())
+        dialog.advanced_toggle.click()
+        self.assertTrue(dialog.live.isVisible())
+        self.assertTrue(dialog.offline.isVisible())
+
+    def test_failed_login_names_next_step_and_preserves_manual_work(self):
+        dialog = self.make_dialog(lambda **_: (3, {"mode": "auth-only", "subscription_check": "auth"}))
+        dialog.auth.click()
+        self.wait_for(dialog.save.isEnabled, dialog)
+        self.assertIn("AI 연결·등록", dialog.guidance.text())
+        self.assertIn("수동", dialog.guidance.text())
+        self.assertTrue(dialog.registration.isEnabled())
 
     def test_live_confirmation_and_cancellation_preserve_safe_partial_aggregate(self):
         calls = []
@@ -91,6 +110,7 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
                          "errors": {"cancelled": 1, "private@example.test": 1}}
 
         dialog = self.make_dialog(runner)
+        dialog.advanced_toggle.click()
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
             dialog.live.click()
         self.assertEqual(calls, [])
@@ -103,6 +123,20 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
         self.assertIn("중단", dialog.status.text())
         self.assertEqual(dialog._report["source_cases_attempted"], 1)
         self.assertNotIn("private", str(dialog._report))
+
+    def test_close_during_verification_allows_reusing_dialog(self):
+        def runner(**options):
+            options["cancel"].wait(2)
+            return 130, {"mode": "auth-only", "source_cases_attempted": 0}
+
+        dialog = self.make_dialog(runner)
+        dialog.auth.click()
+        dialog.close_button.click()
+        self.wait_for(lambda: not dialog.isVisible(), dialog)
+        dialog.show()
+        self.assertTrue(dialog.auth.isEnabled())
+        self.assertIn("중단", dialog.status.text())
+        self.assertFalse(dialog.stop.isVisible())
 
     def test_single_registration_requires_confirmation_and_reports_only_verification(self):
         calls = []

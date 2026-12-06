@@ -3,7 +3,8 @@
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
-    QComboBox, QDateEdit, QGroupBox, QKeySequenceEdit, QLineEdit, QPushButton, QSpinBox, QTimeEdit, QWidget,
+    QComboBox, QDateEdit, QGroupBox, QKeySequenceEdit, QLineEdit, QPushButton, QRadioButton, QScrollArea,
+    QSpinBox, QTimeEdit, QWidget,
 )
 
 from .qt_preferences import PreferencesPanel
@@ -39,7 +40,7 @@ def open_advanced(window):
     QWidget.move(window, area.center() - window.rect().center())
     window.navigate("설정")
     window.settings_page.setCurrentIndex(0)
-    general = window.settings_page.currentWidget()
+    general = window.settings_page.currentWidget().findChild(QScrollArea, "preferencesScroll")
     panel = general.findChild(PreferencesPanel)
     toggle = next(button for button in panel.findChildren(QPushButton) if button.text() == "세부 설정")
     toggle.setChecked(True)
@@ -90,3 +91,25 @@ def check_advanced(general, panel):
         raise RuntimeError("Advanced controls did not fit the captured settings viewport")
     print(f"advanced-contrast dark-input controls={len(ratios)} visible={visible} "
           f"minimum-ratio={min(ratios):.2f}:1 minimum-painted-ink={min(painted)}", flush=True)
+
+
+def check_general(panel):
+    options = panel.findChildren(QRadioButton, "preferenceOption")
+    selected = [option for option in options if option.isChecked()]
+    if len(options) != 14 or len(selected) != 4 or len({option.property("preset") for option in selected}) != 4:
+        raise RuntimeError("General settings did not render four selected presets in distinct groups")
+    painted = []
+    for option in options:
+        if option.fontMetrics().horizontalAdvance(option.text()) + 16 > option.width():
+            raise RuntimeError(f"General settings text was clipped: {option.accessibleName()}")
+        image = option.grab().toImage()
+        margin = round(6 * image.devicePixelRatio())
+        width, height = image.width(), image.height()
+        background = _luminance(image.pixelColor(width - margin - 1, height // 2))
+        values = [_luminance(image.pixelColor(x, y)) for y in range(height // 4, height * 3 // 4)
+                  for x in range(margin, width - margin)]
+        legible = sum((max(value, background) + 0.05) / (min(value, background) + 0.05) >= 4.5 for value in values)
+        if legible < 3:
+            raise RuntimeError(f"Missing readable preset text: {option.accessibleName()}")
+        painted.append(legible)
+    print(f"general-contrast presets={len(options)} selected={len(selected)} minimum-painted-ink={min(painted)}", flush=True)

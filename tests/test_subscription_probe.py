@@ -15,6 +15,12 @@ import schedule_helper_app
 
 
 class SubscriptionProbeTests(unittest.TestCase):
+    def test_auth_probe_passes_shared_connection_budget_or_shorter_user_limit(self):
+        for timeout, expected in ((150.0, probe.CONNECTION_TIMEOUT), (5.0, 5.0)):
+            with self.subTest(timeout=timeout), patch.object(probe, "check_subscription", return_value="2.1.337") as check:
+                probe.run_probe("auth-only", timeout=timeout)
+                self.assertEqual(check.call_args.kwargs["timeout"], expected)
+
     def test_offline_cli_dispatcher_without_console_writes_new_report(self):
         with TemporaryDirectory() as directory:
             output = Path(directory) / "구독 확인 결과.json"

@@ -16,6 +16,12 @@ from .transmission import POLICIES, set_policy
 
 _SETUP_GUIDE = "https://code.claude.com/docs/en/setup"
 _OCR_GUIDE = "https://tesseract-ocr.github.io/tessdoc/Installation.html"
+_CONNECTION_GUIDANCE = {
+    "auth": "설치 확인 · 개인 Claude 구독 로그인이 필요합니다. ‘구독 로그인’을 선택하세요.",
+    "unavailable": "Claude Code를 실행하지 못했습니다. ‘설치 안내’를 확인하세요.",
+    "native_required": "공식 Windows용 Claude Code가 필요합니다. ‘설치 안내’를 확인하세요.",
+    "timeout": "연결 확인 시간이 초과됐습니다. 네트워크와 기관 정책을 확인한 뒤 다시 시도하세요.",
+}
 
 
 def _line(value=""):
@@ -26,7 +32,7 @@ def _line(value=""):
 
 
 class AiSettings(QGroupBox):
-    connection_checked = Signal(str, str, bool)
+    connection_checked = Signal(str, str, str)
     engine_changed = Signal()
 
     def __init__(self, store, changed):
@@ -39,65 +45,65 @@ class AiSettings(QGroupBox):
         analysis = QHBoxLayout()
         analysis.addWidget(self.analysis_engine, 1)
         analysis.addWidget(self.use_claude_button)
-        form.addRow("자료 분석", analysis)
+        form.addRow("사용할 AI", analysis)
         self.refresh_engine()
 
         self.claude_status = _line("연결 확인 전")
         self.claude_registration = _line("합성 자료 등록 검증 전")
+        for status in (self.claude_status, self.claude_registration):
+            status.setObjectName("material")
         self.previous_checks = _line()
-        form.addRow("Claude 상태", self.claude_status)
-        form.addRow(self.claude_registration)
-        form.addRow(self.previous_checks)
-        self._refresh_previous_checks()
-        self.claude_check = button("Claude 연결 확인", lambda: self.diagnose("claude"), True)
-        self.claude_login = button("Claude 구독 로그인…", lambda: self.diagnose("login"))
-        setup = button("Claude 설치 안내…", lambda: QDesktopServices.openUrl(QUrl(_SETUP_GUIDE)))
+        form.addRow("설치·로그인", self.claude_status)
+        self.claude_check = button("연결 확인", lambda: self.diagnose("claude"), True)
+        self.claude_login = button("구독 로그인…", lambda: self.diagnose("login"))
+        self.claude_setup = button("설치 안내…", lambda: QDesktopServices.openUrl(QUrl(_SETUP_GUIDE)))
         actions = QHBoxLayout()
-        actions.addWidget(self.claude_login)
         actions.addWidget(self.claude_check)
-        actions.addWidget(setup)
+        actions.addWidget(self.claude_login)
+        actions.addWidget(self.claude_setup)
         actions.addStretch()
         form.addRow(actions)
-        form.addRow(_line("연결 확인은 공문이나 캡처를 전송하지 않습니다. 분석을 선택하면 지정한 원본이 외부 서비스로 전송됩니다."))
+        form.addRow(_line("연결 확인은 자료 전송 없이 Claude Code 설치와 구독 로그인을 검사합니다."))
+        form.addRow("등록 시험", self.claude_registration)
+        self.registration_check = button("합성 공문 등록 시험…", self.open_subscription_probe)
+        registration_action = QHBoxLayout()
+        registration_action.addWidget(self.registration_check)
+        registration_action.addStretch()
+        form.addRow(registration_action)
+        form.addRow(_line("시험은 합성 공문 1건으로 분석부터 임시 저장까지 확인합니다."))
+        form.addRow(self.previous_checks)
+        self._refresh_previous_checks()
         self.transmission_policy = QComboBox()
         for label, value in POLICIES:
             self.transmission_policy.addItem(label, value)
         self.transmission_policy.setCurrentIndex(self.transmission_policy.findData(store.get_setting("transmission_policy", "plain")))
         self.transmission_policy.currentIndexChanged.connect(self._save_transmission_policy)
         form.addRow("AI 전송 정책", self.transmission_policy)
-        form.addRow(_line("가림을 선택하면 로컬에서 감지한 민감정보를 가리고 캡처를 새 이미지로 만듭니다. "
+        form.addRow(_line("분석을 선택하면 지정한 자료가 외부 AI 서비스로 전송됩니다. "
+                          "가림을 선택하면 로컬에서 감지한 민감정보를 가리고 캡처를 새 이미지로 만듭니다. "
                           "가림이나 확인에서 캡처 글자를 판독할 수 없으면 전송을 중단합니다. "
                           "기관이 전송을 금지하면 ‘외부 AI 전송 금지’를 선택하세요."))
-        self.ocr_languages = _line()
-        ocr = QHBoxLayout()
-        ocr.addWidget(self.ocr_languages, 1)
-        ocr.addWidget(button("OCR 설치 안내…", lambda: QDesktopServices.openUrl(QUrl(_OCR_GUIDE))))
-        form.addRow("캡처 OCR", ocr)
-        form.addRow("Codex", _line("설치·ChatGPT 로그인 확인 전용 · 자료 분석 보류"))
-
         self.advanced_toggle = QToolButton()
-        self.advanced_toggle.setText("고급 연결 진단")
+        self.advanced_toggle.setText("문제 해결 및 고급 설정")
         self.advanced_toggle.setCheckable(True)
         self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         form.addRow(self.advanced_toggle)
         self.advanced = QWidget()
         detail = QFormLayout(self.advanced)
         detail.setContentsMargins(0, 0, 0, 0)
+        self.ocr_languages = _line()
+        detail.addRow("캡처 OCR", self.ocr_languages)
+        detail.addRow(button("OCR 설치 안내…", lambda: QDesktopServices.openUrl(QUrl(_OCR_GUIDE))))
+        detail.addRow("Codex", _line("설치·ChatGPT 로그인 확인 전용 · 자료 분석 보류"))
         self.codex_status = _line("연결 확인 전")
         self.codex_check = button("Codex 연결 확인", lambda: self.diagnose("codex"))
         detail.addRow(self.codex_check, self.codex_status)
-        detail.addRow(button("Claude 구독 검증…", self.open_subscription_probe))
+        detail.addRow("자동 등록", button("자동 등록 취소…", self.undo))
         form.addRow(self.advanced)
         self.advanced_toggle.toggled.connect(self._show_advanced)
         self._show_advanced(False)
 
-        form.addRow("자동 등록", button("자동 등록 취소…", self.undo))
         self.connection_checked.connect(self._display_connection)
-
-    def showEvent(self, event):
-        languages = installed_languages()
-        self.ocr_languages.setText("설치 언어 · " + ", ".join(languages) if languages else "Tesseract OCR 설치 필요")
-        super().showEvent(event)
 
     def _save_transmission_policy(self):
         value = self.transmission_policy.currentData()
@@ -107,6 +113,9 @@ class AiSettings(QGroupBox):
     def _show_advanced(self, shown):
         self.advanced_toggle.setArrowType(Qt.DownArrow if shown else Qt.RightArrow)
         self.advanced.setVisible(shown)
+        if shown:
+            languages = installed_languages()
+            self.ocr_languages.setText("설치 언어 · " + ", ".join(languages) if languages else "Tesseract OCR 설치 필요")
 
     def diagnose(self, provider):
         status = self.codex_status if provider == "codex" else self.claude_status
@@ -115,11 +124,9 @@ class AiSettings(QGroupBox):
         self.claude_check.setEnabled(False)
         self.claude_login.setEnabled(False)
         self.codex_check.setEnabled(False)
-        if provider != "codex":
-            self.claude_registration.setText("합성 자료 등록 검증 전")
 
         def run():
-            verified = False
+            outcome = ""
             try:
                 if provider == "codex":
                     from .codex import check_subscription
@@ -133,27 +140,43 @@ class AiSettings(QGroupBox):
                     version = login_subscription() if provider == "login" else check_subscription()
                     cli = f"Claude Code {version}" if version else "공식 Claude Code"
                     message = f"{cli} · 설치·개인 구독 로그인 확인"
-                    verified = True
+                    outcome = "verified"
             except ClaudeError as error:
-                message = "설치 확인 · 개인 Claude 구독 로그인이 필요합니다." if error.code == "auth" else str(error)
+                outcome = error.code
+                message = _CONNECTION_GUIDANCE.get(outcome, str(error))
             except (OSError, RuntimeError, ValueError):
                 message = "연결을 확인하지 못했습니다. 설치 안내를 확인한 뒤 다시 시도하세요."
             try:
-                self.connection_checked.emit(provider, message, verified)
+                self.connection_checked.emit(provider, message, outcome)
             except RuntimeError:
                 pass  # The workspace may close before the diagnostic returns.
 
         Thread(target=run, daemon=True).start()
 
-    @Slot(str, str, bool)
-    def _display_connection(self, provider, message, verified):
+    @Slot(str, str, str)
+    def _display_connection(self, provider, message, outcome):
         status = self.codex_status if provider == "codex" else self.claude_status
         status.setText(f"{datetime.now():%H:%M} · {message}")
         self.claude_check.setEnabled(True)
         self.claude_login.setEnabled(True)
         self.codex_check.setEnabled(True)
-        if verified:
+        if provider == "codex":
+            return
+        self._highlight_next_action(outcome)
+        if outcome == "verified":
             self._record_success("claude_login_verified_utc")
+
+    def _highlight_next_action(self, outcome):
+        next_action = {
+            "auth": self.claude_login,
+            "unavailable": self.claude_setup,
+            "native_required": self.claude_setup,
+            "verified": self.registration_check,
+        }.get(outcome, self.claude_check)
+        for action in (self.claude_check, self.claude_login, self.claude_setup, self.registration_check):
+            action.setProperty("primary", action is next_action)
+            action.style().unpolish(action)
+            action.style().polish(action)
 
     def _refresh_previous_checks(self):
         previous = []
@@ -221,10 +244,15 @@ class AiSettings(QGroupBox):
 
     @Slot(dict)
     def show_registration_status(self, report):
-        if report.get("mode") != "registration-only":
+        auth_verified = report.get("subscription_check") == "verified"
+        if report.get("mode") == "auth-only" and auth_verified:
+            self.claude_status.setText(f"{datetime.now():%H:%M} · 공식 Claude Code · 설치·개인 구독 로그인 확인")
+            self._highlight_next_action("verified")
+            self._record_success("claude_login_verified_utc")
+        if report.get("mode") != "registration-only" or report.get("status") == "cancelled":
             return
         registration = report.get("registration", {})
-        verified = report.get("subscription_check") == "verified" and registration.get("verified") is True
+        verified = auth_verified and registration.get("verified") is True
         status = "합성 자료 등록 검증 성공" if verified else "합성 자료 등록 검증 미완료"
         self.claude_registration.setText(f"{datetime.now():%H:%M} · {status}")
         if verified:

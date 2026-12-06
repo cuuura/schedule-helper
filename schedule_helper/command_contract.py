@@ -86,12 +86,17 @@ def parse_operations(raw, *, request_key: str, zone: str = "explicit_user_comman
     if isinstance(raw, (str, bytes)):
         raw = _read_object(raw, MAX_RECEIPT_BYTES)
     if (zone not in ("explicit_user_command", "source_analysis") or not isinstance(raw, dict)
-            or set(raw) - {"schema_version", "request_id", "operations", "clarifications"}
+            or set(raw) - {"schema_version", "request_id", "operations", "clarifications", "message"}
             or type(raw.get("schema_version")) is not int or raw["schema_version"] != 1
             or raw.get("request_id") != request_key or not isinstance(raw.get("operations"), list)
             or len(raw["operations"]) > 20):
         raise ValueError("이 요청에 대한 업무 명령 형식을 확인하세요.")
     clarifications = raw.get("clarifications", [])
+    message = raw.get("message")
+    if "message" in raw and (zone != "explicit_user_command" or raw["operations"] or
+            not isinstance(message, str) or not 1 <= len(message.strip()) <= 1000 or len(message) > 1000 or
+            any(ord(char) < 32 and char not in "\n\t" or 127 <= ord(char) <= 159 for char in message)):
+        raise ValueError("명령이 없는 응답의 대화 문구를 확인하세요.")
     if (not isinstance(clarifications, list) or len(clarifications) > 5 or any(
         not isinstance(text, str) or not 1 <= len(text.strip()) <= 200 or "\0" in text for text in clarifications
     )):
@@ -150,4 +155,7 @@ def parse_operations(raw, *, request_key: str, zone: str = "explicit_user_comman
         target = item["target"]
         if target and target.startswith("new:") and local_references.get(target[4:]) not in ancestors[item["id"]]:
             raise ValueError("새 업무를 생성하는 선행 명령을 확인하세요.")
-    return dict(operations=ordered, clarifications=clarifications)
+    result = dict(operations=ordered, clarifications=clarifications)
+    if message is not None:
+        result["message"] = message.strip()
+    return result

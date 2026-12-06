@@ -6,7 +6,7 @@ import unittest
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, Qt
     from PySide6.QtGui import QColor, QPalette
-    from PySide6.QtWidgets import QApplication, QComboBox, QMenu, QPlainTextEdit, QSpinBox, QTableWidget
+    from PySide6.QtWidgets import QApplication, QComboBox, QMenu, QPlainTextEdit, QRadioButton, QSpinBox, QTableWidget
 except ImportError:
     QApplication = None
 
@@ -35,6 +35,17 @@ class DesktopThemeTests(unittest.TestCase):
             levels = sorted(luminance(palette.color(state, color)) for color in (foreground, background))
             self.assertGreaterEqual((levels[1] + 0.05) / (levels[0] + 0.05), 4.5, widget.metaObject().className())
 
+        def check_painted_preset(option):
+            image = option.grab().toImage()
+            width, height = image.width(), image.height()
+            margin = round(6 * image.devicePixelRatio())
+            surface = luminance(image.pixelColor(width - margin - 1, height // 2))
+            values = [luminance(image.pixelColor(x, y))
+                      for y in range(height // 4, height * 3 // 4)
+                      for x in range(margin, width - margin)]
+            ratios = [((max(surface, ink) + 0.05) / (min(surface, ink) + 0.05)) for ink in values]
+            self.assertGreaterEqual(sum(value >= 4.5 for value in ratios), 5, option.accessibleName())
+
         try:
             with TemporaryDirectory() as directory, DesktopStore(Path(directory) / "styles.sqlite") as store:
                 for scheme, surface in ((Qt.ColorScheme.Dark, "#161616"), (Qt.ColorScheme.Light, "#ffffff")):
@@ -62,6 +73,15 @@ class DesktopThemeTests(unittest.TestCase):
                             check(menu, role.WindowText, role.Window)
                             spin.setEnabled(False)
                             check(spin, role.Text, role.Base, group.Disabled)
+                            panel.resize(640, 600)
+                            panel.show()
+                            app.processEvents()
+                            presets = panel.findChildren(QRadioButton)
+                            for state in (True, False):
+                                option = next(item for item in presets if item.isChecked() == state)
+                                check_painted_preset(option)
+                            option.setEnabled(False)
+                            check_painted_preset(option)
                             ink.resize(260, 100)
                             ink.setPlainText("현장 공문 비교 집계")
                             screenshot = ink.grab().toImage()

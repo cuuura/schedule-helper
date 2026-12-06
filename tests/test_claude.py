@@ -7,6 +7,8 @@ from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 from contextlib import contextmanager
+from io import BytesIO
+from types import SimpleNamespace
 
 from schedule_helper import claude
 
@@ -172,6 +174,32 @@ class ClaudeTransportTests(unittest.TestCase):
             self.assertEqual(shim.exception.code, "native_required")
             self.assertEqual(verify.call_count, 2)
 
+    def test_locked_windows_installation_does_not_hide_a_later_verified_candidate(self):
+        from schedule_helper._claude_process import Deadline
+
+        root = self.marker.parent.resolve()
+        blocked, candidate = (root / name for name in ("blocked", "working"))
+        for directory in (blocked, candidate):
+            directory.mkdir()
+            (directory / "claude.exe").write_bytes(b"synthetic executable")
+        official = candidate / "claude.exe"
+        open_executable = claude.open_executable
+
+        def held_binary(path):
+            if path.parent == blocked:
+                raise PermissionError("Synthetic sharing violation in the first installation")
+            return open_executable(path)
+
+        with (
+            patch.object(claude.sys, "platform", "win32"),
+            patch.object(claude.platform, "machine", return_value="AMD64"),
+            patch.object(claude, "_cli_directories", return_value=iter((blocked, candidate))),
+            patch.object(claude, "open_executable", side_effect=held_binary),
+            patch.object(claude, "verify_publisher", side_effect=lambda path, *_: path == official),
+        ):
+            with claude._verified_binary(Deadline(5, None)) as (command, program, fd):
+                self.assertEqual((command, program, fd), ([str(official)], str(official), None))
+
     def test_process_deadline_and_cancel(self):
         before = monotonic()
         self.assert_failure("stall", "timeout", timeout=4)
@@ -193,6 +221,51 @@ class ClaudeTransportTests(unittest.TestCase):
         self.assert_failure("stall", "cancelled", timeout=7, cancel=cancel)
         watcher.join(timeout=1)
         self.assertTrue(cancel.is_set())
+
+    def test_cli_recovers_from_an_official_transient_api_retry(self):
+        report = claude.parse_receipt(self.call("retry"))
+        self.assertEqual(report["tasks"][0]["title"], "안전점검표 제출")
+        self.assertTrue(self.marker.is_file())
+        self.assertIsNone(claude.session_block_reason())
+
+    def test_shutdown_before_preflight_cannot_send_source_or_block_a_later_request(self):
+        for mode in ("auth_exit", "control_eof", "startup_eof", "startup_error"):
+            with self.subTest(mode=mode):
+                self.assert_failure(mode, "cli_error")
+                self.assertFalse(self.marker.exists())
+                self.assertIsNone(claude.session_block_reason())
+        self.assertTrue(claude.parse_receipt(self.call("ok"))["tasks"])
+
+    def test_named_provider_errors_with_no_receipt_keep_current_session_available(self):
+        for mode, code in (("analysis_eof", "cli_error"), ("analysis_network", "cli_error"),
+                           ("analysis_auth", "auth")):
+            with self.subTest(mode=mode):
+                self.assert_failure(mode, code)
+                self.assertTrue(self.marker.exists())
+                self.marker.unlink()
+                self.assertIsNone(claude.session_block_reason())
+        self.assertTrue(claude.parse_receipt(self.call("ok"))["tasks"])
+
+    def test_malformed_retry_does_not_make_unsafe_protocol_events_passive(self):
+        self.assert_failure("bad_retry", "isolation")
+        self.assertFalse(self.marker.exists())
+        self.assertIsNotNone(claude.session_block_reason())
+
+    def test_cancelled_write_does_not_put_payload_on_cli_stdin(self):
+        from schedule_helper._claude_process import CliProcess, Deadline, ProcessInterrupted
+
+        cancel = Event()
+        session = object.__new__(CliProcess)
+        session.deadline = Deadline(3, cancel)
+        session.process = SimpleNamespace(stdin=BytesIO())
+        session.writer = None
+        cancel.set()
+        with self.assertRaises(ProcessInterrupted) as error:
+            session.send(b"private source bytes")
+        if session.writer is not None:
+            session.writer.join(timeout=1)
+        self.assertEqual(error.exception.code, "cancelled")
+        self.assertEqual(session.process.stdin.getvalue(), b"")
 
     def test_strict_proposal_and_reference_schema(self):
         for raw in (

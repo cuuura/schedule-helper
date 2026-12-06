@@ -11,7 +11,7 @@ from unittest.mock import patch
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QTime
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QPushButton, QTimeEdit
+    from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton, QRadioButton, QTimeEdit
 except ImportError:
     QApplication = None
 
@@ -41,8 +41,8 @@ class PreferencesIntegrationTests(unittest.TestCase):
 
     @staticmethod
     def fields(panel):
-        combos = {widget.accessibleName(): widget for widget in panel.findChildren(QComboBox)}
-        return tuple(combos[name] for name in AXES)
+        radios = panel.findChildren(QRadioButton)
+        return tuple([widget for widget in radios if widget.property("preset") == name] for name in AXES)
 
     @staticmethod
     @contextmanager
@@ -83,10 +83,9 @@ class PreferencesIntegrationTests(unittest.TestCase):
                     path = Path(directory) / f"case-{number}.sqlite"
                     with DesktopStore(path) as store, self.widget_lifetime(PreferencesPanel(store, lambda: None)) as panel:
                         fields = self.fields(panel)
-                        self.assertEqual(tuple(field.count() for field in fields), tuple(map(len, LEVELS)))
+                        self.assertEqual(tuple(map(len, fields)), tuple(map(len, LEVELS)))
                         for field, selected in zip(fields, values):
-                            field.setCurrentIndex(selected)
-                            field.activated.emit(selected)
+                            field[selected].click()
                         clock = next(field for field in panel.findChildren(QTimeEdit)
                                      if field.accessibleName() == "근무 종료 시각")
                         controls = clock.parentWidget()
@@ -94,7 +93,8 @@ class PreferencesIntegrationTests(unittest.TestCase):
                         clock.setTime(QTime(17, 30))
                         controls.findChild(QPushButton).click()
                     with DesktopStore(path) as store, self.widget_lifetime(PreferencesPanel(store, lambda: None)) as panel:
-                        self.assertEqual(tuple(field.currentIndex() for field in self.fields(panel)), values)
+                        self.assertEqual(tuple(next(i for i, option in enumerate(field) if option.isChecked())
+                                               for field in self.fields(panel)), values)
                         settings = OverlaySettings.read(store)
                         self.assertEqual((settings.placement, settings.content), (placement, content))
                         self.assertEqual(NotificationPreferences(store).mode({"id": 1}), MODES[notice])

@@ -85,7 +85,7 @@ Windows 실행 기준은 `python-v1.0.0-rc9`의 제품 커밋 `cfe70f5`이다. �
 | AT-13 | 구현됨 | [desktop.py · attach_overlay](schedule_helper/desktop.py) · [qt_overlay.py · update](schedule_helper/qt_overlay.py) | AppBar·가장자리·트레이 전환과 작업 영역 복구 경로를 제공한다. | 다중 모니터·혼합 DPI 실기 확인. |
 | AT-14 | 구현됨 | [desktop.py · navigate](schedule_helper/desktop.py) · [desktop.py · open_input](schedule_helper/desktop.py) | 탭과 공유 대화 패널·빠른 입력 간 선택과 작성 상태를 유지한다. | 실제 분석 요청 도중 화면 전환 확인. |
 | AT-15 | 구현됨 | [qt_voice.py · VoiceInputController](schedule_helper/qt_voice.py) · [qt_input.py · receive_voice](schedule_helper/qt_input.py) · [Qt 시험](tests/test_qt_voice.py) | 설치형의 받아쓰기 텍스트는 도착 즉시 저장된다. 합성 한국어로 교정·재열기·분석 취소 및 이후 최신 원본을 보내는 흐름을 시험했다. | 실제 한국어 수음, 권한, PTT 반응 시간 실측. |
-| AT-16 | 일부 | [qt_input.py · start](schedule_helper/qt_input.py) · [codex.py · check_subscription](schedule_helper/codex.py) | 장애 시 수동 업무와 입력 대기가 유지된다. Codex 실분석으로의 전환은 미개방이다. | 실제 구독 오류·사용량 초과·네트워크 실패 확인. |
+| AT-16 | 일부 | [qt_input.py · start](schedule_helper/qt_input.py) · [claude.py · _run_request](schedule_helper/claude.py) · [전송 시험](tests/test_claude.py) | 장애 시 수동 업무와 입력 대기가 유지된다. 합성 CLI에서 공급자 재시도, 연결 종료, 인증 만료, 쓰기 직전 취소와 후속 요청을 검증한다. 실제 로그아웃 상태의 Linux Claude CLI 2.1.332에서 원본 호출 없이 로그인 필요 상태를 확인했다. | 로그인한 Windows 구독의 한도·네트워크 장애 실측과 Codex 실분석 전환은 남았다. |
 | AT-17 | 구현됨 | [desktop_store.py · _persist_response](schedule_helper/desktop_store.py) · [command_store.py · save](schedule_helper/command_store.py) | 로컬 원본·영수증을 보존하고 승인 대기와 중복 없는 재생을 제공한다. | 실제 장시간 호출 도중 강제 종료 확인. |
 | AT-18 | 구현됨 | [planning.py · annual_candidates](schedule_helper/planning.py) · [planning.py · decide_annual](schedule_helper/planning.py) | 일지와 학사일정으로 준비일을 계산하고 연간 제외·실제 기한 분리를 유지한다. | 기관 이관 자료로 준비 상기 정확도 확인. |
 | AT-19 | 구현됨 | [annual_intake.py · choose/register](schedule_helper/annual_intake.py) | 이미 전환한 단일 후보는 기존 업무에 원본을 연결한다. 미전환 후보·모호한 복수 후보·연간 준비 알림 해제 및 개인 연기 유지까지 확인했다. [제품 시험](tests/test_annual_intake.py) | 명확한 사례와 모호한 사례를 실제 공문으로 비교. |
@@ -110,6 +110,10 @@ Windows 실행 기준은 `python-v1.0.0-rc9`의 제품 커밋 `cfe70f5`이다. �
 ## 판정 기준
 
 사용자가 제공한 설계 검토서 Q47~Q65 → 원본 명세 v2.0의 [확정] → 목업 2~7쪽 → 원본의 [설계안] 순서로 적용했다. Q48 중 API 키 입력은 이번 사용자 지시에 따라 제외한다. 기준 파일의 SHA-256 앞 12자리는 원본 명세 `344550f12d40`, 검토서 `ecd7158cc113`, 목업 `76012b0b4e80`이다. 제품 근거 경로는 달리 표기하지 않으면 `schedule_helper/` 아래다.
+
+§9.2·§13.1, Q48·Q65, 목업 7쪽, AT-16·AT-28의 AI 연결 화면은 설치·로그인과 임시 DB 등록 시험의 결과를 각각 표시한다. 설치 실패에는 설치 안내, 로그인 필요에는 구독 로그인, 연결 확인 뒤에는 합성 공문 한 건 시험을 강조한다. 고급 시험에서 25건 실호출과 오프라인 채점에 접근한다. Linux Qt 오프스크린에서는 연결 재확인 후 등록 이력 보존, 오류 안내, 닫기 중단 후 다시 열기, 집계 보존과 별도 실호출 확인을 검증했다. 실제 Windows 화면 및 구독 호출은 배포·현장 확인에 포함된다. [AI 설정](schedule_helper/qt_ai_settings.py) · [등록 시험](schedule_helper/qt_subscription_probe.py) · [Qt 시험](tests/test_qt_subscription_probe.py)
+
+§4.3, 목업 4쪽, AT-14의 공유 대화에서 ‘AI 연결 설정’을 열고 ‘작성하던 대화로 돌아가기’를 누르면 처음 있던 대화 위치로 돌아간다. Linux Qt 오프스크린에서 대시보드와 빠른 입력 팝업 양쪽의 선택 업무·대화 초안, 팝업의 미제출 원본, 왕복 중 AI 호출이 없음을 확인했다. [화면 전환](schedule_helper/desktop.py) · [Qt 대화 시험](tests/test_qt_chat.py)
 
 - **구현됨**은 해당 범위의 실행 경로가 있다는 뜻이다. AT의 필수 플랫폼·실자료·사용자 계정 조건을 충족했는지는 별도 증거로 판정한다.
 - **일부**는 명세가 요구하는 조작·저장·표시 중 빠진 경로나 실패·미검증 조건이 있는 경우다. **미구현**은 요구한 제품 경로가 없는 경우다. 독립 실험이나 C# 샘플은 Python 제품 기능의 근거로 계산하지 않는다.
