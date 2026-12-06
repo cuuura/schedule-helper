@@ -137,6 +137,7 @@ class CodexFallbackTests(unittest.TestCase):
                 self.assertIn("구독 확인", reopened.previous_checks.text())
                 self.assertIn("합성 등록", reopened.previous_checks.text())
                 self.assertEqual(reopened.claude_status.text(), "연결 확인 전")
+                reopened.deleteLater()
             finally:
                 settings.close()
                 settings.deleteLater()
@@ -193,6 +194,8 @@ class CodexFallbackTests(unittest.TestCase):
                 self.assertIn(memo, calls[0])
             finally:
                 window.close()
+                window.deleteLater()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 if __name__ == "__main__":
