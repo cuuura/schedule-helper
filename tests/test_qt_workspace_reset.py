@@ -9,6 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtGui import QAccessible
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QDialog, QPlainTextEdit, QPushButton
 except ImportError:
@@ -123,6 +124,7 @@ class WorkspaceResetQtTests(TestCase):
             toggle = next((button for button in modal.findChildren(QPushButton)
                            if button.isVisible() and button.text() == "경로 자세히 보기"), None)
             self.assertIsNotNone(toggle)
+            self.assertEqual(QAccessible.queryAccessibleInterface(toggle).role(), QAccessible.Role.Button)
             details = modal.findChild(QPlainTextEdit)
             self.assertIsNotNone(details)
             self.assertFalse(details.isVisible())
