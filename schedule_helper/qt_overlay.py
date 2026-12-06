@@ -364,6 +364,7 @@ class OverlayController(QObject):
         self._acknowledge: Callable[[], Any] | None = None
         self._press: tuple[QPoint, bool] | None = None  # header press: global point, on the 업무 비서 button
         self._drag: dict[str, Any] | None = None
+        self._ghost: QWidget | None = None  # the AppBar drop outline
         self._adjust: dict[str, Any] | None = None  # keyboard 직접 조정 in progress
         self._adjust_seen_active = False
         self._capture_lost_at: float | None = None
@@ -577,6 +578,9 @@ class OverlayController(QObject):
         self._installed = False
         self.header.close()
         self.body.close()
+        if self._ghost is not None:
+            self._ghost.close()
+            self._ghost = None
         self._release_tray()
         self._close_reminder_card()
 
@@ -638,8 +642,10 @@ class OverlayController(QObject):
                 raise ValueError("다른 프로그램이 사용 중인 단축키입니다.")
         self._preferences = requested
         if self._visible and before.position_key != requested.position_key:
+            previous_target = self._target
             if not self._place():
                 self._preferences = before
+                self._target = previous_target  # nothing remembered: the old screen, not the one that was refused
                 if hotkey_changed:
                     self._remove_hide_shortcut()
                     if not self._register_hide(before.hotkey):
@@ -875,6 +881,8 @@ class OverlayController(QObject):
                 self._appbar.remove()  # another monitor or edge: give the old strip back first
             if not self._appbar.registered:
                 self._place_floating(0)
+            else:
+                self._appbar.home(self._hotkey_window)  # a dragged preview may stand on another monitor
             self._reserved_for = reserved_for
             scale = self._target.ratio
             reserved = self._appbar.reserve(self._hotkey_window, self._preferences.side,
@@ -905,8 +913,8 @@ class OverlayController(QObject):
         area = self._target.available
         width, header_height, body_height = self._panel_size(area)
         settings = self._preferences
-        if mode == 1:  # 가장자리 접힘: flush with the chosen side, vertical position as before
-            anchor, offset = f"top-{settings.side}", (0, DEFAULT_OFFSET[1])
+        if mode == 1:  # 가장자리 접힘: flush with the chosen side; top or bottom anchor and the vertical gap are stored
+            anchor, offset = settings.anchor, (0, settings.offset[1])
         else:
             anchor, offset = settings.anchor, settings.offset
         # The clamp inside place_panel keeps header and body in the work area; stored offsets are never changed.
@@ -985,9 +993,9 @@ class OverlayController(QObject):
 
     # -- dragging the header ---------------------------------------------------------------------------------
     def _drag_allowed(self) -> bool:
-        # Floating mode only (edge and AppBar dragging are a later stage); not while the panel takes input.
+        # Every mode drags; AppBar only while it really holds its strip (a fallback to floating is not dragged).
         return (self._visible and not self._editing and self._drag is None and self._target is not None
-                and self._actual_placement == 0 and self._preferences.placement == 0 and self.header.isVisible())
+                and self._actual_placement == self._preferences.placement and self.header.isVisible())
 
     def _header_mouse(self, watched: QWidget, event) -> bool:
         """Press, move and release on the header. True when the event was used up by a drag."""
@@ -1030,7 +1038,7 @@ class OverlayController(QObject):
         target = self._target
         self._capture_lost_at = None
         self._drag = {"start": start, "origin": self.header.pos(), "screen": target,
-                      "text": self._heading.text(), "rect": None, "drop": None}
+                      "mode": self._preferences.placement, "text": self._heading.text(), "rect": None, "drop": None}
         if self._native_drag:
             self._windows.win.SetCapture(self._hotkey_window)  # also taken by Qt's own press; keep it explicit
             self._escape_armed = not self._windows.key_down(0x1B)
@@ -1087,16 +1095,57 @@ class OverlayController(QObject):
         size = (width, header_height + body_height)
         x = drag["origin"].x() + point.x() - drag["start"].x()
         y = drag["origin"].y() + point.y() - drag["start"].y()
-        x, y = self._snap(screen.available, x, y, size)
+        mode = drag["mode"]
+        area = screen.available
+        side = "left" if point.x() < screen.geometry[0] + screen.geometry[2] / 2 else "right"  # nearer side under the cursor
+        if mode == 0:
+            x, y = self._snap(area, x, y, size)
+            anchor, offset = self._drop_anchor(area, (x, y), size)
+        elif mode == 1:  # 가장자리 접힘: flush with that side, the vertical position follows the cursor
+            _, y = self._snap(area, x, y, size)
+            x = area[0] if side == "left" else area[0] + area[2] - width
+            vertical, (_, gap) = self._drop_anchor(area, (x, y), size)
+            anchor, offset = f"{vertical.split('-')[0]}-{side}", (0, gap)
+        else:  # 자리 확보: the panel is a floating preview, the outline shows the strip a drop would reserve
+            x = max(area[0], min(x, area[0] + area[2] - width))
+            y = max(area[1], min(y, area[1] + area[3] - size[1]))
+            anchor, offset = f"{self._preferences.anchor.split('-')[0]}-{side}", DEFAULT_OFFSET
         previous = drag["rect"]
         resized = previous is None or previous[2:] != sizes or drag["screen"] != screen
         drag["screen"], drag["rect"] = screen, (x, y, *sizes)
-        anchor, offset = self._drop_anchor(screen.available, (x, y), size)
         drag["drop"] = (screen, anchor, offset)
-        text = placement_summary(infos, screen, anchor)
+        if mode == 2:
+            text = f"화면 {screen_number(infos, screen)} · {'왼쪽' if side == 'left' else '오른쪽'} 자리 확보"
+            self._show_ghost(screen, side)
+        else:
+            text = placement_summary(infos, screen, anchor)
         if self._heading.text() != text:
             self._heading.setText(text)
         self._move_panel(x, y, sizes, screen, resized and previous is not None and previous[2:] != sizes)
+
+    def _show_ghost(self, screen: ScreenInfo, side: str) -> None:
+        """Outline of the strip a drop would reserve. It never takes input or the foreground."""
+        if self._ghost is None:
+            ghost = QWidget(None, _TOOL_FLAGS | Qt.WindowType.WindowDoesNotAcceptFocus
+                            | Qt.WindowType.WindowTransparentForInput)
+            ghost.setObjectName("overlayDropGhost")
+            ghost.setAccessibleName("자리 확보 후보")
+            ghost.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+            ghost.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            ghost.setStyleSheet("#overlayDropGhost { background: rgba(37, 99, 235, 46); "
+                                "border: 2px solid rgba(37, 99, 235, 220); }")
+            self._ghost = ghost
+        left, top, width, height = screen.available
+        strip = min(WIDTH_PX[self._preferences.width_step], width)
+        self._ghost.setGeometry(left if side == "left" else left + width - strip, top, strip, height)
+        if not self._ghost.isVisible():
+            self._ghost.show()
+            if self._windows:
+                self._windows.style(int(self._ghost.winId()), passive=True, transparent=True)
+
+    def _hide_ghost(self) -> None:
+        if self._ghost is not None:
+            self._ghost.hide()
 
     def _move_panel(self, x: int, y: int, sizes: tuple[int, int, int], screen: ScreenInfo, resized: bool) -> None:
         """Header and body move in one native batch (no gap between them); Qt geometry is the fallback."""
@@ -1156,6 +1205,20 @@ class OverlayController(QObject):
             values["overlay_screen_rule"] = None  # putting it on another screen means "last used" again
         return values
 
+    def _mode_drop_values(self, mode: int, screen: ScreenInfo, anchor: str,
+                          offset: tuple[int, int]) -> dict[str, str | None]:
+        """Settings rows a drop writes; empty when nothing would change (an AppBar drop on its own screen and side)."""
+        values = self._drop_values(screen, anchor, offset)
+        if mode == 1:
+            values["overlay_offset"] = f"0,{offset[1]}"  # flush with the edge: no horizontal gap
+        elif mode == 2:
+            values.pop("overlay_offset")  # AppBar leaves the floating gaps alone
+            target = self._target
+            if (target is not None and screen.name == target.name and screen.geometry == target.geometry
+                    and anchor.endswith(self._preferences.side)):
+                return {}
+        return values
+
     def _end_drag(self, *, commit: bool) -> None:
         drag, self._drag, self._press = self._drag, None, None
         if drag is None:
@@ -1164,8 +1227,11 @@ class OverlayController(QObject):
         if self._native_drag and self._windows.win.GetCapture() == self._hotkey_window:
             self._windows.win.ReleaseCapture()
         self._heading.setText(drag["text"])
+        self._hide_ghost()
         if commit and drag["drop"] is not None:
-            self._commit_placement(self._drop_values(*drag["drop"]))  # a refusal leaves the settings alone; the place below restores
+            values = self._mode_drop_values(drag["mode"], *drag["drop"])
+            if values:  # a refusal leaves the settings alone; the place below restores
+                self._commit_placement(values)
         self._place()  # the spot from the stored settings: the drop, or the original one
         self._poll_pointer()
 

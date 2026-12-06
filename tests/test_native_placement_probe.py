@@ -26,7 +26,8 @@ class NativePlacementProbeTests(TestCase):
                 return {"foreground": {"passive_panel": {"unexpected_events": 0}}}
 
             def child(command, *, check, timeout):
-                self.assertIn(calls, (["primary"], ["primary", "child"]))
+                self.assertIn(calls, (["primary"], ["primary", "child"], ["primary", "child", "drag"],
+                                      ["primary", "child", "drag", "appbar-drag"]))
                 self.assertEqual(command[1:3], ["-m", "windows_python.placement_smoke"])
                 child_root = Path(command[4])
                 self.assertNotEqual(child_root, root)
@@ -36,6 +37,10 @@ class NativePlacementProbeTests(TestCase):
                     calls.append("child")
                     (child_root / "workspace-yield-result.json").write_text(
                         json.dumps({"passive_restore": {"unexpected_events": 0}}), encoding="utf-8")
+                elif command[3] in ("--appbar-drag", "--edge-drag"):  # M4 phases, each in its own process
+                    calls.append(command[3][2:])
+                    (child_root / f"{command[3][2:]}-result.json").write_text(
+                        json.dumps({"foreground_unchanged": True}), encoding="utf-8")
                 else:
                     self.assertEqual(command[3], "--drag")  # phase "drag": its own process, after the yield stage
                     calls.append("drag")
@@ -46,12 +51,15 @@ class NativePlacementProbeTests(TestCase):
                 "windows_python.placement_smoke.subprocess.run", side_effect=child
             ):
                 main(root)
-            self.assertEqual(calls, ["primary", "child", "drag"])
+            self.assertEqual(calls, ["primary", "child", "drag", "appbar-drag", "edge-drag"])
             result = json.loads((root / "placement-result.json").read_text(encoding="utf-8"))["foreground"]
             self.assertEqual(result["passive_panel"], {"unexpected_events": 0})
             self.assertEqual(result["workspace_yield"], {"passive_restore": {"unexpected_events": 0}})
             self.assertEqual(json.loads((root / "placement-result.json").read_text(encoding="utf-8"))["drag"],
                              {"text_window_foreground_unchanged": True})
+            for phase in ("appbar-drag", "edge-drag"):
+                self.assertEqual(json.loads((root / "placement-result.json").read_text(encoding="utf-8"))[phase],
+                                 {"foreground_unchanged": True})
 
     def test_rectangles_accept_one_pixel_rounding_on_negative_origin_monitor(self):
         monitor = (-1920, -80, 0, 1000)

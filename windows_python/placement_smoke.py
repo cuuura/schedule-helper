@@ -656,6 +656,294 @@ def drag_probe(root: Path) -> dict:
         overlay._windows.restore(original_foreground, original_identity)
 
 
+class _Native:
+    """Small SendInput and window helpers for the mode drag phases (real input, this app's windows only)."""
+
+    def __init__(self, app: QApplication) -> None:
+        self.app = app
+        user = self.user = ctypes.WinDLL("user32", use_last_error=True)
+        user.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+        user.GetForegroundWindow.restype = wintypes.HWND
+        user.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
+        user.SetCursorPos.argtypes = (ctypes.c_int, ctypes.c_int)
+        user.GetSystemMetrics.argtypes = (ctypes.c_int,)
+        user.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+        user.GetWindowLongW.restype = wintypes.LONG
+        user.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(_Input), ctypes.c_int)
+        user.SendInput.restype = wintypes.UINT
+        user.SystemParametersInfoW.argtypes = (wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT)
+        self.left, self.top = user.GetSystemMetrics(76), user.GetSystemMetrics(77)
+        self.width, self.height = user.GetSystemMetrics(78), user.GetSystemMetrics(79)
+
+    def send(self, *inputs) -> None:
+        array = (_Input * len(inputs))(*inputs)
+        if self.user.SendInput(len(inputs), array, ctypes.sizeof(_Input)) != len(inputs):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    @staticmethod
+    def mouse(flags):
+        return _Input(0, _InputUnion(mi=_MouseInput(0, 0, 0, flags, 0, 0)))
+
+    @staticmethod
+    def key(vk, up=False):
+        return _Input(1, _InputUnion(ki=_KeyInput(vk, 1, 2 if up else 0, 0, 0)))
+
+    def move_to(self, x, y) -> None:
+        self.send(_Input(0, _InputUnion(mi=_MouseInput(
+            round((x - self.left) * 65535 / (self.width - 1)), round((y - self.top) * 65535 / (self.height - 1)),
+            0, 0x0001 | 0x8000 | 0x4000, 0, 0))))
+
+    def rect(self, hwnd) -> tuple[int, int, int, int]:
+        bounds = wintypes.RECT()
+        if not self.user.GetWindowRect(hwnd, ctypes.byref(bounds)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return _rect_tuple(bounds)
+
+    def work_area(self) -> tuple[int, int, int, int]:
+        bounds = wintypes.RECT()
+        if not self.user.SystemParametersInfoW(0x0030, 0, ctypes.byref(bounds), 0):  # SPI_GETWORKAREA
+            raise ctypes.WinError(ctypes.get_last_error())
+        return _rect_tuple(bounds)
+
+    def foreground(self) -> int:
+        return int(self.user.GetForegroundWindow() or 0)
+
+    def pump(self, seconds=0.05) -> None:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(0.005)
+
+    def until(self, condition, label, seconds=5) -> None:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.app.processEvents()
+            if condition():
+                return
+            time.sleep(0.01)
+        raise AssertionError(label)
+
+
+def mode_drag_probe(root: Path, mode: str) -> dict:
+    """Phases "appbar-drag" and "edge-drag": real SendInput drags of the header in 자리 확보 / 가장자리 접힘 mode.
+
+    A text window made by this phase keeps the foreground. appbar-drag: reserved on the right, dragged to the left
+    edge; the work area (SPI_GETWORKAREA) is compared before, during and after; Esc leaves the reservation alone;
+    dragging back and switching to floating restores the baseline. edge-drag: the tab follows the pointer vertically
+    and sticks to the nearer side; fold and unfold still work. Single monitor only: multi-monitor moves are
+    device-checklist items.
+    """
+    if sys.platform != "win32":
+        raise RuntimeError("The mode drag phases need Windows.")
+    appbar_mode = mode == "appbar"
+    root.mkdir(parents=True, exist_ok=True)
+    app = QApplication([sys.argv[0]])
+    app.setQuitOnLastWindowClosed(False)
+    if app.platformName() != "windows":
+        raise RuntimeError("The mode drag phases need the Qt Windows platform.")
+    native = _Native(app)
+    user = native.user
+    losses, escapes = [], []
+    editor = QWidget(None, Qt.WindowType.Window)
+    editor.setWindowTitle("ScheduleHelper mode drag test text window")
+    line = QLineEdit()
+    line.setText("한글 입력 중")
+    QVBoxLayout(editor).addWidget(line)
+    recorder = _Recorder(losses, escapes)
+    editor.installEventFilter(recorder)
+    line.installEventFilter(recorder)
+    from schedule_helper.desktop_store import DesktopStore
+    store = DesktopStore(Path(tempfile.mkdtemp(prefix="schedule-mode-drag-")) / "mode-drag.db")  # a throwaway database: settings are written here, never to a user's
+    store.set_setting("overlay_placement", "2" if appbar_mode else "1")
+    store.set_setting("overlay_anchor", "top-right")
+    overlay = OverlayController(lambda: None, lambda: None, lambda _: None, settings=store)
+    original_foreground = int(user.GetForegroundWindow() or 0)
+    original_identity = overlay._windows.identity(original_foreground) if original_foreground else None
+    original_pointer = wintypes.POINT()
+    user.GetCursorPos(ctypes.byref(original_pointer))
+    baseline = native.work_area()
+    try:
+        work = app.primaryScreen().availableGeometry()
+        editor.setGeometry(work.x() + 60, work.y() + 300, 420, 120)
+        editor.show()
+        native.pump(0.3)
+        box = native.rect(int(editor.winId()))
+        native.move_to((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+        native.pump(0.1)
+        native.send(native.mouse(0x0002), native.mouse(0x0004))
+        editor_hwnd = int(editor.winId())
+        native.until(lambda: native.foreground() == editor_hwnd and line.hasFocus(), "text window did not get focus")
+        losses.clear()
+        if native.work_area() != baseline:
+            raise AssertionError("the work area changed before the panel was shown")
+        overlay.update([{"id": 1, "title": "끌기 테스트", "due": "2030-01-01", "status": "할 일"}])
+        overlay.show()
+        native.until(overlay.header.isVisible, "panel did not appear")
+        header_hwnd, body_hwnd = overlay._hotkey_window, overlay._body_hwnd
+        events: list[int] = []
+        callback_type = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG,
+                                          wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
+        user.SetWinEventHook.argtypes = (wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, callback_type,
+                                        wintypes.DWORD, wintypes.DWORD, wintypes.DWORD)
+        user.SetWinEventHook.restype = wintypes.HANDLE
+        user.UnhookWinEvent.argtypes = (wintypes.HANDLE,)
+
+        @callback_type
+        def record(_hook, _event, hwnd, _object, _child, _thread, _when):
+            events.append(int(hwnd or 0))
+
+        hook = user.SetWinEventHook(3, 3, None, record, 0, 0, 0)  # EVENT_SYSTEM_FOREGROUND
+        try:
+            native.pump(0.5)
+            if native.foreground() != editor_hwnd:
+                raise AssertionError("showing the panel took the foreground")
+
+            def steady(label):
+                if native.foreground() != editor_hwnd or losses:
+                    raise AssertionError(f"{label}: focus left the text window (foreground {native.foreground()}, losses {losses})")
+                if not line.hasFocus() or app.activeWindow() is not editor:
+                    raise AssertionError(f"{label}: the text field lost keyboard focus")
+
+            def heading_point():
+                header = native.rect(header_hwnd)
+                local = overlay._heading.mapTo(overlay.header, overlay._heading.rect().center())
+                return (header[0] + round(local.x() * (header[2] - header[0]) / overlay.header.width()),
+                        header[1] + round(local.y() * (header[3] - header[1]) / overlay.header.height()))
+
+            def drag(target, label, *, release=True, esc=False):
+                """Press on the header, move in small steps to ``target`` (physical px), then release or press Esc."""
+                x, y = heading_point()
+                native.move_to(x, y)
+                native.pump(0.1)
+                native.send(native.mouse(0x0002))
+                steps = max(8, max(abs(target[0] - x), abs(target[1] - y)) // 25)
+                for step in range(1, steps + 1):
+                    native.move_to(x + (target[0] - x) * step // steps, y + (target[1] - y) * step // steps)
+                    native.pump(0.03)
+                    if step >= 2 and overlay._drag is None:
+                        raise AssertionError(f"{label}: drag did not start")
+                steady(f"{label} (dragging)")
+                ghost = overlay._ghost
+                evidence = {"heading": overlay._heading.text(), "work_area_during": native.work_area(),
+                            "ghost_visible": bool(ghost is not None and ghost.isVisible())}
+                if ghost is not None and ghost.isVisible():
+                    evidence["ghost_geometry"] = list(ghost.geometry().getRect())
+                    evidence["ghost_ws_ex_noactivate"] = bool(user.GetWindowLongW(int(ghost.winId()), -20) & 0x08000000)
+                    ghost.grab().save(str(root / f"{mode}-drag-{label}-ghost.png"))  # this app's window only
+                overlay.header.grab().save(str(root / f"{mode}-drag-{label}-header.png"))
+                if esc:
+                    native.send(native.key(0x1B))
+                    native.pump(0.12)
+                    native.send(native.key(0x1B, up=True))
+                    native.until(lambda: overlay._drag is None, f"{label}: Esc did not end the drag")
+                    native.send(native.mouse(0x0004))
+                elif release:
+                    native.send(native.mouse(0x0004))
+                    native.until(lambda: overlay._drag is None, f"{label}: drag did not end")
+                native.pump(0.5)
+                steady(f"{label} (done)")
+                return evidence
+
+            monitor = native.rect(header_hwnd)
+            screen_left, screen_right = native.left, native.left + native.width
+            mid_y = native.top + native.height // 2
+            result: dict = {"baseline_work_area": list(baseline)}
+            if appbar_mode:
+                native.until(lambda: native.work_area() != baseline, "the AppBar did not reserve the right strip")
+                right = native.work_area()
+                strip = baseline[2] - right[2]
+                if right[0] != baseline[0] or right[1] != baseline[1] or right[3] != baseline[3] or strip <= 0:
+                    raise AssertionError(f"unexpected right reservation {baseline} -> {right}")
+                result["reserved_right"] = {"work_area": list(right), "strip_width": strip}
+                # 1) Esc during a drag toward the left edge: nothing changes.
+                result["esc_drag"] = drag((screen_left + 150, mid_y), "esc", release=False, esc=True)
+                if result["esc_drag"]["work_area_during"] != right or native.work_area() != right:
+                    raise AssertionError("the work area changed while dragging or after Esc")
+                if overlay._preferences.side != "right":
+                    raise AssertionError("Esc changed the stored side")
+                # 2) Drag to the left edge and drop.
+                result["left_drag"] = drag((screen_left + 150, mid_y), "left")
+                if "왼쪽 자리 확보" not in result["left_drag"]["heading"] or not result["left_drag"]["ghost_visible"]:
+                    raise AssertionError(f"no left candidate shown: {result['left_drag']}")
+                native.until(lambda: native.work_area()[0] != baseline[0], "the left strip was not reserved")
+                native.pump(0.4)
+                left = native.work_area()
+                if (left[0] - baseline[0] != strip or left[2] != baseline[2] or left[1] != baseline[1]
+                        or left[3] != baseline[3]):
+                    raise AssertionError(f"left reservation wrong or the right strip was not released: {baseline} -> {left}")
+                header = native.rect(header_hwnd)
+                if abs(header[0] - baseline[0]) > 1 or abs(header[2] - header[0] - strip) > 2:
+                    raise AssertionError(f"header is not on the left strip: {header}")
+                if overlay._preferences.side != "left":
+                    raise AssertionError("the dropped side was not stored")
+                result["reserved_left"] = {"work_area": list(left), "header": list(header)}
+                # 3) Drag back to the right.
+                result["right_drag"] = drag((screen_right - 150, mid_y), "right")
+                native.until(lambda: native.work_area() == right, "the right strip was not reserved again", 6)
+                result["reserved_right_again"] = list(native.work_area())
+                # 4) Leaving the mode and closing restore the work area.
+                overlay.configure(OverlaySettings(placement=0, anchor="top-right"))
+                native.until(lambda: native.work_area() == baseline, "floating did not restore the work area", 6)
+                result["after_floating_work_area"] = list(native.work_area())
+                overlay.configure(OverlaySettings(placement=2, anchor="top-right"))
+                native.until(lambda: native.work_area() == right, "reserving again failed", 6)
+                steady("end")
+                overlay.close()
+                native.until(lambda: native.work_area() == baseline, "closing did not restore the work area", 6)
+                result["after_close_work_area"] = list(native.work_area())
+            else:
+                result["start_header"] = list(monitor)
+                result["drag_left_down"] = drag((screen_left + 120, mid_y + 120), "left-down")
+                header = native.rect(header_hwnd)
+                if abs(header[0] - native.work_area()[0]) > 1:
+                    raise AssertionError(f"the tab is not flush with the left edge: {header}")
+                if header[1] - monitor[1] < 100:
+                    raise AssertionError(f"the tab did not follow the pointer down: {monitor} -> {header}")
+                if overlay._preferences.side != "left" or overlay._preferences.offset[0] != 0:
+                    raise AssertionError(f"stored {overlay._preferences}")
+                result["stored"] = {"anchor": overlay._preferences.anchor, "offset": list(overlay._preferences.offset)}
+                result["header_after_drop"] = list(header)
+                if native.work_area() != baseline:
+                    raise AssertionError("edge-fold dragging changed the work area")
+                native.move_to(header[0] + 60, header[1] + 14)  # unfold over the tab, fold away from it
+                native.until(overlay.body.isVisible, "the body did not unfold over the tab")
+                body = native.rect(body_hwnd)
+                if abs(body[0] - header[0]) > 1 or abs(body[1] - header[3]) > 1:
+                    raise AssertionError(f"unfolded body is not under the tab: {header} {body}")
+                native.move_to(screen_right - 100, native.top + 60)
+                native.until(lambda: not overlay.body.isVisible(), "the body did not fold away")
+                result["fold_unfold"] = True
+                native.pump(0.3)
+                before = native.rect(header_hwnd)  # Esc restores the tab
+                result["esc_drag"] = drag((screen_right - 150, mid_y - 150), "esc", release=False, esc=True)
+                if max(abs(a - b) for a, b in zip(before, native.rect(header_hwnd))) > 1:
+                    raise AssertionError(f"Esc did not restore the tab: {before} -> {native.rect(header_hwnd)}")
+                result["drag_right"] = drag((screen_right - 150, mid_y - 150), "right")
+                header = native.rect(header_hwnd)
+                if abs(header[2] - native.work_area()[2]) > 1 or overlay._preferences.side != "right":
+                    raise AssertionError(f"the tab is not flush with the right edge: {header}")
+                result["header_after_right_drop"] = list(header)
+                steady("end")
+        finally:
+            user.UnhookWinEvent(hook)
+        unexpected = [handle for handle in events if handle != editor_hwnd]
+        if unexpected:
+            raise AssertionError(f"foreground activation events reached other windows: {unexpected}")
+        result.update({"foreground_unchanged": True, "foreground_events_for_other_windows": 0,
+                       "focus_losses_in_text_window": len(losses), "escape_reached_text_window": bool(escapes),
+                       "not_run": ["multi-monitor AppBar moves", "mixed DPI", "Explorer restart during a drag", "RDP"]})
+        print(f"PASS Windows {mode} mode drag keeps foreground and focus and the work area follows the move", flush=True)
+        return result
+    finally:
+        overlay.close()
+        editor.close()
+        store.close()
+        user.SetCursorPos(original_pointer.x, original_pointer.y)
+        overlay._windows.restore(original_foreground, original_identity)
+        if native.work_area() != baseline:
+            print(f"WARNING work area not restored: {baseline} -> {native.work_area()}", flush=True)
+
+
 def main(root: Path) -> None:
     evidence = _probe(root)
     # A dashboard owns additional top-level Qt windows. Its destruction must
@@ -673,6 +961,14 @@ def main(root: Path) -> None:
         evidence["drag"] = json.loads((path / "drag-result.json").read_text(encoding="utf-8"))
         for image in path.glob("drag-*.png"):  # screenshots of the panel header only
             (root / image.name).write_bytes(image.read_bytes())
+    for phase in ("appbar-drag", "edge-drag"):
+        with tempfile.TemporaryDirectory(prefix=f"schedule-placement-{phase}-") as isolated:
+            path = Path(isolated).resolve()
+            subprocess.run([sys.executable, "-m", "windows_python.placement_smoke", f"--{phase}", str(path)],
+                           check=True, timeout=120)
+            evidence[phase] = json.loads((path / f"{phase}-result.json").read_text(encoding="utf-8"))
+            for image in path.glob("*-drag-*.png"):
+                (root / image.name).write_bytes(image.read_bytes())
     (root / "placement-result.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
 
 
@@ -690,6 +986,12 @@ if __name__ == "__main__":
         root = Path(sys.argv[2]).resolve()
         result = drag_probe(root)
         (root / "drag-result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        sys.exit(0)
+    if len(sys.argv) == 3 and sys.argv[1] in ("--appbar-drag", "--edge-drag"):
+        root = Path(sys.argv[2]).resolve()
+        phase = sys.argv[1][2:]
+        result = mode_drag_probe(root, phase.split("-")[0])
+        (root / f"{phase}-result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         sys.exit(0)
     if len(sys.argv) == 2:
         main(Path(sys.argv[1]).resolve())

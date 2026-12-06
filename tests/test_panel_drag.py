@@ -169,17 +169,11 @@ class PanelDragTests(unittest.TestCase):
         self.assertIsNone(self.store.get_setting("overlay_anchor"))
         self.assertIsNone(log.latest("general"))
 
-    def test_pp07_edge_fold_mode_keeps_the_click_only_header_until_m4(self):
+    def test_pp07_edge_fold_mode_drags_too_since_m4(self):
         self.overlay.hide()
         overlay = self.make({"overlay_placement": "1"})
         overlay.show()
-        start = overlay._heading.mapToGlobal(overlay._heading.rect().center())
-        for kind, delta in ((QEvent.Type.MouseButtonPress, 0), (QEvent.Type.MouseMove, -50)):
-            point = start + QPoint(delta, 0)
-            QApplication.sendEvent(overlay._heading, QMouseEvent(
-                kind, QPointF(overlay._heading.mapFromGlobal(point)), QPointF(point), Qt.MouseButton.LeftButton,
-                Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
-        self.assertIsNone(overlay._drag)
+        self.assertTrue(overlay._drag_allowed())  # details: tests/test_panel_drag_modes.py (PP-13)
 
     def test_pp07_the_header_describes_that_it_can_be_dragged_and_names_the_menu_alternative(self):
         fresh = self.make()  # shown overlays replace the button's text with status messages (e.g. hotkey failure)

@@ -93,7 +93,7 @@ Python 구현별 검증과 실제 구독·기관 장비에서 확인할 항목�
 
 공개한 0.7.1은 WinForms 기반 기술 샘플입니다. 아래는 해당 계열의 사용 설명입니다. [0.7.1 릴리스](https://github.com/cuuura/schedule-helper/releases/tag/v0.7.1-sample)
 
-실행하면 상시 패널과 알림 영역 아이콘이 표시됩니다. 패널 오른쪽 메뉴 또는 알림 영역의 **대시보드 열기**로 전체 화면을 열 수 있습니다. 헤더를 클릭하면 패널 조작 모드로 들어가고 `Esc`로 이전 작업 창에 돌아갑니다. 기본 `Ctrl+Alt+H`로 패널을 숨기거나 다시 표시하며, **설정 → 패널 숨김 단축키…**에서 바꿀 수 있습니다. 기본 SQLite 파일은 `%LOCALAPPDATA%\ScheduleHelper\data\schedule.db`에 있습니다.
+실행하면 상시 패널과 알림 영역 아이콘이 표시됩니다. 패널은 헤더를 끌거나 ≡ › 패널 위치 메뉴로 옮길 수 있습니다([패널 위치 바꾸는 방법](docs/ux/panel-placement/USAGE.md)). 패널 오른쪽 메뉴 또는 알림 영역의 **대시보드 열기**로 전체 화면을 열 수 있습니다. 헤더를 클릭하면 패널 조작 모드로 들어가고 `Esc`로 이전 작업 창에 돌아갑니다. 기본 `Ctrl+Alt+H`로 패널을 숨기거나 다시 표시하며, **설정 → 패널 숨김 단축키…**에서 바꿀 수 있습니다. 기본 SQLite 파일은 `%LOCALAPPDATA%\ScheduleHelper\data\schedule.db`에 있습니다.
 
 ### 빠른 입력과 AI 분석
 

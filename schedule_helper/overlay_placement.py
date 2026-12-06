@@ -427,6 +427,15 @@ class WindowsAppBar:
             return None
         return left, top, right - left, bottom - top
 
+    def home(self, hwnd: int) -> None:
+        """Put the registered header back onto its strip (a dragged preview may be on another monitor).
+
+        ``reserve`` finds the monitor from the header window, so it must stand on the reserved one first.
+        """
+        if self._hwnd == hwnd and self._area:
+            left, top, right, bottom = self._area
+            self.user32.SetWindowPos(hwnd, None, left, top, right - left, max(1, bottom - top), 0x0214)
+
     def place(self, hwnd: int, x: int, y: int, width: int, height: int) -> bool:
         # Explicit native pixel rectangles avoid mixing Qt DIPs and AppBar physical bounds.
         return bool(self.user32.SetWindowPos(hwnd, None, x, y, width, height, 0x0214))
