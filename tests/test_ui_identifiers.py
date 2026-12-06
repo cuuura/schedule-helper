@@ -17,8 +17,8 @@ NAV_TEXT = {"dashboard": "통합 현황", "calendar": "달력", "board": "업무
             "materials": "미처리 자료함", "settings": "설정"}
 # (visible text, accessible name). The chat toggle shows its state in the text; the menu entry is a QAction (PHASE 2).
 MASTHEAD = {"masthead.chat": ("AI 대화 ▸", "AI 대화"), "masthead.quickInput": ("＋  빠른 입력", "＋  빠른 입력")}
-SETTINGS_TEXT = {"general": "일반", "categories": "업무 구분", "habits": "AI 업무 습관", "ai": "AI 연결", "troubleshoot": "문제 해결"}
-PLAN_TEXT = {"annual": "연간 업무", "waiting": "대기 재확인", "repeat": "반복·습관", "archive": "보관·백업",
+SETTINGS_TEXT = {"general": "일반", "categories": "업무 구분", "habits": "AI 업무 습관", "ai": "AI 연결", "backup": "백업·복구", "troubleshoot": "문제 해결"}
+PLAN_TEXT = {"annual": "연간 업무", "waiting": "대기 재확인", "repeat": "반복·습관",
              "records": "검색·기록·보고"}
 
 
@@ -76,7 +76,7 @@ class UiIdentifierTests(unittest.TestCase):
     def test_preference_and_ai_ids_exist(self):
         for name in ("prefs.sectionToggle.notify", "prefs.sectionToggle.panel", "prefs.sectionToggle.workday",
                      "prefs.hotkeySave", "prefs.workspaceReset", "prefs.resetCleanupRetry", "prefs.panelSave",
-                     "prefs.setup", "prefs.backup", "prefs.diagnose", "ai.claudeCheck", "ai.codexCheck", "ai.useClaude",
+                     "prefs.setup", "prefs.diagnose", "ai.claudeCheck", "ai.codexCheck", "ai.useClaude",
                      "ai.useCodex", "ai.diagnosticTools", "ai.registrationCheck", "ai.copyDiagnostics",
                      "ai.openTroubleshoot", "ai.openConnection", "ai.autoUndo", "ai.ocrGuide",
                      "meta.categoryAdd", "meta.habitAdd", "meta.suggestionApprove",

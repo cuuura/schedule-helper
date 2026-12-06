@@ -18,7 +18,8 @@ from schedule_helper.desktop_store import DesktopStore
 from ui_ids import SETTINGS_CATEGORIES, expand_section, nav_action, settings_category, show_settings_category
 
 ROOT = Path(__file__).resolve().parent.parent
-NAMES = {"general": "일반", "categories": "업무 구분", "habits": "AI 업무 습관", "ai": "AI 연결", "troubleshoot": "문제 해결"}
+NAMES = {"general": "일반", "categories": "업무 구분", "habits": "AI 업무 습관", "ai": "AI 연결", "backup": "백업·복구",
+         "troubleshoot": "문제 해결"}
 ENGINES = {"none": None, "claude": "claude-code", "codex": "codex"}
 
 
@@ -128,16 +129,16 @@ class SettingsCategoryTests(unittest.TestCase):
         QTest.keyClick(general, Qt.Key_Down)
         self.assertEqual(settings_category(window), "categories")
         self.assertIs(self.app.focusWidget(), self.find(window, "settingsCat.categories", QAbstractButton))
-        for expected in ("habits", "ai", "troubleshoot", "troubleshoot"):
+        for expected in ("habits", "ai", "backup", "troubleshoot", "troubleshoot"):
             QTest.keyClick(self.app.focusWidget(), Qt.Key_Down)
             self.assertEqual(settings_category(window), expected)
         QTest.keyClick(self.app.focusWidget(), Qt.Key_Up)
-        self.assertEqual(settings_category(window), "ai")
+        self.assertEqual(settings_category(window), "backup")
         # Roving focus: Tab from the list reaches the page, not the next category.
         focused = self.app.focusWidget()
-        self.assertEqual(focused.objectName(), "settingsCat.ai")
+        self.assertEqual(focused.objectName(), "settingsCat.backup")
         for key, button in window.settings_bar.buttons.items():
-            self.assertEqual(bool(button.focusPolicy() & Qt.FocusPolicy.TabFocus), key == "ai", key)
+            self.assertEqual(bool(button.focusPolicy() & Qt.FocusPolicy.TabFocus), key == "backup", key)
         show_settings_category(window, "general")
         general.setFocus()
         QTest.keyClick(general, Qt.Key_Tab)
@@ -166,7 +167,10 @@ class SettingsCategoryTests(unittest.TestCase):
                                "meta.suggestionUndo"], "names": ["등록된 업무 습관", "반복 수정 기반 습관 제안"]},
             "ai": {"ids": ["ai.clearSelection", "ai.claudeCheck", "ai.codexCheck", "ai.useClaude", "ai.useCodex",
                            "ai.copyDiagnostics", "ai.openTroubleshoot"], "names": []},
-            "troubleshoot": {"ids": ["prefs.setup", "prefs.diagnose", "prefs.backup", "prefs.workspaceReset",
+            "backup": {"ids": ["backup.automatic", "backup.todayBackup", "backup.save", "backup.restore",
+                               "backup.extraChoose", "backup.extraClear", "backup.retention", "backup.feedback"],
+                       "names": ["자동 백업", "새 자료 보관 방식", "백업·복구 결과"]},
+            "troubleshoot": {"ids": ["prefs.setup", "prefs.diagnose", "prefs.workspaceReset",
                                      "ai.diagnosticTools", "ai.autoUndo", "ai.ocrGuide", "ai.openConnection"],
                              "names": []},
         }
@@ -268,8 +272,7 @@ class SettingsCategoryTests(unittest.TestCase):
                 self.assertEqual(ai("ai.diagnosticTools"), engine == "none")
                 self.assertEqual(ai("ai.registrationCheck"), engine == "claude")
                 self.assertEqual(window.ai_settings.claude_test_details.isVisible(), engine == "claude")
-                for always in ("ai.autoUndo", "ai.ocrGuide", "prefs.diagnose", "prefs.setup", "prefs.workspaceReset",
-                               "prefs.backup"):
+                for always in ("ai.autoUndo", "ai.ocrGuide", "prefs.diagnose", "prefs.setup", "prefs.workspaceReset"):
                     self.assertTrue(ai(always), always)
                 self.assertFalse(self.find(window, "ai.claudeCheck").isVisible())
                 probe = window.ai_settings.open_subscription_probe()
@@ -366,7 +369,7 @@ class SettingsCategoryTests(unittest.TestCase):
         show_settings_category(window, "troubleshoot")
         page = self.page(window, "troubleshoot")
         cards = [w for w in page.findChildren(QWidget) if w.objectName() in ("settingsCard", "settingsDanger")]
-        self.assertGreaterEqual(len(cards), 4)
+        self.assertGreaterEqual(len(cards), 3)  # 진단, 다시 시작, 위험 영역
         ys = [card.mapTo(page, card.rect().topLeft()).y() for card in cards]
         danger = self.find(window, "settingsDanger")
         self.assertEqual(max(ys), danger.mapTo(page, danger.rect().topLeft()).y())
@@ -390,17 +393,10 @@ class SettingsCategoryTests(unittest.TestCase):
             self.find(window, "prefs.diagnose", QPushButton).click()
             self.assertEqual(info.call_args.args[1], "버전·저장소 진단")
 
-    def test_temporary_backup_row_calls_the_existing_backup_screen(self):
-        window = self.open_window()
-        show_settings_category(window, "troubleshoot")
-        self.find(window, "prefs.backup", QPushButton).click()
-        self.assertEqual(window.section, "업무 기록")
-        self.assertEqual(window.plan_panel.current_tab_key(), "archive")
-
     # SN-25 ----------------------------------------------------------------------------------------------------
     def test_guidance_names_the_new_locations_and_they_exist(self):
         stale = re.compile(r"AI 연결·등록|설정 → 일반 → 세부 설정|설정의 세부 설정|설정의 업무 데이터 초기화에서|"
-                           r"일반 → 세부 설정")
+                           r"일반 → 세부 설정|보관·백업|보관 및 백업")
         offenders = []
         for path in sorted((ROOT / "schedule_helper").glob("*.py")):
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):

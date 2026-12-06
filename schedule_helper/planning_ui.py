@@ -20,8 +20,13 @@ from .recurrence_schedule import FREQUENCIES, RecurrenceRule
 from .waiting import recheck_text
 
 
-def _button(title, action):
+ARCHIVED_VIEW = "보관된 업무"
+
+
+def _button(title, action, name=None):
     button = QPushButton(title)
+    if name:
+        button.setObjectName(name)
     button.clicked.connect(action)
     return button
 
@@ -89,12 +94,11 @@ def _selected(table):
 
 class PlanningPanel(QWidget):
     search_finished = Signal(object, str)
-    def __init__(self, store, changed, parent=None, *, adopt_restored=None):
+    def __init__(self, store, changed, parent=None):
         super().__init__(parent)
         self.store = store
         self.planning = PlanningStore(store)
         self.changed = changed
-        self.adopt_restored = adopt_restored
         self.search_selection = None
         base = QVBoxLayout(self)
         base.setContentsMargins(0, 0, 0, 0)
@@ -108,11 +112,10 @@ class PlanningPanel(QWidget):
         self._annual_page()
         self._waiting_page()
         self._repeat_page()
-        self._archive_page()
         self._records_page()
         self._annual_tab = self.tab_page("annual")
         self._record_tab = self.tab_page("records")
-        self._record_pages = (self.tab_page("archive"), self.tab_page("records"))
+        self._record_pages = (self.tab_page("records"),)
         self._active_section = None
         self.tabs.currentChanged.connect(self.refresh)
         self.refresh()
@@ -126,8 +129,12 @@ class PlanningPanel(QWidget):
         elif self._active_section == "연간 업무" or current not in self._record_pages:
             self._annual_tab = current
         records = section == "업무 기록"
+        shown = 0
         for i in range(self.tabs.count()):
-            self.tabs.setTabVisible(i, (self.tabs.widget(i) in self._record_pages) == records)
+            visible = (self.tabs.widget(i) in self._record_pages) == records
+            self.tabs.setTabVisible(i, visible)
+            shown += visible
+        self.tabs.tabBar().setVisible(shown > 1)  # 업무 기록 has a single page: no sub-tab bar
         self.tabs.setCurrentWidget(self._record_tab if records else self._annual_tab)
         self._active_section = section
 
@@ -231,51 +238,12 @@ class PlanningPanel(QWidget):
                               _button("제안 제외", self._dismiss_habit),
                               _button("알림 중단", self._stop_habit)))
 
-    def _archive_page(self):
-        layout = self._page("보관·백업", "archive")
-        self.archive = _table(["업무", "보관 시각", "처리"], "보관 업무")
-        layout.addWidget(self.archive, 1)
-        layout.addLayout(_row(_button("업무 보관…", self._choose_archive),
-                              _button("선택 업무 보관 해제", self._restore_task),
-                              _button("연결 원본 삭제…", self._delete_archive_sources),
-                              _button("백업 저장…", self._backup), _button("새 파일로 복원…", self._restore_db)))
-        self.retention = QComboBox()
-        self.retention.addItem("원본 복사 보관", "all")
-        self.retention.addItem("원본 파일 경로 연결", "path")
-        self.retention.addItem("추출 결과만", "extracted")
-        self.retention.setCurrentIndex(max(0, self.retention.findData(self.store.get_setting("source_retention"))))
-        self.retention.currentIndexChanged.connect(
-            lambda *_: self._run(lambda: self.store.set_setting("source_retention", self.retention.currentData()),
-                                 "선택한 방식은 다음에 접수하는 원본부터 적용합니다.")
-        )
-        self.automatic = QComboBox()
-        self.automatic.addItem("자동 백업 사용", "on")
-        self.automatic.addItem("자동 백업 중단", "off")
-        self.automatic.setCurrentIndex(1 if self.store.get_setting("automatic_backup") == "off" else 0)
-        self.automatic.currentIndexChanged.connect(
-            lambda *_: self._run(lambda: self.store.set_setting("automatic_backup", self.automatic.currentData()))
-        )
-        layout.addLayout(_row(QLabel("새 자료 보관"), self.retention, self.automatic,
-                              _button("오늘 자동 백업", lambda: self._backup_job(
-                                  lambda planning: planning.daily_backup(), "오늘 자동 백업을 확인했습니다."))))
-        self.extra_backup_label = QLabel()
-        self.extra_backup_label.setTextFormat(Qt.PlainText)
-        self.extra_backup_label.setWordWrap(True)
-        self.extra_backup_label.setText(self.store.get_setting("additional_backup_root") or "추가 자동 백업 폴더 없음")
-        layout.addWidget(self.extra_backup_label)
-        layout.addLayout(_row(_button("추가 자동 백업 폴더…", self._choose_extra_backup),
-                              _button("추가 대상 해제", lambda: self._save_extra_backup(None))))
-        notice = QLabel("자동 백업은 기본 30일입니다. 장치가 분리되거나 백업이 실패하면 정리가 지연될 수 있습니다.")
-        notice.setWordWrap(True)
-        notice.setObjectName("muted")
-        layout.addWidget(notice)
-
     def _records_page(self):
         from .search_filters import DATE_FIELDS, STATUS_CHOICES
 
         layout = self._page("검색·기록·보고", "records")
         self.record_kind = QComboBox()
-        self.record_kind.addItems(["업무 기록", "변경 이력", "업무 자료 검색", "기간 보고"])
+        self.record_kind.addItems(["업무 기록", "변경 이력", "업무 자료 검색", "기간 보고", ARCHIVED_VIEW])
         self.record_kind.currentTextChanged.connect(self.refresh)
         self.term = QLineEdit()
         self.term.setPlaceholderText("제목 · 구분 · 원본 · 업무 기록")
@@ -285,7 +253,8 @@ class PlanningPanel(QWidget):
         self.latest = _day_input(today())
         self.natural_search = _button("AI 자연어 검색…", self._start_natural_search)
         self.search_finished.connect(self._show_natural_search)
-        layout.addLayout(_row(self.record_kind, self.term, _button("조회", self.refresh), self.natural_search))
+        self.lookup = _button("조회", self.refresh)
+        layout.addLayout(_row(self.record_kind, self.term, self.lookup, self.natural_search))
         self.search_category = QComboBox()
         self.search_status = QComboBox()
         self.search_status.addItem("모든 상태", None)
@@ -304,11 +273,23 @@ class PlanningPanel(QWidget):
         self.search_range.addItem("시작일 이후", "first")
         self.search_range.addItem("종료일 이전", "last")
         layout.addLayout(_row(self.search_category, self.search_status, self.search_priority, self.search_field))
-        layout.addLayout(_row(self.search_period, self.search_range, self.earliest, self.latest,
-                              _button("내보내기…", self._export)))
+        self.export_button = _button("내보내기…", self._export)
+        layout.addLayout(_row(self.search_period, self.search_range, self.earliest, self.latest, self.export_button))
         self.records = _table(["종류", "제목", "내용", "시각"], "업무 기록 검색과 보고")
         self.records.cellDoubleClicked.connect(self._open_record)
         layout.addWidget(self.records, 1)
+        self.archive_view = QWidget()
+        self.archive_view.setObjectName("records.archiveView")
+        archive_layout = QVBoxLayout(self.archive_view)
+        archive_layout.setContentsMargins(0, 0, 0, 0)
+        self.archive = _table(["업무", "보관 시각", "처리"], "보관 업무")
+        archive_layout.addWidget(self.archive, 1)
+        archive_layout.addLayout(_row(_button("업무 보관…", self._choose_archive, "records.archiveTask"),
+                                      _button("선택 업무 보관 해제", self._restore_task, "records.archiveRestore"),
+                                      _button("연결 원본 삭제…", self._delete_archive_sources,
+                                              "records.archiveDeleteSources")))
+        layout.addWidget(self.archive_view, 1)
+        self.archive_view.hide()
 
     def refresh(self, *_):
         try:
@@ -341,9 +322,6 @@ class PlanningPanel(QWidget):
                 _fill(self.habits, self.planning.list_habits(), ("title", lambda r: " · ".join(r["evidence"]),
                       lambda r: "매일" if r["interval_days"] == 1 else "매주",
                       lambda r: statuses[r["state"]], "first_local"))
-            elif mode == "archive":
-                _fill(self.archive, self.planning.archived(), ("title", "archived_utc",
-                      "status"))
             elif mode == "records":
                 self._refresh_records()
         except (ValueError, OSError, DatabaseError) as exc:
@@ -728,86 +706,24 @@ class PlanningPanel(QWidget):
         if self._confirm("원본 영구 삭제", message):
             self._run(lambda: self.planning.delete_archive_sources(item["id"], counts), "선택한 원본을 정리했습니다.")
 
-    def _backup(self):
-        path, _ = QFileDialog.getSaveFileName(self, "새 백업 파일 저장", "schedule-backup.sqlite3", "SQLite (*.sqlite3)")
-        if path:
-            self._backup_job(lambda planning: planning.backup(path), f"백업 파일을 저장했습니다. {path}")
-
-    def _choose_extra_backup(self):
-        root = self.store.get_setting("additional_backup_root") or ""
-        path = QFileDialog.getExistingDirectory(self, "추가 자동 백업 폴더 선택", root)
-        if path:
-            self._save_extra_backup(path)
-
-    def _save_extra_backup(self, path):
-        self._run(lambda: self.planning.set_additional_backup(path))
-        self.extra_backup_label.setText(self.store.get_setting("additional_backup_root") or "추가 자동 백업 폴더 없음")
-
-    def _backup_job(self, action, message, *, success=None):
-        from .qt_backups import BackupJob
-
-        if getattr(self, "_snapshot_job", None) is not None:
-            self.feedback.setText("진행 중인 백업 또는 복원이 있습니다.")
-            return
-        job = self._snapshot_job = BackupJob(self)
-        self.feedback.setText("백업 파일을 검사하고 있습니다.")
-
-        def finished(value, error):
-            self._snapshot_job = None
-            job.deleteLater()
-            if self.store.closed:
-                return
-            if error:
-                self.feedback.setText(error)
-            elif success is not None:
-                success(value)
-            else:
-                self.feedback.setText(message)
-
-        job.completed.connect(finished, Qt.QueuedConnection)
-        job.start(self.store.path, action)
-
-    def _restore_db(self):
-        path, _ = QFileDialog.getOpenFileName(self, "SQLite 백업 선택", "", "SQLite (*.sqlite3 *.db)")
-        if not path:
-            return
-        destination, _ = QFileDialog.getSaveFileName(self, "새 복원 파일 선택", "schedule-restored.sqlite3", "SQLite (*.sqlite3)")
-        if not destination:
-            return
-        if not Path(destination).suffix:
-            destination += ".sqlite3"
-        self._backup_job(lambda planning: planning.copy_database(path, destination), "",
-                         success=self._adopt_restore_result)
-
-    def _adopt_restore_result(self, restored):
-        if self.adopt_restored is None:
-            self.feedback.setText(f"복원 파일을 저장했습니다. {restored}")
-            return
-        adopt = self._confirm(
-            "다음에 사용할 업무 DB 선택",
-            "검증을 마친 복원 파일로 다음 일반 실행부터 업무를 열까요?\n"
-            "지금 화면에서는 현재 업무를 계속 사용할 수 있습니다.\n\n"
-            f"{restored}",
-        )
-        if not adopt:
-            self.feedback.setText(f"복원 사본을 저장했습니다. {restored}")
-            return
-        try:
-            self.adopt_restored(restored)
-            self.feedback.setText(f"다음 일반 실행부터 복원 파일을 사용합니다. {restored}")
-        except (ValueError, OSError, DatabaseError) as error:
-            self.feedback.setText(f"복원 사본을 저장했습니다. 업무 DB 선택을 저장하지 못했습니다. {error}")
-
     def _refresh_records(self):
         kind = self.record_kind.currentText()
         searching = kind == "업무 자료 검색"
         report = kind == "기간 보고"
-        self.term.setVisible(not report)
+        archived = kind == ARCHIVED_VIEW
+        self.archive_view.setVisible(archived)
+        self.records.setVisible(not archived)
+        self.term.setVisible(not (report or archived))
+        self.lookup.setVisible(not archived)
+        self.export_button.setVisible(not archived)
         for control in (self.search_category, self.search_status, self.search_priority, self.search_field,
                         self.search_period, self.search_range, self.natural_search):
             control.setVisible(searching)
         self.earliest.setVisible(report or searching)
         self.latest.setVisible(report or searching)
+        if archived:
+            _fill(self.archive, self.planning.archived(), ("title", "archived_utc", "status"))
+            return
         if searching:
             self._refresh_search_categories()
         header = self.records.horizontalHeader()

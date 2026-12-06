@@ -929,6 +929,17 @@ class PlanningStore:
     def backup_directory(self) -> Path:
         return self.store.path.parent / (self.store.path.stem + "-automatic-backups")
 
+    def latest_backup_at(self) -> datetime | None:
+        """Modification time (KST) of the newest automatic backup file in the backup directory; read-only."""
+        newest = None
+        try:
+            for path in self.backup_directory.glob("automatic-*.sqlite3"):
+                if path.is_file() and not path.is_symlink():
+                    newest = max(newest or 0.0, path.stat().st_mtime)
+        except OSError:
+            return None
+        return None if newest is None else datetime.fromtimestamp(newest, KST)
+
     @property
     def additional_backup_directory(self) -> Path | None:
         location = self.store.get_setting("additional_backup_root")

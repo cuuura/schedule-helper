@@ -20,6 +20,8 @@ class BackupJob(QObject):
                 error = ""
             except (ValueError, OSError, RuntimeError, DatabaseError) as failure:
                 value, error = None, str(failure)
+            except Exception:  # always report exactly once so the shared backup guard is released
+                value, error = None, "백업 또는 복원을 마치지 못했습니다. 다시 시도하세요."
             try:
                 self.completed.emit(value, error)
             except RuntimeError:

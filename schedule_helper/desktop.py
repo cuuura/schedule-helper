@@ -154,6 +154,8 @@ class Workspace(QMainWindow):
         self.backup_day = None
         self.backup_failure = ""
         self.backup_job = None
+        from .backup_guard import BackupGuard
+        self.backup_guard = BackupGuard()  # shared by the automatic backup and the manual backup/restore jobs
         self.backup_retry_at = None
         self.backup_plan = None
         self.task_selection = None
@@ -311,7 +313,7 @@ class Workspace(QMainWindow):
         from .planning_ui import PlanningPanel
         from .qt_ai_settings import AiSettings
         from .qt_preferences import PreferencesPanel
-        self.plan_panel = PlanningPanel(store, self.refresh, adopt_restored=adopt_restored)
+        self.plan_panel = PlanningPanel(store, self.refresh)
         layout.addWidget(self.plan_panel, 1)
         self.settings_area = SettingsArea()
         self.settings_area.setObjectName("settingsArea")
@@ -364,7 +366,7 @@ class Workspace(QMainWindow):
         notice.setContentsMargins(12, 2, 12, 4)
         self.preferences_panel = PreferencesPanel(
             store, self.refresh, overlay=lambda: self.overlay, ordinary_workspace=adopt_restored is not None,
-            diagnose=self.diagnose, setup=self.open_setup, backup=self.open_backup,
+            diagnose=self.diagnose, setup=self.open_setup,
             reset_workspace=self.request_workspace_reset, retry_reset_cleanup=self.retry_workspace_reset_cleanup,
             notice=notice,
         )
@@ -387,7 +389,10 @@ class Workspace(QMainWindow):
         ai_layout.addWidget(self.ai_settings)
         ai_layout.addStretch()
         self.ai_page = add_page("ai", scrolled(ai_options))
-        # 문제 해결: 진단 · 다시 시작 · (임시) 백업·복구 · 위험 영역. AiSettings owns the engine-dependent diagnostic
+        from .qt_backup_settings import BackupSettings
+        self.backup_settings = BackupSettings(store, self.backup_guard, self.refresh, adopt_restored=adopt_restored)
+        add_page("backup", scrolled(self.backup_settings))
+        # 문제 해결: 진단 · 다시 시작 · 위험 영역. AiSettings owns the engine-dependent diagnostic
         # controls and keeps deciding their visibility (refresh_engine), whichever page they sit on.
         trouble = QWidget()
         trouble_layout = QVBoxLayout(trouble)
@@ -401,8 +406,7 @@ class Workspace(QMainWindow):
             holder.addStretch()
             diagnostics_layout.addLayout(holder)
         trouble_layout.addWidget(diagnostics)
-        for card in (self.preferences_panel.restart_card, self.preferences_panel.backup_card,
-                     self.preferences_panel.danger_card):
+        for card in (self.preferences_panel.restart_card, self.preferences_panel.danger_card):
             if card is not None:
                 trouble_layout.addWidget(card)
         trouble_layout.addStretch()
@@ -507,7 +511,7 @@ class Workspace(QMainWindow):
         self._update_chat_settings_link()
 
     def show_settings_category(self, key):
-        """Open a settings category (general, categories, habits, ai, troubleshoot) like a click on its button."""
+        """Open a settings category (general, categories, habits, ai, backup, troubleshoot) like a click on its button."""
         self.settings_bar.select(key)
 
     def settings_category(self):
@@ -515,7 +519,7 @@ class Workspace(QMainWindow):
 
     def _refresh_settings_status(self, cleanup_waiting=None):
         """One truthful status line per category, shown at the right edge of its button."""
-        if not hasattr(self, "settings_bar") or self.store.closed:
+        if not hasattr(self, "backup_settings") or self.store.closed:
             return
         if cleanup_waiting is None:
             from .workspace_reset import cleanup_pending
@@ -526,6 +530,7 @@ class Workspace(QMainWindow):
             ("categories", f"구분 {len(self.store.categories())}개"),
             ("habits", f"습관 {enabled}개"),
             ("ai", self.ai_settings.status_summary()),
+            ("backup", self.backup_settings.status_summary()),
             ("troubleshoot", "원본 사본 정리 대기" if cleanup_waiting else ""),
         ):
             self.settings_bar.set_status(key, text)
@@ -570,10 +575,6 @@ class Workspace(QMainWindow):
         self.refresh_input_engine()
         wizard.deleteLater()
 
-    def open_backup(self):
-        self.navigate("업무 기록")
-        self.plan_panel.show_tab("archive")
-
     def request_workspace_reset(self, question=None):
         from .command_store import CommandService
 
@@ -601,7 +602,7 @@ class Workspace(QMainWindow):
             return "음성 입력을 마친 뒤 다시 확인하세요."
         if self.chat and self.chat.job is not None:
             return "AI 대화를 마치거나 취소한 뒤 다시 확인하세요."
-        if self.backup_job is not None or getattr(self.plan_panel, "_snapshot_job", None) is not None:
+        if self.backup_guard.busy:
             return "진행 중인 백업 또는 복원을 마친 뒤 다시 확인하세요."
         if getattr(self.plan_panel, "_history_read_job", None) is not None or self.plan_panel.search_selection is not None:
             return "가져오기 또는 AI 검색을 마친 뒤 다시 확인하세요."
@@ -1155,8 +1156,8 @@ class Workspace(QMainWindow):
         QTimer.singleShot(5000, bar, hide)
 
     def _schedule_backup(self, now):
-        if self.backup_job is not None:
-            return
+        if self.backup_job is not None or self.backup_guard.busy:
+            return  # a manual backup or restore runs: the next clock tick tries again
         plan = (self.store.get_setting("automatic_backup"), self.store.get_setting("additional_backup_root"))
         if plan != self.backup_plan:
             self.backup_day = self.backup_retry_at = None
@@ -1165,11 +1166,24 @@ class Workspace(QMainWindow):
             return
         from .qt_backups import BackupJob
 
-        job = self.backup_job = BackupJob(self)
+        self.backup_guard.acquire("automatic")
         local_day = now.date()
+
+        def failed(error):
+            self.backup_job = None
+            self.backup_guard.release("automatic")
+            self.backup_failure = "자동 백업 확인 필요 · " + error
+            self.backup_retry_at = datetime.now(KST) + timedelta(minutes=5)
+
+        try:
+            job = self.backup_job = BackupJob(self)
+        except Exception:
+            failed("백업을 시작하지 못했습니다.")
+            return
 
         def finished(_, error):
             self.backup_job = None
+            self.backup_guard.release("automatic")
             job.deleteLater()
             if self.store.closed:
                 return
@@ -1184,7 +1198,12 @@ class Workspace(QMainWindow):
             self.refresh()
 
         job.completed.connect(finished, Qt.QueuedConnection)
-        job.start(self.store.path, lambda planning: planning.daily_backup(local_day))
+        try:
+            job.start(self.store.path, lambda planning: planning.daily_backup(local_day))
+        except Exception:
+            job.deleteLater()
+            failed("백업을 시작하지 못했습니다.")
+            self.refresh()
 
     def update_reference_button(self):
         self.reference_button.setVisible(bool(self.reference_queue))

@@ -167,7 +167,7 @@ function Open-Section($Owner, [string]$Id, [string]$Name, [string]$NameRegex = '
     [Windows.Forms.SendKeys]::SendWait($steps + '{ENTER}')
 }
 
-# Settings categories are real buttons named settingsCat.<key> (general, categories, habits, ai, troubleshoot). Qt may expose
+# Settings categories are real buttons named settingsCat.<key> (general, categories, habits, ai, backup, troubleshoot). Qt may expose
 # a checkable button as Button or CheckBox, so the lookup accepts any control type and checks the visible name instead.
 function Open-SettingsCategory($Owner, [string]$Key, [string]$Name) {
     Press-ControlById $Owner "settingsCat.$Key" $null ('^' + [regex]::Escape($Name))

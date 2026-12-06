@@ -142,6 +142,7 @@ class WorkspaceResetQtTests(TestCase):
 
         index = self._request_from_settings()
         self.window.backup_job = object()
+        self.assertTrue(self.window.backup_guard.acquire("automatic"))
 
         def dismiss_busy(modal):
             self.assertNotEqual(modal.windowTitle(), "업무 데이터 초기화 확인")
@@ -152,6 +153,7 @@ class WorkspaceResetQtTests(TestCase):
             self._activate_row(index, [dismiss_busy])
         finally:
             self.window.backup_job = None
+            self.window.backup_guard.release("automatic")
         self.assertEqual(len(self.store.tasks()), 1)
         self.assertEqual(self.window.review_items[index]["kind"], "workspace_reset")
 

@@ -11,9 +11,9 @@ from collections.abc import Callable
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-# key, visible name. The order is the contract of README section 4 (백업·복구 joins in PHASE 4).
+# key, visible name. The order is the contract of README section 4.
 CATEGORIES = (("general", "일반"), ("categories", "업무 구분"), ("habits", "AI 업무 습관"),
-              ("ai", "AI 연결"), ("troubleshoot", "문제 해결"))
+              ("ai", "AI 연결"), ("backup", "백업·복구"), ("troubleshoot", "문제 해결"))
 
 SETTINGS_NAV_STYLE = """
 QWidget#settingsCategoryBar {background:#ffffff;border:1px solid #d0dbe7;border-radius:6px;}

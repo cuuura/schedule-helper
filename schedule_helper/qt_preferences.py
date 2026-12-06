@@ -147,7 +147,7 @@ class PreferencesPanel(QWidget):
     def __init__(self, store: Any, changed: Callable[[], Any], parent: QWidget | None = None, *,
                  overlay: Callable[[], Any] | None = None, ordinary_workspace: bool | None = None,
                  diagnose: Callable[[], Any] | None = None, setup: Callable[[], Any] | None = None,
-                 backup: Callable[[], Any] | None = None, reset_workspace: Callable[[], Any] | None = None,
+                 reset_workspace: Callable[[], Any] | None = None,
                  retry_reset_cleanup: Callable[[], Any] | None = None, notice: QLabel | None = None):
         super().__init__(parent)
         self.store = store
@@ -176,7 +176,7 @@ class PreferencesPanel(QWidget):
         # Troubleshooting controls are built here (they need the window callbacks) and placed on the
         # 문제 해결 page by the workspace; they stay unparented until then.
         self.diagnose_button = _button("버전·저장소 진단", diagnose, "prefs.diagnose") if diagnose is not None else None
-        self.restart_card = self.reset_cleanup = self.backup_card = self.danger_card = None
+        self.restart_card = self.reset_cleanup = self.danger_card = None
         if setup is not None or retry_reset_cleanup is not None:
             self.restart_card = QGroupBox("다시 시작")
             self.restart_card.setObjectName("settingsCard")
@@ -187,12 +187,6 @@ class PreferencesPanel(QWidget):
                 self.reset_cleanup = _line(_button("원본 사본 정리 다시 시도", retry_reset_cleanup, "prefs.resetCleanupRetry"))
                 self.reset_cleanup.hide()  # only while a cleanup is pending
                 restart.addWidget(self.reset_cleanup)
-        if backup is not None:
-            # Temporary entry: PHASE 4 moves the backup and restore controls here and removes this shortcut.
-            self.backup_card = QGroupBox("백업·복구")
-            self.backup_card.setObjectName("settingsCard")
-            holder = QVBoxLayout(self.backup_card)
-            holder.addWidget(_line(_button("보관 및 백업…", backup, "prefs.backup")))
         if reset_workspace is not None:
             self.danger_card = QGroupBox("위험 영역")
             self.danger_card.setObjectName("settingsDanger")
