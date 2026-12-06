@@ -14,6 +14,9 @@ except ImportError:
     QApplication = None
 
 
+from ui_ids import settings_tab
+
+
 @unittest.skipIf(QApplication is None, "Qt test requires PySide6")
 class NativeTaskChatTests(unittest.TestCase):
     @classmethod
@@ -77,7 +80,7 @@ class NativeTaskChatTests(unittest.TestCase):
                     chat.question.setText("선택한 업무의 기한을 다시 확인해 줘")
                     QTest.mouseClick(chat.connection_button, Qt.MouseButton.LeftButton)
                     self.assertEqual(window.section, "설정")
-                    self.assertEqual(window.settings_page.tabText(window.settings_page.currentIndex()), "AI 연결·등록")
+                    self.assertEqual(settings_tab(window), "ai")
                     self.assertFalse(chat.isVisible())
                     if owner:
                         self.assertFalse(owner.isVisible())

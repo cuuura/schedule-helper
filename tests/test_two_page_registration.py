@@ -152,6 +152,9 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--reopen-database"]:
     raise SystemExit(0)
 
 
+from ui_ids import nav_action, settings_tab, show_settings_tab
+
+
 @unittest.skipIf(QApplication is None, "Qt is required for the ordinary Quick Input path")
 class TwoPageRegistrationTests(unittest.TestCase):
     @classmethod
@@ -308,11 +311,11 @@ class TwoPageRegistrationTests(unittest.TestCase):
             self.assertEqual(len([event for event in events() if "pages" in event]), 1)
 
     def _register_from_dashboard(self, window, store, events, make_available):
-        window.links["설정"].trigger()
-        window.settings_page.setCurrentIndex(1)
+        nav_action(window, "settings").trigger()
+        show_settings_tab(window, "ai")
         window.ai_settings.use_claude_button.click()
-        window.links["통합 현황"].trigger()
-        quick_input = next(button for button in window.findChildren(QPushButton) if button.text() == "＋  빠른 입력")
+        nav_action(window, "dashboard").trigger()
+        quick_input = window.findChild(QPushButton, "masthead.quickInput")
         quick_input.click()
         dialog = window.dialog
         self.assertTrue(dialog.isVisible())
@@ -345,7 +348,7 @@ class TwoPageRegistrationTests(unittest.TestCase):
         dialog.connection_button.click()
         self.assertFalse(dialog.isVisible())
         self.assertEqual(window.section, "설정")
-        self.assertEqual(window.settings_page.tabText(window.settings_page.currentIndex()), "AI 연결·등록")
+        self.assertEqual(settings_tab(window), "ai")
         self.assertTrue(window.input_return.isVisible())
         make_available()
         self._click_and_wait(window.ai_settings.claude_check, window.ai_settings.connection_checked,

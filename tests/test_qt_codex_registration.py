@@ -32,6 +32,9 @@ else:
         reached = Signal()
 
 
+from ui_ids import nav_action, show_settings_tab
+
+
 @skipIf(QApplication is None, "Qt is required for Quick Input registration")
 class CodexQuickInputTests(TestCase):
     @classmethod
@@ -55,8 +58,8 @@ class CodexQuickInputTests(TestCase):
         self.window.clock.stop()
         self.window.show()
         self.addCleanup(self._close_window)
-        self.window.links["설정"].trigger()
-        self.window.settings_page.setCurrentIndex(1)
+        nav_action(self.window, "settings").trigger()
+        show_settings_tab(self.window, "ai")
         self.window.ai_settings.use_codex_button.click()
         self.window.open_input(self.source_id)
         self.app.processEvents()
@@ -188,8 +191,8 @@ class CodexQuickInputTests(TestCase):
         with (patch.object(codex, "check_subscription", return_value=report) as check,
               patch.object(codex_registration, "analyze_receipt") as codex_call,
               patch.object(claude, "analyze_receipt") as claude_call):
-            self.window.links["설정"].trigger()
-            self.window.settings_page.setCurrentIndex(1)
+            nav_action(self.window, "settings").trigger()
+            show_settings_tab(self.window, "ai")
             self.app.processEvents()
             check.assert_not_called()
             self._check_codex_from(self.dialog.connection_button)
@@ -201,8 +204,8 @@ class CodexQuickInputTests(TestCase):
             self.assertIn("이전 Codex 구독 로그인 확인 기록", dialog.message.text())
             self.assertIn(codex.ISOLATION_MESSAGE, dialog.message.text())
             self.assertEqual((dialog.source_id, dialog.memo.text()), (self.source_id, "진단 전에 적은 새 메모"))
-            self.window.links["설정"].trigger()
-            self.window.settings_page.setCurrentIndex(1)
+            nav_action(self.window, "settings").trigger()
+            show_settings_tab(self.window, "ai")
             self.app.processEvents()
             check.assert_called_once_with(cancel=ANY)
             codex_call.assert_not_called()
@@ -339,7 +342,7 @@ class CodexQuickInputTests(TestCase):
             reopened.clock.stop()
             reopened.show()
             try:
-                reopened.links["확인함"].trigger()
+                nav_action(reopened, "review").trigger()
                 index = next(index for index, row in enumerate(reopened.review_items)
                              if row["kind"] == "source" and row["target"] == self.source_id)
                 reopened.entries.itemActivated.emit(reopened.entries.item(index))

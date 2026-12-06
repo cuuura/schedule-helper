@@ -41,7 +41,7 @@ class AnnualReviewWindowTests(TestCase):
                 with QSignalBlocker(panel.year_basis), QSignalBlocker(panel.year):
                     panel.year_basis.setCurrentIndex(panel.year_basis.findData("calendar"))
                     panel.year.setValue(2023)
-                panel.tabs.setCurrentIndex(1)
+                panel.show_tab("waiting")
                 window.navigate("확인함")
                 app.processEvents()
                 review = window.review_items[0]

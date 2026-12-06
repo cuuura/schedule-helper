@@ -123,6 +123,28 @@ function Find-Control($Owner, [string]$Name, $Type, [switch]$Regex) {
     }
 }
 
+# Qt exposes objectName as the tail of the UIA AutomationId ("QApplication.QMainWindow...<objectName>").
+function Find-ControlById($Owner, [string]$Id, $Type, [string]$NameRegex = '') {
+    foreach ($item in $Owner.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any)) {
+        $current = $item.Current
+        if ($current.IsOffscreen -or -not $current.IsEnabled) { continue }
+        $automationId = $current.AutomationId
+        if (($automationId -eq $Id -or $automationId.EndsWith(".$Id")) -and
+            ($null -eq $Type -or $current.ControlType -eq $Type) -and
+            ($NameRegex -eq '' -or $current.Name -match $NameRegex)) {
+            return $item
+        }
+    }
+}
+
+function Wait-ControlById($Owner, [string]$Id, $Type, [string]$NameRegex = '') {
+    Wait-For "Control id [$Id] ($Type)" { Find-ControlById $Owner $Id $Type $NameRegex }
+}
+
+function Press-ControlById($Owner, [string]$Id, $Type, [string]$NameRegex = '') {
+    Click-Control $Owner (Wait-ControlById $Owner $Id $Type $NameRegex)
+}
+
 function Wait-Control($Owner, [string]$Name, $Type, [switch]$Regex) {
     Wait-For "Control [$Name] ($Type)" { Find-Control $Owner $Name $Type -Regex:$Regex }
 }
@@ -366,7 +388,7 @@ function Check-ResetDatabase([string]$Phase) {
     if ($LASTEXITCODE) { throw "Isolated reset database check failed at phase $Phase" }
 }
 
-function Find-ResetPreference($Window, [string]$Label) {
+function Find-ResetPreference($Window, [string]$Id) {
     $bounds = $Window.Current.BoundingRectangle
     $point = [Drawing.Point]::new([int]($bounds.Left + 0.75 * $bounds.Width), [int]($bounds.Top + 0.6 * $bounds.Height))
     if (-not [Windows.Forms.Screen]::FromPoint($point).WorkingArea.Contains($point)) {
@@ -374,7 +396,7 @@ function Find-ResetPreference($Window, [string]$Label) {
     }
     Activate-Window $Window
     for ($position = 0; $position -lt 12; $position++) {
-        $control = Find-Control $Window $Label $null
+        $control = Find-ControlById $Window $Id $null
         if ($control) {
             $rect = $control.Current.BoundingRectangle
             if (-not $rect.IsEmpty) {
@@ -393,14 +415,14 @@ function Find-ResetPreference($Window, [string]$Label) {
         [ScheduleSmokeInput]::mouse_event(0x0800, 0, 0, [uint32]4294967176, [UIntPtr]::Zero)
         Start-Sleep -Milliseconds 180
     }
-    throw "Could not expose preference [$Label] by scrolling"
+    throw "Could not expose preference [$Id] by scrolling"
 }
 
 function Request-WorkspaceReset($Window, [switch]$ExpandSettings) {
     $script:stage = 'request work-data reset from general settings'
-    Press-Control $Window '설정' $navigation
-    if ($ExpandSettings) { Click-Control $Window (Find-ResetPreference $Window '세부 설정') }
-    $entry = Find-ResetPreference $Window '업무 데이터 초기화…'
+    Press-ControlById $Window 'nav.settings' $navigation '^설정$'
+    if ($ExpandSettings) { Click-Control $Window (Find-ResetPreference $Window 'preferencesDisclosure') }
+    $entry = Find-ResetPreference $Window 'prefs.workspaceReset'
     Click-Control $Window $entry
     $row = Wait-Control $Window '^업무 데이터 초기화' $listItem -Regex
     $rows = @($Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any) | Where-Object {
@@ -484,10 +506,10 @@ function Test-WorkspaceReset {
     Start-Application
     $window = Wait-Window $script:caption
     if (Get-Window $script:intro) { throw 'Completed onboarding reopened after workspace reset' }
-    Press-Control $window 'AI 대화' $button
+    Press-ControlById $window 'masthead.chat' $button '^AI 대화$'
     Ask-Chat $window '오늘 할 일 알려줘' '찾은 업무가 없습니다.'
     Save-Window $window '05-restarted-empty-workspace'
-    Press-Control $window '설정' $navigation
+    Press-ControlById $window 'nav.settings' $navigation '^설정$'
     [void](Wait-Control $window '근무 종료 시각' $null)
     Save-Window $window '06-restarted-settings'
     Press-Control $window '업무 구분·습관' $tab
@@ -527,35 +549,35 @@ try {
     $window = Wait-Window $script:caption
 
     $script:stage = 'empty local lookup'
-    Press-Control $window 'AI 대화' $button
+    Press-ControlById $window 'masthead.chat' $button '^AI 대화$'
     Ask-Chat $window '오늘 할 일 알려줘' '찾은 업무가 없습니다.'
     Save-Window $window '01-empty-local-query'
 
     $script:stage = 'navigate settings and preserve the shared chat'
-    Press-Control $window '설정' $navigation
+    Press-ControlById $window 'nav.settings' $navigation '^설정$'
     [void](Wait-Control $window '근무 종료 시각' $null)
     Press-Control $window 'AI 연결·등록' $tab
-    [void](Wait-Control $window 'Claude Code 연결 확인' $button)
+    [void](Wait-ControlById $window 'ai.claudeCheck' $button '^Claude Code 연결 확인$')
     [void](Wait-Control $window '선택 안 함' $null)
-    [void](Wait-Control $window 'Codex 연결 확인' $button)
+    [void](Wait-ControlById $window 'ai.codexCheck' $button '^Codex 연결 확인$')
     Save-Window $window '02-connection-settings'
-    Press-Control $window 'Codex 사용' $button
+    Press-ControlById $window 'ai.useCodex' $button '^Codex 사용$'
     [void](Wait-Control $window 'Codex · 자료 분석 보류' $null)
     Save-Window $window '05-codex-selected'
     [void](Wait-For 'Codex settings hide Claude checks and trial' {
-        -not (Find-Control $window 'Claude 진단 도구…' $button) -and
-        -not (Find-Control $window '합성 공문 등록 시험…' $button) -and
-        -not (Find-Control $window 'Claude Code 연결 확인' $button)
+        -not (Find-ControlById $window 'ai.diagnosticTools' $button) -and
+        -not (Find-ControlById $window 'ai.registrationCheck' $button) -and
+        -not (Find-ControlById $window 'ai.claudeCheck' $button)
     })
-    Press-Control $window 'Codex 연결 확인' $button
+    Press-ControlById $window 'ai.codexCheck' $button '^Codex 연결 확인$'
     [void](Wait-Control $window '설치된 Codex CLI를 찾지 못했습니다\.' $null -Regex)
     [void](Wait-Control $window '분석 보류 · 전송 없음' $null)
     if (Get-Window 'Claude 등록 시험') { throw 'The Codex diagnostic opened a Claude trial' }
     Save-Window $window '10-codex-diagnostic-guard'
-    Press-Control $window 'Claude Code 사용' $button
-    Press-Control $window '업무 기록' $navigation
+    Press-ControlById $window 'ai.useClaude' $button '^Claude Code 사용$'
+    Press-ControlById $window 'nav.records' $navigation '^업무 기록$'
     [void](Wait-Control $window '검색·기록·보고' $tab)
-    Press-Control $window '통합 현황' $navigation
+    Press-ControlById $window 'nav.dashboard' $navigation '^통합 현황$'
     [void](Read-Chat $window '찾은 업무가 없습니다.')
 
     $script:stage = 'failed AI message, connection test and draft recovery'
@@ -564,7 +586,7 @@ try {
     Press-Control $window '보내기' $button
     [void](Wait-Control $window '공식 Claude Code CLI를 찾지 못했습니다.' $null)
     Press-Control $window 'AI 연결 설정…' $button
-    Press-Control $window 'Claude Code 연결 확인' $button
+    Press-ControlById $window 'ai.claudeCheck' $button '^Claude Code 연결 확인$'
     [void](Wait-Control $window 'Claude Code를 실행하지 못했습니다\.' $null -Regex)
     if (Get-Window 'Claude 등록 시험') { throw 'The primary Claude connection check opened a registration trial' }
     Save-Window $window '04-signed-out-test-guidance'
@@ -573,7 +595,7 @@ try {
     if ($restored.Trim() -ne $draft) { throw 'Connection settings lost the original unsent draft' }
 
     $script:stage = 'paste two synthetic captures and save the memo'
-    Click-Control $window (Wait-Control $window '^[+＋]\s*빠른 입력$' $button -Regex)
+    Click-Control $window (Wait-ControlById $window 'masthead.quickInput' $button '^[+＋]\s*빠른 입력$')
     $quick = Wait-Window $script:quickCaption
     for ($index = 0; $index -lt $capturePages.Count; $index++) {
         Paste-Capture $quick $capturePages[$index] ($index + 1)
@@ -608,7 +630,7 @@ try {
     Press-Control $quick 'AI 연결 설정 열기' $button
     [void](Wait-For 'Quick input closes while connection settings are visible' { -not (Get-Window $script:quickCaption) })
     $window = Wait-Window $script:caption
-    [void](Wait-Control $window 'Claude Code 연결 확인' $button)
+    [void](Wait-ControlById $window 'ai.claudeCheck' $button '^Claude Code 연결 확인$')
     Press-Control $window '입력하던 일정으로 돌아가기' $button
     $quick = Wait-Window $script:quickCaption
     Confirm-Capture $quick -Mixed
@@ -618,7 +640,7 @@ try {
     $window = Wait-Window $script:caption
 
     $script:stage = 'direct registration through the packaged dialog'
-    Press-Control $window '직접 등록' $button
+    Press-ControlById $window 'masthead.manual' $button '^직접 등록$'
     $manual = Wait-Window '직접 등록'
     Enter-Text $manual (Wait-Control $manual '' $edit) '합성 시설점검'
     Press-Control $manual '등록' $button
@@ -629,13 +651,13 @@ try {
     Stop-Application
     Start-Application
     $window = Wait-Window $script:caption
-    Press-Control $window 'AI 대화' $button
+    Press-ControlById $window 'masthead.chat' $button '^AI 대화$'
     Ask-Chat $window '합성 시설점검 찾아줘' '합성 시설점검 · 할 일 · 기한 없음'
     if (Get-Window $script:intro) { throw 'Completed setup unexpectedly reopened after restart' }
     Save-Window $window '03-restarted-local-query'
 
     $script:stage = 'reopen the failed capture draft from the materials inbox after restart'
-    Click-Control $window (Wait-Control $window '^미처리 자료함\s+1$' $navigation -Regex)
+    Click-Control $window (Wait-ControlById $window 'nav.materials' $navigation '^미처리 자료함\s+1$')
     $inbox = Wait-Control $window '저장한 자료 목록' $null
     Click-Control $window (Wait-Control $inbox $captureText $listItem)
     Press-Control $window '처리 화면 열기' $button

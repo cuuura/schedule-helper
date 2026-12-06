@@ -39,10 +39,10 @@ def open_advanced(window):
     window.resize(size)
     QWidget.move(window, area.center() - window.rect().center())
     window.navigate("설정")
-    window.settings_page.setCurrentIndex(0)
+    window.settings_page.setCurrentWidget(window.settings_page.findChild(QWidget, "settingsTab.general"))
     general = window.settings_page.currentWidget().findChild(QScrollArea, "preferencesScroll")
     panel = general.findChild(PreferencesPanel)
-    toggle = next(button for button in panel.findChildren(QPushButton) if button.text() == "세부 설정")
+    toggle = panel.findChild(QPushButton, "preferencesDisclosure")
     toggle.setChecked(True)
     return general, panel
 
@@ -69,7 +69,7 @@ def _painted_text(control, background):
 
 
 def check_advanced(general, panel):
-    group = next(group for group in panel.findChildren(QGroupBox) if group.title() == "상시 패널 세부 설정")
+    group = panel.findChild(QGroupBox, "prefs.panelGroup")
     general.verticalScrollBar().setValue(group.mapTo(general.widget(), QPoint()).y() - 8)
     ratios, painted = [], []
     visible = 0

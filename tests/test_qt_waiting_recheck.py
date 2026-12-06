@@ -16,6 +16,9 @@ from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.planning import today
 
 
+from ui_ids import plan_tab
+
+
 @skipIf(QApplication is None, "PySide6 desktop dependency is unavailable")
 class WaitingReviewWindowTests(TestCase):
     def test_dashboard_waiting_action_shows_local_time_on_board_and_opens_review(self):
@@ -39,7 +42,7 @@ class WaitingReviewWindowTests(TestCase):
                 self.assertIn("09:00", window.review_items[0]["caption"])
                 window.open_row(window.entries.item(0))
                 table = window.plan_panel.waiting
-                self.assertEqual(window.plan_panel.tabs.currentIndex(), 1)
+                self.assertEqual(plan_tab(window), "waiting")
                 self.assertEqual(table.item(table.currentRow(), 1).text(), f"{due.isoformat()} 09:00")
             finally:
                 window.close()

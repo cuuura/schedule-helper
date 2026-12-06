@@ -12,6 +12,9 @@ except ImportError:
     QApplication = None
 
 
+from ui_ids import preset_option
+
+
 @unittest.skipIf(QApplication is None, "Qt requires PySide6")
 class GeneralPreferencesTests(unittest.TestCase):
     def test_presets_are_visible_and_change_with_arrow_keys_while_advanced_settings_stay_folded(self):
@@ -30,18 +33,18 @@ class GeneralPreferencesTests(unittest.TestCase):
             self.assertEqual(len(radios), 14)
             self.assertTrue(all(option.isVisible() for option in radios))
             self.assertEqual(sum(option.isChecked() for option in radios), 4)
-            normal = next(option for option in radios if option.text() == "일반적으로")
+            normal = preset_option(panel, "notificationMode", 1)
             normal.setFocus()
             QTest.keyClick(normal, Qt.Key_Left)
             self.assertEqual(store.get_setting("notification_mode"), "0")
-            self.assertTrue(next(option for option in radios if option.text() == "조용하게").isChecked())
+            self.assertTrue(preset_option(panel, "notificationMode", 0).isChecked())
             self.assertTrue(any("패널" in label.text() and label.isVisible() and label.objectName() == "presetHint"
                                 for label in panel.findChildren(QLabel)))
             work_end = next(field for field in panel.findChildren(QTimeEdit) if field.accessibleName() == "근무 종료 시각")
             self.assertTrue(work_end.isVisible())
             self.assertFalse(work_end.isEnabled())
             self.assertIsNone(store.get_setting("work_end"))
-            disclosure = next(option for option in panel.findChildren(QPushButton) if option.text() == "세부 설정")
+            disclosure = panel.findChild(QPushButton, "preferencesDisclosure")
             advanced = panel.findChild(QWidget, "advancedPreferences")
             self.assertTrue(advanced.isHidden())
             QTest.keyClick(disclosure, Qt.Key_Space)
@@ -125,8 +128,7 @@ class GeneralPreferencesTests(unittest.TestCase):
             self.assertTrue(work_end.isEnabled())
             self.assertEqual(work_end.time().toString("HH:mm"), "16:45")
             self.assertEqual(target.currentData(), str(new_id))
-            self.assertTrue(next(option for option in panel.findChildren(QRadioButton)
-                                 if option.text() == "조용하게").isChecked())
+            self.assertTrue(preset_option(panel, "notificationMode", 0).isChecked())
             workspace.close()
             workspace.deleteLater()
             QCoreApplication.sendPostedEvents(workspace, QEvent.Type.DeferredDelete)

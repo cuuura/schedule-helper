@@ -9,6 +9,9 @@ from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.desktop import Workspace
 
 
+from ui_ids import nav_action, plan_tab
+
+
 class FirstRunRecordsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -53,22 +56,22 @@ class FirstRunRecordsTests(unittest.TestCase):
 
     def test_records_navigation_preserves_shared_search_and_annual_selection(self):
         self.window.show()
-        self.window.plan_panel.tabs.setCurrentIndex(2)
-        self.window.links["업무 기록"].trigger()
+        self.window.plan_panel.show_tab("repeat")
+        nav_action(self.window, "records").trigger()
         self.app.processEvents()
         self.assertTrue(self.window.plan_panel.term.isVisible())
         self.window.plan_panel.term.setText("정산")
-        self.window.links["연간 업무"].trigger()
-        self.assertEqual(self.window.plan_panel.tabs.currentIndex(), 2)
+        nav_action(self.window, "annual").trigger()
+        self.assertEqual(plan_tab(self.window), "repeat")
         self.assertFalse(self.window.plan_panel.term.isVisible())
-        self.window.links["업무 기록"].trigger()
+        nav_action(self.window, "records").trigger()
         self.assertEqual(self.window.plan_panel.term.text(), "정산")
 
     def test_history_table_shows_local_time_and_allocates_space_to_titles(self):
         from PySide6.QtWidgets import QHeaderView
         self.store.add_manual("사업비 증빙자료 취합 및 학기말 연구비 정산")
         panel = self.window.plan_panel
-        self.window.links["업무 기록"].trigger()
+        nav_action(self.window, "records").trigger()
         panel.record_kind.setCurrentText("업무 기록")
         panel._refresh_records()
         self.assertRegex(panel.records.item(0, 0).text(), r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")

@@ -99,6 +99,7 @@ class PlanningPanel(QWidget):
         base = QVBoxLayout(self)
         base.setContentsMargins(0, 0, 0, 0)
         self.tabs = QTabWidget()
+        self._pages = {}
         base.addWidget(self.tabs)
         self.feedback = QLabel()
         self.feedback.setObjectName("muted")
@@ -109,9 +110,9 @@ class PlanningPanel(QWidget):
         self._repeat_page()
         self._archive_page()
         self._records_page()
-        self._annual_tab = self.tabs.widget(0)
-        self._record_tab = self.tabs.widget(4)
-        self._record_pages = (self.tabs.widget(3), self.tabs.widget(4))
+        self._annual_tab = self.tab_page("annual")
+        self._record_tab = self.tab_page("records")
+        self._record_pages = (self.tab_page("archive"), self.tab_page("records"))
         self._active_section = None
         self.tabs.currentChanged.connect(self.refresh)
         self.refresh()
@@ -130,8 +131,20 @@ class PlanningPanel(QWidget):
         self.tabs.setCurrentWidget(self._record_tab if records else self._annual_tab)
         self._active_section = section
 
-    def _page(self, title):
+    def tab_page(self, key):
+        return self._pages[key]
+
+    def show_tab(self, key):
+        self.tabs.setCurrentWidget(self._pages[key])
+
+    def current_tab_key(self):
+        page = self.tabs.currentWidget()
+        return next((key for key, value in self._pages.items() if value is page), None)
+
+    def _page(self, title, key):
         page = QWidget()
+        page.setObjectName(f"planTab.{key}")
+        self._pages[key] = page
         layout = QVBoxLayout(page)
         layout.setContentsMargins(10, 12, 10, 8)
         layout.setSpacing(9)
@@ -139,7 +152,7 @@ class PlanningPanel(QWidget):
         return layout
 
     def _annual_page(self):
-        layout = self._page("연간 업무")
+        layout = self._page("연간 업무", "annual")
         period_year, basis = self.planning.current_annual_selection()
         self.year = QSpinBox()
         self.year.setRange(1900, 9998)
@@ -188,7 +201,7 @@ class PlanningPanel(QWidget):
                               _button("다시 올 수 있음", lambda: self._answer_cancel(True))))
 
     def _waiting_page(self):
-        layout = self._page("대기 재확인")
+        layout = self._page("대기 재확인", "waiting")
         self.waiting = _table(["업무", "재확인 (한국 시각)", "이전 상태"], "재확인할 대기 업무")
         self.waiting.setColumnWidth(1, 180)
         layout.addWidget(self.waiting, 1)
@@ -201,7 +214,7 @@ class PlanningPanel(QWidget):
                               _button("업무를 대기로 전환…", self._set_waiting)))
 
     def _repeat_page(self):
-        layout = self._page("반복·습관")
+        layout = self._page("반복·습관", "repeat")
         layout.addWidget(QLabel("반복 업무"))
         self.repeats = _table(["업무", "시작일", "반복", "상태"], "반복 규칙")
         layout.addWidget(self.repeats, 1)
@@ -219,7 +232,7 @@ class PlanningPanel(QWidget):
                               _button("알림 중단", self._stop_habit)))
 
     def _archive_page(self):
-        layout = self._page("보관·백업")
+        layout = self._page("보관·백업", "archive")
         self.archive = _table(["업무", "보관 시각", "처리"], "보관 업무")
         layout.addWidget(self.archive, 1)
         layout.addLayout(_row(_button("업무 보관…", self._choose_archive),
@@ -260,7 +273,7 @@ class PlanningPanel(QWidget):
     def _records_page(self):
         from .search_filters import DATE_FIELDS, STATUS_CHOICES
 
-        layout = self._page("검색·기록·보고")
+        layout = self._page("검색·기록·보고", "records")
         self.record_kind = QComboBox()
         self.record_kind.addItems(["업무 기록", "변경 이력", "업무 자료 검색", "기간 보고"])
         self.record_kind.currentTextChanged.connect(self.refresh)
@@ -299,8 +312,8 @@ class PlanningPanel(QWidget):
 
     def refresh(self, *_):
         try:
-            mode = self.tabs.currentIndex()
-            if mode == 0:
+            mode = self.current_tab_key()
+            if mode == "annual":
                 selected = _selected(self.annual)
                 basis = self.year_basis.currentData()
                 start, end = self.planning.annual_period(self.year.value(), basis)
@@ -311,10 +324,10 @@ class PlanningPanel(QWidget):
                 if selected:
                     self._select_annual(selected)
                 _fill(self.cancellations, self.planning.annual_cancellations(), ("title", "year", "requested_utc"))
-            elif mode == 1:
+            elif mode == "waiting":
                 _fill(self.waiting, self.planning.waiting_reviews(), (
                     "title", lambda r: recheck_text(r["recheck_date"], r["recheck_time"]), "waiting_prior_state"))
-            elif mode == 2:
+            elif mode == "repeat":
                 selected = _selected(self.repeats)
                 _fill(self.repeats, self.planning.recurrences(),
                       ("title", "first_date", lambda r: FREQUENCIES[r["frequency"]],
@@ -328,10 +341,10 @@ class PlanningPanel(QWidget):
                 _fill(self.habits, self.planning.list_habits(), ("title", lambda r: " · ".join(r["evidence"]),
                       lambda r: "매일" if r["interval_days"] == 1 else "매주",
                       lambda r: statuses[r["state"]], "first_local"))
-            elif mode == 3:
+            elif mode == "archive":
                 _fill(self.archive, self.planning.archived(), ("title", "archived_utc",
                       "status"))
-            elif mode == 4:
+            elif mode == "records":
                 self._refresh_records()
         except (ValueError, OSError, DatabaseError) as exc:
             self.feedback.setText(str(exc))
@@ -499,8 +512,8 @@ class PlanningPanel(QWidget):
             self.year_basis.setCurrentIndex(self.year_basis.findData(review["basis"]))
             self.year.setValue(review["period_year"])
         self._load_year_start()
-        if self.tabs.currentIndex() != 0:
-            self.tabs.setCurrentIndex(0)
+        if self.current_tab_key() != "annual":
+            self.show_tab("annual")
         else:
             self.refresh()
         if not self._select_annual(review):

@@ -29,8 +29,7 @@ class CommandWindowTests(TestCase):
                 mode = next(field for field in window.findChildren(QComboBox)
                             if field.accessibleName() == "업무별 알림 강도")
                 mode.setCurrentIndex(1)
-                next(button for button in mode.parentWidget().findChildren(QPushButton)
-                     if button.text() == "저장").click()
+                mode.parentWidget().findChild(QPushButton, "prefs.overrideSave.notification_task").click()
                 key = f"notification_task:{task}"
                 self.assertEqual(store.get_setting(key), "0")
                 window.navigate("업무 기록")

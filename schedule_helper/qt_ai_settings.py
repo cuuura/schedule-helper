@@ -30,6 +30,12 @@ _CONNECTION_GUIDANCE = {
 }
 
 
+def _named(widget, name):
+    widget.setObjectName(name)
+    widget.setAccessibleName(widget.text())
+    return widget
+
+
 class _ConnectionStatus(QLabel):
     """Reserve enough vertical space for the status inside its horizontal form row."""
 
@@ -89,7 +95,7 @@ class AiSettings(QGroupBox):
         self._connection_cancel = None
         form = QFormLayout(self)
         self.analysis_engine = _line()
-        self.clear_selection = button("선택 해제", lambda: self.choose_engine(None))
+        self.clear_selection = _named(button("선택 해제", lambda: self.choose_engine(None)), "ai.clearSelection")
         current = QHBoxLayout()
         current.addWidget(self.analysis_engine, 1)
         current.addWidget(self.clear_selection)
@@ -99,12 +105,12 @@ class AiSettings(QGroupBox):
         self.codex_status = _ConnectionStatus()
         self.claude_registration = _line("합성 자료 등록 검증 전")
         self.previous_checks = _line()
-        self.claude_check = button("연결 확인", lambda: self.diagnose("claude"))
-        self.codex_check = button("연결·격리 확인", lambda: self.diagnose("codex"))
+        self.claude_check = _named(button("연결 확인", lambda: self.diagnose("claude")), "ai.claudeCheck")
+        self.codex_check = _named(button("연결·격리 확인", lambda: self.diagnose("codex")), "ai.codexCheck")
         self.claude_check.setAccessibleName("Claude Code 연결 확인")
         self.codex_check.setAccessibleName("Codex 연결 확인")
-        self.use_claude_button = button("Claude Code 사용", lambda: self.choose_engine(CLAUDE))
-        self.use_codex_button = button("Codex 사용", lambda: self.choose_engine(CODEX))
+        self.use_claude_button = _named(button("Claude Code 사용", lambda: self.choose_engine(CLAUDE)), "ai.useClaude")
+        self.use_codex_button = _named(button("Codex 사용", lambda: self.choose_engine(CODEX)), "ai.useCodex")
         for title, status, check, use in (
             ("Claude Code", self.claude_status, self.claude_check, self.use_claude_button),
             ("Codex", self.codex_status, self.codex_check, self.use_codex_button),
@@ -115,7 +121,7 @@ class AiSettings(QGroupBox):
             row.addWidget(use)
             form.addRow(title, row)
         form.addRow(_line("연결 확인은 자료를 보내지 않습니다."))
-        self.codex_setup = button("Codex 설치·로그인 안내…", lambda: QDesktopServices.openUrl(QUrl(_CODEX_GUIDE)))
+        self.codex_setup = _named(button("Codex 설치·로그인 안내…", lambda: QDesktopServices.openUrl(QUrl(_CODEX_GUIDE))), "ai.codexSetup")
         form.addRow("", self.codex_setup)
         self.codex_setup.hide()
         self.codex_details = QGroupBox("Codex 자료 분석")
@@ -124,20 +130,20 @@ class AiSettings(QGroupBox):
         codex_form.addRow(_line("‘연결·격리 확인’에서 공식 CLI와 ChatGPT 구독 로그인을 확인합니다. "
                                 "로그인된 CLI는 자료 없이 앱 서버의 도구·설정 격리를 점검합니다."))
         form.addRow(self.codex_details)
-        self.diagnostic_tools = button("Claude 진단 도구…", self.open_subscription_probe)
+        self.diagnostic_tools = _named(button("Claude 진단 도구…", self.open_subscription_probe), "ai.diagnosticTools")
         self.claude_details = QGroupBox("Claude Code 로그인")
         detail_form = QFormLayout(self.claude_details)
-        self.claude_login = button("구독 로그인…", lambda: self.diagnose("login"))
-        self.claude_setup = button("설치 안내…", lambda: QDesktopServices.openUrl(QUrl(_SETUP_GUIDE)))
+        self.claude_login = _named(button("구독 로그인…", lambda: self.diagnose("login")), "ai.claudeLogin")
+        self.claude_setup = _named(button("설치 안내…", lambda: QDesktopServices.openUrl(QUrl(_SETUP_GUIDE))), "ai.claudeSetup")
         actions = QHBoxLayout()
         actions.addWidget(self.claude_login)
         actions.addWidget(self.claude_setup)
         actions.addStretch()
         detail_form.addRow(actions)
-        self.registration_check = button("합성 공문 등록 시험…", self.open_subscription_probe)
+        self.registration_check = _named(button("합성 공문 등록 시험…", self.open_subscription_probe), "ai.registrationCheck")
         form.addRow(self.claude_details)
         form.addRow(self.previous_checks)
-        self.copy_diagnostics = button("진단 정보 복사", self._copy_diagnostics)
+        self.copy_diagnostics = _named(button("진단 정보 복사", self._copy_diagnostics), "ai.copyDiagnostics")
         self.diagnostic_feedback = _line()
         self.diagnostic_feedback.setAccessibleDescription("진단 정보 복사 결과")
         self.diagnostic_feedback.hide()
@@ -157,6 +163,8 @@ class AiSettings(QGroupBox):
                           "기관이 전송을 금지하면 ‘외부 AI 전송 금지’를 선택하세요."))
         self.advanced_toggle = QToolButton()
         self.advanced_toggle.setText("문제 해결 및 고급 설정")
+        self.advanced_toggle.setObjectName("ai.advancedToggle")
+        self.advanced_toggle.setAccessibleName("문제 해결 및 고급 설정")
         self.advanced_toggle.setCheckable(True)
         self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         form.addRow(self.advanced_toggle)

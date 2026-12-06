@@ -104,8 +104,11 @@ def _set_login(enabled: bool) -> None:
             winreg.DeleteValue(key, _RUN_NAME)
 
 
-def _button(title: str, callback: Callable[[], Any]) -> QPushButton:
+def _button(title: str, callback: Callable[[], Any], name: str = "") -> QPushButton:
     button = QPushButton(title)
+    if name:
+        button.setObjectName(name)
+        button.setAccessibleName(title)
     button.clicked.connect(callback)
     return button
 
@@ -156,12 +159,14 @@ class PreferencesPanel(QWidget):
         self._notice.hide()
         self._general_settings(root, overlay)
         advanced_toggle = QPushButton("세부 설정")
-        advanced_toggle.setObjectName("preferencesDisclosure")
+        advanced_toggle.setObjectName("preferencesDisclosure")  # stylesheet id; also the stable test identifier
+        advanced_toggle.setAccessibleName("세부 설정")
         advanced_toggle.setCheckable(True)
         advanced_toggle.setAccessibleDescription("근무 예외, 알림 예외, 패널과 단축키 설정 펼치기")
         self._operating_settings(root, ordinary_workspace, advanced_toggle)
-        shortcuts = [_button(label, action) for label, action in (
-            ("처음 설정 다시 열기…", setup), ("보관 및 백업…", backup), ("버전·저장소 진단", diagnose),
+        shortcuts = [_button(label, action, name) for label, action, name in (
+            ("처음 설정 다시 열기…", setup, "prefs.setup"), ("보관 및 백업…", backup, "prefs.backup"),
+            ("버전·저장소 진단", diagnose, "prefs.diagnose"),
         ) if action is not None]
         if notice is None:
             root.addWidget(self._notice)
@@ -171,10 +176,10 @@ class PreferencesPanel(QWidget):
         details.setContentsMargins(0, 0, 0, 0)
         details.addWidget(self._panel_settings(overlay))
         if reset_workspace is not None:
-            details.addWidget(_line(_button("업무 데이터 초기화…", lambda: reset_workspace())))
+            details.addWidget(_line(_button("업무 데이터 초기화…", lambda: reset_workspace(), "prefs.workspaceReset")))
         self.reset_cleanup = None
         if retry_reset_cleanup is not None:
-            self.reset_cleanup = _line(_button("원본 사본 정리 다시 시도", retry_reset_cleanup))
+            self.reset_cleanup = _line(_button("원본 사본 정리 다시 시도", retry_reset_cleanup, "prefs.resetCleanupRetry"))
             self.reset_cleanup.hide()
             details.addWidget(self.reset_cleanup)
         advanced.hide()
@@ -373,7 +378,7 @@ class PreferencesPanel(QWidget):
         form.setContentsMargins(9, 7, 9, 5)
         form.setSpacing(5)
 
-        def option(label, labels, read, write, effects=()):
+        def option(key, label, labels, read, write, effects=()):
             caption = QLabel(label)
             caption.setObjectName("presetTitle")
             form.addWidget(caption)
@@ -387,6 +392,8 @@ class PreferencesPanel(QWidget):
                 field = QRadioButton(item)
                 field.setObjectName("preferenceOption")
                 field.setProperty("preset", label)
+                field.setProperty("presetKey", key)
+                field.setProperty("choiceIndex", index)
                 field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
                 field.setAccessibleName(f"{label} · {item}")
                 if effects:
@@ -420,13 +427,13 @@ class PreferencesPanel(QWidget):
             value = self.store.get_setting(key)
             return int(value) if value in {str(index) for index in range(count)} else default
 
-        option("알림 강도", MODE_LABELS,
+        option("notificationMode", "알림 강도", MODE_LABELS,
                lambda: saved_index("notification_mode", len(MODE_LABELS), 1),
                lambda index: self._save("notification_mode", str(index)), _ALERT_EFFECTS)
-        option("패널 표시 방식", PLACEMENTS,
+        option("panelPlacement", "패널 표시 방식", PLACEMENTS,
                lambda: OverlaySettings.read(self.store).placement,
                lambda index: self._save_panel(overlay, placement=index))
-        option("패널에 표시할 업무", FILTERS,
+        option("panelContent", "패널에 표시할 업무", FILTERS,
                lambda: OverlaySettings.read(self.store).content,
                lambda index: self._save_panel(overlay, content=index))
         from .command_store import MODES, review_mode, set_review_mode
@@ -441,7 +448,7 @@ class PreferencesPanel(QWidget):
             self.changed()
             return True
 
-        option("AI 등록·대화 처리 방식", ("확인 우선", "자동 처리 우선", "위험도 기반"),
+        option("reviewMode", "AI 등록·대화 처리 방식", ("확인 우선", "자동 처리 우선", "위험도 기반"),
                lambda: MODES.index(review_mode(self.store)), save_review)
         if self.store.get_setting("ai_review_mode") in ("0", "1", "2"):
             legacy = QLabel("이전에 선택한 AI 등록 방식은 이 공통 설정을 적용할 때까지 유지됩니다.")
@@ -452,6 +459,7 @@ class PreferencesPanel(QWidget):
 
     def _panel_settings(self, overlay: Callable[[], Any] | None) -> QGroupBox:
         group = QGroupBox("상시 패널 세부 설정")
+        group.setObjectName("prefs.panelGroup")
         form = _form(group)
         limit = QSpinBox()
         limit.setRange(0, 99)
@@ -494,9 +502,9 @@ class PreferencesPanel(QWidget):
         form.addRow("본문에 마우스를 올렸을 때 투명도", transparency)
         form.addRow("숨김 단축키", _line(shortcut, _button("기본 단축키", lambda: shortcut.setKeySequence(
             QKeySequence(hotkey_text(DEFAULT_HOTKEY))))))
-        actions = [_button("패널 설정 저장", save)]
+        actions = [_button("패널 설정 저장", save, "prefs.panelSave")]
         if overlay is not None:
-            actions.append(_button("패널 표시 / 숨김", toggle))
+            actions.append(_button("패널 표시 / 숨김", toggle, "prefs.panelToggle"))
         form.addRow(_line(*actions))
         load()
         return group
@@ -543,7 +551,8 @@ class PreferencesPanel(QWidget):
             mode.setCurrentIndex(int(value) + 1 if value in {"0", "1", "2", "3"} else 0)
 
         target.currentIndexChanged.connect(load)
-        save = _button("저장", lambda: self._save(key(), str(mode.currentIndex() - 1) if mode.currentIndex() else None))
+        save = _button("저장", lambda: self._save(key(), str(mode.currentIndex() - 1) if mode.currentIndex() else None),
+                       "prefs.overrideSave." + prefix.rstrip(":"))
         save.setAccessibleName(f"{label} 알림 예외 저장")
         current_records = None
 

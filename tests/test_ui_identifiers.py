@@ -1,0 +1,83 @@
+"""SN-00: stable identifiers exist on settings and navigation controls and carry the current visible text."""
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget
+from schedule_helper.desktop import Workspace
+from schedule_helper.desktop_store import DesktopStore
+
+from ui_ids import NAV, PLAN_TABS, SETTINGS_TABS, nav_action, plan_tab, preset_option, settings_tab, show_settings_tab
+
+NAV_TEXT = {"dashboard": "통합 현황", "calendar": "달력", "board": "업무 진행판", "daily": "일자별 업무",
+            "briefing": "브리핑", "annual": "연간 업무", "records": "업무 기록", "review": "확인함",
+            "materials": "미처리 자료함", "settings": "설정"}
+MASTHEAD = {"masthead.chat": "AI 대화", "masthead.manual": "직접 등록", "masthead.quickInput": "＋  빠른 입력"}
+SETTINGS_TEXT = {"general": "일반", "ai": "AI 연결·등록", "metadata": "업무 구분·습관"}
+PLAN_TEXT = {"annual": "연간 업무", "waiting": "대기 재확인", "repeat": "반복·습관", "archive": "보관·백업",
+             "records": "검색·기록·보고"}
+
+
+class UiIdentifierTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = DesktopStore(Path(directory.name) / "ids.db")
+        self.addCleanup(self.store.close)
+        self.window = Workspace(self.store)
+        self.addCleanup(self.window.close)
+        self.window.clock.stop()
+        self.window.show()
+
+    def unique(self, name, kind=QWidget):
+        found = self.window.findChildren(kind, name)
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def test_navigation_ids_map_to_sections_and_buttons(self):
+        self.assertEqual(set(NAV_TEXT), set(NAV))
+        for key, text in NAV_TEXT.items():
+            action = nav_action(self.window, key)
+            self.assertTrue(action.text().startswith(text), key)
+            self.assertEqual(self.unique(f"nav.{key}", QAbstractButton).text(), action.text())
+            action.trigger()
+            self.assertEqual(self.window.section, text)
+
+    def test_masthead_ids_keep_the_visible_text_as_accessible_name(self):
+        for name, text in MASTHEAD.items():
+            control = self.unique(name, QAbstractButton)
+            self.assertEqual((control.text(), control.accessibleName()), (text, text))
+
+    def test_settings_and_planning_tabs_have_ids(self):
+        self.assertEqual(set(SETTINGS_TEXT), set(SETTINGS_TABS))
+        for key, text in SETTINGS_TEXT.items():
+            show_settings_tab(self.window, key)
+            self.assertEqual(settings_tab(self.window), key)
+            self.assertEqual(self.window.settings_page.tabText(self.window.settings_page.currentIndex()), text)
+        self.assertEqual(set(PLAN_TEXT), set(PLAN_TABS))
+        for key, text in PLAN_TEXT.items():
+            self.window.plan_panel.show_tab(key)
+            self.assertEqual(plan_tab(self.window), key)
+            self.assertEqual(self.window.plan_panel.tabs.tabText(self.window.plan_panel.tabs.currentIndex()), text)
+
+    def test_preference_and_ai_ids_exist(self):
+        for name in ("preferencesDisclosure", "prefs.workspaceReset", "prefs.resetCleanupRetry", "prefs.panelSave",
+                     "prefs.setup", "prefs.backup", "prefs.diagnose", "ai.claudeCheck", "ai.codexCheck", "ai.useClaude",
+                     "ai.useCodex", "ai.diagnosticTools", "ai.registrationCheck", "ai.copyDiagnostics",
+                     "ai.advancedToggle", "meta.categoryAdd", "meta.habitAdd", "meta.suggestionApprove"):
+            self.unique(name)
+        self.unique("prefs.panelGroup")
+        for key, count in (("notificationMode", 4), ("panelPlacement", None), ("panelContent", None), ("reviewMode", 3)):
+            self.assertTrue(preset_option(self.window.preferences_panel, key, 0))
+            if count:
+                self.assertTrue(preset_option(self.window.preferences_panel, key, count - 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

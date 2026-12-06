@@ -124,6 +124,11 @@ def reset(layout):
             widget.deleteLater()
 
 
+NAV_KEYS = {"통합 현황": "dashboard", "달력": "calendar", "업무 진행판": "board", "일자별 업무": "daily",
+            "브리핑": "briefing", "연간 업무": "annual", "업무 기록": "records", "확인함": "review",
+            "미처리 자료함": "materials", "설정": "settings"}
+
+
 class Workspace(QMainWindow):
     workspace_reset_completed = Signal()
 
@@ -180,6 +185,8 @@ class Workspace(QMainWindow):
         self.links = {}
         for section in ("통합 현황","달력","업무 진행판","일자별 업무","브리핑","연간 업무","업무 기록","확인함","미처리 자료함","설정"):
             action = navigation.addAction(section)
+            action.setObjectName(f"nav.{NAV_KEYS[section]}")
+            navigation.widgetForAction(action).setObjectName(f"nav.{NAV_KEYS[section]}")
             action.setCheckable(True)
             action.triggered.connect(lambda _, name=section: self.navigate(name))
             self.links[section] = action
@@ -218,9 +225,13 @@ class Workspace(QMainWindow):
         self.recovery_button.hide()
         bar.addWidget(self.recovery_button)
         masthead.addSpacing(12)
-        masthead.addWidget(button("AI 대화", self.toggle_chat))
-        masthead.addWidget(button("직접 등록", self.manual))
-        masthead.addWidget(button("＋  빠른 입력", lambda: self.open_input(), True))
+        for key, caption, action, primary in (("chat", "AI 대화", self.toggle_chat, False),
+                                              ("manual", "직접 등록", self.manual, False),
+                                              ("quickInput", "＋  빠른 입력", lambda: self.open_input(), True)):
+            control = button(caption, action, primary)
+            control.setObjectName(f"masthead.{key}")
+            control.setAccessibleName(caption)
+            masthead.addWidget(control)
         layout.addLayout(bar)
 
         tools = QHBoxLayout()
@@ -303,6 +314,7 @@ class Workspace(QMainWindow):
         general.setWidget(options)
         general_layout.addWidget(general, 1)
         general_layout.addWidget(notice)
+        general_page.setObjectName("settingsTab.general")
         self.settings_page.addTab(general_page,"일반")
         ai = QScrollArea()
         ai.setWidgetResizable(True)
@@ -319,12 +331,15 @@ class Workspace(QMainWindow):
         ai_layout.addWidget(self.ai_settings)
         ai_layout.addStretch()
         ai.setWidget(ai_options)
+        ai.setObjectName("settingsTab.ai")
+        self.ai_page = ai
         self.settings_page.addTab(ai,"AI 연결·등록")
         from .qt_workspace_metadata import WorkspaceMetadataPanel
         metadata = QScrollArea()
         metadata.setWidgetResizable(True)
         self.metadata_settings = WorkspaceMetadataPanel(store, self.refresh)
         metadata.setWidget(self.metadata_settings)
+        metadata.setObjectName("settingsTab.metadata")
         self.settings_page.addTab(metadata, "업무 구분·습관")
         self.settings_page.currentChanged.connect(self._update_chat_settings_link)
         layout.addWidget(self.settings_page, 1)
@@ -412,7 +427,7 @@ class Workspace(QMainWindow):
     def _update_chat_settings_link(self, *_):
         if self.chat is not None:
             in_popup = self.dialog is not None and self.dialog.workspace.indexOf(self.chat) >= 0
-            in_settings = self.section == "설정" and self.settings_page.currentIndex() == 1
+            in_settings = self.section == "설정" and self.settings_page.currentWidget() is self.ai_page
             self.chat.connection_button.setVisible(in_popup or not in_settings)
 
     def _configure_chat(self):
@@ -451,7 +466,7 @@ class Workspace(QMainWindow):
 
     def open_backup(self):
         self.navigate("업무 기록")
-        self.plan_panel.tabs.setCurrentWidget(self.plan_panel.archive.parentWidget())
+        self.plan_panel.show_tab("archive")
 
     def request_workspace_reset(self, question=None):
         from .command_store import CommandService
@@ -738,7 +753,7 @@ class Workspace(QMainWindow):
                     self.title.setText(f"{self.selected_day:%m월 %d일} 업무")
                 if self.selected_day:
                     for kind, caption, ident in self.dates.get(self.selected_day.isoformat(), ()):
-                        action = "tab/2" if kind == "반복 예정" else "tab/0"
+                        action = "tab/repeat" if kind == "반복 예정" else "tab/annual"
                         self.add_row(self.entries, caption+"\n"+kind, ident if ident is not None else action)
                 else:
                     for task in visible:
@@ -844,10 +859,10 @@ class Workspace(QMainWindow):
             elif kind == "academic_impact":
                 self.open_academic_impact(review["target"])
             else:
-                tab, table = {"annual_cancel":(0,self.plan_panel.cancellations),
-                              "waiting":(1,self.plan_panel.waiting),"habit":(2,self.plan_panel.habits)}[kind]
+                tab, table = {"annual_cancel":("annual",self.plan_panel.cancellations),
+                              "waiting":("waiting",self.plan_panel.waiting),"habit":("repeat",self.plan_panel.habits)}[kind]
                 self.navigate("연간 업무")
-                self.plan_panel.tabs.setCurrentIndex(tab)
+                self.plan_panel.show_tab(tab)
                 for idx in range(table.rowCount()):
                     row = table.item(idx,0).data(Qt.UserRole)
                     if row["id"]==review["target"]:
@@ -855,7 +870,7 @@ class Workspace(QMainWindow):
                         break
         elif isinstance(ident,str) and ident.startswith("tab/"):
             self.navigate("연간 업무")
-            self.plan_panel.tabs.setCurrentIndex(int(ident.split("/")[1]))
+            self.plan_panel.show_tab(ident.split("/")[1])
         elif isinstance(ident,str) and ident.startswith("chat/"):
             self.select_task(int(ident.split("/")[1]))
             if not self.chat or not self.chat.isVisible():
@@ -919,7 +934,7 @@ class Workspace(QMainWindow):
 
         start_codex_check = check_codex and selected_engine(self.store) == CODEX
         self.navigate("설정")
-        self.settings_page.setCurrentIndex(1)
+        self.settings_page.setCurrentWidget(self.ai_page)
         self.open_dashboard()
         if start_codex_check:
             self.ai_settings.diagnose(CODEX)
@@ -1245,7 +1260,7 @@ def main(argv=None):
                 advanced_view = open_advanced(window)
             elif args.snapshot in ("connection", "subscription"):
                 window.navigate("설정")
-                window.settings_page.setCurrentIndex(1)
+                window.settings_page.setCurrentWidget(window.ai_page)
                 if args.snapshot == "subscription":
                     from .qt_ai_settings import AiSettings
                     target = window.settings_page.findChild(AiSettings).open_subscription_probe()

@@ -15,6 +15,9 @@ except ImportError:
     QApplication = None
 
 
+from ui_ids import nav_action, show_settings_tab
+
+
 @skipIf(QApplication is None, "Qt is not installed")
 class WorkspaceResetQtTests(TestCase):
     @classmethod
@@ -40,14 +43,13 @@ class WorkspaceResetQtTests(TestCase):
         self.addCleanup(self.window.close)
 
     def _request_from_settings(self):
-        self.window.links["설정"].trigger()
-        self.window.settings_page.setCurrentIndex(0)
+        nav_action(self.window, "settings").trigger()
+        show_settings_tab(self.window, "general")
         preferences = self.window.preferences_panel
         details = preferences.findChild(QPushButton, "preferencesDisclosure")
         if not details.isChecked():
             details.click()
-        reset = next((button for button in preferences.findChildren(QPushButton)
-                      if button.text() == "업무 데이터 초기화…"), None)
+        reset = preferences.findChild(QPushButton, "prefs.workspaceReset")
         self.assertIsNotNone(reset, "세부 설정에서 업무 데이터 초기화를 요청할 수 있어야 합니다.")
         self.assertTrue(reset.isVisible())
         self._drive_modals(reset.click, [])
@@ -287,11 +289,11 @@ class WorkspaceResetQtTests(TestCase):
         window.clock.stop()
         self.addCleanup(window.close)
         window.show()
-        window.links["설정"].trigger()
+        nav_action(window, "settings").trigger()
         self.assertIn("원본 사본 정리 대기", window.summary.text())
         preferences = window.preferences_panel
         preferences.findChild(QPushButton, "preferencesDisclosure").click()
-        retry = next(button for button in preferences.findChildren(QPushButton) if button.text() == "원본 사본 정리 다시 시도")
+        retry = preferences.findChild(QPushButton, "prefs.resetCleanupRetry")
         self.assertTrue(retry.isVisible())
         self._drive_modals(retry.click, [])
         self.assertFalse(cleanup_pending(reopened))

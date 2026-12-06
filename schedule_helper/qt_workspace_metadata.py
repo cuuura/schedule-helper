@@ -11,8 +11,11 @@ from .desktop_timing import MODE_LABELS
 from .workspace_metadata import HABIT_LABELS
 
 
-def _button(text, action):
+def _button(text, action, name=""):
     button = QPushButton(text)
+    if name:
+        button.setObjectName(name)
+        button.setAccessibleName(text)
     button.clicked.connect(action)
     return button
 
@@ -161,16 +164,16 @@ class WorkspaceMetadataPanel(QWidget):
         categories, self.category_rows = self._group(layout, "업무 구분")
         self.category_rows.setAccessibleName("등록된 업무 구분")
         self.category_rows.setMinimumHeight(125)
-        _actions(categories, _button("구분 추가…", lambda: self._category()),
-                 _button("선택 구분 편집…", lambda: self._edit_selected(self.category_rows, self._category)),
-                 _button("소속 업무 이동…", self._move_category),
-                 _button("구분 보관", lambda: self._remove_category(True)),
-                 _button("사용 재개", self._restore_category), _button("구분 삭제…", lambda: self._remove_category(False)))
+        _actions(categories, _button("구분 추가…", lambda: self._category(), "meta.categoryAdd"),
+                 _button("선택 구분 편집…", lambda: self._edit_selected(self.category_rows, self._category), "meta.categoryEdit"),
+                 _button("소속 업무 이동…", self._move_category, "meta.categoryMove"),
+                 _button("구분 보관", lambda: self._remove_category(True), "meta.categoryArchive"),
+                 _button("사용 재개", self._restore_category, "meta.categoryRestore"), _button("구분 삭제…", lambda: self._remove_category(False), "meta.categoryDelete"))
         habits, self.habit_rows = self._group(layout, "AI 업무 습관")
         self.habit_rows.setAccessibleName("등록된 업무 습관")
-        _actions(habits, _button("습관 추가…", lambda: self._habit()),
-                 _button("선택 습관 편집…", lambda: self._edit_selected(self.habit_rows, self._habit)),
-                 _button("습관 중지", self._stop_habit), _button("변경 되돌리기", self._undo_habit))
+        _actions(habits, _button("습관 추가…", lambda: self._habit(), "meta.habitAdd"),
+                 _button("선택 습관 편집…", lambda: self._edit_selected(self.habit_rows, self._habit), "meta.habitEdit"),
+                 _button("습관 중지", self._stop_habit, "meta.habitStop"), _button("변경 되돌리기", self._undo_habit, "meta.habitUndo"))
         auto = QCheckBox("반복 수정에서 자동으로 습관 제안")
         auto.setChecked(store.get_setting("rule_auto_learning", "0") == "1")
         auto.toggled.connect(self._toggle_learning)
@@ -181,9 +184,9 @@ class WorkspaceMetadataPanel(QWidget):
         self.suggestion_rows.setAccessibleName("반복 수정 기반 습관 제안")
         self.suggestion_rows.hide()
         habits.addWidget(self.suggestion_rows)
-        _actions(habits, _button("반복 수정 검토", self._scan_suggestions),
-                 _button("제안 승인…", self._review_suggestion), _button("제안 제외", self._dismiss_suggestion),
-                 _button("제안 승인 취소", self._undo_suggestion))
+        _actions(habits, _button("반복 수정 검토", self._scan_suggestions, "meta.suggestionScan"),
+                 _button("제안 승인…", self._review_suggestion, "meta.suggestionApprove"), _button("제안 제외", self._dismiss_suggestion, "meta.suggestionDismiss"),
+                 _button("제안 승인 취소", self._undo_suggestion, "meta.suggestionUndo"))
         layout.addStretch()
         self.refresh()
 
