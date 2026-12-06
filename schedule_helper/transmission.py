@@ -6,6 +6,7 @@ import re
 import sqlite3
 
 from .workspace_settings import settings_table
+from .ai_selection import CLAUDE, SELECTION_CHANGED, engine_label, engine_problem, selection_from_settings
 
 POLICIES = (
     ("그대로 전송 (기본)", "plain"),
@@ -117,10 +118,11 @@ def _prepare_with_ocr_progress(parent, mode, payload, images):
     return result.result()
 
 
-def _policy_snapshot(store):
-    return (store.get_setting("transmission_policy", "plain"),
-            store.get_setting("transmission_policy_revision", "0"),
-            store.get_setting("ai_engine", "claude-code"))
+def _policy_snapshot(db):
+    values = dict(db.execute(f"SELECT key,value FROM {settings_table(db)} WHERE key IN "
+                             "('transmission_policy','transmission_policy_revision','ai_engine','ai_engine_revision')"))
+    return (values.get("transmission_policy", "plain"), values.get("transmission_policy_revision", "0"),
+            selection_from_settings(values))
 
 
 def set_policy(store, mode):
@@ -135,14 +137,14 @@ def set_policy(store, mode):
 
 
 def authorize(store, parent, payload, images=(), *, confirm_plain=False, scope="선택 내용",
-              source_id=None, source_revision=None, still_current=None, include_guard=False):
+              source_id=None, source_revision=None, still_current=None, include_guard=False, expected_engine=CLAUDE):
     """Confirm on the GUI thread and return the payload the worker may use."""
-    snapshot = _policy_snapshot(store)
-    mode, revision, engine = snapshot
-    if engine.lower() == "codex":
-        from .codex import ISOLATION_MESSAGE
-
-        raise TransmissionError(ISOLATION_MESSAGE)
+    snapshot = _policy_snapshot(store._connection)
+    mode, revision, (engine, _) = snapshot
+    if problem := engine_problem(engine):
+        raise TransmissionError(problem)
+    if engine != expected_engine:
+        raise TransmissionError(SELECTION_CHANGED)
     images = tuple(images)
 
     def confirm(shown, images, count, image_hits):
@@ -151,7 +153,7 @@ def authorize(store, parent, payload, images=(), *, confirm_plain=False, scope="
         from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QLabel, QPlainTextEdit,
                                        QScrollArea, QTabWidget, QVBoxLayout)
 
-        engine_name = "Claude Code" if engine.lower() != "codex" else "Codex"
+        engine_name = engine_label(engine)
         dialog = QDialog(parent)
         dialog.setWindowTitle("외부 AI 전송 확인")
         dialog.resize(640, 530)
@@ -213,7 +215,7 @@ def authorize(store, parent, payload, images=(), *, confirm_plain=False, scope="
             shown, ready_images, hits, image_hits):
         raise TransmissionError("외부 AI로 보내지 않았습니다.")
     prepared = shown, ready_images
-    if snapshot != _policy_snapshot(store) or (still_current is not None and not still_current()):
+    if snapshot != _policy_snapshot(store._connection) or (still_current is not None and not still_current()):
         raise TransmissionError("승인 중 원본이나 전송 설정이 바뀌었습니다. 다시 확인하세요.")
     if not include_guard:
         return prepared
@@ -223,10 +225,7 @@ def authorize(store, parent, payload, images=(), *, confirm_plain=False, scope="
         try:
             with closing(sqlite3.connect(database, uri=True, timeout=2)) as db:
                 db.execute("BEGIN")
-                rows = dict(db.execute(f"SELECT key,value FROM {settings_table(db)} WHERE key IN "
-                                       "('transmission_policy','transmission_policy_revision','ai_engine')"))
-                fresh = (rows.get("transmission_policy", "plain"), rows.get("transmission_policy_revision", "0"),
-                         rows.get("ai_engine", "claude-code"))
+                fresh = _policy_snapshot(db)
                 if snapshot != fresh:
                     raise TransmissionError("전송 설정이 바뀌었습니다. 다시 요청하세요.")
                 if source_id is not None:

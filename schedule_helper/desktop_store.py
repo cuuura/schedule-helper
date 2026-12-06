@@ -299,6 +299,15 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         return row[0] if row is not None else default
 
     def set_setting(self, key: str, value: str | None) -> None:
+        if key == "ai_engine":
+            from .ai_selection import write_engine_setting
+
+            if self._connection.in_transaction:
+                write_engine_setting(self._connection, value)
+            else:
+                with self._write() as connection:
+                    write_engine_setting(connection, value)
+            return
         if not key.startswith(TASK_NOTIFICATION_PREFIX):
             write_setting(self._connection, key, value)
             return

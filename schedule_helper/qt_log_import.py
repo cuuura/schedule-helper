@@ -90,10 +90,15 @@ class HistoricalDraftDialog(QDialog):
         return widget
 
     def _update_controls(self):
+        from .ai_selection import CLAUDE, engine_label, engine_problem, selection_snapshot
+
         busy = self.attempt is not None
-        self.analyze.setEnabled(not busy and session_block_reason() is None)
-        if not busy and session_block_reason():
-            self.notice.setText(session_block_reason())
+        engine, _ = selection_snapshot(self.planning.store)
+        problem = engine_problem(engine) or session_block_reason()
+        self.analyze.setText(f"{engine_label(engine)}로 초안 제안…" if engine == CLAUDE else "AI 초안 제안…")
+        self.analyze.setEnabled(not busy and problem is None)
+        if not busy:
+            self.notice.setText(problem or f"초안 제안을 요청하면 표시된 원문이 {engine_label(engine)} 구독 CLI로 전송됩니다.")
         self.editor.setReadOnly(busy)
         self.apply.setEnabled(not busy)
         self.save.setEnabled(not busy)
@@ -102,6 +107,7 @@ class HistoricalDraftDialog(QDialog):
 
     @Slot()
     def start_draft(self):
+        from .ai_selection import CLAUDE, engine_problem, selection_snapshot
         from .transmission import TransmissionError, authorize
 
         if self.attempt is not None:
@@ -109,16 +115,20 @@ class HistoricalDraftDialog(QDialog):
         if session_block_reason():
             self._update_controls()
             return
-        if self.planning.store.get_setting("ai_engine", "claude-code").lower() == "codex":
-            self.notice.setText("Codex 자료 분석은 보류 중입니다. 초안을 직접 편집하거나 설정의 AI 연결·등록에서 Claude Code로 전환하세요.")
+        selection = selection_snapshot(self.planning.store)
+        if problem := engine_problem(selection[0]):
+            self.notice.setText(problem)
             return
         try:
             outbound, _, guard = authorize(self.planning.store, self, self.item["original"], confirm_plain=True,
-                                           scope=f"업무일지 초안 #{self.item['id']}의 추출문", include_guard=True)
+                                           scope=f"업무일지 초안 #{self.item['id']}의 추출문", include_guard=True,
+                                           expected_engine=CLAUDE,
+                                           still_current=lambda: selection_snapshot(self.planning.store) == selection)
         except TransmissionError as error:
             self.notice.setText(str(error))
             return
         event = self.attempt = Event()
+        self.attempt_selection = selection
         self.notice.setText("원문을 보관했습니다. 구독과 도구 격리를 확인한 뒤 초안을 요청합니다.")
         self._update_controls()
 
@@ -150,10 +160,14 @@ class HistoricalDraftDialog(QDialog):
 
     @Slot(object, object)
     def receive(self, text, error):
+        from .ai_selection import SELECTION_CHANGED, selection_snapshot
+
         if self.attempt is None:
             return
         if self.attempt.is_set():
             error = "초안 요청을 취소했습니다."
+        elif selection_snapshot(self.planning.store) != self.attempt_selection:
+            error = SELECTION_CHANGED
         self.attempt = None
         self._update_controls()
         if error:

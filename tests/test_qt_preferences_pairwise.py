@@ -93,6 +93,7 @@ class PreferencesIntegrationTests(unittest.TestCase):
                         clock.setTime(QTime(17, 30))
                         controls.findChild(QPushButton).click()
                     with DesktopStore(path) as store, self.widget_lifetime(PreferencesPanel(store, lambda: None)) as panel:
+                        store.set_setting("ai_engine", "claude-code")
                         self.assertEqual(tuple(next(i for i, option in enumerate(field) if option.isChecked())
                                                for field in self.fields(panel)), values)
                         settings = OverlaySettings.read(store)

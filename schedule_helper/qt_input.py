@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from .claude import ClaudeError, build_source_prompt, disable_ai_for_session, session_block_reason
 from .deadline_evidence import requires_date_confirmation
 from .transmission import TransmissionError, authorize
-from .codex import ISOLATION_MESSAGE
+from .ai_selection import CLAUDE, SELECTION_CHANGED, engine_label, engine_problem, selection_snapshot
 
 
 def button(label, action, primary=False):
@@ -207,6 +207,7 @@ class _AnalysisAttempt:
     revision: int
     review_mode: int
     cancel: threading.Event
+    selection: tuple[str | None, str | None]
     habit_defaults: tuple[int | None, str | None, str | None, str | None] | None = None
 
 
@@ -214,7 +215,6 @@ class QuickInput(QDialog):
     finished_analysis = Signal(object, object, object)
     updated = Signal()
     analysis_changed = Signal()
-    engine_changed = Signal()
     connection_requested = Signal()
 
     def __init__(self, store, parent=None, source_id=None, analyze=None, voice=None, open_chat=None):
@@ -366,14 +366,13 @@ class QuickInput(QDialog):
         actions = QHBoxLayout()
         self.manual = button("직접 등록", self.manual_task)
         self.check_date = button("날짜 확인", self.edit_date)
-        self.analyze_button = button("Claude로 분석", self.start, True)
-        self.use_claude_button = button("Claude Code로 전환", self.use_claude)
+        self.analyze_button = button("AI 분석", self.start, True)
         self.cancel_button = button("분석 취소", self.cancel_analysis)
         self.cancel_button.setAccessibleName("진행 중인 분석 취소")
         self.approve_button = button("선택 업무 등록", self.approve, True)
         actions.addWidget(self.manual)
         actions.addStretch()
-        for control in (self.cancel_button, self.check_date, self.use_claude_button, self.analyze_button, self.approve_button):
+        for control in (self.cancel_button, self.check_date, self.analyze_button, self.approve_button):
             actions.addWidget(control)
         layout.addLayout(actions)
         self.connection_button = button("AI 연결 설정 열기", lambda: self.connection_requested.emit())
@@ -398,32 +397,23 @@ class QuickInput(QDialog):
 
     def typed_changed(self):
         self.analyze_button.setEnabled(not self.cancel and session_block_reason() is None
-                                       and self.store.get_setting("ai_engine", "claude-code").lower() != "codex"
+                                       and selection_snapshot(self.store)[0] == CLAUDE
                                        and bool(self.source_id or self.typed.text().strip()))
 
     def refresh_analysis_engine(self):
         pending = not self.analyze_button.isHidden()
-        codex = self.store.get_setting("ai_engine", "claude-code").lower() == "codex"
-        self.use_claude_button.setVisible(pending and codex and not self.cancel)
         if not pending or self.cancel:
             return
+        engine, _ = selection_snapshot(self.store)
+        self.analyze_button.setText(f"{engine_label(engine)}로 분석" if engine == CLAUDE else "AI 분석")
         self.typed_changed()
-        blocked = session_block_reason()
-        if codex:
-            self.message.setText(blocked or f"{ISOLATION_MESSAGE} Claude Code로 전환하거나 직접 등록하세요.")
+        blocked = engine_problem(engine) or session_block_reason()
+        self.connection_button.setVisible(bool(blocked and self.parentWidget() is not None))
+        if blocked:
+            self.message.setText(blocked)
         else:
             categories = ", 기존 분류 이름" if self.store.ai_categories() else ""
-            self.message.setText(blocked or f"공식 Claude Code 구독 CLI로 선택한 원본, 메모, 접수 기준일{categories}를 전송합니다.")
-
-    def use_claude(self):
-        try:
-            self.store.set_setting("ai_engine", "claude-code")
-        except DatabaseError:
-            self.message.setText("AI 분석 설정을 저장하지 못했습니다. 다시 전환해 주세요.")
-            return
-        self.refresh_analysis_engine()
-        self.engine_changed.emit()
-        self.analyze_button.setFocus()
+            self.message.setText(f"공식 {engine_label(engine)} 구독 CLI로 선택한 원본, 메모, 접수 기준일{categories}를 전송합니다.")
 
     def commit_typed(self):
         text = self.typed.text().strip()
@@ -969,7 +959,8 @@ class QuickInput(QDialog):
         if session_block_reason():
             self.reload()
             return
-        if self.store.get_setting("ai_engine", "claude-code").lower() == "codex":
+        selection = selection_snapshot(self.store)
+        if engine_problem(selection[0]):
             self.refresh_analysis_engine()
             return
         materials = [value for value in (record["input"], *(d["extracted_text"] for d in record["documents"])) if value.strip()]
@@ -991,6 +982,7 @@ class QuickInput(QDialog):
         def original_is_current():
             latest = self.store.source(original_id)
             return (self.source_id == original_id and latest is not None and latest["state"] == "pending"
+                    and selection_snapshot(self.store) == selection
                     and latest["revision"] == original_revision and not latest["has_receipt"]
                     and not self.voice_capture_active() and not self._editing_voice
                     and not any(item["state"] in ("changed", "unavailable")
@@ -1003,7 +995,7 @@ class QuickInput(QDialog):
             safe_payload, safe_images, guard = authorize(self.store, self, payload, record["images"],
                                                           scope=scope,
                                                           source_id=original_id, source_revision=original_revision,
-                                                          still_current=original_is_current, include_guard=True)
+                                                          still_current=original_is_current, include_guard=True, expected_engine=CLAUDE)
         except TransmissionError as error:
             self.message.setText(str(error))
             return
@@ -1017,7 +1009,7 @@ class QuickInput(QDialog):
         from .command_store import registration_review_mode
 
         attempt = self.attempt = _AnalysisAttempt(self.source_id, record["revision"],
-                                                  registration_review_mode(self.store), self.cancel, defaults)
+                                                  registration_review_mode(self.store), self.cancel, selection, defaults)
         self.analyze_button.setEnabled(False)
         self.voice_correction.setEnabled(False)
         self.cancel_button.setEnabled(True)
@@ -1064,6 +1056,10 @@ class QuickInput(QDialog):
             if attempt.cancel.is_set():
                 self.reload()
                 self.message.setText("분석을 취소했습니다. 원본은 미처리 자료함에 남아 있습니다.")
+                return
+            if selection_snapshot(self.store) != attempt.selection:
+                self.reload()
+                self.message.setText(SELECTION_CHANGED)
                 return
             if error:
                 self.store.mark_analysis_failed(attempt.source_id, attempt.revision)

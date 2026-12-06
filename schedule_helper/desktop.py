@@ -474,12 +474,14 @@ class Workspace(QMainWindow):
         path = self.planning.backup_directory
         latest = max((p.name for p in path.glob("automatic-*.sqlite3")), default="아직 없음")
         integrity = self.store._connection.execute("PRAGMA quick_check").fetchone()[0]
-        status = self.store.get_setting("ai_engine","claude-code")
+        from .ai_selection import engine_label, selected_engine
+
+        status = engine_label(selected_engine(self.store))
         details = [
             f"ScheduleHelper {__version__} · PySide6 {qt_version}",
             f"업무 저장소  {self.store.path}",
             f"SQLite 검사  {integrity}", f"최근 자동 백업  {latest}",
-            f"AI 세션  {status}",
+            f"사용할 AI  {status}",
             "업데이트는 Windows 설치 EXE를 다시 실행하면 적용됩니다. 포터블은 새 ZIP을 다른 폴더에 풉니다.",
         ]
         QMessageBox.information(self,"버전·저장소 진단","\n\n".join(details))
@@ -781,6 +783,8 @@ class Workspace(QMainWindow):
     def refresh_input_engine(self):
         if self.dialog and self.dialog.isVisible():
             self.dialog.refresh_analysis_engine()
+        if self.chat:
+            self.chat.refresh_analysis_engine()
 
     def open_input(self, ident=None):
         if self._chat_return_state is not None and self._chat_return_state[2] is not None:
@@ -796,7 +800,6 @@ class Workspace(QMainWindow):
         owner.finished.connect(lambda _: self.refresh_inbox())
         self.dialog.connection_requested.connect(self._configure_input)
         self.dialog.updated.connect(self.refresh)
-        self.dialog.engine_changed.connect(self.ai_settings.refresh_engine)
         self.dialog.analysis_changed.connect(self.refresh_inbox)
         self.dialog.show()
         self.dialog.activateWindow()

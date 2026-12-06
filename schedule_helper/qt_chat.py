@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from .claude import ClaudeError, disable_ai_for_session, propose_task_commands, session_block_reason
+from .ai_selection import CLAUDE, SELECTION_CHANGED, engine_label, engine_problem, selection_snapshot
 from .command_store import CommandReceiptError, CommandService, can_begin_without_task, change_requested
 from . import recurrence_commands
 
@@ -34,6 +35,7 @@ class _ChatJob:
     cancel: Event
     scope: tuple | None
     question: str
+    selection: tuple[str | None, str | None]
     command: bool = False
     followup: tuple | None = None
 
@@ -188,7 +190,8 @@ class TaskChat(QWidget):
         actions.addWidget(self.send_button)
         actions.addWidget(self.cancel_button)
         layout.addLayout(actions)
-        layout.addWidget(self._label("AI 대화에는 현재 메시지와 관련 업무·최근 대화가 Claude Code로 전송됩니다.", "muted"))
+        self.engine_notice = self._label("", "muted")
+        layout.addWidget(self.engine_notice)
         self.notice = self._label("", "muted")
         self.notice.setAccessibleDescription("업무 대화 상태")
         layout.addWidget(self.notice)
@@ -246,7 +249,9 @@ class TaskChat(QWidget):
         self.register_button.setVisible(self.register is not None and not document)
         self.register_button.setEnabled(idle)
         self.send_button.setVisible(active or conversational)
-        self.send_button.setText("일정 등록…" if document else "보내기" if conversational else "Claude에 보내기")
+        engine, _ = selection_snapshot(self.store)
+        label = f"{engine_label(engine)}에 보내기" if not conversational and engine == CLAUDE else "보내기"
+        self.send_button.setText("일정 등록…" if document else label)
         self.cancel_button.setVisible(self.job is not None)
         self.cancel_button.setEnabled(self.job is not None and not self.job.cancel.is_set())
 
@@ -308,6 +313,13 @@ class TaskChat(QWidget):
         self._enable()
         if not self.notice.text() and session_block_reason():
             self.notice.setText(session_block_reason())
+        self.refresh_analysis_engine()
+
+    def refresh_analysis_engine(self):
+        engine, _ = selection_snapshot(self.store)
+        problem = engine_problem(engine) or session_block_reason()
+        self.engine_notice.setText(problem or f"{engine_label(engine)} · 현재 메시지와 관련 업무·최근 대화를 전송합니다.")
+        self._enable()
 
     @staticmethod
     def _change_text(row):
@@ -346,16 +358,18 @@ class TaskChat(QWidget):
             self.notice.setText(session_block_reason())
             self._enable()
             return
-        if self.store.get_setting("ai_engine", "claude-code").lower() == "codex":
-            self.notice.setText("Codex 자료 분석은 보류 중입니다. 업무를 직접 수정하거나 설정의 AI 연결·등록에서 Claude Code로 전환하세요.")
+        selection = selection_snapshot(self.store)
+        if problem := engine_problem(selection[0]):
+            self.notice.setText(problem)
             return
         selected = self._scope
         request = self.store.start_task_chat(self.task_id, question)
         try:
             safe, _, guard = authorize(self.store, self, {key: request[key] for key in ("title", "question", "context", "due_date")},
                                        scope=f"업무 #{request['task_id']}의 질문과 최근 대화",
-                                       still_current=lambda: self._scope == selected and self.question.text().strip() == question,
-                                       include_guard=True)
+                                       still_current=lambda: (selection_snapshot(self.store) == selection and
+                                                              self._scope == selected and self.question.text().strip() == question),
+                                       include_guard=True, expected_engine=CLAUDE)
         except TransmissionError as error:
             self.store.finish_task_chat_without_response(request["id"], str(error))
             self.notice.setText(str(error))
@@ -363,7 +377,7 @@ class TaskChat(QWidget):
             return
 
         event = Event()
-        self.job = _ChatJob(request["id"], event, selected, question)
+        self.job = _ChatJob(request["id"], event, selected, question, selection)
         self.question.clear()
         self.notice.setText("Claude Code의 구독과 도구 격리를 확인하고 있습니다.")
         self._refresh()
@@ -402,8 +416,9 @@ class TaskChat(QWidget):
         if session_block_reason():
             self.notice.setText(session_block_reason())
             return
-        if self.store.get_setting("ai_engine", "claude-code").lower() == "codex":
-            self.notice.setText("업무 대화에는 Claude Code 연결이 필요합니다. 직접 수정도 가능합니다.")
+        selection = selection_snapshot(self.store)
+        if problem := engine_problem(selection[0]):
+            self.notice.setText(problem)
             return
         selected = self._target() if not summarize else None
         scope = self._scope
@@ -437,7 +452,8 @@ class TaskChat(QWidget):
             identifiers.append(rows[labels.index(chosen)]["id"])
         request = None
         def current():
-            return self._scope == scope and self.question.text().strip() == question
+            return (selection_snapshot(self.store) == selection and self._scope == scope
+                    and self.question.text().strip() == question)
 
         if not current():
             return
@@ -454,7 +470,7 @@ class TaskChat(QWidget):
                 transmission_scope += f" · 후속 대상: {followup['title']}"
             safe, _, guard = authorize(self.store, self, payload,
                                        scope=transmission_scope,
-                                       still_current=current, include_guard=True)
+                                       still_current=current, include_guard=True, expected_engine=CLAUDE)
         except (ValueError, OSError, sqlite3.Error) as error:
             if request:
                 self.commands.dismiss(request["id"], failed=True)
@@ -463,7 +479,7 @@ class TaskChat(QWidget):
             return
         cancel = Event()
         followup_key = (context_task["id"], context_task["created_utc"]) if followup or keep_context else None
-        self.job = _ChatJob(request["id"], cancel, scope, question, command=True, followup=followup_key)
+        self.job = _ChatJob(request["id"], cancel, scope, question, selection, command=True, followup=followup_key)
         self._retry_followup = None
         self.question.clear()
         notice = ("구독과 도구 격리를 확인한 뒤 업무 명령을 제안합니다." if writing else
@@ -515,6 +531,8 @@ class TaskChat(QWidget):
         cancelled = job.cancel.is_set()
         if cancelled:
             error = "대화를 취소했습니다."
+        elif selection_snapshot(self.store) != job.selection:
+            error = SELECTION_CHANGED
         self.job = None
         if job.command:
             if not same_target:

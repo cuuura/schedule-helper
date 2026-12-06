@@ -48,6 +48,7 @@ class TransmissionTests(TestCase):
 
     def test_approved_payload_expires_when_source_or_policy_changes(self):
         with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "workspace.sqlite3") as store:
+            store.set_setting("ai_engine", "claude-code")
             ident = store.create_source("원문")
             version = store.source(ident)["revision"]
             _, _, guard = authorize(store, None, "선택 범위", source_id=ident,
@@ -67,6 +68,7 @@ class TransmissionTests(TestCase):
         app = QApplication.instance() or QApplication(["transmission-test", "-platform", "offscreen"])
         observed = {}
         with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "workspace.sqlite3") as store:
+            store.set_setting("ai_engine", "claude-code")
             ident = store.create_source("원문")
             set_policy(store, "mask_confirm")
             def inspect_and_edit():

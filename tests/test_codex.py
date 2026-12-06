@@ -10,7 +10,7 @@ from schedule_helper import codex
 from schedule_helper._claude_process import Deadline
 
 try:
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import QCoreApplication, QEvent, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 except ImportError:
@@ -68,10 +68,8 @@ class CodexFallbackTests(unittest.TestCase):
             try:
                 settings.show()
                 self.app.processEvents()
-                self.assertIn("Claude Code · 선택됨", settings.analysis_engine.text())
+                self.assertIn("선택 안 함", settings.analysis_engine.text())
                 check = settings.codex_check
-                self.assertFalse(check.isVisible())
-                settings.advanced_toggle.click()
                 self.assertTrue(check.isVisible())
                 self.assertTrue(check.isEnabled())
                 with patch.object(codex, "check_subscription", return_value=report) as probe:
@@ -81,15 +79,19 @@ class CodexFallbackTests(unittest.TestCase):
                 self.assertIn("0.172.0", settings.codex_status.text())
                 self.assertEqual(settings.claude_status.text(), "연결 확인 전")
                 self.assertIsNone(store.get_setting("ai_engine"))
-                store.set_setting("ai_engine", "codex")
-                settings.refresh_engine()
+                settings.use_codex_button.click()
                 self.assertTrue(settings.use_claude_button.isVisible())
-                self.assertIn(codex.ISOLATION_MESSAGE, settings.analysis_engine.text())
+                self.assertIn("Codex", settings.analysis_engine.text())
                 self.assertEqual(store.get_setting("ai_engine"), "codex")
                 QTest.mouseClick(settings.use_claude_button, Qt.MouseButton.LeftButton)
                 self.assertEqual(store.get_setting("ai_engine"), "claude-code")
+                self.assertIn("0.172.0", settings.codex_status.text())
+                settings.clear_selection.click()
+                self.assertIn("선택 안 함", settings.analysis_engine.text())
             finally:
                 settings.close()
+                settings.deleteLater()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def test_claude_login_and_synthetic_registration_report_different_results(self):
         from schedule_helper import claude
@@ -137,10 +139,12 @@ class CodexFallbackTests(unittest.TestCase):
                 self.assertEqual(reopened.claude_status.text(), "연결 확인 전")
             finally:
                 settings.close()
+                settings.deleteLater()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def test_legacy_codex_blocks_submission_until_an_explicit_switch_and_retry(self):
         from schedule_helper.desktop_store import DesktopStore
-        from schedule_helper.qt_input import QuickInput
+        from schedule_helper.desktop import Workspace
 
         original = "이 문서를 읽고 2028-02-29까지 회신하세요."
         memo = "빠른 입력 메모"
@@ -155,9 +159,12 @@ class CodexFallbackTests(unittest.TestCase):
                 calls.append(body)
                 return response
 
-            dialog = QuickInput(store, source_id=source_id, analyze=engine)
+            window = Workspace(store)
+            window.show()
+            window.open_input(source_id)
+            dialog = window.dialog
+            dialog.engine = engine
             try:
-                dialog.show()
                 self.app.processEvents()
                 self.assertFalse(dialog.analyze_button.isEnabled())
                 self.assertTrue(dialog.manual.isEnabled())
@@ -165,11 +172,17 @@ class CodexFallbackTests(unittest.TestCase):
                 self.assertIsNone(dialog.attempt)
                 self.assertEqual(store.get_setting("ai_engine"), "codex")
                 self.assertIn(codex.ISOLATION_MESSAGE, dialog.message.text())
-                QTest.mouseClick(dialog.use_claude_button, Qt.MouseButton.LeftButton)
+                QTest.mouseClick(dialog.connection_button, Qt.MouseButton.LeftButton)
+                self.assertEqual(store.get_setting("ai_engine"), "codex")
+                self.assertEqual(calls, [])
+                QTest.mouseClick(window.ai_settings.use_claude_button, Qt.MouseButton.LeftButton)
                 self.assertEqual(store.get_setting("ai_engine"), "claude-code")
                 self.assertEqual(calls, [])
+                QTest.mouseClick(window.input_return, Qt.MouseButton.LeftButton)
+                dialog = window.dialog
+                dialog.engine = engine
                 self.assertTrue(dialog.analyze_button.isEnabled())
-                self.assertFalse(dialog.use_claude_button.isVisible())
+                self.assertFalse(dialog.connection_button.isVisible())
                 source = store.source(source_id)
                 self.assertEqual((source["input"], source["memo"], source["state"]), (original, memo, "pending"))
                 self.assertFalse(source["has_receipt"] or source["failed"])
@@ -179,7 +192,7 @@ class CodexFallbackTests(unittest.TestCase):
                 self.assertIn(original, calls[0])
                 self.assertIn(memo, calls[0])
             finally:
-                dialog.close()
+                window.close()
 
 
 if __name__ == "__main__":

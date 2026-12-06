@@ -208,6 +208,7 @@ class VoiceCorrectionTests(unittest.TestCase):
         self.assertEqual(self.store.source(dialog.source_id)["input"], "도착한 받아쓰기")
 
     def test_analysis_cancel_unlocks_correction_and_retry_uses_new_revision(self):
+        self.store.set_setting("ai_engine", "claude-code")
         dialog = self.dialog()
         dialog.receive_voice("받아쓴 문장")
         ident = dialog.source_id

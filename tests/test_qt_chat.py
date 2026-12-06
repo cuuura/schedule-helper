@@ -26,6 +26,7 @@ class NativeTaskChatTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.store = DesktopStore(Path(directory.name) / "tasks.sqlite3")
         self.addCleanup(self.store.close)
+        self.store.set_setting("ai_engine", "claude-code")
         self.task = self.store.add_manual("시설 안전 점검", "2028-05-11")
 
     def _pane(self, engine, *, register=None):

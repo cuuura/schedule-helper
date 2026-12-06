@@ -120,6 +120,7 @@ class QuickInputDesignTests(unittest.TestCase):
         area = QRect(0, 0, 460, 350)
         screen = SimpleNamespace(availableGeometry=lambda: area)
         with TemporaryDirectory() as directory, DesktopStore(Path(directory) / "compact.sqlite3") as store:
+            store.set_setting("ai_engine", "claude-code")
             source = store.create_source("원문을 먼저 보관합니다.")
             dialog = QuickInput(store, source_id=source)
             try:

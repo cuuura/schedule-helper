@@ -58,6 +58,7 @@ class CategoryReviewTests(unittest.TestCase):
         from schedule_helper.qt_input import QuickInput
 
         with TemporaryDirectory() as directory, DesktopStore(Path(directory) / "category.sqlite3") as store:
+            store.set_setting("ai_engine", "claude-code")
             store.set_setting("notification_category:교무", "3")
             store.add_manual("외부 전송 대상이 아닌 기존 업무 제목")
             for wants_category in (True, False):

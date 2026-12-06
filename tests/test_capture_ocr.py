@@ -100,6 +100,7 @@ class LocalCaptureTests(TestCase):
         original = self.make_capture()
         released = Event()
         with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "workspace.sqlite3") as store:
+            store.set_setting("ai_engine", "claude-code")
             source_id = store.create_source("보존할 원문")
             set_policy(store, "mask")
             def delayed_recognize(_, **_options):
@@ -119,6 +120,7 @@ class LocalCaptureTests(TestCase):
     def test_confirm_shows_actual_capture_and_ocr_findings(self):
         original = self.make_capture()
         with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "workspace.sqlite3") as store:
+            store.set_setting("ai_engine", "claude-code")
             for mode in ("confirm", "mask_confirm"):
                 with self.subTest(mode=mode):
                     set_policy(store, mode)

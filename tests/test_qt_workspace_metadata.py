@@ -65,6 +65,7 @@ class WorkspaceMetadataUiTests(unittest.TestCase):
         task = dict(title="교재 보고서 제출", due_date="2030-12-31", date_status="explicit",
                     date_evidence="마감 2030-12-31", group_label="교재 사업", group_evidence="제목: 교재 사업 교재 보고서 제출")
         with TemporaryDirectory() as directory, DesktopStore(Path(directory) / "analysis.sqlite") as store:
+            store.set_setting("ai_engine", "claude-code")
             store.set_setting("ai_review_mode", "0")
             store.save_habit("split", "무관한 국제 행사", "separate")
             store.save_habit("reminder_start", "교재 사업", "2")

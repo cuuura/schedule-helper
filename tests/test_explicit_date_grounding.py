@@ -133,6 +133,7 @@ class ExplicitDateReviewTests(unittest.TestCase):
 
         app = QApplication.instance() or QApplication(["explicit-date-test", "-platform", "offscreen"])
         with TemporaryDirectory() as directory, DesktopStore(Path(directory) / "test.sqlite") as store:
+            store.set_setting("ai_engine", "claude-code")
             store.set_setting("ai_review_mode", "1")
             source = store.create_source("", images=[("image/png", IMAGE.read_bytes())])
             dialog = QuickInput(store, source_id=source, analyze=lambda *_a, **_kw: receipt(f"마감 {DUE}"))

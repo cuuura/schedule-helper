@@ -48,6 +48,7 @@ class QuickInputCancelTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             database = Path(directory) / "quick-cancel.sqlite3"
             with DesktopStore(database) as store:
+                store.set_setting("ai_engine", "claude-code")
                 store.set_setting("ai_review_mode", "1")
                 source_id = store.create_source(original, memo=memo)
                 dialog = QuickInput(store, source_id=source_id, analyze=engine)

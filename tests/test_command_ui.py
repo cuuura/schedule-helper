@@ -49,6 +49,7 @@ class CommandWindowTests(TestCase):
         app = QApplication.instance() or QApplication([])
         with TemporaryDirectory() as temp, DesktopStore(Path(temp) / "operations.db") as store, \
                 mock.patch.object(claude, "_SESSION", claude._SessionPolicy()):
+            store.set_setting("ai_engine", "claude-code")
             first = store.add_manual("성적표 제출", "2028-03-01")
             second = store.add_manual("성적표 제출", "2028-04-01")
             window = Workspace(store)

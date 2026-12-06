@@ -139,6 +139,7 @@ class MaterialsInboxTests(TestCase):
         self.assertIsNone(window.dialog.attempt)
 
     def test_running_and_retry_filters_follow_real_analysis_and_keep_selection(self):
+        self.store.set_setting("ai_engine", "claude-code")
         ident = self.store.create_source("재시도할 공문")
         self.store.create_source("다른 자료")
         window = self.open_inbox()
@@ -198,6 +199,7 @@ class MaterialsInboxTests(TestCase):
         self.assertEqual(self.store.tasks(), [])
 
     def test_empty_analysis_keeps_retry_available_and_reference_success_separate(self):
+        self.store.set_setting("ai_engine", "claude-code")
         from schedule_helper import claude
 
         original = "다시 읽을 공문"

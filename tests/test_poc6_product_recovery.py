@@ -141,6 +141,7 @@ class ProductCrashRecoveryTests(unittest.TestCase):
         self.folder = Path(directory.name)
         self.db = self.folder / "working.sqlite3"
         with DesktopStore(self.db) as store:
+            store.set_setting("ai_engine", "claude-code")
             store.set_setting("command_review_mode", "confirm")
             self.source_id = store.create_source(ORIGINAL, [CAPTURE], MEMO)
         self.env = dict(os.environ, QT_QPA_PLATFORM="offscreen")

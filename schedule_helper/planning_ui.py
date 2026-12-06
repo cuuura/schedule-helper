@@ -95,6 +95,7 @@ class PlanningPanel(QWidget):
         self.planning = PlanningStore(store)
         self.changed = changed
         self.adopt_restored = adopt_restored
+        self.search_selection = None
         base = QVBoxLayout(self)
         base.setContentsMargins(0, 0, 0, 0)
         self.tabs = QTabWidget()
@@ -841,13 +842,18 @@ class PlanningPanel(QWidget):
         return names
 
     def _start_natural_search(self):
+        from .ai_selection import CLAUDE, engine_label, engine_problem, selection_snapshot
         from .search_filters import propose_filters
         from .transmission import TransmissionError, authorize
 
-        if self.store.get_setting("ai_engine", "claude-code").lower() == "codex":
-            self.feedback.setText("Codex는 연결 확인만 지원합니다. 로컬 검색을 사용하세요.")
+        if self.search_selection is not None:
             return
-        question, accepted = QInputDialog.getText(self, "AI 자연어 검색", "업무 검색 조건을 입력하세요. 질문과 구분 이름만 전송합니다.")
+        selection = selection_snapshot(self.store)
+        if problem := engine_problem(selection[0]):
+            self.feedback.setText(problem + " 로컬 검색을 사용할 수 있습니다.")
+            return
+        question, accepted = QInputDialog.getText(self, "AI 자연어 검색",
+            f"업무 검색 조건을 입력하세요. 질문과 구분 이름을 {engine_label(selection[0])}에 전송합니다.")
         if not accepted or not question.strip():
             return
         if len(question) > 200:
@@ -856,12 +862,14 @@ class PlanningPanel(QWidget):
         names = self._refresh_search_categories()[:32]
         try:
             data, _, guard = authorize(self.store, self, {"question": question, "categories": names},
-                                       scope="검색 질문과 구분 이름", include_guard=True)
+                                       scope="검색 질문과 구분 이름", include_guard=True, expected_engine=CLAUDE,
+                                       still_current=lambda: selection_snapshot(self.store) == selection)
         except TransmissionError as error:
             self.feedback.setText(str(error))
             return
         names = [name for name, sent in zip(names, data["categories"]) if name == sent]
         self.natural_search.setEnabled(False)
+        self.search_selection = selection
         self.feedback.setText("AI 검색 조건을 확인하고 있습니다. 로컬 검색은 계속 사용할 수 있습니다.")
 
         def run():
@@ -878,7 +886,15 @@ class PlanningPanel(QWidget):
         Thread(target=run, name="ScheduleHelper local search filters", daemon=True).start()
 
     def _show_natural_search(self, filters, notice):
+        from .ai_selection import SELECTION_CHANGED, selection_snapshot
+
+        selection, self.search_selection = self.search_selection, None
+        if selection is None:
+            return
         self.natural_search.setEnabled(True)
+        if selection_snapshot(self.store) != selection:
+            self.feedback.setText(SELECTION_CHANGED)
+            return
         if filters is None or filters["clarification"]:
             self.feedback.setText(notice if filters is None else filters["clarification"])
             return

@@ -115,6 +115,7 @@ class RegistrationUsabilityTests(TestCase):
             yield
 
     def paste_new_notice(self, window, source):
+        window.store.set_setting("ai_engine", "claude-code")
         window.toggle_chat()
         chat = window.chat
         self.assertIsNone(chat.task_id)
