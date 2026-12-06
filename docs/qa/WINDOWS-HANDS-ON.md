@@ -1,5 +1,7 @@
 # Windows 기능별 직접 조작 시험 계획
 
+[처음부터 순서대로 실행하는 사용자 시험](USER-JOURNEY.md) · [Windows 실기 체크리스트와 기록 양식](DEVICE-CHECKLIST.md)
+
 **시험 질문은 “해당 Windows 빌드를 처음 연 사용자가 알맞은 결과를 만들고, 실수나 연결 실패에서 돌아올 수 있는가?”이다.** 아래 표는 실행 절차다. 각 행의 최초 상태는 **미실행**이다. 기존 증거와 최신 실행 결과는 빌드·환경별로 따로 기록한다. [원본 §1~15·AT-01~32](../design/ScheduleHelper_Design_v2.0.md) · [결정 Q47~65](../design/ScheduleHelper_Design_Review_v2.0.md) · [목업 2~7쪽](../design/ScheduleHelper_Mockup.pdf) · [구현 계획](../../IMPLEMENTATION_PLAN.md) · [인수 대조표](../../PLAN_ACCEPTANCE.md) · [이전 Windows 실화면](../ux/RC9-MOCKUP.md)
 
 ## 환경과 시험 자료
