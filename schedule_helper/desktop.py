@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from sqlite3 import DatabaseError
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
@@ -25,6 +25,8 @@ from .qt_input import QuickInput, button, fit_window_to_screen, heading
 
 KST = timezone(timedelta(hours=9))
 STATES = ("할 일", "하는 중", "기다리는 중", "끝남")
+_RESET_CLEANUP_HELP = ("업무 데이터는 초기화했습니다. 사용 중이거나 접근할 수 없는 원본 사본의 파일 정리가 남아 있습니다. "
+                       "파일을 사용하는 프로그램을 닫고 설정 → 일반 → 세부 설정에서 ‘원본 사본 정리 다시 시도’를 선택하세요.")
 STYLE = """
 * { font-family:'Malgun Gothic','Noto Sans CJK KR',sans-serif; font-size:10pt; color:#20334c; }
 QMainWindow,QDialog,QWidget#page {background:#f3f6fa;}
@@ -123,6 +125,8 @@ def reset(layout):
 
 
 class Workspace(QMainWindow):
+    workspace_reset_completed = Signal()
+
     def __init__(self, store, *, adopt_restored=None):
         super().__init__()
         self.store = store
@@ -132,6 +136,7 @@ class Workspace(QMainWindow):
         install(store)
         self.runtime = self.chat = None
         self._chat_return_state = None
+        self._workspace_reset_active = False
         self.habit_signature = None
         self.backup_day = None
         self.backup_failure = ""
@@ -290,7 +295,9 @@ class Workspace(QMainWindow):
         notice.setContentsMargins(12, 2, 12, 4)
         self.preferences_panel = PreferencesPanel(
             store, self.refresh, overlay=lambda: self.overlay, ordinary_workspace=adopt_restored is not None,
-            diagnose=self.diagnose, setup=self.open_setup, backup=self.open_backup, notice=notice,
+            diagnose=self.diagnose, setup=self.open_setup, backup=self.open_backup,
+            reset_workspace=self.request_workspace_reset, retry_reset_cleanup=self.retry_workspace_reset_cleanup,
+            notice=notice,
         )
         settings_layout.addWidget(self.preferences_panel)
         general.setWidget(options)
@@ -338,7 +345,8 @@ class Workspace(QMainWindow):
     def _ensure_chat(self):
         if self.chat is None:
             from .qt_chat import TaskChat
-            self.chat = TaskChat(self.store, self, register=self._register_from_chat, open_connection=self._configure_chat)
+            self.chat = TaskChat(self.store, self, register=self._register_from_chat, open_connection=self._configure_chat,
+                                 reset_workspace=self.request_workspace_reset)
             self.chat.setFixedWidth(315)
             self.chat.updated.connect(self.refresh)
             self.chat.set_task(self.task_selection)
@@ -347,6 +355,8 @@ class Workspace(QMainWindow):
         return self.chat
 
     def toggle_chat(self):
+        if self._workspace_reset_active:
+            return
         if self._chat_return_state is not None:
             self._resume_chat()
             return
@@ -441,7 +451,133 @@ class Workspace(QMainWindow):
         self.navigate("업무 기록")
         self.plan_panel.tabs.setCurrentWidget(self.plan_panel.archive.parentWidget())
 
+    def request_workspace_reset(self, question=None):
+        from .command_store import CommandService
+
+        if self._workspace_reset_active:
+            return False
+        try:
+            commands = CommandService(self.store)
+            row = commands.request_workspace_reset() if question is None else commands.request_workspace_reset(question)
+        except (OSError, ValueError, DatabaseError) as error:
+            QMessageBox.warning(self, "업무 데이터 초기화", str(error))
+            return False
+        self.open_queue("확인함")
+        for index, item in enumerate(self.review_items):
+            if item["kind"] == "workspace_reset" and item["target"] == row["id"]:
+                self.entries.setCurrentRow(index)
+                self.entries.setFocus()
+                break
+        return True
+
+    def _workspace_reset_blocker(self):
+        quick = self.dialog
+        if quick and (quick.isVisible() or quick.attempt is not None or quick.attachment_job is not None):
+            return "빠른 입력의 분석·첨부를 마친 뒤 창을 닫고 다시 확인하세요."
+        if getattr(getattr(self, "voice", None), "session", None) is not None:
+            return "음성 입력을 마친 뒤 다시 확인하세요."
+        if self.chat and self.chat.job is not None:
+            return "AI 대화를 마치거나 취소한 뒤 다시 확인하세요."
+        if self.backup_job is not None or getattr(self.plan_panel, "_snapshot_job", None) is not None:
+            return "진행 중인 백업 또는 복원을 마친 뒤 다시 확인하세요."
+        if getattr(self.plan_panel, "_history_read_job", None) is not None or self.plan_panel.search_selection is not None:
+            return "가져오기 또는 AI 검색을 마친 뒤 다시 확인하세요."
+        probe = getattr(self.ai_settings, "_subscription_probe", None)
+        if (not self.ai_settings.claude_check.isEnabled() or not self.ai_settings.codex_check.isEnabled()
+                or getattr(probe, "_event", None) is not None):
+            return "AI 연결 확인 또는 등록 시험을 마친 뒤 다시 확인하세요."
+        return ""
+
+    def retry_workspace_reset_cleanup(self):
+        from .command_store import CommandService
+
+        try:
+            finished = CommandService(self.store).retry_reset_cleanup()
+        except (OSError, ValueError, DatabaseError):
+            finished = False
+        if not finished:
+            QMessageBox.warning(self, "원본 사본 정리 대기", _RESET_CLEANUP_HELP)
+        self.refresh()
+
+    def _review_workspace_reset(self, identifier):
+        from .command_store import CommandService
+
+        if self._workspace_reset_active:
+            return
+        commands = CommandService(self.store)
+        row = commands.review(identifier)
+        if not row or not row.get("reset"):
+            self.refresh()
+            return
+        if reason := self._workspace_reset_blocker():
+            QMessageBox.information(self, "업무 데이터 초기화", reason)
+            return
+        self._workspace_reset_active = True
+        applied = False
+        try:
+            prompt = QMessageBox(QMessageBox.Icon.Warning, "업무 데이터 초기화 확인", "",
+                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
+            prompt.setTextFormat(Qt.TextFormat.PlainText)
+            workspace = str(self.store.path)
+            backup_folder = str(commands.reset_backup_directory())
+            summary = row["summary"]
+            if backup_folder not in summary:
+                summary += f"\n복구 사본 폴더 · {backup_folder}"
+            width = min(440, self.screen().availableGeometry().width() // 2)
+            for path in (workspace, backup_folder):
+                summary = summary.replace(path, prompt.fontMetrics().elidedText(path, Qt.TextElideMode.ElideMiddle, width))
+            prompt.setText(summary)
+            prompt.setDetailedText(f"작업공간 · {workspace}\n복구 사본 폴더 · {backup_folder}")
+            for button in prompt.buttons():
+                if prompt.buttonRole(button) == QMessageBox.ButtonRole.ActionRole:
+                    button.setText("경로 자세히 보기")
+            prompt.setInformativeText("초기화를 마치면 앱이 종료됩니다. 다시 열어 사용하세요.")
+            prompt.button(QMessageBox.StandardButton.Yes).setText("업무 데이터 초기화")
+            prompt.button(QMessageBox.StandardButton.Cancel).setText("취소")
+            prompt.setDefaultButton(QMessageBox.StandardButton.Cancel)
+            prompt.setEscapeButton(QMessageBox.StandardButton.Cancel)
+            if prompt.exec() != QMessageBox.StandardButton.Yes:
+                commands.dismiss(identifier)
+                return
+            if reason := self._workspace_reset_blocker():
+                QMessageBox.information(self, "업무 데이터 초기화", reason)
+                return
+            applied = bool(commands.apply(identifier, row["fingerprint"], permanent=True))
+        except (OSError, ValueError, DatabaseError) as error:
+            QMessageBox.warning(self, "업무 데이터 초기화", str(error))
+        finally:
+            if not applied:
+                self._workspace_reset_active = False
+                self.refresh()
+        if not applied:
+            return
+        self.clock.stop()
+        # Closing Quick Input normally commits its text and memo. Discard that editor on reset.
+        if self.dialog:
+            self.dialog.hide()
+            self.dialog.deleteLater()
+            self.dialog = None
+        if self.chat:
+            self.chat.hide()
+            self.chat.deleteLater()
+            self.chat = None
+        self._input_source = self._chat_return_state = None
+        self.reference_queue.clear()
+        self.review_items.clear()
+        self.entries.clear()
+        if self.overlay:
+            self.overlay.close()
+            self.overlay = None
+        if self.tray:
+            self.tray.hide()
+        if commands.reset_cleanup_pending():
+            QMessageBox.warning(self, "원본 사본 정리 대기", _RESET_CLEANUP_HELP)
+        self.hide()
+        self.workspace_reset_completed.emit()
+
     def navigate(self, section):
+        if self._workspace_reset_active:
+            return
         if section == "연간 업무·기록":
             section = "연간 업무"
         if section in ("연간 업무", "업무 기록"):
@@ -504,7 +640,7 @@ class Workspace(QMainWindow):
         self.refresh()
 
     def refresh(self, *_):
-        if self.store.closed:
+        if self.store.closed or self._workspace_reset_active:
             return
         now = datetime.now(KST)
         occurrences = self.planning.refresh_today() if self.runtime else (0, 0)
@@ -558,6 +694,12 @@ class Workspace(QMainWindow):
         self.stamp.setText(f"{now.year}년 {now.month}월 {now.day}일  {'월화수목금토일'[now.weekday()]}요일    {now:%H:%M}")
         self.title.setText(self.section)
         summary = "" if show_inbox else f"미완료 {len(active)}건  ·  확인할 항목 {review_count}건"
+        from .workspace_reset import cleanup_pending
+
+        reset_cleanup_waiting = cleanup_pending(self.store)
+        self.preferences_panel.reset_cleanup.setVisible(reset_cleanup_waiting)
+        if reset_cleanup_waiting:
+            summary = "    ·    ".join(filter(None, (summary, "원본 사본 정리 대기 · 설정의 세부 설정에서 다시 시도")))
         if self.backup_failure:
             summary = "    ·    ".join(filter(None, (summary, self.backup_failure)))
         self.summary.setText(summary)
@@ -703,6 +845,8 @@ class Workspace(QMainWindow):
                 if not self.chat or not self.chat.isVisible():
                     self.toggle_chat()
                 self.chat.show_review(review["position"])
+            elif kind == "workspace_reset":
+                self._review_workspace_reset(review["target"])
             elif kind == "command":
                 if not self.chat or not self.chat.isVisible():
                     self.toggle_chat()
@@ -798,6 +942,8 @@ class Workspace(QMainWindow):
             self.chat.refresh_analysis_engine()
 
     def open_input(self, ident=None):
+        if self._workspace_reset_active:
+            return
         if self._chat_return_state is not None and self._chat_return_state[2] is not None:
             self._resume_chat()
             return
@@ -945,6 +1091,8 @@ class Workspace(QMainWindow):
         self.open_dashboard()
 
     def open_dashboard(self):
+        if self._workspace_reset_active:
+            return
         self.showNormal()
         self.raise_()
         self.activateWindow()
@@ -1034,6 +1182,7 @@ def main(argv=None):
             return 2
         selected, store = opened
         window = Workspace(store, adopt_restored=selected.adopt)
+        window.workspace_reset_completed.connect(app.quit)
         from .qt_voice import VoiceInputController
         window.voice = VoiceInputController(window.open_input,window)
         window.attach_overlay(OverlayController(window.open_dashboard, window.open_input, window.complete, settings=store,
@@ -1186,7 +1335,8 @@ def main(argv=None):
         result = app.exec()
         if getattr(window,"voice",None):
             window.voice.close()
-        window.overlay.close()
+        if window.overlay:
+            window.overlay.close()
         tray.hide()
         return result
 

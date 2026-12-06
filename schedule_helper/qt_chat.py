@@ -64,19 +64,23 @@ class ChatInput(QPlainTextEdit):
     def __init__(self):
         super().__init__()
         self._pasted_document = None
+        self.has_pasted_text = False
         self.textChanged.connect(self._clear_paste_on_edit)
 
     def text(self):
         return self.toPlainText()
 
-    def setText(self, value):
+    def setText(self, value, *, pasted=False):
         self._pasted_document = None
         self.setPlainText(value)
+        self.has_pasted_text = pasted
 
     def insertFromMimeData(self, mime):
         super().insertFromMimeData(mime)
         text = self.toPlainText().strip()
         raw = mime.text().replace("\r\n", "\n").replace("\r", "\n").strip() if mime.hasText() else ""
+        if raw:
+            self.has_pasted_text = True
         if not raw or text != raw:
             return
         head = raw.splitlines()[0]
@@ -92,6 +96,8 @@ class ChatInput(QPlainTextEdit):
     def _clear_paste_on_edit(self):
         if not self.is_pasted_document():
             self._pasted_document = None
+        if not self.text().strip():
+            self.has_pasted_text = False
 
     def keyPressEvent(self, event):
         if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
@@ -111,10 +117,11 @@ class TaskChat(QWidget):
     updated = Signal()
     finished = Signal(int, object, object)
 
-    def __init__(self, store, parent=None, *, engine=None, register=None, open_connection=None):
+    def __init__(self, store, parent=None, *, engine=None, register=None, open_connection=None, reset_workspace=None):
         super().__init__(parent)
         self.store = store
         self.register = register
+        self.reset_workspace = reset_workspace
         self.engine = engine
         self.commands = CommandService(store)
         self.command_review_id = None
@@ -260,9 +267,10 @@ class TaskChat(QWidget):
         scope = (target["id"], target["created_utc"]) if target else None
         if self._scope != scope:
             if draft := self.question.text():
-                self._drafts[self._scope] = draft
+                self._drafts[self._scope] = (draft, self.question.has_pasted_text)
             self._scope = scope
-            self.question.setText(self._drafts.pop(scope, ""))
+            draft, pasted = self._drafts.pop(scope, ("", False))
+            self.question.setText(draft, pasted=pasted)
         self.available = bool(target and not target["completed_utc"])
         if target:
             badge = target["title"] + "\n" + (f"마감 {target['due']}" if target["due"] else "마감일 없음")
@@ -302,6 +310,8 @@ class TaskChat(QWidget):
         bar.setValue(bar.maximum())
         self.pending = self.store.pending_chat_review(self.task_id, self.review_id) if target else None
         self.command_pending = self.commands.review(self.command_review_id) if self.command_review_id else None
+        if self.command_pending and self.command_pending.get("reset"):
+            self.command_pending = None
         self.review.setVisible(self.command_pending is not None or self.pending is not None)
         if self.command_pending is not None:
             self.change.setText(self.command_pending["summary"])
@@ -401,7 +411,17 @@ class TaskChat(QWidget):
 
     def _send_operations(self, question):
         from PySide6.QtWidgets import QInputDialog
+        from .command_intent import workspace_reset_requested
         from .transmission import TransmissionError, authorize
+
+        if workspace_reset_requested(question):
+            if self.question.has_pasted_text or self.reset_workspace is None:
+                self.notice.setText("설정의 업무 데이터 초기화에서 직접 요청하세요.")
+            elif self.reset_workspace(question):
+                self.question.clear()
+                self._refresh()
+                self.notice.setText("확인함에서 초기화 범위를 확인하세요.")
+            return
 
         local = _local_conversation(question)
         summarize = _summary_requested(question)
@@ -566,7 +586,7 @@ class TaskChat(QWidget):
             if not self.question.text():
                 self.question.setText(job.question)
         else:
-            self._drafts.setdefault(job.scope, job.question)
+            self._drafts.setdefault(job.scope, (job.question, False))
 
     def _receive_operations(self, job, proposal, error, *, cancelled):
         request_id = job.request_id

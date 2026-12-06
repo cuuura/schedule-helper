@@ -140,7 +140,8 @@ class PreferencesPanel(QWidget):
     def __init__(self, store: Any, changed: Callable[[], Any], parent: QWidget | None = None, *,
                  overlay: Callable[[], Any] | None = None, ordinary_workspace: bool | None = None,
                  diagnose: Callable[[], Any] | None = None, setup: Callable[[], Any] | None = None,
-                 backup: Callable[[], Any] | None = None, notice: QLabel | None = None):
+                 backup: Callable[[], Any] | None = None, reset_workspace: Callable[[], Any] | None = None,
+                 retry_reset_cleanup: Callable[[], Any] | None = None, notice: QLabel | None = None):
         super().__init__(parent)
         self.store = store
         self.changed = changed
@@ -169,6 +170,13 @@ class PreferencesPanel(QWidget):
         details = QVBoxLayout(advanced)
         details.setContentsMargins(0, 0, 0, 0)
         details.addWidget(self._panel_settings(overlay))
+        if reset_workspace is not None:
+            details.addWidget(_line(_button("업무 데이터 초기화…", lambda: reset_workspace())))
+        self.reset_cleanup = None
+        if retry_reset_cleanup is not None:
+            self.reset_cleanup = _line(_button("원본 사본 정리 다시 시도", retry_reset_cleanup))
+            self.reset_cleanup.hide()
+            details.addWidget(self.reset_cleanup)
         advanced.hide()
         def disclose(expanded):
             if expanded:
