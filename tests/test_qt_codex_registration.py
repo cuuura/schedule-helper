@@ -1,0 +1,305 @@
+"""Quick Input uses the shared approval path with a synthetic Codex transport."""
+
+from base64 import b64encode
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest import TestCase, skipIf
+from unittest.mock import patch
+
+from schedule_helper.ai_selection import CLAUDE, CODEX, engine_problem, selection_snapshot
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PAGES = tuple(ROOT / "examples" / "registration" / f"notice-page-{number}.png" for number in (1, 2))
+MEMO = "두 페이지를 한 공문으로 등록"
+PROPOSALS = (("참여 확인서 제출", "2028-05-12"), ("교재 결과보고서 제출", "2028-05-19"))
+TEXT = "\n".join(f"{title} 마감 {due}" for title, due in PROPOSALS)
+RECEIPT = json.dumps({"tasks": [dict(title=title, due_date=due, date_status="explicit", date_evidence=f"{title} 마감 {due}")
+                                for title, due in PROPOSALS]}, ensure_ascii=False)
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from PySide6.QtCore import QEventLoop, QObject, QTimer, Qt, Signal
+    from PySide6.QtWidgets import QApplication, QMessageBox
+except ImportError:
+    QApplication = None
+else:
+    class _Boundary(QObject):
+        reached = Signal()
+
+
+@skipIf(QApplication is None, "Qt is required for Quick Input registration")
+class CodexQuickInputTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from schedule_helper import claude
+        from schedule_helper.desktop import Workspace
+        from schedule_helper.desktop_store import DesktopStore
+
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.database = Path(folder.name) / "schedule.db"
+        self.store = DesktopStore(self.database, product_profile=True)
+        self.addCleanup(self.store.close)
+        self.store.set_setting("command_review_mode", "confirm")
+        self.images = [("image/png", path.read_bytes()) for path in PAGES]
+        self.source_id = self.store.create_source(TEXT, images=self.images, memo=MEMO)
+        self.window = Workspace(self.store)
+        self.window.clock.stop()
+        self.window.show()
+        self.addCleanup(self._close_window)
+        self.window.links["설정"].trigger()
+        self.window.settings_page.setCurrentIndex(1)
+        self.window.ai_settings.use_codex_button.click()
+        self.window.open_input(self.source_id)
+        self.app.processEvents()
+        self.dialog = self.window.dialog
+        session = patch.object(claude, "_SESSION", claude._SessionPolicy())
+        session.start()
+        self.addCleanup(session.stop)
+
+    def _close_window(self):
+        if self.window.dialog and self.window.dialog.isVisible():
+            self.window.dialog.reject()
+        self.window.close()
+        self.app.processEvents()
+
+    @contextmanager
+    def _synthetic_capability(self):
+        from schedule_helper import qt_input, transmission
+
+        def eligible(engine):
+            return None if engine == CODEX else engine_problem(engine)
+
+        # Test transport only. The actual application gate remains unavailable and no process is launched.
+        with (patch.object(qt_input, "engine_problem", side_effect=eligible),
+              patch.object(transmission, "engine_problem", side_effect=eligible)):
+            self.dialog.refresh_analysis_engine()
+            yield
+
+    def _analyze(self):
+        loop = QEventLoop()
+        timeout = QTimer(singleShot=True, interval=8000)
+        timeout.timeout.connect(loop.quit)
+
+        def finished():
+            if self.dialog.attempt is None:
+                loop.quit()
+
+        self.assertTrue(self.dialog.analyze_button.isEnabled())
+        self.dialog.analysis_changed.connect(finished)
+        try:
+            self.dialog.analyze_button.click()
+            self.assertIsNotNone(self.dialog.attempt, self.dialog.message.text())
+            timeout.start()
+            loop.exec()
+        finally:
+            timeout.stop()
+            self.dialog.analysis_changed.disconnect(finished)
+        self.assertIsNone(self.dialog.attempt, self.dialog.message.text())
+
+    def _approve(self, dialog):
+        confirmation = []
+
+        def confirm():
+            modal = self.app.activeModalWidget()
+            if isinstance(modal, QMessageBox):
+                title = modal.windowTitle()
+                button = modal.button(QMessageBox.StandardButton.Yes)
+                cancel = modal.button(QMessageBox.StandardButton.No)
+                confirmation.append((title, modal.text(), cancel is not None and modal.defaultButton() == cancel))
+                if title == "선택 업무 등록" and button is not None:
+                    button.click()
+                    return
+            if modal is not None:
+                modal.reject()
+
+        timer = QTimer(interval=20)
+        timer.timeout.connect(confirm)
+        timer.start()
+        try:
+            dialog.approve_button.click()
+            dialog.approve_button.click()
+        finally:
+            timer.stop()
+        self.assertEqual(len(confirmation), 1)
+        title, details, cancel_is_default = confirmation[0]
+        self.assertEqual(title, "선택 업무 등록")
+        self.assertTrue(cancel_is_default)
+        for task, day in PROPOSALS:
+            self.assertIn(task, details)
+            self.assertIn(day, details)
+
+    def test_production_codex_selection_never_dispatches_document_material(self):
+        from schedule_helper import claude, codex, codex_registration
+
+        self.assertEqual(selection_snapshot(self.store)[0], CODEX)
+        self.assertFalse(self.dialog.analyze_button.isEnabled())
+        self.assertTrue(self.dialog.manual.isEnabled())
+        self.assertIn(codex.ISOLATION_MESSAGE, self.dialog.message.text())
+        with (patch.object(codex_registration, "analyze_receipt") as codex_call,
+              patch.object(claude, "analyze_receipt") as claude_call):
+            self.dialog.analyze_button.click()
+            self.dialog.start()  # A direct activation must obey the same production gate.
+            self.assertIsNone(self.dialog.attempt)
+            codex_call.assert_not_called()
+            claude_call.assert_not_called()
+        source = self.store.source(self.source_id)
+        self.assertEqual((source["state"], source["memo"], source["images"]), ("pending", MEMO, self.images))
+        self.assertFalse(source["has_receipt"])
+        self.assertEqual(self.store.tasks(), [])
+
+    def test_codex_adapter_refusal_never_falls_back_to_claude(self):
+        from schedule_helper import claude
+
+        # Exercise the actual fail-closed adapter even if a test bypasses the UI capability check.
+        with self._synthetic_capability(), patch.object(claude, "analyze_receipt") as claude_call:
+            self._analyze()
+            claude_call.assert_not_called()
+        source = self.store.source(self.source_id)
+        self.assertEqual(selection_snapshot(self.store)[0], CODEX)
+        self.assertTrue(source["failed"], self.dialog.message.text())
+        self.assertEqual((source["state"], source["images"]), ("pending", self.images))
+        self.assertFalse(source["has_receipt"])
+        self.assertTrue(self.dialog.manual.isEnabled())
+        self.assertEqual(self.store.tasks(), [])
+
+    def test_schema_or_protocol_failure_disables_ai_but_preserves_manual_registration(self):
+        from schedule_helper import claude, codex_registration
+
+        with self._synthetic_capability(), patch.object(
+            codex_registration, "analyze_receipt", side_effect=codex_registration.CodexRegistrationError("invalid_response")
+        ):
+            self._analyze()
+            self.assertIsNotNone(claude.session_block_reason())
+            self.assertFalse(self.dialog.analyze_button.isEnabled())
+            self.assertTrue(self.dialog.manual.isEnabled())
+            self.assertFalse(self.store.tasks())
+
+    def test_synthetic_codex_uses_the_common_approval_and_recovery_path(self):
+        from schedule_helper import claude, codex_registration
+        from schedule_helper.desktop import Workspace
+        from schedule_helper.desktop_store import DesktopStore
+        from schedule_helper.operations import resume_analyses
+        from test_codex_registration import ScriptedPipe, complete, item
+
+        pipe = ScriptedPipe(item(RECEIPT), complete())
+
+        def dispatch(text, images, **options):
+            return codex_registration._analyze_synthetic(pipe, text, images, **options)
+
+        with (self._synthetic_capability(), patch.object(codex_registration, "analyze_receipt", side_effect=dispatch) as send,
+              patch.object(claude, "analyze_receipt") as claude_call):
+            self.assertIn("Codex", self.dialog.analyze_button.text())
+            self._analyze()
+            send.assert_called_once()
+            claude_call.assert_not_called()
+        starts = [frame["params"]["input"] for frame in pipe.sent if frame["method"] == "turn/start"]
+        self.assertEqual(len(starts), 1)
+        content = starts[0]
+        payload = json.loads(content[0]["text"])
+        self.assertEqual(payload["materials"], [TEXT])
+        self.assertEqual(payload["user_instruction"], MEMO)
+        self.assertEqual(content[1:], [{"type": "image", "url": f"data:{mime};base64,{b64encode(data).decode('ascii')}"}
+                                      for mime, data in self.images])
+        self.assertEqual(self.store.source(self.source_id)["state"], "ready", self.dialog.message.text())
+        self.assertEqual(self.store.tasks(), [])
+        self._close_window()
+        self.store.close()
+
+        with DesktopStore(self.database, product_profile=True, require_existing=True) as store:
+            resume_analyses(store)
+            self.assertEqual(selection_snapshot(store)[0], CODEX)
+            self.assertIsNotNone(engine_problem(CODEX))
+            reopened = Workspace(store)
+            reopened.clock.stop()
+            reopened.show()
+            try:
+                reopened.links["확인함"].trigger()
+                index = next(index for index, row in enumerate(reopened.review_items)
+                             if row["kind"] == "source" and row["target"] == self.source_id)
+                reopened.entries.itemActivated.emit(reopened.entries.item(index))
+                dialog = reopened.dialog
+                self.assertEqual(dialog.results.count(), 2)
+                for index, (title, day) in enumerate(PROPOSALS):
+                    candidate = dialog.results.item(index)
+                    self.assertIn(title, candidate.text())
+                    self.assertIn(day, candidate.text())
+                    candidate.setCheckState(Qt.CheckState.Checked)
+                self._approve(dialog)
+                self.assertFalse(dialog.isVisible(), dialog.message.text())
+                stored = sorted(store.tasks(), key=lambda row: row["due"])
+                self.assertEqual([(row["title"], row["due"]) for row in stored], list(PROPOSALS))
+                self.assertEqual([[item["id"] for item in store.linked_sources(row["id"])] for row in stored],
+                                 [[self.source_id], [self.source_id]])
+                groups = store.work_groups_for_source(self.source_id)
+                self.assertEqual(len(groups), 1)
+                self.assertEqual([task["id"] for task in store.work_group(groups[0])["tasks"]], [task["id"] for task in stored])
+                self.assertEqual(store.sources(), [])
+                source = store.source(self.source_id)
+                self.assertEqual((source["state"], source["memo"], source["images"]), ("approved", MEMO, self.images))
+            finally:
+                if reopened.dialog and reopened.dialog.isVisible():
+                    reopened.dialog.reject()
+                reopened.close()
+                self.app.processEvents()
+
+    def test_selection_round_trip_blocks_pending_send_and_drops_late_receipt(self):
+        from schedule_helper import claude, codex_registration
+        from test_codex_registration import ScriptedPipe, complete, item
+
+        for stage in ("before material", "after response"):
+            with self.subTest(stage=stage):
+                initial = selection_snapshot(self.store)
+                pipe = ScriptedPipe(item(RECEIPT), complete())
+                boundary = _Boundary()
+                changed = Event()
+                selected = []
+
+                def switch_engines():
+                    self.window.ai_settings.use_claude_button.click()
+                    selected.append(selection_snapshot(self.store)[0])
+                    self.window.ai_settings.use_codex_button.click()
+                    selected.append(selection_snapshot(self.store)[0])
+                    changed.set()
+
+                boundary.reached.connect(switch_engines, Qt.ConnectionType.QueuedConnection)
+
+                def wait_for_switch():
+                    boundary.reached.emit()
+                    if not changed.wait(5):
+                        raise RuntimeError("The UI did not switch agents")
+
+                def dispatch(text, images, *, transmission_guard, **options):
+                    def guarded_send():
+                        if stage == "before material":
+                            wait_for_switch()
+                        transmission_guard()
+
+                    receipt = codex_registration._analyze_synthetic(pipe, text, images, transmission_guard=guarded_send, **options)
+                    if stage == "after response":
+                        wait_for_switch()
+                    return receipt
+
+                with (self._synthetic_capability(), patch.object(codex_registration, "analyze_receipt", side_effect=dispatch),
+                      patch.object(claude, "analyze_receipt") as claude_call):
+                    self._analyze()
+                    claude_call.assert_not_called()
+                self.assertEqual(selected, [CLAUDE, CODEX])
+                self.assertNotEqual(selection_snapshot(self.store), initial)
+                frames = [frame for frame in pipe.sent if frame["method"] == "turn/start"]
+                self.assertEqual(len(frames), int(stage == "after response"))
+                if not frames:
+                    self.assertTrue(all(MEMO not in str(frame) and "data:image/png" not in str(frame) for frame in pipe.sent))
+                self.assertIn("선택이 바뀌었습니다", self.dialog.message.text())
+                source = self.store.source(self.source_id)
+                self.assertEqual((source["state"], source["memo"], source["images"]), ("pending", MEMO, self.images))
+                self.assertFalse(source["has_receipt"])
+                self.assertEqual(self.store.tasks(), [])

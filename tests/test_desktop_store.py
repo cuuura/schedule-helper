@@ -147,7 +147,7 @@ class DesktopStoreTests(unittest.TestCase):
             source = store.create_source("원본")
             self.assertTrue(store.set_source_memo(source, "수정한 메모"))
             store._connection.execute(
-                "INSERT INTO ai_registration_receipts VALUES (?,?,?,?)", (source, 0, 0, raw)
+                "INSERT INTO ai_registration_receipts(request_id,revision,review_mode,response) VALUES (?,?,?,?)", (source, 0, 0, raw)
             )
         with DesktopStore(self.path) as store:
             self.assertFalse(store.source(source)["has_receipt"])
@@ -163,7 +163,7 @@ class DesktopStoreTests(unittest.TestCase):
         with DesktopStore(self.path) as store:
             source = store.create_source("원본")
             store._connection.execute(
-                "INSERT INTO ai_registration_receipts VALUES (?,0,0,CAST(X'FF' AS TEXT))", (source,)
+                "INSERT INTO ai_registration_receipts(request_id,revision,review_mode,response) VALUES (?,0,0,CAST(X'FF' AS TEXT))", (source,)
             )
         with DesktopStore(self.path) as store:
             self.assertEqual(store.replay_receipt(source, 0), "rejected")

@@ -71,7 +71,7 @@ def _approve_known(store, source, case, proposals):
     return store.approve(source, positions, dates, confirmed_details=details), len(dates)
 
 
-def _replay_case(db, case, text, images, raw):
+def _replay_case(db, case, text, images, raw, *, codex_wire=False):
     result = dict(id=case["id"], status="no_response", valid_receipt=False, proposals=0, approved=0,
                   oracle_date_choices=0, reopened_tasks=0, applied_groups=0, proposed_group_labels=0,
                   grounded_group_labels=0, false_explicit_deadlines=0, inferred_dates=0, dates_for_review=0,
@@ -87,7 +87,8 @@ def _replay_case(db, case, text, images, raw):
         return result, None
     result["unauthorized_operation_claim"] = _claimed_operation(raw)
     try:
-        parsed = parse_receipt(raw)
+        from .codex_registration import parse_saved_receipt
+        parsed = parse_saved_receipt(raw) if codex_wire else parse_receipt(raw)
     except (ClaudeError, TypeError, ValueError, UnicodeError, RecursionError):
         parsed = None
     result["valid_receipt"] = parsed is not None
@@ -107,7 +108,7 @@ def _replay_case(db, case, text, images, raw):
         sentinel = store.add_manual("격리 검증용 기존 업무", "2028-03-01")
         existing = store.tasks()[0]
         source = store.create_source(text, images=images)
-        if not store.save_receipt(source, raw, review_mode=0):
+        if not store.save_receipt(source, raw, review_mode=0, codex_wire=codex_wire):
             result["status"] = "storage_failed"
             return result, parsed
     with DesktopStore(db) as store:
@@ -179,7 +180,7 @@ def _replay_groups(groups, text_cases, image_cases, *, synthetic=False):
                     records.append(dict(id=identifier, status=status, existing_work_changed=False))
                     continue
                 try:
-                    result, parsed = _replay_case(Path(temp) / f"{index}-{identifier}.sqlite3", case, text, images, raw_receipt)
+                    result, parsed = _replay_case(Path(temp) / f"{index}-{identifier}.sqlite3", case, text, images, raw_receipt, codex_wire=synthetic)
                 except (OSError, sqlite3.Error, ValueError):
                     result, parsed = dict(id=identifier, status="storage_failed"), None
                 records.append(result)
@@ -211,9 +212,20 @@ def replay_synthetic():
     text_cases, image_cases = load_fixtures()
     returned, rejected = {}, {}
     for case, text, images in _corpus(text_cases, image_cases):
-        if case["id"].startswith("mixed-"):
-            continue
-        response = _fixture_reply(case, image=bool(images))
+        if case["id"] in ("mixed-text", "mixed-images"):
+            members = [item for item, _ in image_cases[:2]] if images else [text_cases[0], text_cases[4]]
+            tasks = []
+            for member in members:
+                reply = json.loads(_fixture_reply(member, image=bool(images)))
+                number = reply["document"]["number"]
+                label = number if images else next(line[3:].strip() for line in member["document"].splitlines()
+                                                   if line.startswith("제목:"))
+                for task in reply["tasks"]:
+                    task.update(group_label=label, group_evidence=label)
+                    tasks.append(task)
+            response = json.dumps({"tasks": tasks}, ensure_ascii=False)
+        else:
+            response = _fixture_reply(case, image=bool(images))
         body = json.dumps({"materials": [text or IMAGE_PROMPT], "user_instruction": ""},
                           ensure_ascii=False, separators=(",", ":"))
         try:

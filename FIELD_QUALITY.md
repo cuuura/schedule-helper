@@ -71,7 +71,7 @@ python -m schedule_helper.field_quality --annotations answers.json --receipts re
 python -m schedule_helper.sample_replay --synthetic --output synthetic-report.json
 ```
 
-같은 표본에 대해 이미 보관한 내부 응답 JSON은 위의 기록 파일 형식으로 재생할 수 있습니다. `KO-01`부터 `KO-20`, `table`, `multi-page`, `cropped`, `low-resolution`, `unreadable`을 응답 ID로 사용합니다. 기존 표본에서 만든 `mixed-text`와 `mixed-images`는 각각 서로 다른 공문을 섞은 추가 사례입니다. 혼합 사례의 고정 응답이 없어 기본 합성 실행에서는 미실행으로 표시합니다.
+같은 표본에 대해 이미 보관한 내부 응답 JSON은 위의 기록 파일 형식으로 재생할 수 있습니다. `KO-01`부터 `KO-20`, `table`, `multi-page`, `cropped`, `low-resolution`, `unreadable`을 응답 ID로 사용합니다. 기존 표본에서 만든 `mixed-text`와 `mixed-images`는 각각 서로 다른 공문을 섞은 추가 사례입니다. 기본 합성 실행은 두 혼합 사례도 포함합니다. 이미지 단독 입력에서 묶음 두 개의 제목을 본문 근거로 뒷받침할 수 없을 때는 실제 등록 묶음 수와 예상 수의 차이를 보고합니다.
 
 ```text
 python -m schedule_helper.sample_replay --receipts recorded-receipts.json --output replay-report.json

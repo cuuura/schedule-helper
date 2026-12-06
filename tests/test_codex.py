@@ -1,5 +1,6 @@
 import json
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -7,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from schedule_helper import codex
-from schedule_helper._claude_process import Deadline
+from schedule_helper._claude_process import Deadline, ProcessInterrupted
 
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, Qt
@@ -18,6 +19,115 @@ except ImportError:
 
 
 class CodexStatusTests(unittest.TestCase):
+    def ready_session(self, env, working_dir, inventory, *, system_config=None):
+        requests = []
+
+        class Session:
+            response = None
+
+            def send(self, data):
+                if data is None:
+                    return
+                request = json.loads(data)
+                requests.append(request)
+                method = request["method"]
+                if method == "initialized":
+                    self.response = None
+                    return
+                results = {
+                    "initialize": {"codexHome": env["CODEX_HOME"]},
+                    "account/read": {"account": None},
+                    "configRequirements/read": {"requirements": None},
+                    "config/read": {"layers": [
+                        {"name": {"type": "user", "file": str(Path(env["CODEX_HOME"]) / "config.toml")},
+                         "config": {"features": {"shell_tool": False, "apps": False, "plugins": False, "hooks": False}}},
+                        {"name": {"type": "system"}, "config": system_config or {}},
+                    ]},
+                    "thread/start": {"thread": {"id": "marker"}, "instructionSources": [],
+                                     "approvalPolicy": "never", "cwd": str(working_dir), "modelProvider": "openai"},
+                }
+                response = inventory if method == "tools/list" else {"result": results[method]}
+                self.response = json.dumps({"id": request["id"], **response}).encode()
+
+            def read(self):
+                result, self.response = self.response, None
+                return result
+
+            def wait(self):
+                return 0
+
+        return Session(), requests
+
+    def test_known_signed_in_report_checks_empty_profile_without_model_turn(self):
+        unknown = {"error": {"code": -32600, "message": "Invalid request: unknown variant `tools/list`, expected ..."}}
+        for inventory, expected in ((unknown, "unsupported"), ({"result": {"tools": []}}, "unverified"),
+                                    ({"error": {"code": -32600, "message": "invalid thread ID"}}, "failed")):
+            with self.subTest(expect=expected), TemporaryDirectory() as folder:
+                root = Path(folder)
+                binary = root / "codex.exe"
+                requests = []
+
+                def process(command, executable, working_dir, env, deadline):
+                    self.assertEqual((command[0], executable), (str(binary), str(binary)))
+                    self.assertEqual(command[1:4], ["app-server", "--listen", "stdio://"])
+                    self.assertTrue(Path(env["CODEX_HOME"]).is_relative_to(root))
+                    self.assertTrue(Path(env["USERPROFILE"]).is_relative_to(root))
+                    self.assertNotIn("CODEX_API_KEY", env)
+                    session, sent = self.ready_session(env, working_dir, inventory)
+                    requests.append(sent)
+                    return nullcontext(session)
+
+                with (
+                    patch.object(codex, "_run", side_effect=[
+                        (0, ["codex-cli 0.174.0"]), (0, ["Logged in using ChatGPT"]),
+                    ]),
+                    patch.object(codex, "CliProcess", side_effect=process),
+                    patch.dict(os.environ, {"CODEX_API_KEY": "synthetic", "CODEX_HOME": "regular-profile"}),
+                ):
+                    result = codex._read_status(binary, str(root), Deadline(2, None))
+                self.assertTrue(result.subscription)
+                self.assertFalse(result.analysis_available)
+                self.assertEqual(result.metadata_status, expected)
+                self.assertEqual([item["method"] for item in requests[0]], [
+                    "initialize", "initialized", "account/read", "configRequirements/read", "config/read",
+                    "thread/start", "tools/list",
+                ])
+                self.assertEqual(requests[0][-1]["params"], {"threadId": "marker"})
+
+    def test_metadata_process_timeout_does_not_erase_the_verified_login(self):
+        with (
+            TemporaryDirectory() as work,
+            patch.object(codex, "_run", side_effect=[
+                (0, ["codex-cli 0.176.0-alpha.24"]), (0, ["Logged in using ChatGPT"]),
+            ]),
+            patch.object(codex, "CliProcess", side_effect=ProcessInterrupted("timeout")),
+        ):
+            result = codex._read_status(Path("codex.exe"), work, Deadline(2, None))
+        self.assertTrue(result.subscription)
+        self.assertFalse(result.analysis_available)
+        self.assertEqual(result.metadata_status, "failed")
+        self.assertIn("다시", result.message)
+
+    def test_managed_configuration_stops_the_dry_probe_before_starting_a_thread(self):
+        with TemporaryDirectory() as work:
+            requests = []
+
+            def process(_command, _executable, working_dir, env, _deadline):
+                session, sent = self.ready_session(env, working_dir, None, system_config={"marker": True})
+                requests.append(sent)
+                return nullcontext(session)
+
+            with (
+                patch.object(codex, "_run", side_effect=[
+                    (0, ["codex-cli 0.174.0"]), (0, ["Logged in using ChatGPT"]),
+                ]),
+                patch.object(codex, "CliProcess", side_effect=process),
+            ):
+                result = codex._read_status(Path("codex.exe"), work, Deadline(2, None))
+        self.assertTrue(result.subscription)
+        self.assertEqual(result.metadata_status, "policy")
+        self.assertEqual(requests[0][-1]["method"], "config/read")
+
     def test_windows_npm_global_install_discovers_the_native_binary(self):
         with TemporaryDirectory() as folder:
             prefix = Path(folder)
@@ -40,14 +150,19 @@ class CodexStatusTests(unittest.TestCase):
 
     def test_subscription_probe_uses_only_fixed_metadata_commands(self):
         binary = Path("codex.exe")
-        with patch.object(codex, "_run", side_effect=[
-            (0, ["codex-cli 0.172.0"]),
-            (0, ["Logged in using ChatGPT"]),
-        ]) as proc:
+        with (
+            patch.object(codex, "_run", side_effect=[
+                (0, ["codex-cli 0.172.0"]),
+                (0, ["Logged in using ChatGPT"]),
+            ]) as proc,
+            patch.object(codex, "CliProcess") as metadata,
+        ):
             result = codex._read_status(binary, "sample", Deadline(2, None))
+        metadata.assert_not_called()
         self.assertTrue(result.subscription)
         self.assertFalse(result.analysis_available)
         self.assertEqual(result.version, "0.172.0")
+        self.assertEqual(result.metadata_status, "unverified")
         self.assertEqual([call.args[1] for call in proc.call_args_list], [["--version"], ["login", "status"]])
 
     def test_key_based_authorization_does_not_count_as_subscription(self):

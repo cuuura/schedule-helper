@@ -744,7 +744,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         )]
 
     def save_receipt(self, source_id: int, response: str, expected_revision: int | None = None,
-                     review_mode: int = 0, *, habit_defaults=None) -> bool:
+                     review_mode: int = 0, *, habit_defaults=None, codex_wire=False) -> bool:
         if review_mode not in (0, 1, 2):
             raise ValueError("AI 등록 확인 방식을 선택하세요.")
         if not isinstance(response, str) or "\0" in response or len(response.encode("utf-8")) > MAX_RECEIPT_BYTES:
@@ -759,6 +759,12 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                     AND NOT EXISTS (SELECT 1 FROM ai_registration_receipts a WHERE a.request_id=r.id)
                 """, (review_mode, response, source_id, expected_revision, expected_revision)
             ).rowcount == 1
+            if stored and codex_wire:
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(ai_registration_receipts)")}
+                if "codex_wire" not in columns:
+                    connection.execute("ALTER TABLE ai_registration_receipts ADD COLUMN codex_wire INTEGER "
+                                       "NOT NULL DEFAULT 0 CHECK(codex_wire IN (0,1))")
+                connection.execute("UPDATE ai_registration_receipts SET codex_wire=1 WHERE request_id=?", (source_id,))
             if stored:
                 save_habit_request(connection, source_id, habit_defaults)
             return stored
@@ -785,9 +791,11 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
 
         with self._write() as connection:
             self._discard_stale_receipt(connection, source_id)
+            columns = {item[1] for item in connection.execute("PRAGMA table_info(ai_registration_receipts)")}
+            wire_flag = "a.codex_wire" if "codex_wire" in columns else "0"
             row = connection.execute(
-                """
-                SELECT CAST(a.response AS BLOB) AS response,a.review_mode FROM ai_registration_receipts a
+                f"""
+                SELECT CAST(a.response AS BLOB) AS wire_bytes,a.review_mode,{wire_flag} AS codex_wire FROM ai_registration_receipts a
                 JOIN ai_registration_requests r ON r.id=a.request_id AND r.revision=a.revision
                 WHERE r.id=? AND r.state='pending' AND (? IS NULL OR r.revision=?)
                 """, (source_id, expected_revision, expected_revision)
@@ -795,7 +803,12 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             if row is None:
                 return "missing"
             try:
-                parsed = parse_receipt(row["response"].decode("utf-8"))
+                raw = row["wire_bytes"].decode("utf-8")
+                if row["codex_wire"]:
+                    from .codex_registration import parse_saved_receipt
+                    parsed = parse_saved_receipt(raw)
+                else:
+                    parsed = parse_receipt(raw)
                 proposals = _normalize_proposals(parsed["tasks"])
                 suggestion, reason = _response_metadata(parsed)
             except (ClaudeError, ValueError, TypeError, KeyError, UnicodeError):

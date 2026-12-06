@@ -15,18 +15,22 @@ class SampleReplayTests(TestCase):
         with mock.patch("subprocess.Popen") as process:
             report = replay_synthetic()
             process.assert_not_called()
-        self.assertEqual(report["fixture_transport"], {"text_cases": 20, "image_cases": 5, "complete_receipts": 25, "rejections": {}})
+        self.assertEqual(report["fixture_transport"], {"text_cases": 20, "image_cases": 5, "complete_receipts": 27, "rejections": {}})
         self.assertEqual(report["provider_invocations"], 0)
         self.assertFalse(report["live_verified"])
         run = report["runs"][0]
-        self.assertEqual(run["evidence"]["valid_receipts"], 25)
+        self.assertEqual(run["evidence"]["valid_receipts"], 27)
         self.assertEqual(run["evidence"]["storage_failures"], 0)
         self.assertEqual(run["scores"]["text"]["valid_receipts"], 20)
         self.assertEqual(run["scores"]["image"]["valid_receipts"], 5)
         results = {case["id"]: case for case in run["cases"]}
         self.assertTrue(results["multi-page"]["sources_verified"])
         self.assertTrue(results["multi-page"]["group_count_matches"])
-        self.assertEqual(results["mixed-images"]["status"], "not_exercised_no_fixed_receipt")
+        for key in ("mixed-text", "mixed-images"):
+            self.assertTrue(results[key]["sources_verified"])
+        self.assertTrue(results["mixed-text"]["group_count_matches"])
+        self.assertEqual(results["mixed-images"]["grounded_group_labels"], 0)
+        self.assertFalse(results["mixed-images"]["group_count_matches"])
 
     def test_stored_codex_receipts_replay_without_contacting_either_engine(self):
         from schedule_helper.sample_replay import replay_file

@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from .claude import ClaudeError, build_source_prompt, disable_ai_for_session, session_block_reason
 from .deadline_evidence import requires_date_confirmation
 from .transmission import TransmissionError, authorize
-from .ai_selection import CLAUDE, SELECTION_CHANGED, engine_label, engine_problem, selection_snapshot
+from .ai_selection import CLAUDE, CODEX, SELECTION_CHANGED, engine_label, engine_problem, selection_snapshot
 
 
 def button(label, action, primary=False):
@@ -417,8 +417,9 @@ class QuickInput(QDialog):
         return label
 
     def typed_changed(self):
+        engine, _ = selection_snapshot(self.store)
         self.analyze_button.setEnabled(not self.cancel and session_block_reason() is None
-                                       and selection_snapshot(self.store)[0] == CLAUDE
+                                       and engine_problem(engine) is None
                                        and bool(self.source_id or self.typed.text().strip()))
 
     def refresh_analysis_engine(self):
@@ -426,9 +427,10 @@ class QuickInput(QDialog):
         if not pending or self.cancel:
             return
         engine, _ = selection_snapshot(self.store)
-        self.analyze_button.setText(f"{engine_label(engine)}로 분석" if engine == CLAUDE else "AI 분석")
+        problem = engine_problem(engine)
+        self.analyze_button.setText(f"{engine_label(engine)}로 분석" if problem is None else "AI 분석")
         self.typed_changed()
-        blocked = engine_problem(engine) or session_block_reason()
+        blocked = problem or session_block_reason()
         self.connection_button.setVisible(bool(blocked and self.parentWidget() is not None))
         if blocked:
             self.message.setText(blocked)
@@ -1023,9 +1025,9 @@ class QuickInput(QDialog):
             if "reference_day_kst" in payload:
                 scope += "·접수 기준일"
             safe_payload, safe_images, guard = authorize(self.store, self, payload, record["images"],
-                                                          scope=scope,
-                                                          source_id=original_id, source_revision=original_revision,
-                                                          still_current=original_is_current, include_guard=True, expected_engine=CLAUDE)
+                                                        scope=scope, source_id=original_id, source_revision=original_revision,
+                                                        still_current=original_is_current, include_guard=True,
+                                                        expected_engine=selection[0])
         except TransmissionError as error:
             self.message.setText(str(error))
             return
@@ -1052,15 +1054,21 @@ class QuickInput(QDialog):
 
         def run():
             try:
-                from .claude import analyze_receipt
                 if self.engine is None:
+                    engine = attempt.selection[0]
+                    if engine == CLAUDE:
+                        from .claude import analyze_receipt
+                    elif engine == CODEX:
+                        from .codex_registration import analyze_receipt
+                    else:
+                        raise ValueError("자료를 분석할 AI를 다시 선택하세요.")
                     raw = analyze_receipt(body, safe_images, cancel=attempt.cancel, transmission_guard=guard)
                 else:
                     guard()
                     raw = self.engine(body, list(safe_images), cancel=attempt.cancel)
                 message = None
             except (ClaudeError, ValueError) as error:
-                raw, message = None, str(error)
+                raw, message = None, error
             except Exception:
                 raw, message = None, "분석을 완료하지 못했습니다. 원본은 자료함에 보관했습니다."
             try:
@@ -1092,9 +1100,12 @@ class QuickInput(QDialog):
                 self.message.setText(SELECTION_CHANGED)
                 return
             if error:
+                from .codex_registration import CodexRegistrationError
+                if isinstance(error, CodexRegistrationError):
+                    disable_ai_for_session(error.code)
                 self.store.mark_analysis_failed(attempt.source_id, attempt.revision)
                 self.reload()
-                self.message.setText(error)
+                self.message.setText(str(error))
                 self.connection_button.setVisible(self.parentWidget() is not None)
                 return
             source = attempt.source_id
@@ -1103,7 +1114,7 @@ class QuickInput(QDialog):
             review_mode = attempt.review_mode if (session_block_reason() is None and
                                                   attempt.review_mode == registration_review_mode(self.store)) else 0
             if not self.store.save_receipt(source, raw, expected_revision=attempt.revision, review_mode=review_mode,
-                                           habit_defaults=attempt.habit_defaults):
+                                           habit_defaults=attempt.habit_defaults, codex_wire=attempt.selection[0] == CODEX):
                 raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
             replay = self.store.replay_receipt(source)
             if replay == "no_proposals":

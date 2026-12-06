@@ -1,0 +1,244 @@
+"""G1c/d synthetic Codex app-server registration, with no process or account."""
+import base64
+import json
+from threading import Event
+from time import sleep
+import unittest
+from unittest.mock import patch
+
+
+TEXT = '{"materials":["합성 공문 · 일정표 제출 기한 2030-03-04"],"user_instruction":""}'
+PNG = b'\x89PNG\r\n\x1a\nsynthetic fixture'
+RECEIPT = '{"tasks":[{"title":"일정표 제출","due_date":"2030-03-04","date_status":"explicit","date_evidence":"기한 2030-03-04"}]}'
+THREAD, TURN, ITEM = 'synthetic-thread', 'synthetic-turn', 'synthetic-item'
+
+
+def notice(method, **params):
+    return dict(method=method, params=params)
+
+
+def item(text=RECEIPT, *, wire=False, **extra):
+    from schedule_helper.codex_registration import _fixture_wire_receipt
+
+    if not wire:
+        text = _fixture_wire_receipt(text)
+    return notice('item/completed', threadId=THREAD, turnId=TURN,
+                  item=dict(type='agentMessage', id=ITEM, text=text, **extra))
+
+
+def complete(status='completed', *, error=None, thread=THREAD, turn=TURN, items=()):
+    return notice('turn/completed', threadId=thread,
+                  turn=dict(id=turn, items=list(items), status=status, error=error))
+
+
+class ScriptedPipe:
+    def __init__(self, *events, before_read=None):
+        self.sent = []
+        self.before_read = before_read
+        prefix = [dict(id=1, result=dict(userAgent='codex/test')),
+                  dict(id=2, result=dict(thread=dict(id=THREAD))),
+                  dict(id=3, result=dict(turn=dict(id=TURN, items=[], status='inProgress')))]
+        self.events = iter([*prefix, *events])
+
+    def send(self, frame):
+        if not frame.endswith(b'\n') or b'\n' in frame[:-1]:
+            raise AssertionError('JSON-RPC requires one line per message')
+        self.sent.append(json.loads(frame))
+
+    def read(self):
+        event = next(self.events, None)
+        if self.before_read is not None:
+            self.before_read(event)
+        return json.dumps(event, ensure_ascii=False).encode() + b'\n' if event is not None else None
+
+
+class CodexRegistrationTests(unittest.TestCase):
+    def test_text_and_image_match_generated_app_server_request_and_shared_receipt(self):
+        from schedule_helper import codex_registration as adapter
+        from schedule_helper.claude import parse_receipt
+
+        pipe = ScriptedPipe(item(), complete())
+        self.assertEqual(adapter._analyze_synthetic(pipe, TEXT, [('image/png', PNG)]), adapter._fixture_wire_receipt(RECEIPT))
+        self.assertEqual([frame['method'] for frame in pipe.sent], ['initialize', 'initialized', 'thread/start', 'turn/start'])
+        turn = pipe.sent[-1]['params']
+        self.assertEqual(turn['threadId'], THREAD)
+        self.assertEqual(turn['input'], [dict(type='text', text=TEXT),
+            dict(type='image', url='data:image/png;base64,' + base64.b64encode(PNG).decode())])
+        self.assertFalse(turn['outputSchema']['properties']['tasks']['items']['additionalProperties'])
+        self.assertEqual(parse_receipt(RECEIPT)['tasks'][0]['title'], '일정표 제출')
+
+    def test_config_revision_guard_blocks_before_any_material_frame(self):
+        from schedule_helper import codex_registration as adapter
+
+        pipe = ScriptedPipe(item(), complete())
+
+        def guard():
+            raise ValueError('선택이 바뀌었습니다')
+
+        with self.assertRaisesRegex(ValueError, '선택'):
+            adapter._analyze_synthetic(pipe, TEXT, [('image/png', PNG)], transmission_guard=guard)
+        self.assertFalse(any(frame['method'] == 'turn/start' for frame in pipe.sent))
+        self.assertFalse(any('합성 공문' in str(frame) for frame in pipe.sent))
+
+    def test_foreign_turn_completed_cannot_replace_current_receipt(self):
+        from schedule_helper import codex_registration as adapter
+
+        wrong = notice('item/completed', threadId='old-thread', turnId=TURN,
+                       item=dict(type='agentMessage', id='old-item', text='{"tasks":[]}'))
+        pipe = ScriptedPipe(wrong, complete(thread='old-thread'), item(), complete())
+        self.assertEqual(adapter._analyze_synthetic(pipe, TEXT), adapter._fixture_wire_receipt(RECEIPT))
+        self.assertEqual(sum(f['method'] == 'turn/start' for f in pipe.sent), 1)
+
+    def test_cancel_after_completed_frame_read_stops_late_receipt(self):
+        from schedule_helper import codex_registration as adapter
+
+        cancel = Event()
+        def before_read(frame):
+            if frame and frame.get('method') == 'turn/completed':
+                cancel.set()
+
+        pipe = ScriptedPipe(item(), complete(), before_read=before_read)
+        with self.assertRaises(adapter.CodexRegistrationError) as error:
+            adapter._analyze_synthetic(pipe, TEXT, cancel=cancel)
+        self.assertEqual(error.exception.code, 'cancelled')
+        self.assertEqual(sum(f['method'] == 'turn/start' for f in pipe.sent), 1)
+
+    def test_elapsed_turn_and_excessive_event_stream_stop_without_retry(self):
+        from schedule_helper import codex_registration as adapter
+
+        def delay(frame):
+            if frame and frame.get('method') == 'turn/completed':
+                sleep(.1)
+
+        pipe = ScriptedPipe(item(), complete(), before_read=delay)
+        with self.assertRaises(adapter.CodexRegistrationError) as failure:
+            adapter._analyze_synthetic(pipe, TEXT, timeout=.05)
+        self.assertEqual(failure.exception.code, 'timeout')
+        noisy = notice('account/rateLimits/updated')
+        pipe = ScriptedPipe(*([noisy] * 8), item(), complete())
+        with patch.object(adapter, '_MAX_EVENTS', 8), self.assertRaises(adapter.CodexRegistrationError) as failure:
+            adapter._analyze_synthetic(pipe, TEXT)
+        self.assertEqual(failure.exception.code, 'invalid_response')
+        self.assertEqual(sum(f['method'] == 'turn/start' for f in pipe.sent), 1)
+
+    def test_wire_deltas_and_completed_result_remain_distinct_from_commentary(self):
+        from schedule_helper import codex_registration as adapter
+
+        delta = notice('item/agentMessage/delta', threadId=THREAD, turnId=TURN, itemId=ITEM, delta=RECEIPT[:10])
+        commentary = notice('item/completed', threadId=THREAD, turnId=TURN,
+                            item=dict(type='agentMessage', id='commentary', text='검토 중', phase='commentary'))
+        terminal = complete(items=[dict(type='agentMessage', id=ITEM, text=adapter._fixture_wire_receipt(RECEIPT),
+                                        phase='final_answer')])
+        self.assertEqual(adapter._analyze_synthetic(ScriptedPipe(commentary, delta, terminal), TEXT), adapter._fixture_wire_receipt(RECEIPT))
+
+    def test_tool_requests_and_tool_items_never_become_a_receipt(self):
+        from schedule_helper import codex_registration as adapter
+
+        events = [dict(id=44, method='item/commandExecution/requestApproval', params={}),
+                  notice('item/started', threadId=THREAD, turnId=TURN,
+                         item=dict(type='webSearch', id='tool-item'))]
+        for event in events:
+            with self.subTest(event=event):
+                pipe = ScriptedPipe(event, item(), complete())
+                with self.assertRaises(adapter.CodexRegistrationError) as error:
+                    adapter._analyze_synthetic(pipe, TEXT)
+                self.assertEqual(error.exception.code, 'isolation')
+                self.assertFalse(any(frame.get('id') == 44 for frame in pipe.sent))
+
+    def test_invalid_unbounded_and_incomplete_receipts_are_rejected(self):
+        from schedule_helper import codex_registration as adapter
+
+        cases = [(item('a' * (64 * 1024 + 1), wire=True), complete()), (item(),),
+                 (item(), item('{"tasks":[]}'), complete())]
+        for events in cases:
+            with self.subTest(events=len(events)), self.assertRaises(adapter.CodexRegistrationError) as error:
+                adapter._analyze_synthetic(ScriptedPipe(*events), TEXT)
+            self.assertEqual(error.exception.code, 'invalid_response')
+
+    def test_provider_status_is_sanitized_and_never_retries(self):
+        from schedule_helper import codex_registration as adapter
+
+        for detail, code in [('unauthorized', 'auth'), ('usageLimitExceeded', 'limit'),
+                             ({'responseStreamDisconnected': {'httpStatusCode': None}}, 'network')]:
+            with self.subTest(code=code):
+                pipe = ScriptedPipe(complete('failed', error={'message': 'private-trace', 'codexErrorInfo': detail}))
+                with self.assertRaises(adapter.CodexRegistrationError) as error:
+                    adapter._analyze_synthetic(pipe, TEXT)
+                self.assertEqual(error.exception.code, code)
+                self.assertNotIn('private-trace', str(error.exception))
+                self.assertEqual(sum(f['method'] == 'turn/start' for f in pipe.sent), 1)
+
+    def test_reopen_preserves_raw_codex_receipt_until_validation(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from schedule_helper import codex_registration as adapter
+        from schedule_helper.desktop_store import DesktopStore
+
+        raw = '{"tasks":[],"action":"DELETE_TASK"}'
+        answer = adapter._analyze_synthetic(ScriptedPipe(item(raw, wire=True), complete()), TEXT)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "work.db"
+            with DesktopStore(path) as store:
+                source = store.create_source(TEXT)
+                self.assertTrue(store.save_receipt(source, answer, codex_wire=True))
+            with DesktopStore(path) as reopened:
+                pending = reopened._connection.execute("SELECT response,codex_wire FROM ai_registration_receipts").fetchone()
+                self.assertEqual(tuple(pending), (raw, 1))
+                self.assertEqual(reopened.replay_receipt(source), "rejected")
+                self.assertEqual(reopened.tasks(), [])
+
+    def test_public_entry_cannot_use_test_pipe_or_open_real_material_channel(self):
+        from schedule_helper import codex_registration as adapter
+
+        with self.assertRaises(adapter.CodexRegistrationError) as error:
+            adapter.analyze_receipt(TEXT, [('image/png', PNG)])
+        self.assertEqual(error.exception.code, 'isolation')
+        with self.assertRaises(TypeError):
+            adapter.analyze_receipt(TEXT, pipe=ScriptedPipe(item(), complete()))
+
+    def test_wire_schema_requires_all_fields_and_normalizes_only_known_nullable_keys(self):
+        from schedule_helper import codex_registration as adapter
+
+        def verify_object_rules(value):
+            if isinstance(value, dict):
+                if value.get('type') == 'object':
+                    self.assertEqual(set(value['properties']), set(value['required']))
+                    self.assertIs(value['additionalProperties'], False)
+                for child in value.values():
+                    verify_object_rules(child)
+            elif isinstance(value, list):
+                for child in value:
+                    verify_object_rules(child)
+
+        verify_object_rules(adapter._receipt_schema())
+        wire = json.loads(adapter._fixture_wire_receipt(RECEIPT))
+        self.assertIsNone(wire['document'])
+        self.assertIsNone(wire['no_action_required'])
+        self.assertIsNone(wire['tasks'][0]['schedule'])
+        self.assertEqual(adapter.simulate_fixture_receipt(TEXT, [('image/png', PNG)], response=RECEIPT), adapter._fixture_wire_receipt(RECEIPT))
+        for key in ('document', 'surprise'):
+            changed = dict(wire)
+            if key in changed:
+                del changed[key]
+            else:
+                changed[key] = None
+            with self.subTest(key=key), self.assertRaises(adapter.CodexRegistrationError):
+                adapter.parse_saved_receipt(adapter._analyze_synthetic(ScriptedPipe(item(json.dumps(changed), wire=True), complete()), TEXT))
+
+    def test_reference_only_keeps_non_null_document_and_reason(self):
+        from schedule_helper import codex_registration as adapter
+
+        raw = json.dumps({'tasks': [], 'document': {'number': '합성-1', 'sender': None, 'issued': None,
+                                                    'evidence': '문서번호: 합성-1'},
+                          'no_action_required': '별도 업무 없이 참고'}, ensure_ascii=False)
+        self.assertEqual(adapter.parse_saved_receipt(adapter.simulate_fixture_receipt(TEXT, response=raw)), json.loads(raw))
+
+    def test_synthetic_receiver_detects_transformed_payload_or_external_image_reference(self):
+        from schedule_helper import codex_registration as adapter
+
+        for parts in ([dict(type='text', text='다른 내용')],
+                      [dict(type='text', text=TEXT), dict(type='image', url='https://example.invalid/capture.png')],
+                      [dict(type='text', text=TEXT), dict(type='image', url='data:image/png;base64,/w==')]):
+            with self.subTest(parts=parts), patch.object(adapter, '_input_parts', return_value=parts), \
+                    self.assertRaises(adapter.CodexRegistrationError):
+                adapter.simulate_fixture_receipt(TEXT, [('image/png', PNG)], response=RECEIPT)
