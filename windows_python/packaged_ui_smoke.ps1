@@ -37,6 +37,11 @@ public static class ScheduleSmokeInput {
 
 $application = (Resolve-Path -LiteralPath $Executable).Path
 $results = (New-Item -ItemType Directory -Force -Path $EvidenceDirectory).FullName
+$captureFixtures = Join-Path (Split-Path -Parent $PSScriptRoot) 'examples\registration'
+$capturePages = foreach ($number in 1, 2) {
+    (Resolve-Path -LiteralPath (Join-Path $captureFixtures "notice-page-$number.png")).Path
+}
+$captureMemo = '두 페이지를 한 공문으로 등록'
 $local = Join-Path $IsolatedProfile 'Local'
 $roaming = Join-Path $IsolatedProfile 'Roaming'
 if (Test-Path -LiteralPath $IsolatedProfile) { throw "Smoke profile already exists: $IsolatedProfile" }
@@ -45,6 +50,7 @@ $script:child = $null
 $script:stage = 'start'
 $script:caption = '업무 비서 · ScheduleHelper'
 $script:intro = '첫 실행 · 자료 처리 안내'
+$script:quickCaption = '빠른 입력 · 업무 비서'
 $any = [System.Windows.Automation.Condition]::TrueCondition
 $automation = [System.Windows.Automation.AutomationElement]
 $desktop = $automation::RootElement
@@ -85,18 +91,19 @@ function Wait-Window([string]$Name) {
     Wait-For "Window [$Name]" { Get-Window $Name } 45
 }
 
-function Find-Control($Owner, [string]$Name, $Type) {
+function Find-Control($Owner, [string]$Name, $Type, [switch]$Regex) {
     foreach ($item in $Owner.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any)) {
         $current = $item.Current
         if ($current.IsOffscreen -or -not $current.IsEnabled) { continue }
-        if (($Name -eq '' -or $current.Name -eq $Name) -and ($null -eq $Type -or $current.ControlType -eq $Type)) {
+        $matches = if ($Regex) { $current.Name -match $Name } else { $Name -eq '' -or $current.Name -eq $Name }
+        if ($matches -and ($null -eq $Type -or $current.ControlType -eq $Type)) {
             return $item
         }
     }
 }
 
-function Wait-Control($Owner, [string]$Name, $Type) {
-    Wait-For "Control [$Name] ($Type)" { Find-Control $Owner $Name $Type }
+function Wait-Control($Owner, [string]$Name, $Type, [switch]$Regex) {
+    Wait-For "Control [$Name] ($Type)" { Find-Control $Owner $Name $Type -Regex:$Regex }
 }
 
 function Activate-Window($Owner) {
@@ -172,6 +179,43 @@ function Read-Control($Control) {
     return [string]$Control.Current.Name
 }
 
+function Paste-Capture($Owner, [string]$Path, [int]$Number) {
+    $entry = Wait-Control $Owner '직접 입력할 원문' $edit
+    Click-Control $Owner $entry
+    $entry.SetFocus()
+    [void](Wait-For 'Focus quick input for keyboard paste' { $entry.Current.HasKeyboardFocus } 5)
+    $source = [Drawing.Image]::FromFile($Path)
+    try {
+        $image = [Drawing.Bitmap]::new($source)
+        try {
+            [void](Wait-For "Copy synthetic capture page $Number to the clipboard" {
+                try {
+                    [Windows.Forms.Clipboard]::SetImage($image)
+                    return $true
+                } catch [Runtime.InteropServices.ExternalException] {
+                    return $false
+                }
+            } 5)
+            [Windows.Forms.SendKeys]::SendWait('^v')
+            [void](Wait-Control $Owner "원본 캡처 $Number" $null)
+        } finally {
+            $image.Dispose()
+        }
+    } finally {
+        $source.Dispose()
+    }
+}
+
+function Confirm-Capture($Window) {
+    [void](Wait-Control $Window '원본 보관됨 · 캡처 2장' $null)
+    [void](Wait-Control $Window '원본 캡처 1' $null)
+    [void](Wait-Control $Window '원본 캡처 2' $null)
+    [void](Wait-For 'Both preview thumbnails and the same capture memo are visible' {
+        $memo = Find-Control $Window '자료 메모' $edit
+        $memo -and (Read-Control $memo).Trim() -eq $captureMemo
+    })
+}
+
 function Read-Chat($Window, [string]$Expected, [string]$After = '') {
     Wait-For "Chat reply [$Expected]" {
         $history = Find-Control $Window '공유 업무 대화 기록' $null
@@ -195,11 +239,24 @@ function Ask-Chat($Window, [string]$Prompt, [string]$Reply) {
 }
 
 function Save-Window($Owner, [string]$Name) {
-    Activate-Window $Owner
     $rectangle = [ScheduleSmokeRectangle]::new()
     $handle = [IntPtr]$Owner.Current.NativeWindowHandle
-    if (-not [ScheduleSmokeInput]::GetWindowRect($handle, [ref]$rectangle)) {
-        throw 'Could not retrieve window dimensions for the evidence capture'
+    if ($handle -ne [IntPtr]::Zero) {
+        Activate-Window $Owner
+        if (-not [ScheduleSmokeInput]::GetWindowRect($handle, [ref]$rectangle)) {
+            throw 'Could not retrieve window dimensions for the evidence capture'
+        }
+    } else {
+        [uint32]$foregroundProcess = 0
+        [void][ScheduleSmokeInput]::GetWindowThreadProcessId([ScheduleSmokeInput]::GetForegroundWindow(), [ref]$foregroundProcess)
+        $bounds = $Owner.Current.BoundingRectangle
+        if ($foregroundProcess -ne $script:child.Id -or $Owner.Current.IsOffscreen -or $bounds.IsEmpty) {
+            throw 'The owner of the UI Automation fragment is not visible in the foreground process'
+        }
+        $rectangle.Left = [int][Math]::Floor($bounds.Left)
+        $rectangle.Top = [int][Math]::Floor($bounds.Top)
+        $rectangle.Right = [int][Math]::Ceiling($bounds.Right)
+        $rectangle.Bottom = [int][Math]::Ceiling($bounds.Bottom)
     }
     $width = $rectangle.Right - $rectangle.Left
     $height = $rectangle.Bottom - $rectangle.Top
@@ -250,6 +307,7 @@ $button = [System.Windows.Automation.ControlType]::Button
 $navigation = [System.Windows.Automation.ControlType]::CheckBox
 $edit = [System.Windows.Automation.ControlType]::Edit
 $tab = [System.Windows.Automation.ControlType]::TabItem
+$listItem = [System.Windows.Automation.ControlType]::ListItem
 $clipboard = [Windows.Forms.Clipboard]::GetDataObject()
 $cursor = [Windows.Forms.Cursor]::Position
 try {
@@ -307,6 +365,33 @@ try {
     $restored = Read-Control (Wait-Control $window '업무 대화 입력' $null)
     if ($restored.Trim() -ne $draft) { throw 'Connection settings lost the original unsent draft' }
 
+    $script:stage = 'paste two synthetic captures and save the memo'
+    Click-Control $window (Wait-Control $window '^[+＋]\s*빠른 입력$' $button -Regex)
+    $quick = Wait-Window $script:quickCaption
+    for ($index = 0; $index -lt $capturePages.Count; $index++) {
+        Paste-Capture $quick $capturePages[$index] ($index + 1)
+    }
+    Enter-Text $quick (Wait-Control $quick '자료 메모' $edit) $captureMemo
+    Confirm-Capture $quick
+    Save-Window $quick '06-capture-preview'
+
+    $script:stage = 'capture analysis is unavailable and connection settings preserve the source'
+    Press-Control $quick 'Claude Code로 분석' $button
+    [void](Wait-Control $quick '공식 Claude Code CLI를 찾지 못했습니다.' $null)
+    Confirm-Capture $quick
+    Save-Window $quick '07-capture-service-unavailable'
+    Press-Control $quick 'AI 연결 설정 열기' $button
+    [void](Wait-For 'Quick input closes while connection settings are visible' { -not (Get-Window $script:quickCaption) })
+    $window = Wait-Window $script:caption
+    [void](Wait-Control $window 'Claude Code 연결 확인' $button)
+    Press-Control $window '입력하던 일정으로 돌아가기' $button
+    $quick = Wait-Window $script:quickCaption
+    Confirm-Capture $quick
+    Save-Window $quick '08-capture-returned-from-settings'
+    [Windows.Forms.SendKeys]::SendWait('{ESC}')
+    [void](Wait-For 'Quick input closes without deleting the source' { -not (Get-Window $script:quickCaption) })
+    $window = Wait-Window $script:caption
+
     $script:stage = 'direct registration through the packaged dialog'
     Press-Control $window '직접 등록' $button
     $manual = Wait-Window '직접 등록'
@@ -323,7 +408,16 @@ try {
     Ask-Chat $window '합성 시설점검 찾아줘' '합성 시설점검 · 할 일 · 기한 없음'
     if (Get-Window $script:intro) { throw 'Completed setup unexpectedly reopened after restart' }
     Save-Window $window '03-restarted-local-query'
-    Write-Host 'Packaged GUI smoke passed: first setup, empty local lookup, settings, direct registration and persisted lookup.'
+
+    $script:stage = 'reopen the failed capture draft from the materials inbox after restart'
+    Click-Control $window (Wait-Control $window '^미처리 자료함\s+1$' $navigation -Regex)
+    $inbox = Wait-Control $window '저장한 자료 목록' $null
+    Click-Control $window (Wait-Control $inbox '^첨부 자료 #\d+$' $listItem -Regex)
+    Press-Control $window '처리 화면 열기' $button
+    $quick = Wait-Window $script:quickCaption
+    Confirm-Capture $quick
+    Save-Window $quick '09-capture-reopened-after-restart'
+    Write-Host 'Packaged GUI smoke passed: first setup, local lookup, settings, direct registration, two-page capture and draft recovery.'
 } catch {
     Write-Host "Packaged GUI smoke failed during '$script:stage': $_"
     if ($script:child -and -not $script:child.HasExited) {
@@ -342,6 +436,7 @@ try {
         }
         try {
             $visibleWindow = Get-Window $script:intro
+            if (-not $visibleWindow) { $visibleWindow = Get-Window $script:quickCaption }
             if (-not $visibleWindow) { $visibleWindow = Get-Window $script:caption }
             if ($visibleWindow) { Save-Window $visibleWindow 'failure' }
         } catch { Write-Host "Failure screenshot unavailable: $_" }
