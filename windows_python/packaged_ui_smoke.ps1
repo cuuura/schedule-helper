@@ -23,6 +23,24 @@ public struct ScheduleSmokePoint {
 }
 
 public static class ScheduleSmokeInput {
+    // x64 Windows INPUT includes the 32-byte native union after its aligned type.
+    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    private struct UnicodeKey {
+        [FieldOffset(0)] public uint type;
+        [FieldOffset(10)] public ushort scan;
+        [FieldOffset(12)] public uint flags;
+    }
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint count, UnicodeKey[] keys, int size);
+    public static void TypeText(string text) {
+        var keys = new UnicodeKey[2 * text.Length];
+        for (int i = 0; i < text.Length; ++i) {
+            keys[2*i] = new UnicodeKey { type = 1, scan = text[i], flags = 4 };
+            keys[2*i+1] = new UnicodeKey { type = 1, scan = text[i], flags = 6 };
+        }
+        if (IntPtr.Size != 8 || SendInput((uint)keys.Length, keys, Marshal.SizeOf(typeof(UnicodeKey))) != keys.Length)
+            throw new InvalidOperationException("Windows could not enter the synthetic keyboard text.");
+    }
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -165,19 +183,24 @@ function Press-Control($Owner, [string]$Name, $Type) {
     Click-Control $Owner (Wait-Control $Owner $Name $Type)
 }
 
-function Enter-Text($Owner, $Control, [string]$Text) {
+function Enter-Text($Owner, $Control, [string]$Text, [switch]$Keyboard) {
     Click-Control $Owner $Control
     $Control.SetFocus()
     [void](Wait-For 'Move keyboard focus to text field' { $Control.Current.HasKeyboardFocus } 5)
-    [void](Wait-For 'Put synthetic text on clipboard' {
-        try {
-            [Windows.Forms.Clipboard]::SetText($Text)
-            return $true
-        } catch [Runtime.InteropServices.ExternalException] {
-            return $false
-        }
-    } 5)
-    [Windows.Forms.SendKeys]::SendWait('^a^v')
+    if ($Keyboard) {
+        [Windows.Forms.SendKeys]::SendWait('^a')
+        [ScheduleSmokeInput]::TypeText($Text)
+    } else {
+        [void](Wait-For 'Put synthetic text on clipboard' {
+            try {
+                [Windows.Forms.Clipboard]::SetText($Text)
+                return $true
+            } catch [Runtime.InteropServices.ExternalException] {
+                return $false
+            }
+        } 5)
+        [Windows.Forms.SendKeys]::SendWait('^a^v')
+    }
     [void](Wait-For 'Read back entered text through UI Automation' {
         $value = Read-Control $Control
         $value.Trim() -eq $Text
@@ -256,7 +279,7 @@ function Read-Chat($Window, [string]$Expected, [string]$After = '') {
 
 function Ask-Chat($Window, [string]$Prompt, [string]$Reply) {
     $entry = Wait-Control $Window '업무 대화 입력' $null
-    Enter-Text $Window $entry $Prompt
+    Enter-Text $Window $entry $Prompt -Keyboard
     Press-Control $Window '보내기' $button
     $text = Read-Chat $Window $Reply $Prompt
     if (-not $text.Contains($Prompt) -or -not $text.Contains('로컬 조회')) {
@@ -537,12 +560,12 @@ try {
 
     $script:stage = 'failed AI message, connection test and draft recovery'
     $draft = '업무를 작게 나누면 어떤 장점이 있어?'
-    Enter-Text $window (Wait-Control $window '업무 대화 입력' $null) $draft
+    Enter-Text $window (Wait-Control $window '업무 대화 입력' $null) $draft -Keyboard
     Press-Control $window '보내기' $button
     [void](Wait-Control $window '공식 Claude Code CLI를 찾지 못했습니다.' $null)
     Press-Control $window 'AI 연결 설정…' $button
     Press-Control $window 'Claude Code 연결 확인' $button
-    [void](Wait-Control $window '공식 Claude Code를 (?:실행하지 못했습니다|찾지 못했습니다)\.' $null -Regex)
+    [void](Wait-Control $window 'Claude Code를 실행하지 못했습니다\.' $null -Regex)
     if (Get-Window 'Claude 등록 시험') { throw 'The primary Claude connection check opened a registration trial' }
     Save-Window $window '04-signed-out-test-guidance'
     Press-Control $window '작성하던 대화로 돌아가기' $button
