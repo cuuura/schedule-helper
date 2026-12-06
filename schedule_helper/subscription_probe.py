@@ -16,7 +16,7 @@ from time import monotonic
 
 from score_image_poc import score
 
-from .claude import CONNECTION_TIMEOUT, ClaudeError, OFFICIAL_VERSION, analyze_receipt, check_subscription, parse_receipt
+from .claude import CONNECTION_TIMEOUT, ClaudeError, OFFICIAL_VERSION, analyze_receipt, check_subscription, disable_ai_for_session, parse_receipt
 from .deadline_evidence import ground_details, normalize_details
 
 # PyInstaller includes the original assets at the same paths relative to its data root.
@@ -24,6 +24,7 @@ FIXTURE_ROOT = Path(__file__).resolve().parent.parent
 NOTICE_FIXTURE = FIXTURE_ROOT / "poc1_korean_notices.json"
 IMAGE_FIXTURE = FIXTURE_ROOT / "poc2_fixtures" / "answers.json"
 MODES = ("offline", "auth-only", "live", "cancel-only", "registration-only")
+AUTHORIZATION_CHANGED = "authorization_changed"
 
 FIXTURE_SHA256 = {
     "poc1_korean_notices.json": "f88358a0ac9e04a5ec5851869fc62148db56b0809b414dc66d5eeb060ea9e562",
@@ -129,29 +130,43 @@ def _fixture_reply(case, *, image=False):
     return json.dumps(reply, ensure_ascii=False)
 
 
-def measure(text_cases, image_cases, *, live=False, timeout=150.0, cancel=None, progress=None):
+def measure(text_cases, image_cases, *, live=False, timeout=150.0, cancel=None, progress=None, transmission_guard=None):
     valid_text, valid_image, elapsed = {}, {}, []
     errors = Counter()
+    options = {"transmission_guard": transmission_guard} if transmission_guard is not None else {}
+
+    def authorized():
+        if live and transmission_guard is not None:
+            try:
+                transmission_guard()
+            except ClaudeError as failure:
+                errors[failure.code] += 1
+                return False
+        return True
 
     def attempt(case, content, attachments, *, image, results):
         started = monotonic()
         try:
-            response = (analyze_receipt(content, attachments, timeout=timeout, cancel=cancel) if live else
+            response = (analyze_receipt(content, attachments, timeout=timeout, cancel=cancel, **options) if live else
                         _fixture_reply(case, image=image))
+            if not authorized():
+                return False
             results[case["id"]] = parse_receipt(response)
             if live:
                 elapsed.append(monotonic() - started)
         except ClaudeError as failure:
+            if live and failure.code == "invalid_response":
+                disable_ai_for_session(failure.code)
             errors[failure.code] += 1
             return failure.code not in {
                 "auth", "unavailable", "native_required", "unsupported_cli", "isolation", "limit", "invalid_response", "session_disabled",
-                "cancelled",
+                "cancelled", AUTHORIZATION_CHANGED,
             }
         return True
 
     tried_text, tried_image = 0, 0
     for case in text_cases:
-        if cancel is not None and cancel.is_set():
+        if (cancel is not None and cancel.is_set()) or not authorized():
             break
         tried_text += 1
         if progress is not None:
@@ -160,7 +175,7 @@ def measure(text_cases, image_cases, *, live=False, timeout=150.0, cancel=None, 
             break
     else:
         for case, attachments in image_cases:
-            if cancel is not None and cancel.is_set():
+            if (cancel is not None and cancel.is_set()) or not authorized():
                 break
             tried_image += 1
             if progress is not None:
@@ -241,7 +256,7 @@ def _deadline_detail_score(all_cases, successful):
     return {"explicit_times": timings, "grounded_condition_phrases": conditions}
 
 
-def _timed_cancel(case, timeout, seconds, event):
+def _timed_cancel(case, timeout, seconds, event, *, transmission_guard=None):
     clicked = []
 
     def on_timer():
@@ -254,7 +269,8 @@ def _timed_cancel(case, timeout, seconds, event):
     started = monotonic()
     timer.start()
     try:
-        analyze_receipt(case["document"], timeout=timeout, cancel=event)
+        options = {"transmission_guard": transmission_guard} if transmission_guard is not None else {}
+        analyze_receipt(case["document"], timeout=timeout, cancel=event, **options)
         outcome = "receipt_preceded_cancel"
     except ClaudeError as failure:
         outcome = failure.code
@@ -270,7 +286,7 @@ def _timed_cancel(case, timeout, seconds, event):
     }
 
 
-def run_probe(mode="offline", *, timeout=150.0, cancel_after=5.0, cancel=None, progress=None):
+def run_probe(mode="offline", *, timeout=150.0, cancel_after=5.0, cancel=None, progress=None, transmission_guard=None):
     """Run a fixed synthetic acceptance mode and return its exit code and aggregate report."""
     if mode not in MODES:
         raise ValueError("Unknown subscription check mode.")
@@ -284,6 +300,13 @@ def run_probe(mode="offline", *, timeout=150.0, cancel_after=5.0, cancel=None, p
                   utc=datetime.now(timezone.utc).isoformat(timespec="seconds"), source_cases_attempted=0)
     if cancel.is_set():
         return 130, dict(report, cancelled=True)
+    guarded = transmission_guard is not None and mode not in ("offline", "auth-only")
+    options = {"transmission_guard": transmission_guard} if guarded else {}
+    if guarded:
+        try:
+            transmission_guard()
+        except ClaudeError as failure:
+            return 1, dict(report, status=failure.code)
     if mode != "offline":
         if progress is not None:
             progress("auth", 0, 1)
@@ -303,6 +326,11 @@ def run_probe(mode="offline", *, timeout=150.0, cancel_after=5.0, cancel=None, p
             return 130, dict(report, cancelled=True)
         if mode == "auth-only":
             return 0, report
+        if guarded:
+            try:
+                transmission_guard()
+            except ClaudeError as failure:
+                return 1, dict(report, status=failure.code)
     try:
         text_cases, image_cases = load_fixtures()
     except (OSError, ValueError):
@@ -310,7 +338,7 @@ def run_probe(mode="offline", *, timeout=150.0, cancel_after=5.0, cancel=None, p
     if mode == "cancel-only":
         if progress is not None:
             progress("cancel", 1, 1)
-        timing = _timed_cancel(text_cases[0], timeout, cancel_after, cancel)
+        timing = _timed_cancel(text_cases[0], timeout, cancel_after, cancel, **options)
         report.update(cancellation=timing, source_cases_attempted=1)
         if timing["outcome"] == "cancelled" and timing["cancel_return_seconds"] is None:
             return 130, dict(report, cancelled=True)
@@ -320,14 +348,17 @@ def run_probe(mode="offline", *, timeout=150.0, cancel_after=5.0, cancel=None, p
 
         if progress is not None:
             progress("registration", 1, 1)
-        report.update(verify_registration(text_cases[0], timeout=timeout, cancel=cancel))
+        report.update(verify_registration(text_cases[0], timeout=timeout, cancel=cancel, **options))
         if cancel.is_set() or report["registration"]["status"] == "cancelled":
             return 130, dict(report, cancelled=True)
         return int(not report["registration"]["verified"]), report
-    metrics = measure(text_cases, image_cases, live=mode == "live", timeout=timeout, cancel=cancel, progress=progress)
+    metrics = measure(text_cases, image_cases, live=mode == "live", timeout=timeout, cancel=cancel, progress=progress, **options)
     report.update(metrics)
     if cancel.is_set() or "cancelled" in metrics["errors"]:
         return 130, dict(report, cancelled=True)
+    for status in (AUTHORIZATION_CHANGED, "session_disabled"):
+        if status in metrics["errors"]:
+            return 1, dict(report, status=status)
     result = int(metrics["text"]["valid_receipts"] != 20 or metrics["image"]["valid_receipts"] != 5
                  or metrics["image"]["unreadable"]["false_deadlines"] > 0)
     return result, report

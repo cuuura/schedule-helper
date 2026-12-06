@@ -90,6 +90,30 @@ class SubscriptionProbeTests(unittest.TestCase):
         self.assertEqual(progress, [("auth", 0, 1), ("auth", 1, 1), ("text", 1, 20)])
         analyze.assert_called_once()
 
+    def test_guard_revoked_after_one_send_discards_its_reply_and_stops_the_live_batch(self):
+        revoked = False
+        sent = []
+
+        def guard():
+            if revoked:
+                raise ClaudeError(probe.AUTHORIZATION_CHANGED, "시험 설정 변경")
+
+        def send(body, images, *, timeout, cancel, transmission_guard):
+            nonlocal revoked
+            transmission_guard()
+            sent.append((body, images))
+            revoked = True
+            return '{"tasks":[]}'
+
+        with patch.object(probe, "check_subscription", return_value="2.1.332"), \
+                patch.object(probe, "analyze_receipt", side_effect=send):
+            result, report = probe.run_probe("live", transmission_guard=guard)
+        self.assertEqual(result, 1)
+        self.assertEqual(report["status"], probe.AUTHORIZATION_CHANGED)
+        self.assertEqual(report["source_cases_attempted"], 1)
+        self.assertEqual(report["text"]["valid_receipts"], 0)
+        self.assertEqual(len(sent), 1)
+
     def test_registration_mode_uses_only_first_fixture_and_propagates_failure(self):
         verifier = ModuleType("schedule_helper.registration_probe")
         observed = []

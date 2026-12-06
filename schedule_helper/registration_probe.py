@@ -8,7 +8,7 @@ from .claude import ClaudeError, analyze_receipt, disable_ai_for_session
 from .desktop_store import DesktopStore
 
 
-def verify_registration(case, *, timeout, cancel):
+def verify_registration(case, *, timeout, cancel, transmission_guard=None):
     attempted = 0
 
     def outcome(status):
@@ -30,10 +30,16 @@ def verify_registration(case, *, timeout, cancel):
                 source = store.create_source(notice)
                 if cancel.is_set():
                     return outcome("cancelled")
+                options = {}
+                if transmission_guard is not None:
+                    transmission_guard()
+                    options["transmission_guard"] = transmission_guard
                 attempted = 1
-                raw = analyze_receipt(body, (), timeout=timeout, cancel=cancel)
+                raw = analyze_receipt(body, (), timeout=timeout, cancel=cancel, **options)
                 if cancel.is_set():
                     return outcome("cancelled")
+                if transmission_guard is not None:
+                    transmission_guard()
                 if not store.save_receipt(source, raw, expected_revision=store.source(source)["revision"]):
                     return outcome("storage_failed")
                 replay = store.replay_receipt(source)
@@ -60,6 +66,8 @@ def verify_registration(case, *, timeout, cancel):
                 if len(tasks) == 1 and (tasks[0]["title"], tasks[0]["due"]) == (title, due):
                     links = reopened.linked_sources(tasks[0]["id"])
                     if len(links) == 1 and (links[0]["id"], links[0]["input"]) == (source, notice):
+                        if transmission_guard is not None:
+                            transmission_guard()
                         return outcome("verified")
                 return outcome("storage_failed")
     except ClaudeError as error:

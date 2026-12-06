@@ -72,6 +72,8 @@ class AiSettings(QGroupBox):
         self.codex_setup = button("Codex 설치·로그인 안내…", lambda: QDesktopServices.openUrl(QUrl(_CODEX_GUIDE)))
         form.addRow("", self.codex_setup)
         self.codex_setup.hide()
+        self.diagnostic_tools = button("Claude 진단 도구…", self.open_subscription_probe)
+        form.addRow("", self.diagnostic_tools)
         self.claude_details = QGroupBox("Claude Code 로그인·등록 시험")
         detail_form = QFormLayout(self.claude_details)
         self.claude_login = button("구독 로그인…", lambda: self.diagnose("login"))
@@ -124,6 +126,8 @@ class AiSettings(QGroupBox):
         value = self.transmission_policy.currentData()
         if value is not None:
             set_policy(self.store, value)
+            if getattr(self, "_subscription_probe", None) is not None:
+                self._subscription_probe.refresh_live_policy()
 
     def _show_advanced(self, shown):
         self.advanced_toggle.setArrowType(Qt.DownArrow if shown else Qt.RightArrow)
@@ -233,8 +237,11 @@ class AiSettings(QGroupBox):
             self.analysis_engine.setToolTip("")
         self.clear_selection.setEnabled(bool(self.store.get_setting("ai_engine")))
         self.claude_details.setVisible(engine == CLAUDE)
+        self.diagnostic_tools.setVisible(engine != CLAUDE)
         self.use_claude_button.setEnabled(engine != CLAUDE)
         self.use_codex_button.setEnabled(engine != CODEX)
+        if getattr(self, "_subscription_probe", None) is not None:
+            self._subscription_probe.refresh_live_policy()
 
     def choose_engine(self, engine):
         try:
@@ -268,8 +275,9 @@ class AiSettings(QGroupBox):
 
         dialog = getattr(self, "_subscription_probe", None)
         if dialog is None:
-            dialog = self._subscription_probe = SubscriptionProbeDialog(self.window())
+            dialog = self._subscription_probe = SubscriptionProbeDialog(self.window(), store=self.store)
             dialog.report_completed.connect(self.show_registration_status)
+        dialog.refresh_live_policy()
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()

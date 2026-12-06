@@ -2,12 +2,13 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QTimer
     from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 except ModuleNotFoundError:
     QApplication = None
@@ -23,10 +24,23 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def make_dialog(self, runner=None):
-        dialog = SubscriptionProbeDialog(runner=runner)
+        from schedule_helper.desktop_store import DesktopStore
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = DesktopStore(Path(folder.name) / "diagnostics.sqlite")
+        self.addCleanup(store.close)
+        store.set_setting("ai_engine", "claude-code")
+        dialog = SubscriptionProbeDialog(store=store, runner=runner)
         dialog.show()
-        self.addCleanup(dialog.close)
+        self.addCleanup(self.delete_widget, dialog)
         return dialog
+
+    @staticmethod
+    def delete_widget(widget):
+        widget.close()
+        widget.deleteLater()
+        QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
 
     def wait_for(self, predicate, dialog):
         if predicate():
@@ -157,3 +171,153 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
         self.assertEqual(calls, ["registration-only"])
         self.assertIn("임시 DB", dialog.status.text())
         self.assertEqual(dialog._report["registration"], {"status": "verified", "verified": True})
+
+    def test_settings_diagnostics_never_send_without_a_permitted_claude_selection(self):
+        from schedule_helper.desktop_store import DesktopStore
+        from schedule_helper.qt_ai_settings import AiSettings
+        from schedule_helper.transmission import set_policy
+
+        blocked = ((None, "plain"), ("codex", "plain"), ("claude-code", "blocked"),
+                   ("claude-code", "mask"), ("claude-code", "confirm"), ("claude-code", "mask_confirm"))
+        with tempfile.TemporaryDirectory() as folder:
+            with DesktopStore(Path(folder) / "diagnostics.sqlite") as store:
+                for engine, policy in blocked:
+                    with self.subTest(engine=engine, policy=policy):
+                        store.set_setting("ai_engine", engine)
+                        set_policy(store, policy)
+                        panel = AiSettings(store, lambda: None)
+                        panel.show()
+                        action = panel.registration_check if engine == "claude-code" else panel.diagnostic_tools
+                        self.assertTrue(action.isVisible())
+                        action.click()
+                        dialog = panel._subscription_probe
+                        try:
+                            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), \
+                                    patch("schedule_helper.subscription_probe.check_subscription", return_value="2.1.332") as auth, \
+                                    patch("schedule_helper.subscription_probe.analyze_receipt") as batch, \
+                                    patch("schedule_helper.registration_probe.analyze_receipt") as single:
+                                dialog.registration.click()
+                                if dialog._event is not None:
+                                    self.wait_for(lambda: dialog._event is None, dialog)
+                                dialog.advanced_toggle.setChecked(True)
+                                dialog.live.click()
+                                if dialog._event is not None:
+                                    self.wait_for(lambda: dialog._event is None, dialog)
+                                batch.assert_not_called()
+                                single.assert_not_called()
+                                auth.assert_not_called()
+                                dialog._start("registration-only")
+                                self.assertIsNone(dialog._event)
+                                self.assertTrue(dialog.auth.isEnabled())
+                                self.assertTrue(dialog.offline.isEnabled())
+                        finally:
+                            self.delete_widget(dialog)
+                            self.delete_widget(panel)
+
+    def test_settings_live_probes_recheck_selection_and_policy_revision_before_each_send(self):
+        from schedule_helper import claude
+        from schedule_helper.desktop_store import DesktopStore
+        from schedule_helper.qt_ai_settings import AiSettings
+        from schedule_helper.transmission import set_policy
+
+        for entry, transport, key in (
+            ("registration", "schedule_helper.registration_probe.analyze_receipt", "selection"),
+            ("live", "schedule_helper.subscription_probe.analyze_receipt", "policy"),
+        ):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as folder, \
+                    DesktopStore(Path(folder) / "diagnostics.sqlite") as store:
+                store.set_setting("ai_engine", "claude-code")
+                entered, resume = Event(), Event()
+                sent = []
+
+                def synthetic_send(*args, transmission_guard=None, **_):
+                    entered.set()
+                    resume.wait(5)
+                    if transmission_guard is not None:
+                        transmission_guard()
+                    sent.append(args)
+                    raise claude.ClaudeError("limit")
+
+                panel = AiSettings(store, lambda: None)
+                dialog = panel.open_subscription_probe()
+                dialog.advanced_toggle.setChecked(True)
+                try:
+                    with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), \
+                            patch("schedule_helper.subscription_probe.check_subscription", return_value="2.1.332"), \
+                            patch(transport, side_effect=synthetic_send):
+                        getattr(dialog, entry).click()
+                        try:
+                            self.wait_for(entered.is_set, dialog)
+                            if key == "selection":
+                                store.set_setting("ai_engine", "codex")
+                                store.set_setting("ai_engine", "claude-code")
+                            else:
+                                set_policy(store, "blocked")
+                                set_policy(store, "plain")
+                        finally:
+                            resume.set()
+                        self.wait_for(dialog.save.isEnabled, dialog)
+                    self.assertEqual(sent, [])
+                    self.assertIn("설정", dialog.status.text())
+                    self.assertFalse(store.tasks())
+                finally:
+                    self.delete_widget(dialog)
+                    self.delete_widget(panel)
+
+    def test_blocked_session_leaves_authentication_and_offline_diagnostics_available(self):
+        from schedule_helper import claude
+
+        with patch.object(claude, "_SESSION", claude._SessionPolicy()), \
+                patch("schedule_helper.subscription_probe.check_subscription", return_value="2.1.332") as auth, \
+                patch("schedule_helper.registration_probe.analyze_receipt") as analyze:
+            claude.disable_ai_for_session("invalid_response")
+            dialog = self.make_dialog()
+            self.assertFalse(dialog.registration.isEnabled())
+            self.assertFalse(dialog.live.isEnabled())
+            dialog.auth.click()
+            self.wait_for(lambda: dialog._report is not None, dialog)
+            self.assertEqual(dialog._report["subscription_check"], "verified")
+            dialog.advanced_toggle.click()
+            dialog.offline.click()
+            self.wait_for(lambda: dialog._report is not None, dialog)
+            self.assertEqual(dialog._report["text"]["valid_receipts"], 20)
+            auth.assert_called_once()
+            analyze.assert_not_called()
+
+    def test_selecting_away_and_back_during_consent_never_starts_auth_or_material(self):
+        dialog = self.make_dialog()
+
+        def confirm(*_):
+            dialog._store.set_setting("ai_engine", "codex")
+            dialog._store.set_setting("ai_engine", "claude-code")
+            return QMessageBox.StandardButton.Yes
+
+        with patch.object(QMessageBox, "question", side_effect=confirm), \
+                patch("schedule_helper.subscription_probe.check_subscription") as auth:
+            dialog.registration.click()
+        auth.assert_not_called()
+        self.assertIsNone(dialog._event)
+        self.assertIn("설정이 바뀌어", dialog.status.text())
+
+    def test_permitted_registration_uses_one_fixture_and_keeps_workspace_empty(self):
+        from schedule_helper import subscription_probe as probe
+
+        case = probe.load_fixtures()[0][0]
+        received = []
+
+        def send(body, images, *, timeout, cancel, transmission_guard):
+            transmission_guard()
+            received.append((json.loads(body)["materials"], images))
+            return json.dumps({"tasks": [{"title": "보존 상자 수량표 제출", "due_date": "2026-12-11",
+                                          "date_status": "explicit", "date_evidence": "2026. 12. 11.까지"}]})
+
+        dialog = self.make_dialog()
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), \
+                patch("schedule_helper.subscription_probe.check_subscription", return_value="2.1.332"), \
+                patch("schedule_helper.registration_probe.analyze_receipt", side_effect=send):
+            dialog.registration.click()
+            self.wait_for(dialog.save.isEnabled, dialog)
+        self.assertEqual(received, [([case["document"]], ())])
+        self.assertEqual(dialog._report["registration"], {"verified": True, "status": "verified"})
+        self.assertFalse(dialog._store.tasks())
+        self.assertFalse(dialog._store.sources())

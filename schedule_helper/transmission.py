@@ -137,7 +137,8 @@ def set_policy(store, mode):
 
 
 def authorize(store, parent, payload, images=(), *, confirm_plain=False, scope="선택 내용",
-              source_id=None, source_revision=None, still_current=None, include_guard=False, expected_engine=CLAUDE):
+              source_id=None, source_revision=None, still_current=None, include_guard=False, expected_engine=CLAUDE,
+              expected_policy=None):
     """Confirm on the GUI thread and return the payload the worker may use."""
     snapshot = _policy_snapshot(store._connection)
     mode, revision, (engine, _) = snapshot
@@ -145,6 +146,8 @@ def authorize(store, parent, payload, images=(), *, confirm_plain=False, scope="
         raise TransmissionError(problem)
     if engine != expected_engine:
         raise TransmissionError(SELECTION_CHANGED)
+    if expected_policy is not None and mode != expected_policy:
+        raise TransmissionError("전송 정책이 달라 요청을 보낼 수 없습니다.")
     images = tuple(images)
 
     def confirm(shown, images, count, image_hits):

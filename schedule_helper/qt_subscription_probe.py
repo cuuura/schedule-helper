@@ -14,9 +14,14 @@ from PySide6.QtWidgets import (
 )
 
 from . import claude
+from .ai_selection import CLAUDE, engine_problem, selected_engine
+from .subscription_probe import AUTHORIZATION_CHANGED
+from .transmission import TransmissionError, authorize
 
 _CASES = 25
 _CASE_TIMEOUT = 150.0
+_LIVE_MODES = {"live", "registration-only"}
+_FIXTURE_POLICY_REQUIRED = "실호출 시험은 원본 대조를 위해 ‘그대로 전송’ 정책에서만 실행합니다. 연결 확인과 오프라인 채점은 사용할 수 있습니다."
 _FAILURES = {
     "auth": "공식 Claude Code에서 구독 로그인이 필요합니다.",
     "unavailable": "공식 Claude Code를 실행하지 못했습니다.",
@@ -28,6 +33,7 @@ _FAILURES = {
     "timeout": "응답 제한 시간을 초과했습니다.",
     "cancelled": "검증을 중단했습니다.",
     "session_disabled": "현재 실행에서 Claude 분석을 사용할 수 없습니다.",
+    AUTHORIZATION_CHANGED: "사용할 에이전트 또는 전송 설정이 바뀌어 실호출 시험을 중단했습니다.",
     "fixture_error": "고정 합성 자료의 무결성을 확인하지 못했습니다.",
     "invalid_response": "Claude 응답이 검증 형식에 맞지 않았습니다.",
     "cli_error": "Claude Code 호출 중 오류가 발생했습니다.",
@@ -51,6 +57,7 @@ _NEXT_STEPS = {
     "timeout": "네트워크 연결과 기관의 외부 서비스 정책을 확인한 뒤 다시 시험하세요.",
     "isolation": "공식 Claude Code 버전과 기관 실행 정책을 확인하세요.",
     "session_disabled": "Claude Code 상태를 확인하고 앱을 다시 열어 시험하세요.",
+    AUTHORIZATION_CHANGED: "현재 에이전트와 전송 설정을 확인한 뒤 직접 다시 시작하세요.",
     "invalid_response": "Claude Code 상태를 확인하고 앱을 다시 연 뒤 합성 공문 1건으로 다시 시험하세요.",
     "fixture_error": "앱을 다시 설치한 뒤 오프라인 채점 검사부터 실행하세요.",
     "fixture_integrity": "앱을 다시 설치한 뒤 오프라인 채점 검사부터 실행하세요.",
@@ -126,10 +133,10 @@ def _label(text: str) -> QLabel:
     return label
 
 
-def _run_probe(*, mode, timeout, cancel, progress):
+def _run_probe(*, mode, timeout, cancel, progress, transmission_guard=None):
     from .subscription_probe import run_probe
 
-    return run_probe(mode=mode, timeout=timeout, cancel=cancel, progress=progress)
+    return run_probe(mode=mode, timeout=timeout, cancel=cancel, progress=progress, transmission_guard=transmission_guard)
 
 
 class SubscriptionProbeDialog(QDialog):
@@ -139,15 +146,17 @@ class SubscriptionProbeDialog(QDialog):
     _progressed = Signal(str, int, int)
     report_completed = Signal(dict)
 
-    def __init__(self, parent=None, *, runner=None, writer=None):
+    def __init__(self, parent=None, *, store=None, runner=None, writer=None):
         super().__init__(parent)
         self.setWindowTitle("Claude 등록 시험")
         self.setWindowModality(Qt.WindowModality.WindowModal)
         self.resize(590, 420)
         self._runner = runner or _run_probe
+        self._store = store
         self._writer = writer
         self._event: Event | None = None
         self._mode: str | None = None
+        self._active_guard = None
         self._closing = False
         self._report: dict | None = None
         self._field_dialog = None
@@ -160,6 +169,8 @@ class SubscriptionProbeDialog(QDialog):
         layout.addWidget(heading)
         layout.addWidget(_label("합성 공문 1건을 Claude로 보내 분석하고 임시 DB를 다시 열어 등록을 확인합니다. "
                                 "구독 사용량이 차감될 수 있습니다."))
+        self.live_notice = _label("")
+        layout.addWidget(self.live_notice)
         controls = QHBoxLayout()
         self.offline = QPushButton("오프라인 채점 검사")
         self.auth = QPushButton("연결만 확인")
@@ -236,6 +247,7 @@ class SubscriptionProbeDialog(QDialog):
         layout.addLayout(actions)
         self._finished.connect(self._show_report, Qt.ConnectionType.QueuedConnection)
         self._progressed.connect(self._update_progress, Qt.ConnectionType.QueuedConnection)
+        self.refresh_live_policy()
 
     @Slot(bool)
     def _show_advanced(self, shown: bool) -> None:
@@ -243,12 +255,10 @@ class SubscriptionProbeDialog(QDialog):
         self.advanced.setVisible(shown)
 
     def _confirm_live(self) -> None:
-        if QMessageBox.question(
-            self, "합성 자료로 실호출", "고정 합성 자료 25건을 Claude에 전송합니다. 구독 사용량이 차감될 수 있습니다. "
+        self._confirm_send(
+            "live", "합성 자료로 실호출", "고정 합성 자료 25건을 Claude Code에 전송합니다. 구독 사용량이 차감될 수 있습니다. "
             "사전 검사와 분석을 포함해 최대 50회 호출하며 자료 한 건의 제한 시간은 150초입니다. 실행할까요?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
-        ) == QMessageBox.StandardButton.Yes:
-            self._start("live")
+        )
 
     def open_field_quality(self):
         from .qt_field_quality import FieldQualityDialog
@@ -264,20 +274,81 @@ class SubscriptionProbeDialog(QDialog):
         self._field_dialog = None
 
     def _confirm_registration(self) -> None:
-        if QMessageBox.question(
-            self, "합성 자료 1건 등록 실측", "고정 합성 자료 한 건을 Claude에 전송합니다. 사전 검사와 분석으로 최대 2회 호출하며 "
+        self._confirm_send(
+            "registration-only", "합성 자료 1건 등록 실측",
+            "고정 합성 자료 한 건을 Claude Code에 전송합니다. 사전 검사와 분석으로 최대 2회 호출하며 "
             "구독 사용량이 차감될 수 있습니다. 검증 결과는 별도 임시 DB에 등록합니다. 실행할까요?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
-        ) == QMessageBox.StandardButton.Yes:
-            self._start("registration-only")
+        )
 
-    def _start(self, mode: str) -> None:
+    def _live_problem(self):
+        problem = engine_problem(selected_engine(self._store) if self._store is not None else None)
+        if problem:
+            return problem
+        if reason := claude.session_block_reason():
+            return reason
+        mode = self._store.get_setting("transmission_policy", "plain")
+        if mode == "blocked":
+            return "외부 AI 전송 금지 정책으로 실호출 시험을 시작할 수 없습니다."
+        if mode != "plain":
+            return _FIXTURE_POLICY_REQUIRED
+        return None
+
+    def refresh_live_policy(self):
+        problem = self._live_problem()
+        self.live_notice.setText(problem or "")
+        self.live_notice.setVisible(bool(problem))
+        for control in (self.registration, self.live):
+            control.setEnabled(self._event is None and not problem)
+            control.setToolTip(problem or "")
+
+    def _confirm_send(self, mode, title, prompt):
         if self._event is not None:
             return
+        if problem := self._live_problem():
+            self.status.setText(problem)
+            self.refresh_live_policy()
+            return
+        try:
+            _, _, validate = authorize(self._store, self, "사전 검증된 고정 합성 자료", include_guard=True,
+                                       expected_engine=CLAUDE, expected_policy="plain")
+        except TransmissionError as failure:
+            self.status.setText(str(failure))
+            self.refresh_live_policy()
+            return
+
+        def guard():
+            if reason := claude.session_block_reason():
+                raise claude.ClaudeError("session_disabled", reason)
+            try:
+                validate()
+            except TransmissionError:
+                raise claude.ClaudeError(AUTHORIZATION_CHANGED, _FAILURES[AUTHORIZATION_CHANGED]) from None
+
+        if QMessageBox.question(
+            self, title, prompt, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes:
+            self._start(mode, transmission_guard=guard)
+
+    def _start(self, mode: str, *, transmission_guard=None) -> None:
+        if self._event is not None:
+            return
+        sends_fixture = mode in _LIVE_MODES
+        if sends_fixture:
+            if transmission_guard is None:
+                self.status.setText(self._live_problem() or "실호출 시험의 전송 확인을 먼저 완료하세요.")
+                self.refresh_live_policy()
+                return
+            try:
+                transmission_guard()
+            except claude.ClaudeError as failure:
+                self.status.setText(str(failure))
+                self.refresh_live_policy()
+                return
         event = self._event = Event()
         self._mode = mode
+        self._active_guard = transmission_guard if sends_fixture else None
         self._report = None
-        sends_fixture = mode in {"live", "registration-only"}
         self._set_modes_enabled(False)
         self.save.setEnabled(False)
         self.stop.setEnabled(True)
@@ -293,8 +364,9 @@ class SubscriptionProbeDialog(QDialog):
 
         def complete():
             try:
+                options = {"transmission_guard": transmission_guard} if sends_fixture else {}
                 code, report = self._runner(mode=mode, timeout=_CASE_TIMEOUT if sends_fixture else claude.CONNECTION_TIMEOUT,
-                                            cancel=event, progress=self._progressed.emit)
+                                            cancel=event, progress=self._progressed.emit, **options)
                 result = _aggregate_report(report)
                 result.setdefault("mode", mode)
                 if "status" not in result:
@@ -328,8 +400,9 @@ class SubscriptionProbeDialog(QDialog):
             self.status.setText("합성 자료 분석 및 임시 DB 등록을 확인하고 있습니다.")
 
     def _set_modes_enabled(self, enabled: bool) -> None:
-        for control in (self.offline, self.auth, self.registration, self.live, self.field_quality):
+        for control in (self.offline, self.auth, self.field_quality):
             control.setEnabled(enabled)
+        self.refresh_live_policy()
 
     def cancel(self) -> None:
         if self._event is not None:
@@ -354,6 +427,14 @@ class SubscriptionProbeDialog(QDialog):
 
     @Slot(object)
     def _show_report(self, result: dict) -> None:
+        guard, self._active_guard = self._active_guard, None
+        if guard is not None and (result.get("status") == "complete" or result.get("registration", {}).get("verified")):
+            try:
+                guard()
+            except claude.ClaudeError as failure:
+                result["status"] = failure.code
+                if "registration" in result:
+                    result["registration"] = {"verified": False, "status": failure.code}
         self._event = None
         self._mode = None
         self._report = result
