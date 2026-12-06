@@ -29,6 +29,20 @@ REL = ("http://schemas.openxmlformats.org/officeDocument/2006/relationships",
        "http://purl.oclc.org/ooxml/officeDocument/relationships")
 PACKAGE_REL = {"http://schemas.openxmlformats.org/package/2006/relationships",
                "http://purl.oclc.org/ooxml/package/relationships"}
+_COMPOUND_SIGNATURE = bytes.fromhex("D0CF11E0A1B11AE1")
+_READ_DETAILS = {
+    "encrypted": "암호로 잠긴 문서입니다. 이 PC에서 열 수 있는 사본이나 필요한 부분의 캡처를 추가하세요.",
+    "unsupported": "이 버전이나 구조는 지원 형식 범위 밖입니다. 현재 형식으로 저장하거나 필요한 부분을 캡처해 추가하세요.",
+    "damaged": "파일 손상 또는 형식 불일치로 읽지 못했습니다. 정상 사본이나 필요한 부분의 캡처를 추가하세요.",
+    "unavailable": "이 PC에서 문서 판독을 마치지 못했습니다. 필요한 부분을 캡처해 추가하세요.",
+    "table": "표의 행과 열을 확인하지 못했습니다. 원본에서 업무와 날짜를 확인하고 필요한 표를 캡처해 추가하세요.",
+    "csv_width": "CSV의 행마다 열 수가 다릅니다. 누락된 열을 고친 파일을 추가하세요.",
+    "csv_syntax": "CSV의 인용부호나 문자 형식을 읽지 못했습니다. CSV로 다시 저장해 추가하세요.",
+}
+
+
+class _DocumentFailure(ValueError):
+    pass
 
 
 def _valid_text(text):
@@ -96,8 +110,10 @@ class _OfficeZip:
     def xml(self, name):
         budget = min(MAX_XML_ENTRY, MAX_XML_TOTAL - self.read)
         info = self.entries.get(name)
-        if info is None or not 0 < info.file_size <= budget or info.flag_bits & 1:
-            raise ValueError("Missing, encrypted or oversized archive entry")
+        if info is None or not 0 < info.file_size <= budget:
+            raise ValueError("Missing or oversized archive entry")
+        if info.flag_bits & 1:
+            raise _DocumentFailure("encrypted")
         with self.archive.open(info) as stream:
             raw = stream.read(budget + 1)
         if len(raw) != info.file_size:
@@ -112,6 +128,7 @@ class _Text:
         self.parts = []
         self.size = 0
         self.partial = False
+        self.table_omitted = False
 
     def add(self, word):
         if not word:
@@ -136,15 +153,25 @@ class _Text:
             return True
         return False
 
+    def row(self, fields):
+        self.line()
+        row = "\t".join(" ".join(value.split()) for value in fields)
+        if len(row) + 1 > MAX_TEXT - self.size:
+            self.partial = True
+            return False
+        self.add(row + "\n")
+        return True
+
     def result(self):
-        return "".join(self.parts).strip(), self.partial
+        return "".join(self.parts).strip(" \r\n"), self.partial
 
 
-def _parse_paragraphs(root, in_namespace, text):
-    for element in root.iter():
-        ns, name = _tag(element)
-        if not in_namespace(ns):
-            continue
+def _parse_paragraphs(element, in_namespace, text):
+    ns, name = _tag(element)
+    if in_namespace(ns):
+        if name == "tbl":
+            _parse_table(element, in_namespace, text)
+            return
         if name == "p":
             text.line()
         elif name == "t":
@@ -155,8 +182,49 @@ def _parse_paragraphs(root, in_namespace, text):
             text.line()
         elif name in {"picture", "pic", "drawing", "pict", "object", "altChunk"}:
             text.partial = True
+            return
+    for child in element:
         if text.full():
             return
+        _parse_paragraphs(child, in_namespace, text)
+
+
+def _parse_table(table, in_namespace, text):
+    text.line()
+    ns, _ = _tag(table)
+    rows = list(_children_of(table, {ns}, "tr"))
+    fields = []
+    width = None
+    for row_index, row in enumerate(rows):
+        cells = list(_children_of(row, {ns}, "tc"))
+        if width is None:
+            width = len(cells)
+        if (not cells or len(cells) != width or sum(_matches(item, {ns}, "tc") for item in row.iter()) != len(cells)
+                or any(_tag(item)[1] in {"gridBefore", "gridAfter"} for item in row.iter())):
+            break
+        values = []
+        for column, cell in enumerate(cells):
+            if any(_tag(item)[1] in {"tbl", "gridSpan", "hMerge", "vMerge"}
+                   or (_tag(item)[1] == "cellSpan" and (item.get("colSpan") != "1" or item.get("rowSpan") != "1"))
+                   or (_tag(item)[1] == "cellAddr" and (item.get("colAddr") != str(column) or item.get("rowAddr") != str(row_index)))
+                   for item in cell.iter()):
+                break
+            value = _Text()
+            _parse_paragraphs(cell, in_namespace, value)
+            if value.partial:
+                break
+            values.append(value.result()[0])
+        if len(values) != width:
+            break
+        fields.append(values)
+    # If row or cell boundaries are uncertain, do not feed any dates from the table to analysis.
+    nested_rows = sum(_matches(item, {ns}, "tr") for item in table.iter())
+    if not fields or len(fields) != len(rows) or nested_rows != len(rows):
+        text.partial = text.table_omitted = True
+        return
+    for values in fields:
+        if not text.row(values):
+            break
 
 
 def _word(archive, text):
@@ -346,13 +414,16 @@ def _read_binary_document(data, extension):
         session.send(None)
         line = session.read()
         if line is None or session.read() is not None or session.wait() != 0:
-            return "", False
+            raise _DocumentFailure("unavailable")
     result = json.loads(line.decode("utf-8"))
-    if (not isinstance(result, dict) or set(result) != {"text", "partial"}
+    if (not isinstance(result, dict) or set(result) not in ({"text", "partial"}, {"text", "partial", "reason"})
         or not isinstance(result["text"], str) or len(result["text"]) > MAX_TEXT or not _valid_text(result["text"])
-        or not isinstance(result["partial"], bool)):
-        return "", False
-    return result["text"], result["partial"]
+        or not isinstance(result["partial"], bool) or not isinstance(result.get("reason", ""), str)):
+        raise _DocumentFailure("unavailable")
+    reason = result.get("reason", "")
+    if reason and (reason != "table" or not result["partial"]):
+        raise _DocumentFailure(reason)
+    return result["text"], result["partial"], reason == "table"
 
 
 def _csv_text(data, capture):
@@ -360,20 +431,22 @@ def _csv_text(data, capture):
 
     decoded = _decode_plain(data)
     if not _valid_text(decoded):
-        raise ValueError("Invalid CSV character")
+        raise _DocumentFailure("csv_syntax")
     width = None
     for index, fields in enumerate(csv.reader(StringIO(decoded, newline=""), strict=True)):
         if not fields:
             continue
         if width is None:
             width = len(fields)
-        if len(fields) != width or len(fields) > 128 or any(len(field) > 7500 for field in fields):
-            raise ValueError("Invalid CSV row")
-        if index >= 4096 or capture.full():
+        if len(fields) != width:
+            raise _DocumentFailure("csv_width")
+        if len(fields) > 128 or any(len(field) > MAX_TEXT for field in fields):
+            raise _DocumentFailure("csv_syntax")
+        if index >= 4096:
             capture.partial = True
             break
-        capture.add("\t".join(" ".join(field.split()) for field in fields))
-        capture.line()
+        if not capture.partial:
+            capture.row(fields)
 
 
 def read_document(path):
@@ -395,10 +468,12 @@ def read_document(path):
 
     detail = "읽을 수 있는 본문을 찾지 못했습니다. 필요한 부분을 캡처해 추가하세요."
     extracted, partial = "", False
+    table_omitted = False
     try:
-        if suffix in {".hwp", ".xls", ".doc", ".pdf"}:
-            extracted, partial = _read_binary_document(data, suffix)
-            detail = f"{suffix[1:].upper()} 원본을 보관했습니다. 암호·지원하지 않는 형식·읽을 수 없는 페이지는 캡처해 추가하세요."
+        if suffix in {".hwp", ".xls", ".doc", ".pdf"} or (
+            suffix in {".docx", ".hwpx", ".xlsx"} and data.startswith(_COMPOUND_SIGNATURE)
+        ):
+            extracted, partial, table_omitted = _read_binary_document(data, suffix)
         else:
             capture = _Text()
             if suffix in {".txt", ".tsv", ".md"}:
@@ -409,10 +484,19 @@ def read_document(path):
                 with zipfile.ZipFile(BytesIO(data)) as zipped:
                     {".docx": _word, ".hwpx": _hancom, ".xlsx": _workbook}[suffix](_OfficeZip(zipped), capture)
             extracted, partial = capture.result()
-    except (OSError, ValueError, ET.ParseError, RuntimeError, csv.Error, zipfile.BadZipFile, ProcessInterrupted):
-        detail = "본문 읽기에 실패해 원본을 보관했습니다. 필요한 부분을 캡처해 추가하세요."
+            table_omitted = capture.table_omitted
+    except _DocumentFailure as error:
+        detail = _READ_DETAILS.get(str(error), _READ_DETAILS["unavailable"])
+    except (csv.Error, UnicodeDecodeError):
+        detail = _READ_DETAILS["csv_syntax" if suffix == ".csv" else "damaged"]
+    except ProcessInterrupted:
+        detail = _READ_DETAILS["unavailable"]
+    except (OSError, ValueError, ET.ParseError, RuntimeError, zipfile.BadZipFile):
+        detail = _READ_DETAILS["damaged"]
     status = "unprocessed"
     if extracted.strip():
         status = "partial" if partial else "extracted"
         detail = ("일부 본문을 읽었습니다. 누락된 영역을 캡처해 추가하세요." if partial else "이 PC에서 본문을 읽었습니다.")
+    if table_omitted:
+        detail = _READ_DETAILS["table"]
     return dict(file_name=name, data=data, extracted_text=extracted, status=status, detail=detail)

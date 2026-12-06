@@ -2,6 +2,7 @@
 
 from io import BytesIO
 import json
+import math
 import os
 import sys
 import unicodedata
@@ -10,6 +11,10 @@ MAX_BYTES = 20 * 1024 * 1024
 MAX_TEXT = 7500
 MAX_PAGES = 30
 MAX_MEMORY = 512 * 1024 * 1024
+
+
+class _DocumentFailure(ValueError):
+    pass
 
 
 def _has_image(page):
@@ -33,7 +38,7 @@ def extract(data):
     ):
         pdf = PdfReader(BytesIO(data), root_object_recovery_limit=1000, xref_stream_maximum_entries=100_000)
         if pdf.is_encrypted:
-            return "", False
+            raise _DocumentFailure("encrypted")
         pages = len(pdf.pages)
         partial = pages > MAX_PAGES
         text = ""
@@ -58,31 +63,53 @@ def _clean(value):
 def _xls(data):
     import xlrd
 
-    with xlrd.open_workbook(file_contents=data, on_demand=True) as book:
+    try:
+        workbook = xlrd.open_workbook(file_contents=data, on_demand=True)
+    except xlrd.XLRDError as error:
+        if str(error) == "Workbook is encrypted":
+            raise _DocumentFailure("encrypted") from None
+        raise
+    with workbook as book:
         rows = []
         length = 0
         for index in range(min(book.nsheets, 20)):
             sheet = book.sheet_by_index(index)
-            rows.append(f"[{_clean(sheet.name)}]")
+            heading = f"[{_clean(sheet.name)}]"
             for row in range(min(sheet.nrows, 2048)):
                 fields = []
                 for cell in sheet.row_slice(row, end_colx=128):
                     value = cell.value
                     if cell.ctype == xlrd.XL_CELL_DATE:
-                        stamp = xlrd.xldate_as_datetime(value, book.datemode)
-                        value = stamp.isoformat(sep=" ", timespec="seconds") if stamp.time().isoformat() != "00:00:00" else stamp.date().isoformat()
+                        # Excel's serial 60 in the 1900 system represents a date that never existed.
+                        if not math.isfinite(value) or value < 0 or (book.datemode == 0 and 60 <= value < 61):
+                            value = ""
+                        else:
+                            try:
+                                stamp = xlrd.xldate_as_datetime(value, book.datemode)
+                                if 0 <= value < 1:
+                                    value = stamp.time().isoformat(timespec="seconds")
+                                elif stamp.time().isoformat() != "00:00:00":
+                                    value = stamp.isoformat(sep=" ", timespec="seconds")
+                                else:
+                                    value = stamp.date().isoformat()
+                            except (OverflowError, ValueError):
+                                value = ""
                     elif cell.ctype == xlrd.XL_CELL_ERROR:
                         value = ""
                     elif cell.ctype == xlrd.XL_CELL_NUMBER and isinstance(value, float) and value.is_integer():
                         value = int(value)
-                    fields.append(_clean(str(value)))
+                    fields.append(" ".join(_clean(str(value)).split()))
                 line = "\t".join(fields).rstrip()
                 if line:
+                    required = len(line) + 1 + (len(heading) + 1 if heading else 0)
+                    if length + required > MAX_TEXT:
+                        return "\n".join(rows)
+                    if heading:
+                        rows.append(heading)
+                        heading = ""
                     rows.append(line)
-                    length += len(line) + 1
-                    if length >= MAX_TEXT:
-                        return "\n".join(rows)[:MAX_TEXT]
-        return "\n".join(rows)[:MAX_TEXT] if length else ""
+                    length += required
+        return "\n".join(rows)
 
 
 def _stream(ole, name, limit=MAX_BYTES):
@@ -102,8 +129,10 @@ def _doc(ole):
     document = _stream(ole, "WordDocument")
     ident, version = unpack_from("<HH", document)
     flags = unpack_from("<H", document, 10)[0]
-    if ident != 0xA5EC or version < 0xC1 or flags & 0x8100:
-        raise ValueError("Unsupported or encrypted Word document")
+    if ident != 0xA5EC or version < 0xC1:
+        raise _DocumentFailure("unsupported")
+    if flags & 0x8100:
+        raise _DocumentFailure("encrypted")
     csw = unpack_from("<H", document, 32)[0]
     lw = 34 + csw * 2
     cslw = unpack_from("<H", document, lw)[0]
@@ -129,13 +158,16 @@ def _doc(ole):
         raise ValueError("Invalid piece table length")
     count = (size - 4) // 12
     pcd = (count + 1) * 4
+    if unpack_from("<I", pieces, count * 4)[0] < story:
+        raise ValueError("Incomplete main story")
+    view = memoryview(document)
     text = []
     remaining = MAX_TEXT
     for index in range(count):
         first, last = unpack_from("<II", pieces, index * 4)
         if last < first or (index == 0 and first):
             raise ValueError("Invalid piece range")
-        if first >= story or remaining <= 0:
+        if first >= story:
             break
         chars = min(last, story) - first
         location = unpack_from("<I", pieces, pcd + index * 8 + 2)[0]
@@ -144,11 +176,22 @@ def _doc(ole):
         width = 1 if compressed else 2
         if location & 0x80000000 or offset + chars * width > len(document):
             raise ValueError("Text location outside document")
+        end = offset + chars * width
+        if compressed:
+            table_marker = document.find(b"\x07", offset, end) >= 0
+        else:
+            marker = 7 if sys.byteorder == "little" else 0x0700
+            table_marker = marker in view[offset:end].cast("H")
+        if table_marker:
+            # A piece table provides characters but no reliable row/cell geometry.
+            raise _DocumentFailure("table")
+        if remaining <= 0:
+            continue
         raw = document[offset:offset + min(chars, remaining) * width]
         decoded = raw.decode("cp1252" if compressed else "utf-16-le", errors="replace")
         text.append(decoded)
         remaining -= len(decoded)
-    return _clean("".join(text).replace("\x07", "\t").replace("\x0b", "\n").replace("\r", "\n"))
+    return _clean("".join(text).replace("\x0b", "\n").replace("\r", "\n"))
 
 
 def _hwp(ole):
@@ -160,16 +203,19 @@ def _hwp(ole):
     header = _stream(ole, "FileHeader", 4096)
     signature = b"HWP Document File"
     if not header.startswith(signature) or header[35] != 5:
-        raise ValueError("Only HWP 5 is supported")
+        raise _DocumentFailure("unsupported")
     flags = struct.unpack_from("<I", header, 36)[0]
-    if flags & 6:
-        raise ValueError("Encrypted or distribution HWP")
+    if flags & 2:
+        raise _DocumentFailure("encrypted")
+    if flags & 4:
+        raise _DocumentFailure("unsupported")
     sections = []
     for path in ole.listdir():
         match = re.fullmatch(r"Section(\d{1,5})", path[1]) if len(path) == 2 and path[0] == "BodyText" else None
         if match:
             sections.append((int(match[1]), path))
     parts = []
+    omitted_table = False
     remaining = MAX_TEXT
     limit = 4 * 1024 * 1024
     budget = 16 * 1024 * 1024
@@ -184,24 +230,36 @@ def _hwp(ole):
         if budget < 0:
             break
         pos = 0
-        while pos < len(data) and remaining > 0:
+        story_start = None
+        inside_table = False
+        while pos < len(data):
             control = struct.unpack_from("<I", data, pos)[0]
             pos += 4
-            tag, size = control & 0x3FF, control >> 20
+            tag, level, size = control & 0x3FF, (control >> 10) & 0x3FF, control >> 20
             if size == 0xFFF:
                 size = struct.unpack_from("<I", data, pos)[0]
                 pos += 4
             stop = pos + size
             if stop > len(data):
                 raise ValueError("Incomplete HWP record")
-            if tag == 67:
+            if tag == 66 and level == 0:
+                story_start = len(parts), remaining
+                inside_table = False
+            if tag == 77 or (tag == 71 and size >= 4 and data[pos:pos + 4] == b" lbt"):
+                # The paragraph-only reader cannot place text inside this table.
+                if story_start is None:
+                    raise _DocumentFailure("table")
+                start, remaining = story_start
+                del parts[start:]
+                inside_table = omitted_table = True
+            if tag == 67 and not inside_table and remaining > 0:
                 if size % 2:
                     raise ValueError("Incomplete HWP character")
                 kept = bytearray()
                 cursor = pos
                 while cursor < stop and len(kept) // 2 < remaining:
                     unit = struct.unpack_from("<H", data, cursor)[0]
-                    if unit in range(1, 10) or unit in range(14, 24):
+                    if unit in range(1, 10) or unit == 11 or unit in range(14, 24):
                         if cursor + 16 > stop:
                             raise ValueError("Incomplete HWP control")
                         if unit == 9:
@@ -216,20 +274,26 @@ def _hwp(ole):
                     parts.append(paragraph)
                     remaining -= len(paragraph) + 1
             pos = stop
-        if remaining <= 0:
-            break
-    return "\n".join(parts)[:MAX_TEXT]
+    return "\n".join(parts)[:MAX_TEXT], "table" if omitted_table else ""
 
 
 def extract_legacy(data, extension):
     if extension == ".xls":
-        return _xls(data), True
-    if extension not in (".doc", ".hwp"):
+        return _xls(data), True, ""
+    if extension not in (".doc", ".hwp", ".docx", ".hwpx", ".xlsx"):
         raise ValueError("Unknown legacy format")
     import olefile
 
     with olefile.OleFileIO(BytesIO(data), raise_defects=olefile.DEFECT_INCORRECT) as ole:
-        return (_doc(ole) if extension == ".doc" else _hwp(ole)), True
+        if ole.exists("EncryptionInfo") and ole.exists("EncryptedPackage"):
+            raise _DocumentFailure("encrypted")
+        expected = {".doc": "WordDocument", ".hwp": "FileHeader"}.get(extension)
+        if not expected or not ole.exists(expected):
+            raise _DocumentFailure("unsupported")
+        if extension == ".doc":
+            return _doc(ole), True, ""
+        text, reason = _hwp(ole)
+        return text, True, reason
 
 
 def _binary_stream(number, mode):
@@ -254,20 +318,30 @@ def _binary_stream(number, mode):
 
 
 def main(extension=".pdf"):
+    text, partial, reason = "", False, ""
     try:
         if os.name != "nt":
             import resource
             resource.setrlimit(resource.RLIMIT_AS, (MAX_MEMORY, MAX_MEMORY))
         with _binary_stream(0, "rb") as source:
             data = source.read(MAX_BYTES + 1)
-        text, partial = "", False
         if 0 < len(data) <= MAX_BYTES:
-            text, partial = extract(data) if extension == ".pdf" else extract_legacy(data, extension)
+            if extension == ".pdf":
+                text, partial = extract(data)
+            else:
+                text, partial, reason = extract_legacy(data, extension)
+    except _DocumentFailure as error:
+        reason = str(error)
+    except (ImportError, MemoryError):
+        reason = "unavailable"
     except Exception:
-        text, partial = "", False
+        reason = "damaged"
     try:
         with _binary_stream(1, "wb") as sink:
-            sink.write(json.dumps(dict(text=text, partial=partial), ensure_ascii=False).encode("utf-8") + b"\n")
+            response = dict(text=text, partial=partial)
+            if reason:
+                response["reason"] = reason
+            sink.write(json.dumps(response, ensure_ascii=False).encode("utf-8") + b"\n")
     except OSError:
         return 1
     return 0
