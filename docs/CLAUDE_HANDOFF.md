@@ -26,6 +26,7 @@ python -m pip install -r windows_python/requirements.txt
 python -m unittest discover -s tests -p test_codex_registration.py -v
 python -m unittest discover -s tests -p test_qt_codex_registration.py -v
 python -m unittest discover -s tests -p test_sample_replay.py -v
+python -m schedule_helper.sample_replay --synthetic --output synthetic-report.json
 python -m windows_python.test_suite
 ```
 

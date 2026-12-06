@@ -34,7 +34,7 @@ Windows 실행 기준은 `python-v1.0.0-rc9`의 제품 커밋 `cfe70f5`이다. �
 | D 반복 | 구현됨 | [recurrence_schedule.py · materialize](schedule_helper/recurrence_schedule.py) | 월·분기·학기·연간, 근무일·N번째 요일·학사 기준 ID, 미래 미리보기, 개별 변경·건너뛰기·중단·이전 회차 보존. 대화의 회차 명령에 원본 구역 제한·실행 취소를 적용한다. | 기관 연간자료와 Windows 복귀 인수. [회차](tests/test_recurrence_schedule.py) · [대화](tests/test_recurrence_commands.py) |
 | E 자연어 명령 | 구현됨 | [command_store.py · _mutate](schedule_helper/command_store.py) | 요청 영수증·대상 인스턴스·의존성, 같은 승인 거래의 새 업무를 client_ref로 특정한 후속 명령, 기한·상태·구분·습관·반복 관리와 정정 공문의 근거·전후 승인을 검증했다. | 실행 가능한 액션 목록과 같은 요청의 생성 의존성을 검증했다. 영구 삭제·초기화 대화 명령은 F에서 다룬다. 실제 구독의 복합 지시 해석은 미측정이다. [명령 시험](tests/test_command_operations.py) |
 | F 승인 정책 | 구현됨 | [명령 승인](schedule_helper/command_store.py) · [업무 삭제](schedule_helper/task_deletion.py) · [업무 데이터 초기화](schedule_helper/workspace_reset.py) | 세 모드 모두 영구 작업은 확인함에서 별도 승인한다. 초기화는 검증된 사전 백업을 생성한 뒤 업무·원본 사본·이력·반복·습관을 지우며 설정·업무 구분·기존 백업·외부 파일을 유지한다. 오래된 승인·중복 실행과 복원본의 승인 재사용을 차단한다. | 단일 삭제는 참조 관계에 따라 보관으로 제한한다. 초기화 관련 SQLite·Qt·중단 복구 시험 28건 통과. RC15 Windows 실행파일에서 취소 후 6건 유지, 승인·재실행 후 0건, 기존 백업 보존과 사전 백업 복원까지 확인했다. [Windows 결과](docs/qa/RC15-RESULTS.md) [인수 시나리오](docs/qa/F-WORKSPACE-RESET.md) · [중단 복구 시험](tests/test_workspace_reset_crash.py) |
-| G Codex | 미구현 | [codex.py · check_subscription](schedule_helper/codex.py) | 공식 CLI별 설치·로그인을 독립 진단한다. 새 DB는 미선택이며 사용자 선택은 유지된다. Codex 검증 전 자료 전송 보류. 사용자가 Claude를 선택하면 해당 엔진의 분석 경로를 이용할 수 있다. | Codex 실분석 미개방. 공급자·버전별 무도구 격리와 실제 구독의 합격 기준은 문서 끝 G절에 있다. |
+| G Codex | 일부 | [연결 진단](schedule_helper/codex.py) · [공문 분석 계약](schedule_helper/codex_registration.py) · [합성 시험](docs/qa/RC16-CODEX.md) | 사용자 선택, 텍스트·이미지 전달, 응답 선저장·재검토·업무 등록 경로를 합성으로 검증했다. | 공식 0.174.0 Windows 실행에서 전체 도구 목록을 확인할 수 없었다. 사용자 결정에 따라 실자료 전송을 보류한다. 실구독 모델 품질은 미측정이다. |
 | H 마감 출처 | 구현됨 | [task_semantics.py · proposal_deadline](schedule_helper/task_semantics.py) · [command_store.py · _set_deadline](schedule_helper/command_store.py) | 외부 마감, 원문에 근거한 기간·추정 기한, 권장 착수일·완료일을 각각 저장한다. 기간 근거가 다른 업무에만 있으면 제외한다. 권장일과 추정일의 상기·지연 표시는 실제 마감 초과와 구분한다. [날짜 보존 및 표시](schedule_helper/task_recommendations.py) · [재시작·상기 시험](tests/test_task_recommendations.py) 원문 03-01에서 사용자 승인 03-17로 변경 시 출처는 사용자 지정, 실행 취소하면 원문 인용과 날짜 복구. | 실제 스캔·모호한 문구 품질 측정. [출처 회귀 시험](tests/test_command_operations.py) |
 | I 이력·실행 취소 | 구현됨 | [command_store.py · undo/restore_transaction](schedule_helper/command_store.py) · [desktop_store.py · set_setting](schedule_helper/desktop_store.py) | 명령, 수동 상태·상세 편집과 업무별 알림 강도의 전후 값을 기록한다. 즉시 취소와 업무 기록에서 복원, 이후 변경 충돌, 기존 DB 이관 후 복원을 검사했다. [저장·복구 시험](tests/test_command_operations.py) · [Qt 경로](tests/test_command_ui.py) | 업무 이력은 개별 업무를 대상으로 한다. 전체·구분 기본 설정은 설정 화면에서 변경한다. |
 | J 취소·중요도 | 구현됨 | [planning.py · archive_task](schedule_helper/planning.py) · [task_semantics.py · save_importance](schedule_helper/task_semantics.py) | 취소/보관/완료 구별, 연간 전환 취소 후 확인함 유지, 네 중요도와 시간 긴급도 분리. | 기관 자료로 기록·보고 대조. |
@@ -491,7 +491,7 @@ PDF 7쪽은 네 줄 프리셋 먼저, 고급 항목 접기, 18:00 임시 값을 
 
 ## G. Codex 분석 합격 기준
 
-**현재 보류.** 설치·로그인 진단은 가능하다. 로그인된 실제 구독으로 제품 분석이 검증되지 않았고 같은 세션의 전체 도구 격리도 입증되지 않았다.
+**사용자 결정 · 기존 개방 기준 유지.** RC16에서 분석 연동과 합성 검증까지 진행했다. [검증 결과](docs/qa/RC16-CODEX.md) · [Claude 인수인계](docs/CLAUDE_HANDOFF.md). 설치·로그인 진단은 가능하다. 로그인된 실제 구독으로 제품 분석이 검증되지 않았고 같은 세션의 전체 도구 격리도 입증되지 않았다.
 
 아래를 모두 충족할 때만 GUI의 Codex 분석 제어를 연다.
 
