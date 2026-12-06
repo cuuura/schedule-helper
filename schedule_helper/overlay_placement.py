@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import ctypes
+import re
+from collections.abc import Sequence
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 DEFAULT_HOTKEY = 0x00060048  # Windows Forms Ctrl+Alt+H.
 PLACEMENTS = ("화면 위에 띄우기", "가장자리 접힘", "자리 확보")
@@ -52,14 +55,87 @@ def hotkey_native(encoded: int) -> tuple[int, int]:
     return modifiers, encoded & 0xFFFF
 
 
+Rect = tuple[int, int, int, int]  # x, y, width, height in logical (Qt) pixels
+
+ANCHORS = ("top-right", "bottom-right", "top-left", "bottom-left")
+ANCHOR_LABELS = {"top-right": "오른쪽 위", "bottom-right": "오른쪽 아래", "top-left": "왼쪽 위", "bottom-left": "왼쪽 아래"}
+SCREEN_RULES = ("last", "primary", "fixed")
+SCREEN_RULE_LABELS = {"last": "마지막에 둔 화면", "primary": "항상 주 모니터", "fixed": "특정 모니터 고정"}
+DEFAULT_ANCHOR = "top-right"
+DEFAULT_OFFSET = (16, 16)
+_MAX_OFFSET = 10000
+
+
+@dataclass(frozen=True)
+class ScreenInfo:
+    """One monitor as the placement math sees it. ``handle`` is the QScreen when there is one."""
+
+    name: str
+    geometry: Rect
+    available: Rect
+    ratio: float = 1.0
+    primary: bool = False
+    handle: Any = field(default=None, compare=False, hash=False, repr=False)
+
+
+@dataclass(frozen=True)
+class MonitorRef:
+    """A remembered monitor: its device name, and its position and size for when the name is not found."""
+
+    name: str
+    geometry: Rect
+
+    def encode(self) -> str:
+        return ",".join(map(str, self.geometry)) + "|" + self.name
+
+    @classmethod
+    def of(cls, screen: ScreenInfo) -> "MonitorRef":
+        return cls(screen.name, screen.geometry)
+
+    @classmethod
+    def decode(cls, raw: str | None) -> "MonitorRef | None":
+        if not raw or "|" not in raw:
+            return None
+        numbers, name = raw.split("|", 1)
+        try:
+            geometry = tuple(int(part) for part in numbers.split(","))
+        except ValueError:
+            return None
+        if len(geometry) != 4 or geometry[2] <= 0 or geometry[3] <= 0 or not name:
+            return None
+        return cls(name, geometry)
+
+
+def _decode_offset(raw: str | None) -> tuple[int, int]:
+    parts = (raw or "").split(",")
+    if len(parts) == 2 and all(part.isascii() and part.isdigit() and len(part) <= 5 for part in parts):
+        offset = int(parts[0]), int(parts[1])
+        if max(offset) <= _MAX_OFFSET:
+            return offset
+    return DEFAULT_OFFSET
+
+
 @dataclass(frozen=True)
 class OverlaySettings:
+    """``side`` is kept for older readers and is always the left/right half of ``anchor``."""
+
     placement: int = 0
     content: int = 3
     side: str = "right"
     hotkey: int = DEFAULT_HOTKEY
     hover_transparency: int = 85
     preparation_limit: int = 5
+    anchor: str = ""
+    offset: tuple[int, int] = DEFAULT_OFFSET
+    screen_rule: str = "last"
+    monitor: MonitorRef | None = None
+    return_original: bool = True
+
+    def __post_init__(self):
+        side = self.side if self.side in ("left", "right") else "right"
+        anchor = self.anchor if self.anchor in ANCHORS else f"top-{side}"
+        object.__setattr__(self, "anchor", anchor)
+        object.__setattr__(self, "side", anchor.rsplit("-", 1)[1])
 
     @classmethod
     def read(cls, store):
@@ -82,10 +158,115 @@ class OverlaySettings:
             transparency = 85
         limit = store.get_setting("overlay_preparation_limit", "5")
         limit = int(limit) if limit.isascii() and limit.isdigit() and len(limit) <= 2 else 5
-        return cls(int(placement) if placement in ("0", "1", "2") else 0,
-                   int(content) if content in ("0", "1", "2", "3") else 3,
-                   side if side in ("left", "right") else "right", hotkey,
-                   transparency if 0 <= transparency <= 100 else 85, limit)
+        # Migration: without overlay_anchor the old left/right choice is the matching top corner.
+        anchor = store.get_setting("overlay_anchor", "")
+        rule = store.get_setting("overlay_screen_rule", "last")
+        return cls(placement=int(placement) if placement in ("0", "1", "2") else 0,
+                   content=int(content) if content in ("0", "1", "2", "3") else 3,
+                   side=side if side in ("left", "right") else "right", hotkey=hotkey,
+                   hover_transparency=transparency if 0 <= transparency <= 100 else 85, preparation_limit=limit,
+                   anchor=anchor if anchor in ANCHORS else "",
+                   offset=_decode_offset(store.get_setting("overlay_offset")),
+                   screen_rule=rule if rule in SCREEN_RULES else "last",
+                   monitor=MonitorRef.decode(store.get_setting("overlay_monitor")),
+                   return_original=store.get_setting("overlay_return_original", "1") != "0")
+
+    @property
+    def position_key(self) -> tuple:
+        """Everything that decides where the panel goes."""
+        return (self.placement, self.anchor, self.offset, self.screen_rule, self.monitor, self.return_original)
+
+
+def anchor_values(anchor: str) -> dict[str, str]:
+    """Settings rows that store a corner (``overlay_side`` is written too so that older builds still read it)."""
+    return {"overlay_anchor": anchor, "overlay_side": anchor.rsplit("-", 1)[1]}
+
+
+POSITION_KEYS = ("overlay_anchor", "overlay_side", "overlay_offset", "overlay_screen_rule", "overlay_monitor",
+                 "overlay_return_original")
+
+
+def position_text(settings: OverlaySettings) -> str:
+    """Short description of the placement settings other than the monitor memory (for 기본값 복원)."""
+    text = ANCHOR_LABELS[settings.anchor]
+    if settings.offset != DEFAULT_OFFSET:
+        text += f" · 간격 {settings.offset[0]}, {settings.offset[1]}px"
+    if settings.screen_rule != "last":
+        text += " · " + SCREEN_RULE_LABELS[settings.screen_rule]
+    if not settings.return_original:
+        text += " · 원래 화면으로 복귀 끔"
+    return text
+
+
+# -- screen choice and placement math (pure: no Qt, so that monitor layouts can be faked in tests) ----------------
+def _primary(screens: Sequence[ScreenInfo]) -> ScreenInfo:
+    return next((screen for screen in screens if screen.primary), screens[0])
+
+
+def find_monitor(screens: Sequence[ScreenInfo], ref: MonitorRef | None) -> ScreenInfo | None:
+    """The remembered monitor by device name, else by exact position and size."""
+    if ref is None:
+        return None
+    return (next((screen for screen in screens if screen.name == ref.name), None)
+            or next((screen for screen in screens if screen.geometry == ref.geometry), None))
+
+
+def screen_at(screens: Sequence[ScreenInfo], x: int, y: int) -> ScreenInfo | None:
+    return next((screen for screen in screens
+                 if screen.geometry[0] <= x < screen.geometry[0] + screen.geometry[2]
+                 and screen.geometry[1] <= y < screen.geometry[1] + screen.geometry[3]), None)
+
+
+def resolve_screen(screens: Sequence[ScreenInfo], rule: str, monitor: MonitorRef | None, *,
+                   current: ScreenInfo | None = None, point: tuple[int, int] | None = None) -> ScreenInfo:
+    """Pick the screen for the panel.
+
+    last: the remembered monitor if present, else the primary one. Before anything is remembered, the screen the
+    panel already stands on, else the one under ``point`` (today's behaviour), else the primary one.
+    primary: always the primary monitor. fixed: the chosen monitor if present, else the primary one.
+    """
+    primary = _primary(screens)
+    if rule == "primary":
+        return primary
+    found = find_monitor(screens, monitor)
+    if rule == "fixed" or monitor is not None:
+        return found or primary
+    if current is not None:
+        kept = find_monitor(screens, MonitorRef.of(current))
+        if kept is not None:
+            return kept
+    return (screen_at(screens, *point) if point else None) or primary
+
+
+def place_panel(area: Rect, size: tuple[int, int], anchor: str, offset: tuple[int, int]) -> tuple[int, int]:
+    """Top-left of a panel of ``size`` placed ``offset`` from the anchor corner, always fully inside ``area``.
+
+    The clamp never touches the stored offsets: a work area that shrinks and grows back gives the same spot again.
+    """
+    left, top, width, height = area
+    panel_width, panel_height = size
+    x = left + offset[0] if anchor.endswith("left") else left + width - panel_width - offset[0]
+    y = top + offset[1] if anchor.startswith("top") else top + height - panel_height - offset[1]
+    return (max(left, min(x, left + width - panel_width)), max(top, min(y, top + height - panel_height)))
+
+
+def screen_number(screens: Sequence[ScreenInfo], screen: ScreenInfo) -> int:
+    """The N of "화면 N": the Windows display number when every screen has a unique one, else the list position."""
+    matches = [re.search(r"DISPLAY(\d+)\s*$", item.name, re.IGNORECASE) for item in screens]
+    if all(matches) and len({int(match.group(1)) for match in matches}) == len(screens):
+        return int(matches[list(screens).index(screen)].group(1))
+    return list(screens).index(screen) + 1
+
+
+def screen_label(screens: Sequence[ScreenInfo], screen: ScreenInfo) -> str:
+    width, height = round(screen.geometry[2] * screen.ratio), round(screen.geometry[3] * screen.ratio)
+    text = f"화면 {screen_number(screens, screen)} · {width}×{height}"
+    return text + " · 주 모니터" if screen.primary else text
+
+
+def placement_summary(screens: Sequence[ScreenInfo], screen: ScreenInfo | None, anchor: str) -> str:
+    where = ANCHOR_LABELS[anchor]
+    return f"화면 {screen_number(screens, screen)} · {where}" if screen is not None and screen in screens else where
 
 
 def select_tasks(tasks: tuple, mode: int, group, preparation_limit=5) -> list:

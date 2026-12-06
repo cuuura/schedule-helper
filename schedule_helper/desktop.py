@@ -1317,6 +1317,7 @@ class Workspace(QMainWindow):
     def attach_overlay(self, overlay):
         self.overlay = overlay
         overlay.set_workspace(self)
+        overlay.set_placement_committer(self.preferences_panel.commit_placement)
         overlay.recovery_available_changed.connect(self.recovery_button.setVisible)
         self.recovery_button.setVisible(overlay.recovery_available)
 
@@ -1411,6 +1412,7 @@ def main(argv=None):
         menu.addAction("대시보드",window.open_dashboard)
         menu.addAction("빠른 입력",window.open_input)
         menu.addAction("상시 패널 표시 / 숨김",window.overlay._toggle_visible)
+        window.overlay.add_tray_position_menu(menu)
         recovery_action = menu.addAction("복구 요약…", window.open_reminder_recovery)
         recovery_action.setVisible(window.overlay.recovery_available)
         window.overlay.recovery_available_changed.connect(recovery_action.setVisible)

@@ -41,7 +41,7 @@ class OverlayNotificationTests(unittest.TestCase):
         content = heading.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, style_option, heading)
         self.assertGreaterEqual(content.width(), heading.fontMetrics().horizontalAdvance(heading.text()))
         dashboard = overlay.header.findChild(QPushButton, "dashboard")
-        self.assertEqual(dashboard.accessibleName(), "대시보드 열기")
+        self.assertEqual(dashboard.accessibleName(), "패널 메뉴")  # ≡ opens the menu that holds 대시보드 열기
         self.assertTrue(overlay.header.rect().contains(dashboard.geometry()))
 
     def test_alert_can_mute_only_its_task_without_completing_it(self):

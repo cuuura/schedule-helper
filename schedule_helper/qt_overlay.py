@@ -4,20 +4,22 @@ from __future__ import annotations
 
 import ctypes
 import sys
-from collections.abc import Callable, Iterable, Mapping
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from ctypes import wintypes
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QPoint, QRect, QTimer, Qt, Signal
-from PySide6.QtGui import QCursor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QActionGroup, QCursor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLayout,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -28,8 +30,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .overlay_placement import (DEFAULT_HOTKEY, OverlaySettings, WindowsAppBar,
-                                hotkey_native, hotkey_text, select_tasks)
+from .overlay_placement import (ANCHORS, ANCHOR_LABELS, DEFAULT_HOTKEY, DEFAULT_OFFSET, POSITION_KEYS, MonitorRef, OverlaySettings,
+                                ScreenInfo, WindowsAppBar, anchor_values, find_monitor, hotkey_native, hotkey_text,
+                                place_panel, placement_summary, resolve_screen, screen_label, screen_number,
+                                select_tasks)
 from .display_text import current_day, is_overdue_label, schedule_date, schedule_from_iso, split_overdue
 from .waiting import recheck_text
 
@@ -233,7 +237,8 @@ class OverlayController(QObject):
     def __init__(self, open_dashboard: Callable[[], Any], open_quick: Callable[[], Any],
                  complete_task: Callable[[Any], Any], *, settings: Any = None,
                  open_review: Callable[[], Any] | None = None, open_pending: Callable[[], Any] | None = None,
-                 open_task: Callable[[int], Any] | None = None, wait_task: Callable[[int], Any] | None = None) -> None:
+                 open_task: Callable[[int], Any] | None = None, wait_task: Callable[[int], Any] | None = None,
+                 screens: Callable[[], Sequence[ScreenInfo]] | None = None) -> None:
         app = QApplication.instance()
         if app is None:
             raise RuntimeError("Create a QApplication before the overlay.")
@@ -251,7 +256,16 @@ class OverlayController(QObject):
         self._actual_placement = 0
         self._queued_placement = False
         self._placing = False
-        self._previous_area = None
+        self._screens_source = screens or self._qt_screens
+        self.cursor_pos: Callable[[], QPoint] = QCursor.pos
+        self._target: ScreenInfo | None = None
+        self._screen_key: tuple = ()
+        self._reserved_for: tuple | None = None
+        self._committer: Callable[..., bool] | None = None
+        self.settle_seconds = 2.0  # a changed monitor layout must stay unchanged this long before it is remembered
+        self.clock: Callable[[], float] = time.monotonic
+        self._shape: tuple = ()
+        self._shape_since = 0.0
         self._hide_fallback = None
         self._events = _WindowsEvents(self) if self._windows else None
         self._installed = False
@@ -277,7 +291,7 @@ class OverlayController(QObject):
         self._tray: QSystemTrayIcon | None = None
         self._tray_unconfirmed: Callable[[], Any] | None = None
         self._after_resume: Callable[[], Any] | None = None
-        self._screen = None
+        self._screen = None  # the QScreen of _target (None for injected test screens)
         self._recovery: tuple[int, int, int, int] = (0, 0, 0, 0)
         self._recovery_overdue = 0
         self._inactive_interval: tuple[datetime, datetime] | None = None
@@ -295,9 +309,10 @@ class OverlayController(QObject):
         head.addWidget(self._heading, 1)
         self._count = _text("미완료 0", "countChip")
         head.addWidget(self._count)
-        dashboard = _button("≡", "dashboard", self._visit_dashboard)
-        dashboard.setAccessibleName("대시보드 열기")
-        dashboard.setToolTip("대시보드 열기")
+        dashboard = _button("≡", "dashboard", self._open_menu)
+        dashboard.setAccessibleName("패널 메뉴")
+        dashboard.setAccessibleDescription("대시보드 열기와 패널 위치")
+        dashboard.setToolTip("패널 메뉴 · 대시보드 열기, 패널 위치")
         dashboard.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         dashboard.setFixedSize(29, 27)
         head.addWidget(dashboard)
@@ -357,6 +372,7 @@ class OverlayController(QObject):
         self._app.aboutToQuit.connect(self.close)
         self._app.screenRemoved.connect(lambda *_: self._queue_placement())
         self._app.screenAdded.connect(lambda *_: self._queue_placement())
+        self._app.primaryScreenChanged.connect(lambda *_: self._queue_placement())
         self._draw_tasks()
 
     @staticmethod
@@ -374,8 +390,9 @@ class OverlayController(QObject):
             return
         if not self._installed:
             self._install_shortcuts()
-        self._screen = self._app.screenAt(QCursor.pos()) or self._app.primaryScreen()
-        self._place()
+        self._target = None  # a fresh show may pick the screen under the pointer again
+        self._track_layout(tuple(self._screens_source()))
+        self._place(point=self.cursor_pos())
         self._visible = True
         self._timer.start()
         self._poll_pointer()
@@ -528,7 +545,7 @@ class OverlayController(QObject):
                     self._make_hide_fallback(before.hotkey)
                 raise ValueError("다른 프로그램이 사용 중인 단축키입니다.")
         self._preferences = requested
-        if self._visible and (before.placement, before.side) != (requested.placement, requested.side):
+        if self._visible and before.position_key != requested.position_key:
             if not self._place():
                 self._preferences = before
                 if hotkey_changed:
@@ -556,28 +573,220 @@ class OverlayController(QObject):
         def apply():
             self._queued_placement = False
             if self._visible:
-                self._poll_pointer()
-                if self._preferences.placement == 2:
+                self.refresh_screens()
+                if self._preferences.placement == 2:  # TaskbarCreated / AppBar notifications: reserve again
                     self._place()
         QTimer.singleShot(0, apply)
 
-    def _place(self) -> bool:
+    def _place(self, *, point: QPoint | None = None) -> bool:
         if self._placing:
             return True
         self._placing = True
         try:
+            infos = tuple(self._screens_source())
+            if not infos:
+                return True  # no monitor right now (e.g. while the session is locked): keep the last place
+            self._resolve_target(infos, point)
             return self._apply_placement()
         finally:
             self._placing = False
+
+    # -- screens ---------------------------------------------------------------------------------------------
+    def _qt_screens(self) -> list[ScreenInfo]:
+        primary = self._app.primaryScreen()
+        result = []
+        for screen in self._app.screens():
+            geometry, area = screen.geometry(), screen.availableGeometry()
+            result.append(ScreenInfo(screen.name(), (geometry.x(), geometry.y(), geometry.width(), geometry.height()),
+                                     (area.x(), area.y(), area.width(), area.height()), screen.devicePixelRatio(),
+                                     screen == primary, screen))
+        return result
+
+    def _layout_changed(self, infos: Sequence[ScreenInfo]) -> bool:
+        if self._actual_placement != 2:
+            return tuple(infos) != self._screen_key
+        # An AppBar changes the monitor's work area itself; reacting to that would re-reserve in a loop.
+        def shape(items):
+            return tuple((info.name, info.geometry, info.ratio, info.primary) for info in items)
+        return shape(infos) != shape(self._screen_key)
+
+    def _resolve_target(self, infos: Sequence[ScreenInfo], point: QPoint | None = None) -> None:
+        settings = self._preferences
+        self._target = resolve_screen(infos, settings.screen_rule, settings.monitor, current=self._target,
+                                      point=(point.x(), point.y()) if point is not None else None)
+        self._screen = self._target.handle
+        self._screen_key = tuple(infos)
+
+    def _track_layout(self, infos: Sequence[ScreenInfo]) -> None:
+        shape = tuple((info.name, info.geometry, info.primary) for info in infos)
+        if shape != self._shape:
+            self._shape, self._shape_since = shape, self.clock()
+
+    def _adopt_substitute(self, infos: Sequence[ScreenInfo]) -> None:
+        """Return-to-original is off: once the layout has been stable, the substitute screen becomes the remembered one.
+
+        Never while the screen list is empty or inside the settle window, so a transient disconnect (sleep, remote
+        session, dock) cannot overwrite the user's monitor. Placement itself has already moved to stay visible.
+        """
+        settings, target = self._preferences, self._target
+        if (not infos or target is None or settings.screen_rule != "last" or settings.monitor is None
+                or settings.return_original or find_monitor(infos, settings.monitor) is not None
+                or self.clock() - self._shape_since < self.settle_seconds):
+            return
+        self._commit_placement({"overlay_monitor": MonitorRef.of(target).encode()}, logged=False)
+
+    def refresh_screens(self) -> None:
+        """Re-place the panel after monitors were added or removed or a work area changed."""
+        if self._visible:
+            self._poll_pointer()
+
+    def screens(self) -> tuple[ScreenInfo, ...]:
+        return tuple(self._screens_source())
+
+    def placement_summary(self) -> str:
+        infos = self.screens()
+        target = self._target
+        if target is not None:
+            target = next((info for info in infos if info.name == target.name and info.geometry == target.geometry), None)
+        return placement_summary(infos, target, self._preferences.anchor)
+
+    # -- placement menus and their changes -------------------------------------------------------------------
+    def set_placement_committer(self, committer: Callable[..., bool] | None) -> None:
+        """``committer(label, values, logged=True)`` applies setting values like the settings page does."""
+        self._committer = committer
+
+    def _commit_placement(self, values: dict[str, str | None], *, logged: bool = True) -> bool:
+        if self._committer is not None:
+            return self._committer("패널 위치", values, logged=logged)
+        store = self._settings_store  # standalone panel: same order as the settings page (live first, then store)
+        before = self._preferences
+
+        class _View:
+            def get_setting(_, key, default=None):
+                if key in values:
+                    return default if values[key] is None else values[key]
+                return store.get_setting(key, default) if store is not None else default
+        try:
+            self.configure(OverlaySettings.read(_View()))
+            if store is not None:
+                for key, value in values.items():
+                    store.set_setting(key, value)
+        except Exception:
+            self.configure(before)
+            return False
+        return True
+
+    def _current_monitor_value(self) -> dict[str, str | None]:
+        # Only the "last used" rule follows the screen the panel is on; other rules keep their own choice.
+        if self._preferences.screen_rule == "last" and self._target is not None:
+            return {"overlay_monitor": MonitorRef.of(self._target).encode()}
+        return {}
+
+    def choose_screen(self, screen: ScreenInfo) -> bool:
+        values: dict[str, str | None] = {"overlay_monitor": MonitorRef.of(screen).encode()}
+        if self._preferences.screen_rule == "primary":
+            values["overlay_screen_rule"] = None  # picking a screen means "last used" again
+        return self._commit_placement(values)
+
+    def choose_corner(self, anchor: str) -> bool:
+        return self._commit_placement({**anchor_values(anchor), "overlay_offset": None,
+                                       **self._current_monitor_value()})
+
+    @staticmethod
+    def _default_position_values() -> dict[str, str | None]:
+        values = dict.fromkeys(POSITION_KEYS)
+        values.pop("overlay_return_original")  # a preference, not a position
+        return values
+
+    def reset_position(self) -> bool:
+        """Default corner and gaps; the panel stays on the screen it is on."""
+        return self._commit_placement(self._default_position_values())
+
+    def reset_position_to_primary(self) -> bool:
+        """Tray reset: primary screen, default corner and gaps, and the panel is shown."""
+        infos = self.screens()
+        values = self._default_position_values()
+        if infos:
+            primary = next((info for info in infos if info.primary), infos[0])
+            values["overlay_monitor"] = MonitorRef.of(primary).encode()
+        self._target = None
+        ok = self._commit_placement(values)
+        if not self._visible:
+            self.show()
+        else:
+            self.refresh_screens()
+        return ok
+
+    def fill_position_menu(self, menu: QMenu, prefix: str = "overlay.menu") -> None:
+        """(Re)build the entries of the 패널 위치 submenu: screens, corners, default position."""
+        menu.clear()
+        infos = self.screens()
+        current = self._target
+        screens = menu.addMenu("다른 화면으로")
+        screens.setObjectName(f"{prefix}.screens")
+        group = QActionGroup(screens)
+        for info in infos:
+            action = screens.addAction(screen_label(infos, info))
+            action.setObjectName(f"{prefix}.screen.{screen_number(infos, info)}")
+            action.setCheckable(True)
+            action.setActionGroup(group)
+            action.setChecked(current is not None and info.name == current.name and info.geometry == current.geometry)
+            action.triggered.connect(lambda _checked=False, chosen=info: self.choose_screen(chosen))
+        menu.addSeparator()
+        corners = QActionGroup(menu)
+        for anchor in ANCHORS:
+            action = menu.addAction(ANCHOR_LABELS[anchor])
+            action.setObjectName(f"{prefix}.corner.{anchor}")
+            action.setCheckable(True)
+            action.setActionGroup(corners)
+            action.setChecked(anchor == self._preferences.anchor)
+            action.triggered.connect(lambda _checked=False, chosen=anchor: self.choose_corner(chosen))
+        menu.addSeparator()
+        default = menu.addAction("기본 위치로 되돌리기")
+        default.setObjectName(f"{prefix}.position.reset" if prefix == "overlay.menu" else f"{prefix}.default")
+        default.triggered.connect(lambda _checked=False: self.reset_position())
+
+    def build_menu(self) -> QMenu:
+        menu = QMenu(self.header)
+        menu.setObjectName("overlay.menu")
+        menu.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        dashboard = menu.addAction("대시보드 열기")
+        dashboard.setObjectName("overlay.menu.dashboard")
+        dashboard.triggered.connect(lambda _checked=False: self._visit_dashboard())
+        position = menu.addMenu("패널 위치")
+        position.setObjectName("overlay.menu.position")
+        self.fill_position_menu(position)
+        return menu
+
+    def _open_menu(self) -> None:
+        menu = self.build_menu()
+        menu.aboutToHide.connect(menu.deleteLater)
+        button = self.header.findChild(QPushButton, "dashboard")
+        menu.popup(button.mapToGlobal(QPoint(button.width() - menu.sizeHint().width(), button.height())))
+
+    def add_tray_position_menu(self, menu: QMenu) -> tuple[QMenu, QAction]:
+        """Add 패널 위치 and 패널 위치 초기화 to the tray menu; the submenu follows monitor changes."""
+        submenu = menu.addMenu("패널 위치")
+        submenu.setObjectName("tray.position")
+        submenu.aboutToShow.connect(lambda: self.fill_position_menu(submenu, "tray.position"))
+        self.fill_position_menu(submenu, "tray.position")
+        reset = menu.addAction("패널 위치 초기화")
+        reset.setObjectName("tray.position.reset")
+        reset.triggered.connect(lambda _checked=False: self.reset_position_to_primary())
+        return submenu, reset
 
     def _apply_placement(self) -> bool:
         requested = self._preferences.placement
         if self._appbar and requested != 2:
             self._appbar.remove()
         if requested == 2 and self._appbar:
+            reserved_for = (self._target.name, self._target.geometry, self._preferences.side)
+            if self._appbar.registered and self._reserved_for != reserved_for:
+                self._appbar.remove()  # another monitor or edge: give the old strip back first
             if not self._appbar.registered:
                 self._place_floating(0)
-            scale = self._screen.devicePixelRatio()
+            self._reserved_for = reserved_for
+            scale = self._target.ratio
             reserved = self._appbar.reserve(self._hotkey_window, self._preferences.side, round(_PANEL_WIDTH * scale))
             if reserved:
                 x, y, width, height = reserved
@@ -598,17 +807,17 @@ class OverlayController(QObject):
         return requested != 2
 
     def _place_floating(self, mode: int) -> None:
-        area = self._screen.availableGeometry()
-        self._previous_area = area
-        width = min(_PANEL_WIDTH, area.width())
-        header_height = min(_HEADER_HEIGHT, max(1, area.height() // 4))
-        body_height = min(_PANEL_HEIGHT, max(1, area.height() - header_height - 24))
-        margin = 0 if mode == 1 else 16
-        if self._preferences.side == "left":
-            x = min(area.right() + 1 - width, area.left() + margin)
+        area = self._target.available
+        width = min(_PANEL_WIDTH, area[2])
+        header_height = min(_HEADER_HEIGHT, max(1, area[3] // 4))
+        body_height = min(_PANEL_HEIGHT, max(1, area[3] - header_height - 24))
+        settings = self._preferences
+        if mode == 1:  # 가장자리 접힘: flush with the chosen side, vertical position as before
+            anchor, offset = f"top-{settings.side}", (0, DEFAULT_OFFSET[1])
         else:
-            x = max(area.left(), area.right() + 1 - width - margin)
-        y = min(area.top() + 16, area.bottom() + 1 - header_height - body_height)
+            anchor, offset = settings.anchor, settings.offset
+        # The clamp inside place_panel keeps header and body in the work area; stored offsets are never changed.
+        x, y = place_panel(area, (width, header_height + body_height), anchor, offset)
         # Both floating windows share one width. Platform fonts and style changes
         # may otherwise make the header layout resize its top-level window.
         for part in (self.header, self.body):
@@ -651,13 +860,13 @@ class OverlayController(QObject):
     def _poll_pointer(self) -> None:
         if not self._visible:
             return
-        if self._screen not in self._app.screens():
-            if self._appbar:
+        infos = tuple(self._screens_source())
+        self._track_layout(infos)
+        if infos and self._layout_changed(infos):
+            if self._appbar and self._screen is not None and self._screen not in self._app.screens():
                 self._appbar.remove()
-            self._screen = self._app.screenAt(QCursor.pos()) or self._app.primaryScreen()
             self._place()
-        elif self._actual_placement != 2 and self._previous_area != self._screen.availableGeometry():
-            self._place()
+        self._adopt_substitute(infos)
         cursor = QCursor.pos()
         should_show = (self._actual_placement != 1 or self._editing or self.header.frameGeometry().contains(cursor) or
                        (self.body.isVisible() and self.body.frameGeometry().contains(cursor)))

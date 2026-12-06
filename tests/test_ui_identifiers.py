@@ -110,6 +110,37 @@ class UiIdentifierTests(unittest.TestCase):
             if count:
                 self.assertTrue(preset_option(self.window.preferences_panel, key, count - 1))
 
+    def test_panel_position_menu_ids_and_text_are_pinned(self):
+        """Overlay header ≡ menu and tray menu: stable names for UI Automation and the packaged smoke."""
+        from PySide6.QtGui import QAction as Action
+        from PySide6.QtWidgets import QMenu
+        from schedule_helper.overlay_placement import ScreenInfo
+        from schedule_helper.qt_overlay import OverlayController
+        screens = [ScreenInfo("\\.\DISPLAY1", (0, 0, 1920, 1080), (0, 0, 1920, 1040), 1.0, True),
+                   ScreenInfo("\\.\DISPLAY2", (-1920, 0, 1920, 1080), (-1920, 0, 1920, 1080))]
+        overlay = OverlayController(lambda: None, lambda: None, lambda _: None, screens=lambda: screens)
+        self.addCleanup(overlay.close)
+        menu = overlay.build_menu()
+        self.addCleanup(menu.deleteLater)
+        tray = QMenu()
+        self.addCleanup(tray.deleteLater)
+        submenu, reset = overlay.add_tray_position_menu(tray)
+        expected = {
+            "overlay.menu.dashboard": "대시보드 열기",
+            "overlay.menu.screen.1": "화면 1 · 1920×1080 · 주 모니터", "overlay.menu.screen.2": "화면 2 · 1920×1080",
+            "overlay.menu.corner.top-right": "오른쪽 위", "overlay.menu.corner.bottom-right": "오른쪽 아래",
+            "overlay.menu.corner.top-left": "왼쪽 위", "overlay.menu.corner.bottom-left": "왼쪽 아래",
+            "overlay.menu.position.reset": "기본 위치로 되돌리기",
+        }
+        for name, text in expected.items():
+            found = menu.findChildren(Action, name)
+            self.assertEqual([action.text() for action in found], [text], name)
+        for name, title in (("overlay.menu.position", "패널 위치"), ("overlay.menu.screens", "다른 화면으로")):
+            self.assertEqual([m.title() for m in menu.findChildren(QMenu, name)], [title], name)
+        self.assertEqual((submenu.objectName(), submenu.title(), reset.objectName(), reset.text()),
+                         ("tray.position", "패널 위치", "tray.position.reset", "패널 위치 초기화"))
+        self.assertEqual([a.text() for a in submenu.findChildren(Action, "tray.position.default")], ["기본 위치로 되돌리기"])
+
 
 if __name__ == "__main__":
     unittest.main()

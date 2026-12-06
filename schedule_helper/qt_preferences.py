@@ -30,7 +30,8 @@ from .desktop_timing import (
     DEFAULT_AGGRESSIVE_MINUTES, DEFAULT_DATE_ONLY_ALERT_TIME, KST, MODE_LABELS, NotificationPreferences, reminder_stages,
 )
 from .korean_holidays import KOREAN_HOLIDAYS
-from .overlay_placement import DEFAULT_HOTKEY, FILTERS, PLACEMENTS, OverlaySettings, hotkey_text, parse_hotkey
+from .overlay_placement import (ANCHOR_LABELS, DEFAULT_HOTKEY, FILTERS, PLACEMENTS, POSITION_KEYS, OverlaySettings,
+                                anchor_values, hotkey_text, parse_hotkey, position_text)
 from .qt_settings_nav import confirm_reset
 from .settings_changes import SettingsChangeLog
 
@@ -384,8 +385,10 @@ class PreferencesPanel(QWidget):
 
     def _panel_summary(self) -> str:
         value = OverlaySettings.read(self.store)
-        side = "왼쪽" if value.side == "left" else "오른쪽"
-        return f"위치 {side} · 마우스를 올리면 {100 - value.hover_transparency}%만 보임 · 준비 업무 최대 {value.preparation_limit}건"
+        live = self._overlay() if self._overlay else None
+        summary = getattr(live, "placement_summary", None)
+        where = summary() if summary else ANCHOR_LABELS[value.anchor]
+        return f"위치 {where} · 마우스를 올리면 {100 - value.hover_transparency}%만 보임 · 준비 업무 최대 {value.preparation_limit}건"
 
     def _workday_summary(self) -> str:
         connection = self.store._connection
@@ -489,6 +492,22 @@ class PreferencesPanel(QWidget):
         self.changed()
         return True
 
+    def commit_placement(self, label: str, values: dict[str, Any], *, logged: bool = True) -> bool:
+        """The panel's own menus (header ≡, tray) apply a placement change here, like the settings page does."""
+        old = {key: self._read_value(key) for key in values}
+        if all(old[key] == value for key, value in values.items()):
+            return True
+        try:
+            self._apply_values(values)  # live.configure first; a failure restores the panel and writes nothing
+        except (OSError, ValueError, DatabaseError) as error:
+            self._report(f"패널 위치를 바꾸지 못했습니다. {error}")
+            return False
+        if logged:
+            self._log_change("overlay.position", label, old, dict(values))
+        self.refresh_saved_settings()
+        self.changed()
+        return True
+
     def _log_change(self, log_key: str | None, label: str, old: dict[str, Any], new: dict[str, Any]) -> None:
         keys = tuple(new)
         if len(keys) == 1:
@@ -533,7 +552,7 @@ class PreferencesPanel(QWidget):
             ("notification_quiet_hours", "조용한 시간", None, (store.get_setting("notification_quiet_hours") or "없음"), "없음"),
             ("notification_date_only_time", "시각 미명시 마감 알림", None,
              current_values.date_only_alert.strftime("%H:%M"), DEFAULT_DATE_ONLY_ALERT_TIME.strftime("%H:%M")),
-            ("overlay_side", "패널 위치", None, "왼쪽" if current_overlay.side == "left" else "오른쪽", "오른쪽"),
+            ("overlay_side", "패널 위치", None, position_text(current_overlay), position_text(default_overlay)),
             ("overlay_hover_transparency", _VISIBLE_TITLE, None, f"{100 - current_overlay.hover_transparency}%",
              f"{100 - default_overlay.hover_transparency}%"),
             ("overlay_preparation_limit", "일반 준비 업무 최대 건수", None, f"{current_overlay.preparation_limit}건",
@@ -564,6 +583,8 @@ class PreferencesPanel(QWidget):
                 "되돌리기로 한 번에 취소할 수 있습니다."):
             return False
         values = {key: default for key, _, default, _, _ in plan}
+        if "overlay_side" in values:  # the position row stands for the corner, gaps and screen rule together
+            values.update(dict.fromkeys(POSITION_KEYS))
         old = {key: self._read_value(key) for key in values}
         try:
             self._apply_values(values)
@@ -976,7 +997,8 @@ class PreferencesPanel(QWidget):
 
         def commit_side(_index):
             if not self._syncing and side.currentData() != OverlaySettings.read(store).side:
-                self._commit("side", "패널 위치", {_OVERLAY_FIELDS["side"]: side.currentData()})
+                vertical = OverlaySettings.read(store).anchor.split("-")[0]
+                self._commit("side", "패널 위치", anchor_values(f"{vertical}-{side.currentData()}"))
 
         def commit_transparency():
             stored = 100 - transparency.value()
