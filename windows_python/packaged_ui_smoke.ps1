@@ -387,6 +387,29 @@ function Request-WorkspaceReset($Window, [switch]$ExpandSettings) {
     return $row
 }
 
+function Confirm-WorkspaceResetPaths($Dialog) {
+    $database = Join-Path $local 'ScheduleHelper\data\schedule.db'
+    $backupDirectory = Join-Path (Split-Path -Parent $database) 'schedule-automatic-backups'
+    $details = Wait-Control $Dialog '경로 자세히 보기' $button
+    Click-Control $Dialog $details
+    $visiblePaths = {
+        foreach ($control in $Dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any)) {
+            $current = $control.Current
+            if ($current.IsOffscreen -or $current.ControlType -eq $button) { continue }
+            $value = Read-Control $control
+            if ($value.IndexOf($database, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+                $value.IndexOf($backupDirectory, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                return $true
+            }
+        }
+        return $false
+    }
+    [void](Wait-For 'Expanded reset details contain both complete isolated paths' $visiblePaths)
+    # Qt changes the text on the same native action when its detail pane expands.
+    Click-Control $Dialog $details
+    [void](Wait-For 'Collapse reset paths before capturing the confirmation' { -not (& $visiblePaths) })
+}
+
 function Open-WorkspaceReset($Window, $Row) {
     Click-Control $Window $Row
     [Windows.Forms.SendKeys]::SendWait('{ENTER}')
@@ -394,12 +417,12 @@ function Open-WorkspaceReset($Window, $Row) {
     $content = ($dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any) | ForEach-Object {
         if (-not $_.Current.IsOffscreen) { $_.Current.Name }
     }) -join "`n"
-    $database = Join-Path $local 'ScheduleHelper\data\schedule.db'
-    foreach ($fragment in @($database, '원본 사본', '업무 이력', '반복', '습관', '사용자 설정', '업무 구분', '연결 경로의 원래 파일', '30일', '복구', '종료')) {
+    foreach ($fragment in @('원본 사본', '업무 이력', '반복', '습관', '사용자 설정', '업무 구분', '연결 경로의 원래 파일', '30일', '복구', '종료')) {
         if ($content.IndexOf($fragment, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
             throw "Reset confirmation did not show [$fragment]"
         }
     }
+    Confirm-WorkspaceResetPaths $dialog
     return $dialog
 }
 
