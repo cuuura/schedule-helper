@@ -23,3 +23,16 @@ Codex는 연결·선택할 수 있으며 자료 분석은 보류한다. 이번 �
 XLS의 1900/1904 날짜 체계를 따로 시험했다. 1900 체계의 일련번호 60은 실재하지 않는 날짜이므로 마감 후보에서 제외한다. DOCX·HWPX에서 경계가 확인되는 표는 같은 행의 업무와 날짜를 함께 유지한다. 구형 Word 본문에서 표의 행을 복원할 수 없으면 원본을 보존하고 캡처로 다시 접수할 수 있게 안내한다. 구형 HWP는 독립 본문을 읽고 행 경계를 확인할 수 없는 표를 제외한다. 암호·손상·표 판독 실패, CSV 행의 열 수 불일치는 각각의 사유를 표시한다. 기관 문서의 전체 판독 정확도는 미측정이다. [형식별 판독 시험](../../tests/test_documents.py)
 
 제품 커밋 `491937b`의 독립 작업 폴더에서 `python -m windows_python.test_suite`를 실행했다. Linux 회귀 68개 모듈에서 382개 통과, 3개 건너뜀, 실패 0개였다. 문서 판독 14개는 미리보기 한계 뒤에서 표 기호가 나오는 DOC·HWP도 포함한다. 별도 공개 참고 파일은 DOC 48자, HWP 142자가 부분 판독됐으며 두 파일 모두 원본 바이트를 보존했다.
+
+## 배포 EXE 결과
+
+같은 제품 커밋의 Windows 태그 빌드에서 68개 모듈 385개 시험이 모두 통과했고 건너뜀은 0개였다. `windows_python/packaged_ui_smoke.ps1`의 마우스·키보드 조작, `python -m windows_python.package_smoke`의 설치·포터블 실행과 기존 버전 복구 시험이 통과했다. `python -m windows_python.capture`에서 실제 패키지의 영구 삭제 확인창을 열고 취소가 기본 버튼인지 검사한 뒤 닫았다. [태그 빌드 전체 로그](https://github.com/cuuura/schedule-helper/actions/runs/47604033487)
+
+| 조작 | Windows EXE에서 캡처한 화면 |
+|---|---|
+| 선택 없이 설정 진입 | [두 에이전트와 미선택 상태](../ux/rc12/ScheduleHelper-ui-smoke-02-connection-settings.png) |
+| Codex를 선택한 직후 | [현재 수신처와 분석 보류 안내](../ux/rc12/ScheduleHelper-ui-smoke-05-codex-selected.png) |
+| 직접 등록하고 앱 재시작 후 조회 | [저장된 업무 조회](../ux/rc12/ScheduleHelper-ui-smoke-03-restarted-local-query.png) |
+| 단일 업무 삭제 요청의 최종 확인 | [대상 업무·원본 범위·백업 안내](../ux/rc12/ScheduleHelper-deletion.png) |
+
+릴리즈에서 설치 EXE(31,397,604바이트), 포터블 ZIP(44,658,881바이트), 선택형 음성 ZIP(39,943,211바이트)을 다시 내려받아 각 SHA-256과 Windows 태그 산출물의 바이트가 일치함을 확인했다. [RC12 릴리즈](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc12)
