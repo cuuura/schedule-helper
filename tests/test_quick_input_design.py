@@ -51,6 +51,49 @@ class QuickInputDesignTests(unittest.TestCase):
             finally:
                 dialog.close()
 
+    def test_two_capture_pages_keep_analysis_visible_and_show_only_existing_source_text(self):
+        from schedule_helper.desktop import apply_theme
+        from schedule_helper.desktop_store import DesktopStore
+        from schedule_helper.qt_input import QuickInput
+
+        apply_theme(self.app)
+        root = Path(__file__).resolve().parents[1] / "examples" / "registration"
+        images = [("image/png", (root / f"notice-page-{index}.png").read_bytes()) for index in (1, 2)]
+        body = "교육자료 배부 대상은 2학년입니다"
+        memo = "두 페이지를 한 공문으로 등록"
+        with TemporaryDirectory() as directory, DesktopStore(Path(directory) / "captures.db") as store:
+            store.set_setting("ai_engine", "claude-code")
+            capture = store.create_source("", images, memo)
+            mixed = store.create_source(body, images, memo)
+            dialog = QuickInput(store, source_id=capture)
+            try:
+                dialog.show()
+                dialog.resize(620, 570)
+
+                def check_source(expected, *, preview):
+                    dialog.source_id = expected
+                    dialog.reload()
+                    self.app.processEvents()
+                    self.assertEqual(dialog.memo.text(), memo)
+                    self.assertEqual([dialog.preview.itemAt(i).widget().accessibleName() for i in range(2)],
+                                     ["원본 캡처 1", "원본 캡처 2"])
+                    self.assertEqual(dialog.original.isVisible(), preview)
+                    self.assertEqual(dialog.content_label.isVisible(), preview)
+                    self.assertEqual(dialog.original.toPlainText(), body if preview else "")
+                    control = dialog.analyze_button
+                    bounds = control.rect().translated(control.mapTo(dialog, control.rect().topLeft()))
+                    self.assertTrue(dialog.rect().contains(bounds), (dialog.rect(), bounds))
+                    self.assertIs(dialog.childAt(bounds.center()), control)
+
+                check_source(capture, preview=False)
+                check_source(mixed, preview=True)
+                check_source(capture, preview=False)
+                self.assertEqual(store.tasks(), [])
+                self.assertFalse(store.source(capture)["has_receipt"])
+                self.assertFalse(store.source(mixed)["has_receipt"])
+            finally:
+                dialog.close()
+
     def test_minimum_width_keeps_source_actions_and_native_checking_available(self):
         from schedule_helper.desktop_store import DesktopStore
         from schedule_helper.qt_input import QuickInput
@@ -135,11 +178,10 @@ class QuickInputDesignTests(unittest.TestCase):
                 for _ in range(20):
                     if dialog.focusWidget() is dialog.analyze_button:
                         break
-                    self.assertTrue(dialog.scroll.focusNextChild())
+                    self.assertTrue(dialog.focusNextChild())
                 self.assertIs(dialog.focusWidget(), dialog.analyze_button)
-                viewport = dialog.scroll.viewport()
-                action_center = dialog.analyze_button.mapTo(viewport, dialog.analyze_button.rect().center())
-                self.assertTrue(viewport.rect().contains(action_center))
+                action_center = dialog.analyze_button.mapTo(dialog, dialog.analyze_button.rect().center())
+                self.assertIs(dialog.childAt(action_center), dialog.analyze_button)
             finally:
                 dialog.close()
                 self.app.processEvents()

@@ -8,12 +8,12 @@ from html import escape
 from pathlib import Path
 from sqlite3 import DatabaseError
 
-from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QSize, Qt, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut, QPixmap, QTextDocument, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
     QFrame, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
-    QScrollArea, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from .claude import ClaudeError, build_source_prompt, disable_ai_for_session, session_block_reason
@@ -120,6 +120,7 @@ _QUICK_INPUT_STYLE = """
 QDialog#quickInput {background:#f4f7fb;color:#172b43;}
 QScrollArea#quickViewport {border:0;}
 QWidget#quickCanvas {background:#f4f7fb;}
+QWidget#quickFooter {background:#f4f7fb;border-top:1px solid #d6e0eb;}
 QFrame#quickSource {background:white;border:1px solid #d6e0eb;border-radius:12px;}
 QLabel#quickSourceTitle {color:#203b59;font-size:12pt;font-weight:700;}
 QLabel#quickSection {color:#243e59;font-size:11pt;font-weight:700;}
@@ -238,7 +239,8 @@ class QuickInput(QDialog):
         self.scroll.setObjectName("quickViewport")
         self.scroll.setAccessibleName("빠른 입력 화면")
         self.scroll.setWidgetResizable(True)
-        outer.addWidget(self.scroll)
+        outer.setSpacing(0)
+        outer.addWidget(self.scroll, 1)
         canvas = QWidget()
         canvas.setObjectName("quickCanvas")
         self.workspace = QHBoxLayout(canvas)
@@ -358,11 +360,20 @@ class QuickInput(QDialog):
         result_layout.addStretch()
         result_layout.setStretch(0, 1)
         layout.addWidget(self.result_area, 1)
+        self._capture_space = QWidget()
+        self._capture_space.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
+        layout.addWidget(self._capture_space, 1)
+        footer = QWidget()
+        footer.setObjectName("quickFooter")
+        footer_layout = QVBoxLayout(footer)
+        footer_layout.setContentsMargins(24, 8, 24, 15)
+        footer_layout.setSpacing(6)
+        outer.addWidget(footer)
         self.message = QLabel()
         self.message.setObjectName("quickNotice")
         self.message.setTextFormat(Qt.PlainText)
         self.message.setWordWrap(True)
-        layout.addWidget(self.message)
+        footer_layout.addWidget(self.message)
         actions = QHBoxLayout()
         self.manual = button("직접 등록", self.manual_task)
         self.check_date = button("날짜 확인", self.edit_date)
@@ -374,15 +385,16 @@ class QuickInput(QDialog):
         actions.addStretch()
         for control in (self.cancel_button, self.check_date, self.analyze_button, self.approve_button):
             actions.addWidget(control)
-        layout.addLayout(actions)
+        footer_layout.addLayout(actions)
         self.connection_button = button("AI 연결 설정 열기", lambda: self.connection_requested.emit())
         self.connection_button.hide()
-        layout.addWidget(self.connection_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        footer_layout.addWidget(self.connection_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.confirmed = {}
         self.finished_analysis.connect(self.receive)
-        self.paste_key = QShortcut(QKeySequence.StandardKey.Paste, content)
-        self.paste_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self.paste_key.activated.connect(self.paste)
+        for paste_scope in (content, footer):
+            paste_key = QShortcut(QKeySequence.StandardKey.Paste, paste_scope)
+            paste_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            paste_key.activated.connect(self.paste)
         self.memo.editingFinished.connect(self.save_memo)
         self.reload()
 
@@ -428,6 +440,11 @@ class QuickInput(QDialog):
             self.windowHandle().screenChanged.connect(self._fit_to_screen)
             self._track_screen = True
         self._fit_to_screen()
+        QTimer.singleShot(0, self, self._fit_visible_window)
+
+    def _fit_visible_window(self):
+        if self.isVisible():
+            self._fit_to_screen()
 
     def _fit_to_screen(self, screen=None):
         fit_window_to_screen(self, screen)
@@ -494,14 +511,18 @@ class QuickInput(QDialog):
         self.previews.setVisible(self.preview.count() > 0)
         self.inspect_button.setEnabled(bool(record))
         self.dismiss_button.setEnabled(bool(record) and record["state"] in ("pending","ready") and self.cancel is None)
-        self.original.setVisible(pending)
         self.voice_correction.setVisible(bool(record and record["voice_segments"]))
         self.voice_correction.setEnabled(bool(record and record["voice_segments"] and not record["has_receipt"]
                                                and not self.cancel and self.attachment_job is None))
+        show_original = pending
         if pending:
             contents = [record["input"], *(d["file_name"]+"\n"+(d["extracted_text"] or d["detail"]) for d in record["documents"])] if record else []
-            self.original.setPlainText("\n\n".join(value for value in contents if value))
+            original_text = "\n\n".join(value for value in contents if value.strip())
+            show_original = bool(original_text or not record or not record["images"])
+            self.original.setPlainText(original_text)
             self.original.setPlaceholderText("Win + Shift + S로 캡처한 뒤 Ctrl + V로 붙여넣거나 공문 파일을 추가하세요.")
+        self.original.setVisible(show_original)
+        self._capture_space.setVisible(pending and not show_original)
         self.result_area.setVisible(not pending)
         self.results.clear()
         self.memo.setText(record.get("memo", "") if record else "")
@@ -561,7 +582,7 @@ class QuickInput(QDialog):
             self.results.addItem(item)
         count = self.results.count()
         reference = (record["no_action_required"] or "") if ready else ""
-        self.content_label.setText("원문 미리보기" if pending else f"업무 제안 {count}건" if count else "참고 자료" if reference else "")
+        self.content_label.setText("원문 미리보기" if show_original else f"업무 제안 {count}건" if count else "참고 자료" if reference else "")
         self.content_label.setVisible(bool(self.content_label.text()))
         self.results.setVisible(count > 0)
         self.reference_notice.setText(reference)

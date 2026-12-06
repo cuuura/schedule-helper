@@ -42,6 +42,7 @@ $capturePages = foreach ($number in 1, 2) {
     (Resolve-Path -LiteralPath (Join-Path $captureFixtures "notice-page-$number.png")).Path
 }
 $captureMemo = '두 페이지를 한 공문으로 등록'
+$captureText = '교육자료 배부 대상은 2학년입니다'
 $local = Join-Path $IsolatedProfile 'Local'
 $roaming = Join-Path $IsolatedProfile 'Roaming'
 if (Test-Path -LiteralPath $IsolatedProfile) { throw "Smoke profile already exists: $IsolatedProfile" }
@@ -114,11 +115,14 @@ function Activate-Window($Owner) {
     } 4)
 }
 
-function Click-Control($Owner, $Control) {
+function Click-Control($Owner, $Control, [switch]$VerifyOnly) {
     [void][ScheduleSmokeInput]::SetForegroundWindow([IntPtr]$Owner.Current.NativeWindowHandle)
     $bounds = $Control.Current.BoundingRectangle
     if ($bounds.IsEmpty -or $bounds.Width -lt 2 -or $bounds.Height -lt 2) {
         throw "Control [$($Control.Current.Name)] has no clickable bounds"
+    }
+    if ($VerifyOnly -and -not $Owner.Current.BoundingRectangle.Contains($bounds)) {
+        throw "Control [$($Control.Current.Name)] extends outside [$($Owner.Current.Name)]"
     }
     $x = [int]($bounds.Left + $bounds.Width / 2)
     $y = [int]($bounds.Top + $bounds.Height / 2)
@@ -140,6 +144,7 @@ function Click-Control($Owner, $Control) {
         }
         return $false
     } 5)
+    if ($VerifyOnly) { return }
     [void][ScheduleSmokeInput]::SetCursorPos($x, $y)
     [ScheduleSmokeInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
     [ScheduleSmokeInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
@@ -206,7 +211,7 @@ function Paste-Capture($Owner, [string]$Path, [int]$Number) {
     }
 }
 
-function Confirm-Capture($Window) {
+function Confirm-Capture($Window, [switch]$Mixed) {
     [void](Wait-Control $Window '원본 보관됨 · 캡처 2장' $null)
     [void](Wait-Control $Window '원본 캡처 1' $null)
     [void](Wait-Control $Window '원본 캡처 2' $null)
@@ -214,6 +219,17 @@ function Confirm-Capture($Window) {
         $memo = Find-Control $Window '자료 메모' $edit
         $memo -and (Read-Control $memo).Trim() -eq $captureMemo
     })
+    if ($Mixed) {
+        [void](Wait-Control $Window '원문 미리보기' $null)
+        [void](Wait-For 'The typed original remains readable with both captures' {
+            $original = Find-Control $Window '분석할 원문' $null
+            $original -and (Read-Control $original).Trim() -eq $captureText
+        })
+    } else {
+        [void](Wait-For 'A capture-only draft does not show an empty text preview' {
+            -not (Find-Control $Window '원문 미리보기' $null)
+        })
+    }
 }
 
 function Read-Chat($Window, [string]$Expected, [string]$After = '') {
@@ -383,12 +399,20 @@ try {
     }
     Enter-Text $quick (Wait-Control $quick '자료 메모' $edit) $captureMemo
     Confirm-Capture $quick
+    Click-Control $quick (Wait-Control $quick 'Claude Code로 분석' $button) -VerifyOnly
     Save-Window $quick '06-capture-preview'
+
+    $script:stage = 'keep the analysis button exposed when the draft also contains original text'
+    Enter-Text $quick (Wait-Control $quick '직접 입력할 원문' $edit) $captureText
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Confirm-Capture $quick -Mixed
+    Click-Control $quick (Wait-Control $quick 'Claude Code로 분석' $button) -VerifyOnly
+    Save-Window $quick '10-capture-mixed-preview'
 
     $script:stage = 'capture analysis is unavailable and connection settings preserve the source'
     Press-Control $quick 'Claude Code로 분석' $button
     [void](Wait-Control $quick '공식 Claude Code CLI를 찾지 못했습니다.' $null)
-    Confirm-Capture $quick
+    Confirm-Capture $quick -Mixed
     Save-Window $quick '07-capture-service-unavailable'
     Press-Control $quick 'AI 연결 설정 열기' $button
     [void](Wait-For 'Quick input closes while connection settings are visible' { -not (Get-Window $script:quickCaption) })
@@ -396,7 +420,7 @@ try {
     [void](Wait-Control $window 'Claude Code 연결 확인' $button)
     Press-Control $window '입력하던 일정으로 돌아가기' $button
     $quick = Wait-Window $script:quickCaption
-    Confirm-Capture $quick
+    Confirm-Capture $quick -Mixed
     Save-Window $quick '08-capture-returned-from-settings'
     [Windows.Forms.SendKeys]::SendWait('{ESC}')
     [void](Wait-For 'Quick input closes without deleting the source' { -not (Get-Window $script:quickCaption) })
@@ -422,10 +446,10 @@ try {
     $script:stage = 'reopen the failed capture draft from the materials inbox after restart'
     Click-Control $window (Wait-Control $window '^미처리 자료함\s+1$' $navigation -Regex)
     $inbox = Wait-Control $window '저장한 자료 목록' $null
-    Click-Control $window (Wait-Control $inbox '^첨부 자료 #\d+$' $listItem -Regex)
+    Click-Control $window (Wait-Control $inbox $captureText $listItem)
     Press-Control $window '처리 화면 열기' $button
     $quick = Wait-Window $script:quickCaption
-    Confirm-Capture $quick
+    Confirm-Capture $quick -Mixed
     Save-Window $quick '09-capture-reopened-after-restart'
     Write-Host 'Packaged GUI smoke passed: first setup, local lookup, settings, direct registration, two-page capture and draft recovery.'
 } catch {
