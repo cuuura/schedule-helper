@@ -150,7 +150,7 @@ function Click-Control($Owner, $Control, [switch]$VerifyOnly) {
         $hit = $automation::FromPoint([System.Windows.Point]::new($x, $y))
         $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
         while ($hit) {
-            if ($automation::Compare($hit, $Control)) { return $true }
+            if ($hit.Equals($Control)) { return $true }
             $hit = $walker.GetParent($hit)
         }
         return $false
@@ -358,7 +358,7 @@ function Find-ResetPreference($Window, [string]$Label) {
                 $hit = $automation::FromPoint([System.Windows.Point]::new($rect.Left + $rect.Width / 2, $rect.Top + $rect.Height / 2))
                 $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
                 while ($hit) {
-                    if ($automation::Compare($hit, $control)) {
+                    if ($hit.Equals($control)) {
                         Click-Control $Window $control -VerifyOnly
                         return $control
                     }
