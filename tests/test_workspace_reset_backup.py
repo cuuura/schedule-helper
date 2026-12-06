@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
 
 from schedule_helper import attachments
+from schedule_helper.command_store import CommandService
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.planning import PlanningStore
 from schedule_helper.workspace_reset_backup import create_reset_backup
@@ -24,6 +25,52 @@ class WorkspaceResetBackupTests(TestCase):
         self.store = DesktopStore(self.root / "schedule.db", product_profile=True)
         self.addCleanup(self.store.close)
         self.planner = PlanningStore(self.store)
+
+    def test_pre_reset_backup_restored_in_place_cannot_replay_the_old_approval(self):
+        self.store.add_manual("복구 후 보존할 업무")
+        commands = CommandService(self.store)
+        approval = commands.request_workspace_reset()
+        self.assertEqual(commands.apply(approval["id"], approval["fingerprint"], permanent=True), 1)
+        backup = commands.reset_backup_path(approval["id"])
+        path = self.store.path
+        self.store.close()
+        with closing(sqlite3.connect(backup.as_uri() + "?mode=ro", uri=True)) as saved:
+            # Simulate an in-place restore at the original path without changing its inode.
+            with closing(sqlite3.connect(path)) as destination:
+                saved.backup(destination)
+        with DesktopStore(path, product_profile=True, require_existing=True) as restored:
+            previous = CommandService(restored)
+            self.assertEqual(previous.apply(approval["id"], approval["fingerprint"], permanent=True), 0)
+            self.assertEqual([row["title"] for row in restored.tasks()], ["복구 후 보존할 업무"])
+
+    def test_manual_daily_and_restored_copies_dismiss_only_reset_approval(self):
+        task = self.store.add_manual("변경 검토 중")
+        commands = CommandService(self.store)
+        ordinary = commands.begin("변경을 확인해 줘", [task])
+        with self.store._write() as db:
+            db.execute("UPDATE command_batches SET state='review',fingerprint='ordinary' WHERE id=?", (ordinary["id"],))
+        approval = commands.request_workspace_reset()
+        with self.store._write() as db:
+            pending = db.execute("""INSERT INTO command_batches
+                (request_key,question,targets,mode,state,fingerprint,created_utc)
+                SELECT 'pending-reset-fixture',question,targets,mode,'pending','pending',created_utc
+                FROM command_batches WHERE id=?""", (approval["id"],)).lastrowid
+        old_copy = self.root / "old.sqlite3"
+        with closing(sqlite3.connect(old_copy)) as previous:
+            self.store._connection.backup(previous)
+        original_bytes = old_copy.read_bytes()
+        manual_copy = self.planner.backup(self.root / "manual.sqlite3")
+        daily_copy = self.planner.daily_backup(date(2027, 1, 1))
+        restored_copy = PlanningStore.copy_database(old_copy, self.root / "restored.sqlite3")
+        for copy in (manual_copy, daily_copy, restored_copy):
+            with self.subTest(copy=copy.name), closing(sqlite3.connect(copy)) as snapshot:
+                state = dict((ident, (status, fingerprint)) for ident, status, fingerprint in
+                             snapshot.execute("SELECT id,state,fingerprint FROM command_batches"))
+                self.assertEqual(state[approval["id"]], ("dismissed", None))
+                self.assertEqual(state[pending], ("dismissed", None))
+                self.assertEqual(state[ordinary["id"]], ("review", "ordinary"))
+        self.assertEqual(commands.review(approval["id"])["fingerprint"], approval["fingerprint"])
+        self.assertEqual(old_copy.read_bytes(), original_bytes)
 
     def test_snapshot_restores_work_and_copied_attachment_without_reading_path_link(self):
         self.store.add_manual("보존된 업무")

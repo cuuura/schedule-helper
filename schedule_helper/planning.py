@@ -1027,7 +1027,13 @@ class PlanningStore:
                     original.backup(backup)
                     backup.execute("PRAGMA journal_mode=DELETE")
                     attachments.snapshot_bytes(backup, source)
-                    validate_workspace_snapshot(backup, full=True)
+                    with backup:
+                        # Retire the authorization for a destructive reset in each recovery copy.
+                        if backup.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='command_batches'").fetchone():
+                            backup.execute("""UPDATE command_batches SET state='dismissed',fingerprint=NULL
+                                WHERE state IN ('pending','review') AND CASE WHEN json_valid(targets)
+                                THEN json_type(targets,'$._reset') IS NOT NULL ELSE 0 END""")
+                        validate_workspace_snapshot(backup, full=True)
             # SQLite has closed the fully checked snapshot. Publish it in one step.
             # On Windows rename rejects existing destinations; on POSIX use a hard link.
             if os.name == "nt":
