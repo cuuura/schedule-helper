@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
@@ -165,7 +165,7 @@ def main(root: Path) -> None:
             raise ctypes.WinError(ctypes.get_last_error())
         return user.MonitorFromPoint(point, 2)
 
-    def observe_foreground(perform, expected, label):
+    def observe_foreground(perform, expected, label, *, start=None, ready=None):
         events = []
 
         @callback_type
@@ -177,16 +177,19 @@ def main(root: Path) -> None:
         if not hook:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            if foreground() != expected:
-                raise AssertionError(f"{label}: external window did not hold foreground at start")
+            initial = expected if start is None else start
+            if foreground() != initial:
+                raise AssertionError(f"{label}: expected window did not hold foreground at start")
             perform()
+            if ready is not None:
+                tick_until(lambda: foreground() == expected and ready(), f"{label}: passive panel did not return")
             until = time.monotonic() + 0.40
             while time.monotonic() < until:
                 app.processEvents()
                 if foreground() != expected:
                     raise AssertionError(f"{label}: foreground polling observed an unexpected change")
                 time.sleep(0.02)
-            if any(handle != expected for handle in events):
+            if any(handle not in (initial, expected) for handle in events):
                 raise AssertionError(f"{label}: WinEvent reported an unexpected foreground activation")
             return {"duration_ms": 400, "foreground_events": len(events), "unexpected_events": 0}
         finally:
@@ -205,6 +208,60 @@ def main(root: Path) -> None:
         _assert_aligned(header, body, _rect_tuple(monitor_info(expected_monitor).monitor))
         return {"screen": screen.name(), "qt_scale": screen.devicePixelRatio(), "win32_dpi": dpis[0],
                 "header": header, "body": body}
+
+    def workspace_yield(external_hwnd, screen, monitor):
+        from schedule_helper.desktop import Workspace
+        from schedule_helper.desktop_store import DesktopStore
+
+        with tempfile.TemporaryDirectory(prefix="schedule-placement-workspace-") as folder, DesktopStore(
+                Path(folder) / "tasks.db") as store:
+            workspace = Workspace(store)
+            original_helper = rect(external_hwnd)
+            repositioned = False
+            try:
+                workspace.attach_overlay(overlay)
+                area = screen.availableGeometry()
+                workspace.setGeometry(area.adjusted(min(124, area.width() // 8), 6, -6, -6))
+                workspace.show()
+                hwnd = int(workspace.winId())
+                dashboard = rect(hwnd)
+                header = rect(overlay._hotkey_window)
+                if not (max(dashboard.left, header.left) < min(dashboard.right, header.right)
+                        and max(dashboard.top, header.top) < min(dashboard.bottom, header.bottom)):
+                    raise AssertionError(f"dashboard fixture did not intersect the panel header: "
+                                         f"{_rect_tuple(dashboard)}, {_rect_tuple(header)}")
+                click_at(dashboard.left + 62, dashboard.top + 15)
+                tick_until(lambda: foreground() == hwnd and not overlay.header.isVisible() and not overlay.body.isVisible(),
+                           "the active Windows dashboard did not hide the overlapping panel")
+
+                left, top, _, bottom = measure(monitor)
+                external_y = min(top + 100, bottom - 100)
+                if not overlay._windows.win.SetWindowPos(external_hwnd, None, left + 8, external_y, 110, 90, 0x0014):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                repositioned = True
+                helper = rect(external_hwnd)
+                external_point = (helper.left + 22, helper.top + (helper.bottom - helper.top) // 2)
+                dashboard = rect(hwnd)
+                if dashboard.left <= external_point[0] < dashboard.right and dashboard.top <= external_point[1] < dashboard.bottom:
+                    raise AssertionError("the external click fixture is covered by the dashboard")
+                before_click = click_count()
+                passive = observe_foreground(lambda: click_at(*external_point), external_hwnd, "returning from dashboard",
+                                             start=hwnd, ready=lambda: click_count() > before_click
+                                             and overlay.header.isVisible() and overlay.body.isVisible())
+                if overlay._editing or click_count() != before_click + 1:
+                    raise AssertionError("the outgoing click did not reach the external window exactly once")
+                return {"dashboard": _rect_tuple(dashboard), "overlapping_header": _rect_tuple(header),
+                        "external_activation": list(external_point),
+                        "passive_restore": passive}
+            finally:
+                workspace.clock.stop()
+                workspace.hide()
+                workspace.deleteLater()
+                QCoreApplication.sendPostedEvents(workspace, QEvent.Type.DeferredDelete)
+                if repositioned and not overlay._windows.win.SetWindowPos(
+                        external_hwnd, None, original_helper.left, original_helper.top,
+                        original_helper.right - original_helper.left, original_helper.bottom - original_helper.top, 0x0014):
+                    raise ctypes.WinError(ctypes.get_last_error())
 
     try:
         external_hwnd = tick_until(read_hwnd, "external Qt window did not appear", 20)
@@ -253,6 +310,7 @@ def main(root: Path) -> None:
         if overlay._alert is None or not overlay._alert.isVisible():
             raise AssertionError("persistent reminder did not stay visible during foreground observation")
         overlay._alert.hide()
+        foreground_evidence["workspace_yield"] = workspace_yield(external_hwnd, first_screen, target_monitor)
 
         other_screens = [screen for screen in app.screens() if screen != first_screen]
         if other_screens:
