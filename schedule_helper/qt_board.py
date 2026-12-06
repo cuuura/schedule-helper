@@ -272,7 +272,7 @@ def _task_caption(task, state, current, zone, overdue):
     return " · ".join(details) or "기한 미정", accent
 
 
-def make_lane(state, tasks, current, zone, selected_task, select, activate, *, overdue):
+def make_lane(state, tasks, current, zone, selected_task, select, activate, *, overdue, wait=None):
     lane = QFrame()
     lane.setObjectName("boardLane")
     lane.setAccessibleName(state)
@@ -335,5 +335,19 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
     rows.itemDoubleClicked.connect(lambda item: activate(item.data(Qt.UserRole)))
     rows.openItem.connect(lambda item: activate(item.data(Qt.UserRole)))
     rows.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+    if wait is not None and state != "끝남":
+        from PySide6.QtWidgets import QMenu
+
+        def menu(position):
+            item = rows.itemAt(position)
+            if item is not None:
+                popup = QMenu(rows)
+                popup.setObjectName("board.cardMenu")
+                popup.addAction("대기 재확인 다시 설정…" if state == "기다리는 중" else "대기로 전환…",
+                                lambda: wait(item.data(Qt.ItemDataRole.UserRole)))
+                popup.exec(rows.viewport().mapToGlobal(position))
+
+        rows.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        rows.customContextMenuRequested.connect(menu)
     layout.addWidget(rows, 1)
     return lane, rows

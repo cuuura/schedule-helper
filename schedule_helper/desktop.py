@@ -307,6 +307,12 @@ class Workspace(QMainWindow):
         self.entries.setUniformItemSizes(True)
         self.entries.itemActivated.connect(self.open_row)
         layout.addWidget(self.entries,1)
+        from .qt_review_actions import ReviewActions
+        self.review_actions = ReviewActions(store)
+        self.review_actions.finished.connect(self._review_action_done)
+        self.entries.currentItemChanged.connect(lambda *_: self._sync_review_actions())
+        self._review_fallback_row = None
+        layout.addWidget(self.review_actions)
         from .qt_inbox import MaterialsInbox
         self.inbox = MaterialsInbox(store, self.process_inbox_source)
         layout.addWidget(self.inbox, 1)
@@ -314,6 +320,7 @@ class Workspace(QMainWindow):
         from .qt_ai_settings import AiSettings
         from .qt_preferences import PreferencesPanel
         self.plan_panel = PlanningPanel(store, self.refresh)
+        self.plan_panel.open_review = lambda: self.navigate("확인함")
         layout.addWidget(self.plan_panel, 1)
         self.settings_area = SettingsArea()
         self.settings_area.setObjectName("settingsArea")
@@ -853,6 +860,8 @@ class Workspace(QMainWindow):
         if show_board:
             self.draw_board(visible, overdue)
         if self.entries.isVisible() or not (show_cal or show_board):
+            kept = self._current_review_key()
+            self.entries.blockSignals(True)
             self.entries.clear()
             if self.section == "일자별 업무":
                 from .task_semantics import deadline_note
@@ -878,10 +887,53 @@ class Workspace(QMainWindow):
                         caption = "  ·  ".join(filter(None, (row["caption"], row["category"])))
                         title = (row["title"] or row["caption"]).splitlines()[0]
                         self.add_row(self.entries, title + "\n" + caption, f"review/{idx}")
+            self.entries.blockSignals(False)
+            self._restore_review_selection(kept)
+        if self.section != "확인함":
+            self.review_actions.show_item(None)
         if self.overlay:
             self.overlay.set_queue_counts(review_count, pending_count)
             self.overlay.update([dict(task, recommended_start=task.get("recommended_start") or starts.get(task["id"]))
                                  for task in panel_tasks])
+
+    def _current_review_key(self):
+        item = self.entries.currentItem() if self.section == "확인함" else None
+        ident = item.data(Qt.UserRole) if item else None
+        if isinstance(ident, str) and ident.startswith("review/") and int(ident.split("/")[1]) < len(self.review_items):
+            row = self.review_items[int(ident.split("/")[1])]
+            return row["kind"], row["target"], row["title"]
+        return None
+
+    def _restore_review_selection(self, kept):
+        fallback, self._review_fallback_row = self._review_fallback_row, None
+        if self.section != "확인함" or not self.entries.count():
+            self._sync_review_actions()
+            return
+        row = next((i for i, r in enumerate(self.review_items) if kept == (r["kind"], r["target"], r["title"])), None)
+        if row is None and fallback is not None:
+            row = min(fallback, self.entries.count() - 1)
+        if row is not None:
+            self.entries.blockSignals(True)
+            self.entries.setCurrentRow(row)
+            self.entries.blockSignals(False)
+        self._sync_review_actions()
+
+    def _sync_review_actions(self, force=False):
+        review = None
+        if self.section == "확인함":
+            item = self.entries.currentItem()
+            ident = item.data(Qt.UserRole) if item else None
+            if isinstance(ident, str) and ident.startswith("review/") and int(ident.split("/")[1]) < len(self.review_items):
+                review = self.review_items[int(ident.split("/")[1])]
+        self.review_actions.show_item(review, force=force)
+
+    def _review_action_done(self, message):
+        from .qt_review_actions import STALE
+
+        self._review_fallback_row = max(0, self.entries.currentRow())
+        self.refresh()
+        self._sync_review_actions(force=message == STALE)
+        self.review_actions.set_status(message)
 
     @staticmethod
     def add_row(widget, title, identifier):
@@ -926,7 +978,8 @@ class Workspace(QMainWindow):
             if state == "끝남":
                 group = [task for task in group if task["completed_utc"] and
                          datetime.fromisoformat(task["completed_utc"]).astimezone(KST).date() >= earliest]
-            pane, rows = make_lane(state, group, current, KST, self.task_selection, self.select_task, self.detail, overdue=overdue)
+            pane, rows = make_lane(state, group, current, KST, self.task_selection, self.select_task, self.detail, overdue=overdue,
+                                   wait=self.wait_task)
             self._dashboard_board_rows[state] = rows
             self.board_grid.addWidget(pane, 1)
         self.board_grid.activate()
@@ -966,11 +1019,14 @@ class Workspace(QMainWindow):
                 self.plan_panel.select_annual_review(review)
             elif kind == "academic_impact":
                 self.open_academic_impact(review["target"])
+            elif kind in ("waiting", "habit"):
+                self.entries.setCurrentItem(item)  # the actions open below the list; no navigation away
+                self._sync_review_actions()
+                self.review_actions.setFocus()
             else:
-                tab, table = {"annual_cancel":("annual",self.plan_panel.cancellations),
-                              "waiting":("waiting",self.plan_panel.waiting),"habit":("repeat",self.plan_panel.habits)}[kind]
+                table = self.plan_panel.cancellations
                 self.navigate("연간 업무")
-                self.plan_panel.show_tab(tab)
+                self.plan_panel.show_tab("annual")
                 for idx in range(table.rowCount()):
                     row = table.item(idx,0).data(Qt.UserRole)
                     if row["id"]==review["target"]:
@@ -1099,13 +1155,15 @@ class Workspace(QMainWindow):
         self.open_input(ident)
 
     def wait_task(self, ident):
-        from PySide6.QtWidgets import QInputDialog
-        value, ok = QInputDialog.getText(self, "대기 재확인", "재확인 날짜와 선택 시각 (YYYY-MM-DD HH:MM, 한국 시각)",
-                                         text=(today()+timedelta(days=1)).isoformat())
-        if ok:
+        from . import planning_ui
+        answer = planning_ui.ask_wait_settings(self, (today()+timedelta(days=1)).isoformat())
+        if answer:
+            value, auto_return = answer
             try:
                 day, _, clock = value.strip().partition(" ")
-                self.planning.set_waiting(ident, date.fromisoformat(day), recheck_time=clock.strip())
+                if not self.planning.set_waiting(ident, date.fromisoformat(day), recheck_time=clock.strip(),
+                                                 auto_return=auto_return):
+                    QMessageBox.information(self, "대기 재확인", "완료했거나 보관한 업무는 대기로 전환할 수 없습니다.")
                 self.refresh()
             except ValueError as error:
                 QMessageBox.information(self,"대기 재확인",str(error))

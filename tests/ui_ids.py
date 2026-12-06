@@ -6,7 +6,7 @@ expected to change. Every identifier below is an ``objectName`` set in product c
 """
 NAV = ("dashboard", "calendar", "board", "daily", "briefing", "annual", "records", "review", "materials", "settings")
 SETTINGS_CATEGORIES = ("general", "categories", "habits", "ai", "backup", "troubleshoot")
-PLAN_TABS = ("annual", "waiting", "repeat", "records")
+PLAN_TABS = ("annual", "repeat", "records")
 
 
 def nav_action(window, key):

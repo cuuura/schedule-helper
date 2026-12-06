@@ -92,8 +92,49 @@ def _selected(table):
     return item.data(Qt.ItemDataRole.UserRole) if item else None
 
 
+def ask_first_reminder(parent, title, evidence):
+    """The first-reminder-time dialog of a preparation-reminder proposal; the local datetime or None on cancel."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("준비 알림 승인")
+    layout = QFormLayout(dialog)
+    layout.addRow("업무", QLabel(title))
+    layout.addRow("완료 근거", QLabel(" · ".join(evidence)))
+    schedule = QDateTimeEdit(QDateTime.currentDateTime().addDays(1))
+    schedule.setDisplayFormat("yyyy-MM-dd HH:mm")
+    schedule.setCalendarPopup(True)
+    layout.addRow("첫 알림 (한국 시각)", schedule)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout.addRow(buttons)
+    if dialog.exec():
+        return datetime.fromisoformat(schedule.dateTime().toString("yyyy-MM-ddTHH:mm"))
+    return None
+
+
+def ask_wait_settings(parent, default_text):
+    """Recheck date/time text and whether the task returns by itself at that time; None on cancel."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("대기 재확인")
+    layout = QFormLayout(dialog)
+    text = QLineEdit(default_text)
+    text.setAccessibleName("재확인 날짜와 선택 시각")
+    kind = QComboBox()
+    kind.setAccessibleName("대기 방식")
+    kind.addItems(["회신·결재 대기 (재확인)", "지정 시각까지 대기 (자동 복귀)"])
+    layout.addRow("대기 방식", kind)
+    layout.addRow("재확인 날짜와 선택 시각 (YYYY-MM-DD HH:MM, 한국 시각)", text)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout.addRow(buttons)
+    return (text.text(), kind.currentIndex() == 1) if dialog.exec() else None
+
+
 class PlanningPanel(QWidget):
     search_finished = Signal(object, str)
+    open_review = None  # set by the workspace: shows the 확인함 queue
+
     def __init__(self, store, changed, parent=None):
         super().__init__(parent)
         self.store = store
@@ -110,7 +151,6 @@ class PlanningPanel(QWidget):
         self.feedback.setWordWrap(True)
         base.addWidget(self.feedback)
         self._annual_page()
-        self._waiting_page()
         self._repeat_page()
         self._records_page()
         self._annual_tab = self.tab_page("annual")
@@ -207,22 +247,9 @@ class PlanningPanel(QWidget):
         layout.addLayout(_row(_button("올해는 더 없음", lambda: self._answer_cancel(False)),
                               _button("다시 올 수 있음", lambda: self._answer_cancel(True))))
 
-    def _waiting_page(self):
-        layout = self._page("대기 재확인", "waiting")
-        self.waiting = _table(["업무", "재확인 (한국 시각)", "이전 상태"], "재확인할 대기 업무")
-        self.waiting.setColumnWidth(1, 180)
-        layout.addWidget(self.waiting, 1)
-        self.next_recheck = _day_input(today() + timedelta(days=1))
-        self.next_recheck_clock = _clock_input()
-        layout.addLayout(_row(QLabel("다음 재확인"), self.next_recheck, self.next_recheck_clock))
-        layout.addLayout(_row(_button("계속 대기", lambda: self._resolve_waiting("계속 대기")),
-                              _button("이전 상태 복귀", lambda: self._resolve_waiting("이전 상태 복귀")),
-                              _button("완료", lambda: self._resolve_waiting("완료")),
-                              _button("업무를 대기로 전환…", self._set_waiting)))
-
     def _repeat_page(self):
-        layout = self._page("반복·습관", "repeat")
-        layout.addWidget(QLabel("반복 업무"))
+        layout = self._page("반복 업무", "repeat")
+        layout.addWidget(QLabel("반복 규칙"))
         self.repeats = _table(["업무", "시작일", "반복", "상태"], "반복 규칙")
         layout.addWidget(self.repeats, 1)
         layout.addLayout(_row(_button("반복 규칙 추가…", self._add_repeat),
@@ -230,13 +257,15 @@ class PlanningPanel(QWidget):
                               _button("예정 회차…", self._edit_occurrence),
                               _button("선택 반복 중단", self._stop_repeat)))
         layout.addLayout(_row(_button("학사 기준 일정 변경…", self._edit_academic_event)))
-        layout.addWidget(QLabel("완료 기록에서 찾은 준비 알림"))
-        self.habits = _table(["업무", "완료 근거", "반복", "상태", "첫 알림"], "습관 제안")
+        link = _button("새 제안은 확인함에서 확인합니다 ›", lambda: self.open_review and self.open_review(),
+                       "plan.repeat.reviewLink")
+        link.setFlat(True)
+        layout.addLayout(_row(QLabel("사용 중인 준비 알림"), link))
+        self.habits = _table(["업무", "완료 근거", "반복", "첫 알림"], "사용 중인 준비 알림")
         layout.addWidget(self.habits, 1)
-        layout.addLayout(_row(_button("완료 기록 다시 확인", lambda: self._run(self.planning.refresh_habits)),
-                              _button("선택 제안 확인…", self._approve_habit),
-                              _button("제안 제외", self._dismiss_habit),
-                              _button("알림 중단", self._stop_habit)))
+        layout.addLayout(_row(_button("완료 기록 다시 확인", lambda: self._run(self.planning.refresh_habits),
+                                      "plan.repeat.refreshHabits"),
+                              _button("알림 중단", self._stop_habit, "plan.repeat.stopHabit")))
 
     def _records_page(self):
         from .search_filters import DATE_FIELDS, STATUS_CHOICES
@@ -305,9 +334,6 @@ class PlanningPanel(QWidget):
                 if selected:
                     self._select_annual(selected)
                 _fill(self.cancellations, self.planning.annual_cancellations(), ("title", "year", "requested_utc"))
-            elif mode == "waiting":
-                _fill(self.waiting, self.planning.waiting_reviews(), (
-                    "title", lambda r: recheck_text(r["recheck_date"], r["recheck_time"]), "waiting_prior_state"))
             elif mode == "repeat":
                 selected = _selected(self.repeats)
                 _fill(self.repeats, self.planning.recurrences(),
@@ -318,10 +344,9 @@ class PlanningPanel(QWidget):
                         if self.repeats.item(row, 0).data(Qt.UserRole)["id"] == selected["id"]:
                             self.repeats.selectRow(row)
                             break
-                statuses = {"pending": "확인 대기", "active": "알림 사용 중", "dismissed": "제외", "stopped": "중단"}
-                _fill(self.habits, self.planning.list_habits(), ("title", lambda r: " · ".join(r["evidence"]),
-                      lambda r: "매일" if r["interval_days"] == 1 else "매주",
-                      lambda r: statuses[r["state"]], "first_local"))
+                _fill(self.habits, [h for h in self.planning.list_habits() if h["state"] == "active"],
+                      ("title", lambda r: " · ".join(r["evidence"]),
+                       lambda r: "매일" if r["interval_days"] == 1 else "매주", "first_local"))
             elif mode == "records":
                 self._refresh_records()
         except (ValueError, OSError, DatabaseError) as exc:
@@ -528,43 +553,19 @@ class PlanningPanel(QWidget):
         if item:
             self._run(lambda: self.planning.resolve_annual_cancellation(item["id"], returns))
 
-    def _resolve_waiting(self, action):
-        item = _selected(self.waiting)
-        if item:
-            if action == "완료" and not self._confirm("업무 완료", f"{item['title']}을 끝냄으로 표시할까요?"):
-                return
-            next_day = self.next_recheck.date().toPython() if action == "계속 대기" else None
-            self._run(lambda: self.planning.resolve_waiting(
-                item, action, next_day, recheck_time=self.next_recheck_clock.text().strip()))
-
     def _choose_task(self, title):
         dialog = QDialog(self)
         dialog.setWindowTitle(title)
         layout = QFormLayout(dialog)
         select = QComboBox()
         for task in self.store.tasks():
-            if title == "업무 보관" or task["status"] != "끝남":
-                select.addItem(f"{task['title']} (#{task['id']})", task["id"])
+            select.addItem(f"{task['title']} (#{task['id']})", task["id"])
         layout.addRow("업무", select)
-        day = _day_input(today() + timedelta(days=1))
-        clock = _clock_input()
-        kind = QComboBox()
-        kind.addItems(["회신·결재 대기 (재확인)", "지정 시각까지 대기 (자동 복귀)"])
-        if title != "업무 보관":
-            layout.addRow("대기 방식", kind)
-            layout.addRow("재확인 또는 복귀 날짜", day)
-            layout.addRow("재확인 시각 (한국 시각)", clock)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addRow(buttons)
-        return (select.currentData(), day.date().toPython(), clock.text().strip(), kind.currentIndex() == 1) if (
-            select.count() and dialog.exec()) else (None, None, None, False)
-
-    def _set_waiting(self):
-        task, day, clock, auto_return = self._choose_task("업무를 대기로 전환")
-        if task is not None:
-            self._run(lambda: self.planning.set_waiting(task, day, recheck_time=clock, auto_return=auto_return))
+        return (select.currentData(), None, None, False) if select.count() and dialog.exec() else (None, None, None, False)
 
     def _add_repeat(self):
         self._open_repeat_rule()
@@ -645,32 +646,6 @@ class PlanningPanel(QWidget):
         item = _selected(self.repeats)
         if item and self._confirm("반복 규칙 중단", f"{item['title']}의 다음 회차 생성을 중단할까요?"):
             self._run(lambda: self.planning.stop_recurrence(item["id"]))
-
-    def _approve_habit(self):
-        item = _selected(self.habits)
-        if not item or item["state"] != "pending":
-            return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("준비 알림 승인")
-        layout = QFormLayout(dialog)
-        layout.addRow("업무", QLabel(item["title"]))
-        layout.addRow("완료 근거", QLabel(" · ".join(item["evidence"])))
-        schedule = QDateTimeEdit(QDateTime.currentDateTime().addDays(1))
-        schedule.setDisplayFormat("yyyy-MM-dd HH:mm")
-        schedule.setCalendarPopup(True)
-        layout.addRow("첫 알림 (한국 시각)", schedule)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addRow(buttons)
-        if dialog.exec():
-            first = datetime.fromisoformat(schedule.dateTime().toString("yyyy-MM-ddTHH:mm"))
-            self._run(lambda: self.planning.resolve_habit(item["id"], first))
-
-    def _dismiss_habit(self):
-        item = _selected(self.habits)
-        if item:
-            self._run(lambda: self.planning.resolve_habit(item["id"], None))
 
     def _stop_habit(self):
         item = _selected(self.habits)
