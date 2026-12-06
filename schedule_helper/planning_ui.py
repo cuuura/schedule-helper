@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
 from threading import Thread
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .desktop_timing import KST
 from .planning import PlanningStore, parse_annual_tsv, today
 from .qt_recurrence import RepeatOccurrenceDialog, RepeatRuleDialog
 from .recurrence_schedule import FREQUENCIES, RecurrenceRule
@@ -68,6 +69,19 @@ def _table(headers, name):
     list_view.horizontalHeader().setStretchLastSection(True)
     list_view.setAlternatingRowColors(True)
     return list_view
+
+
+def kst_minutes(value):
+    """An ISO UTC stamp as Korean local time "YYYY-MM-DD HH:MM"; anything unparsable is shown as stored."""
+    if not value:
+        return ""
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return str(value)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(KST).strftime("%Y-%m-%d %H:%M")
 
 
 def _fill(table, rows, columns):
@@ -697,7 +711,7 @@ class PlanningPanel(QWidget):
         self.earliest.setVisible(report or searching)
         self.latest.setVisible(report or searching)
         if archived:
-            _fill(self.archive, self.planning.archived(), ("title", "archived_utc", "status"))
+            _fill(self.archive, self.planning.archived(), ("title", lambda row: kst_minutes(row.get("archived_utc")), "status"))
             return
         if searching:
             self._refresh_search_categories()

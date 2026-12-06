@@ -152,6 +152,7 @@
 - **조작 순서:** 새 화면의 값을 읽고 바꾼다. 기존 사용자 DB를 새 빌드에서 연다.
 - **관찰·합격:** 화면 값 = 100 − 저장값이며 저장값의 의미(`1 − hover_transparency/100`을 본문 불투명도로 사용)는 그대로다. 마우스를 올렸을 때 패널 본문의 실제 불투명도가 변경 전후 같다(`qt_overlay.py` 621행의 계산을 시험으로 고정). 경계값 0·100과 반올림이 어긋나지 않는다. 이전 빌드로 되돌려 열어도 같은 동작이다.
 - **환경:** Qt.
+- **PHASE 7 결과:** 상시 패널 세부의 칸은 "마우스를 올렸을 때 보이는 정도"(접근성 이름 동일)이며 값 = 100 − 저장값(`qt_preferences.PreferencesPanel._panel_settings`, 저장값 85 → 15 %, 40 입력 → 저장 60). 접힌 줄 요약은 "마우스를 올리면 15%만 보임", "이 화면 기본값으로" 확인 창의 줄도 같은 표기다. 시험: `tests/test_settings_apply.py::test_hover_visibility_is_shown_inverted_and_stored_unchanged`(왕복, 열고 닫아도 저장값·변경 기록 불변, 되돌리기, 저장값 70 → 30)와 `tests/test_qt_overlay_notifications.py::test_hover_transparency_updates_live_and_survives_restart`(본문 불투명도 0.4, 재시작 후 저장값 60). 경계값 0·100은 스핀 범위 0~100으로 그대로 왕복한다. 이전 빌드로 열어도 저장값 의미가 같다.
 
 ## SN-13 단축키 한 곳·패널 연동
 
@@ -196,6 +197,7 @@
 - **관찰·합격:** 각 기능이 이동 전과 같은 대화상자·결과를 낸다. 자동 등록 취소는 취소할 항목이 없을 때 "취소할 자동 등록이 없습니다"를 알린다. OCR 상태가 설치 언어 또는 "Tesseract OCR 설치 필요"로 보인다. 연결 설명이 "연결이 계속 안 되나요? → 문제 해결" 링크로 한 번에 이동한다(반대 방향도 마찬가지). 등록 시험을 취소해도 상태가 변하지 않고 구독 사용량 표시가 있다.
 - **환경:** Qt(모의 CLI 픽스처 `tests/claude_cli_fixture.py`) + 실기(실제 구독 사용량은 구독이 없으면 미검증).
 - **PHASE 3 결과:** 문제 해결 = 진단 카드(AI 연결 링크, 캡처 OCR 상태·설치 안내, 자동 등록 취소, Claude 등록 시험, Claude 진단 도구, 버전·저장소 진단) / 다시 시작 카드(처음 설정 다시 열기, 대기 중일 때만 원본 사본 정리 다시 시도) / 백업·복구 임시 카드 / 위험 영역. "구독 로그인…/설치 안내…/Codex 설치·로그인 안내…"는 현재 UI에서 연결 상태 줄의 다음 행동 버튼(Claude 선택 시, Codex는 확인이 실패한 뒤)이라 AI 연결에 둔다(README 5절 "다음 행동 버튼"). 시험: `test_diagnostic_actions_keep_their_dialogs_on_the_troubleshooting_page`, `test_links_move_between_connection_and_troubleshooting`, `test_ocr_state_and_masking_warning`.
+- **PHASE 7 결과:** 문제 해결의 줄마다 회색 한 줄 설명을 달았다(`qt_ai_settings.troubleshoot_hint`, `qt_preferences._hint`): AI 연결 링크(자료를 보내지 않음), 캡처 OCR(이 PC에서 읽음, 자료를 보내지 않음), 자동 등록 취소(이 PC 저장소만 변경), Claude 진단 도구(오프라인 채점은 전송 없음·실호출은 합성 자료만 전송하고 구독 사용량을 쓸 수 있음; 엔진을 고르지 않았을 때만 표시), Claude 등록 시험(합성 공문 1건, 구독 사용량), 버전·저장소 진단(이 PC에서만 확인), 처음 설정 다시 열기, 원본 사본 정리 다시 시도(대기 중일 때만), 업무 데이터 초기화(구독 사용량·전송 없음). 시험 `test_settings_categories.py::test_every_troubleshooting_row_says_what_it_does_and_what_it_sends`(엔진 없음·Claude 두 경우). 캡처: `docs/ux/settings-nav/after/troubleshoot.png`. 구독을 쓰는 실호출은 실행하지 못했다(미검증).
 
 ## SN-18 대화·빠른 입력 복귀
 
@@ -271,6 +273,7 @@
 - **환경:** Qt(소스 문자열 검사 + 화면 이동).
 - **PHASE 3 결과:** 바꾼 문구: `AI 연결·등록`→`AI 연결`(구독 시험 다음 행동 3곳, README, WINDOWS-HANDS-ON), `설정 → 일반 → 세부 설정`→`설정 → 문제 해결`(원본 사본 정리 도움말), `설정의 세부 설정`→`설정의 문제 해결`(상단 요약), `설정의 업무 데이터 초기화`→`설정 → 문제 해결의 업무 데이터 초기화`(대화), README의 일반 세부 설정 안내→`알림 세부`·`상시 패널 세부`. 시험 `test_guidance_names_the_new_locations_and_they_exist`는 `schedule_helper/*.py` 소스에서 옛 위치 이름을 정규식으로 검사한다. **남은 것:** `AI 연결 설정…` 버튼 문구는 P7 범위다.
 - **PHASE 4 결과:** `보관·백업`·`보관 및 백업`을 옛 위치 정규식에 추가했다(README 두 곳은 `설정 → 백업·복구`로, `업무 기록 → 업무 보관함`은 `업무 기록 → 보관된 업무`로 고침). 소스에 남은 곳 0건.
+- **PHASE 7 결과:** 바꾼 문구: `사용할 에이전트`→`사용할 AI`(설정·진단 보고·구독 시험 중단 문구, README, AI-AGENT-SETTINGS), `AI 등록·대화 처리 방식`→`AI가 바꿀 때`, `확인 우선·자동 처리 우선·위험도 기반`→`항상 확인·중요한 것만 확인·자동 처리`(표시 순서 항상 확인·중요한 것만 확인·자동 처리, 저장값 `confirm/risk/auto`는 그대로이며 화면 순서만 바꿈), `오버레이`→`화면 위에 띄우기`(저장값 0), `본문에 마우스를 올렸을 때 투명도`→`마우스를 올렸을 때 보이는 정도`. 시험 고정 문구(`test_settings_apply`·`test_settings_categories`·`test_qt_preferences_pairwise`·`test_qt_overlay_notifications`)와 `_advanced_snapshot.py`, 사용자 문서(README, WINDOWS-HANDS-ON, AI-AGENT-SETTINGS, DEVICE-CHECKLIST, USER-JOURNEY, F-G-O-REGISTRATION, F-WORKSPACE-RESET, CLAUDE-DEFECT-TESTS)를 갱신했다. `test_guidance_names_the_new_locations_and_they_exist`의 옛 문구 정규식에 새로 폐기한 이름을 더해 `schedule_helper/*.py`에 남은 곳 0건을 확인한다. 남긴 것: 개발·검토 문서(설계서, 검토서, RC 결과 기록, IMPLEMENTATION_PLAN)의 옛 용어와 창 제목 "업무 비서 · 오버레이 본문"(UIA·CI가 쓰는 창 이름). `AI 연결 설정…` 버튼 문구는 이동 위치가 정확해 그대로 둔다. `packaged_ui_smoke.ps1`·`check-packaged-window.ps1`은 바뀐 문구를 쓰지 않아 변경 없고 PowerShell 구문 검사 오류 0건.
 
 ## SN-26 스냅샷 20종과 패키지 UI 스모크
 
@@ -279,6 +282,7 @@
 - **조작 순서:** `capture.py`의 20개 화면을 실행한다. `packaged_ui_smoke.ps1`을 전체 실행한다.
 - **관찰·합격:** 20종 PNG가 모두 유효하며 새 구조를 보여 준다(설정은 범주 목록 + 일반, 고급 설정 펼침 등). 설정·고급 스냅샷의 대비 점검 출력(프리셋 수·고급 컨트롤 수)이 새 구조의 숫자로 갱신되고 `capture.py`의 기대 문자열과 일치한다. 스모크의 모든 단계(초기화 요청, 업무 구분 시험, AI 연결 선택, 대화 복귀, 직접 등록, 미처리 자료함 처리)가 통과한다. 캡처를 목업 4·6·7쪽과 대조해 기록한다.
 - **환경:** 스냅샷 + 실기(패키지).
+- **PHASE 7 결과:** `desktop.py --snapshot`과 `capture.py`에 `backup`(설정 › 백업·복구), `troubleshoot`(설정 › 문제 해결), `review-actions`(확인함에서 대기 재확인 행 선택; `windows_python/smoke.py`가 재확인 시각이 지난 대기 업무 "장비 납품 회신 확인"을 추가), `compact`(탐색 폭 `NavigationBar.threshold − 120`으로 접힘)를 더해 24종이 됐다(기존 `settings`·`advanced` 대비 출력과 `capture.py`의 기대 문자열 유지). 새 합성 DB와 임시 `LOCALAPPDATA`·`APPDATA`에서 `subscription`을 뺀 23종을 모두 실행해 종료 코드 0, `general-contrast presets=14 selected=4`, `advanced-contrast … controls=5`를 확인하고 11종을 `docs/ux/settings-nav/after/`에 넣었다(README 10절 대조표). **offscreen 플랫폼은 한글 글꼴이 없어(글자가 사각형) 캡처는 Windows 기본 플랫폼으로 만들었다.** `packaged_ui_smoke.ps1`은 구문 검사만 통과하고 패키지 실행은 하지 못했다(미검증). 라디오 선택지: 선택하지 않은 항목이 선택처럼 옅은 채움으로 보이던 원인은 `qt_preferences._STYLE`의 `:hover` 규칙이 `background:#edf3fa`를 칠했기 때문이다(포인터가 올라간 항목이 선택 항목과 비슷해 보임). hover·focus는 테두리만 바꾸고 `:checked`(포커스·hover 포함)만 채우도록 고쳤으며 `test_settings_categories.py::test_preset_radio_hover_and_focus_never_fill`이 규칙을 고정한다.
 
 ## 실행 순서와 기록
 
@@ -286,3 +290,37 @@
 2. 각 PHASE는 위 시나리오 중 해당 항목을 먼저 실패 시험으로 만든다. 단계 끝에 변경 전 기준과 대조한다.
 3. 같은 DB를 쓰는 조작(SN-07·09·10·11, SN-19·20)은 독립 사본에서 순서대로, 서로 다른 DB를 쓰는 항목은 병렬로 실행할 수 있다. 같은 Windows 세션의 포커스·전역 단축키(SN-04·13·14)는 순서대로 실행한다.
 4. 결과는 요구별 구현됨/일부/미구현, 파일·함수, 명령, 결과, 미실행 사유로 기록한다. 합성 응답, 실제 구독 CLI, Windows 패키지 증거를 구분한다. 구독·장비가 없는 항목은 미검증으로 남긴다.
+
+## PHASE 7 결과 요약 (SN-00~SN-26)
+
+기준: HEAD 84319dc 위의 PHASE 7 변경. 전체 회귀(`python -m windows_python.test_suite`, offscreen, `py312direct`) 결과는 **91개 모듈, 656건(각 모듈 "Ran N tests"의 합), 실패 0, 건너뜀 2(OCR 미설치)**다(PHASE 6 기준선 639건 → 새 시험 추가분 포함). **자동 시험 통과** = 위 Qt 시험이 통과, **스냅샷 확인** = Windows 캡처를 열어 눈으로 확인, **실기 미검증** = 해당 환경이 없어 실행하지 못한 부분. "실기"는 모두 Windows 패키지·실제 모니터·구독이 필요하며 이번 단계에서 실행하지 않았다.
+
+| ID | 자동 시험 통과 | 스냅샷 확인 | 실기 미검증 (이유) |
+|---|---|---|---|
+| SN-00 | 예(`test_ui_identifiers`, `test_ui_identifier_guard`) | 예(24종 중 23종 실행) | 패키지 UIA 스크립트: 패키지 빌드·UI 자동화 세션 없음 |
+| SN-01 | 예(`test_settings_categories`) | 예(범주별 캡처) | — |
+| SN-02 | 예(`test_qt_navigation`) | 예(dashboard) | 보조기술의 접근성 이름 읽기: 화면 낭독기 없음 |
+| SN-03 | 예(폭별 접힘) | 예(compact) | 125·150% 배율·혼합 DPI: 해당 모니터 없음 |
+| SN-04 | 예(단축키) | — | 포커스 표시 눈 확인·전역 단축키: 실제 데스크톱 포커스 필요 |
+| SN-05 | 예(`test_qt_chat`, `test_quick_input_*`) | 예(chat, capture) | 실제 구독 분석: 구독 없음 |
+| SN-06 | 예 | 예(settings, backup, troubleshoot) | — |
+| SN-07 | 예(`test_settings_apply`) | 예(settings) | — |
+| SN-08 | 예(`test_settings_apply` 입력 오류) | — | — |
+| SN-09 | 예(저장·되돌리기 실패 모의) | — | 실제 디스크·레지스트리 오류: 재현 환경 없음 |
+| SN-10 | 예(기본값 복원) | — | — |
+| SN-11 | 예(재시작 지속) | — | 패키지 재실행 후 지속: 패키지 실행 안 함 |
+| SN-12 | 예(왕복·불변·재시작) | 예(advanced: 15 %·"15%만 보임") | 실제 hover 투명도 눈 확인: 실제 포인터 필요 |
+| SN-13 | 예 | — | 전역 단축키 등록(`RegisterHotKey`)과 패널 연동: 실제 세션 필요 |
+| SN-14 | 예(레지스트리 모의) | — | 실제 `HKCU\…\Run` 기록: 실제 레지스트리 쓰기 안 함 |
+| SN-15 | 예 | — | — |
+| SN-16 | 예(엔진별 표시) | 예(connection) | 실제 CLI 설치·로그인: 구독·CLI 없음 |
+| SN-17 | 예(설명 줄 포함) | 예(troubleshoot) | 구독 사용량 시험·`subscription` 캡처: 구독·네트워크 없음 |
+| SN-18 | 예 | — | 대화 복귀 실기: UIA 세션 없음 |
+| SN-19 | 예(`test_qt_workspace_reset`, `test_command_workspace_reset`) | — | 패키지에서 초기화 흐름: 패키지 실행 안 함 |
+| SN-20 | 예(`test_backup_settings`, `test_qt_backup_jobs`) | 예(backup) | 실제 외장·OneDrive 폴더, 장치 분리: 장치 없음 |
+| SN-21 | 예(`test_records_archive`, 보관 시각 KST) | 일부(records에는 보관 업무 없음) | — |
+| SN-22 | 예(`test_review_actions`) | 예(review-actions) | 실제 알림 시각 경과 흐름: 장시간 실행 필요 |
+| SN-23 | 예(`test_review_actions`) | — | — |
+| SN-24 | 예(`test_qt_annual_review`, `test_ui_identifiers`) | 예(planning) | — |
+| SN-25 | 예(옛 문구 정규식 시험, 새 문구 시험) | — | — |
+| SN-26 | 예(캡처 인자·대비 문자열) | 예(23종 종료 코드 0) | `packaged_ui_smoke.ps1` 전체 실행: 구문 검사만 통과, 패키지·UIA 세션 없음 |

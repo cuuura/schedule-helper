@@ -16,7 +16,7 @@ except ImportError:
     QApplication = None
 
 
-AXES = ("알림 강도", "패널 표시 방식", "패널에 표시할 업무", "AI 등록·대화 처리 방식")
+AXES = ("알림 강도", "패널 표시 방식", "패널에 표시할 업무", "AI가 바꿀 때")
 LEVELS = (range(4), range(3), range(4), range(3))
 # Two orthogonal Latin squares over four values; fold the fourth option away
 # for the two three-choice controls. This meets the 4×4 lower bound of 16 rows.
@@ -113,6 +113,6 @@ class PreferencesIntegrationTests(unittest.TestCase):
                                     QTest.qWait(5)
                                 self.assertIsNone(popup.attempt)
                             waiting.update(item["title"] for item in store.source(source)["proposals"] if not item["approved"])
-                        expected = [[], [dated, undated], [dated]][review]
+                        expected = [[], [dated], [dated, undated]][review]  # 항상 확인, 중요한 것만 확인, 자동 처리
                         self.assertEqual([task["title"] for task in store.tasks()], expected)
                         self.assertEqual(waiting, {dated, undated, ambiguous} - set(expected))

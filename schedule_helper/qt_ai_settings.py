@@ -65,6 +65,13 @@ def _line(value=""):
     return result
 
 
+def troubleshoot_hint(text):
+    """The grey one-line explanation under a 문제 해결 row: what it does, and whether it uses quota or sends data."""
+    result = _line(text)
+    result.setStyleSheet("color:#54667b;font-size:9pt;")
+    return result
+
+
 class _ConnectionProgress(QProgressDialog):
     def __init__(self, parent, *, cancellable):
         super().__init__(parent)
@@ -128,7 +135,7 @@ class AiSettings(QGroupBox):
         current = QHBoxLayout()
         current.addWidget(self.analysis_engine, 1)
         current.addWidget(self.clear_selection)
-        form.addRow("사용할 에이전트", current)
+        form.addRow("사용할 AI", current)
 
         self.claude_status = _ConnectionStatus()
         self.codex_status = _ConnectionStatus()
@@ -222,22 +229,29 @@ class AiSettings(QGroupBox):
         self.connection_link.setStyleSheet(_LINK_STYLE)
         detail.addRow(self.connection_link)
         detail.setAlignment(self.connection_link, Qt.AlignmentFlag.AlignLeft)
+        detail.addRow(troubleshoot_hint("설치·로그인 확인은 AI 연결 화면에서 합니다. 확인은 자료를 보내지 않습니다."))
         self.ocr_languages = _line()
         detail.addRow("캡처 OCR", self.ocr_languages)
         self.ocr_guide = _named(button("OCR 설치 안내…", lambda: QDesktopServices.openUrl(QUrl(_OCR_GUIDE))), "ai.ocrGuide")
         detail.addRow(self.ocr_guide)
         detail.setAlignment(self.ocr_guide, Qt.AlignmentFlag.AlignLeft)
+        detail.addRow(troubleshoot_hint("캡처의 글자를 이 PC에서 읽는 도구입니다. 민감정보 가림에 필요하며 자료를 보내지 않습니다."))
         self.undo_button = _named(button("자동 등록 취소…", self.undo), "ai.autoUndo")
         detail.addRow("자동 등록", self.undo_button)
         detail.setAlignment(self.undo_button, Qt.AlignmentFlag.AlignLeft)
+        detail.addRow(troubleshoot_hint("AI가 자동으로 등록한 업무 묶음을 골라 취소합니다. 이 PC의 저장소만 바꾸며 자료를 보내지 않습니다."))
         self.claude_test_details = QGroupBox("Claude 등록 시험")
         trial = QFormLayout(self.claude_test_details)
         trial.addRow(self.claude_registration)
         trial.addRow(self.registration_check)
         trial.setAlignment(self.registration_check, Qt.AlignmentFlag.AlignLeft)
+        trial.addRow(troubleshoot_hint("시험 창에서 합성 공문 1건으로 등록까지 확인합니다. 실행하면 합성 공문만 Claude로 보내며 구독 사용량을 쓸 수 있습니다."))
         detail.addRow(self.claude_test_details)
         detail.addRow(self.diagnostic_tools)
         detail.setAlignment(self.diagnostic_tools, Qt.AlignmentFlag.AlignLeft)
+        self.diagnostic_tools_hint = troubleshoot_hint(
+            "Claude 시험 창을 엽니다. 오프라인 채점은 자료를 보내지 않으며, 실호출 시험은 합성 자료만 보내고 구독 사용량을 쓸 수 있습니다.")
+        detail.addRow(self.diagnostic_tools_hint)
         self.advanced_toggle = None
         if inline_troubleshooting:
             self.troubleshoot_link.hide()
@@ -553,6 +567,7 @@ class AiSettings(QGroupBox):
         self.claude_test_details.setVisible(engine == CLAUDE)
         self.codex_details.setVisible(engine == CODEX)
         self.diagnostic_tools.setVisible(engine is None)
+        self.diagnostic_tools_hint.setVisible(engine is None)
         self.use_claude_button.setEnabled(engine != CLAUDE)
         self.use_codex_button.setEnabled(engine != CODEX)
         self._refresh_previous_checks()
@@ -568,7 +583,7 @@ class AiSettings(QGroupBox):
         try:
             select_engine(self.store, engine)
         except DatabaseError:
-            self.analysis_engine.setText("에이전트 선택을 저장하지 못했습니다. 다시 시도해 주세요.")
+            self.analysis_engine.setText("AI 선택을 저장하지 못했습니다. 다시 시도해 주세요.")
             return
         self.refresh_engine()
         self.engine_changed.emit()

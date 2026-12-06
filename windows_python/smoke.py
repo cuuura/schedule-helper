@@ -100,6 +100,10 @@ def main(folder):
                         {"id": "deadline", "action": "RESCHEDULE_TASK", "target": "t1",
                          "payload": {"date": next_due}}]})
                 assert commands.review(chat["id"])
+        # A waiting task whose recheck time has already passed: the 확인함 shows a "대기 재확인" row for it.
+        overdue = store.add_manual("장비 납품 회신 확인", (today()+timedelta(days=3)).isoformat())
+        store.assign_category(overdue, categories["시설/서무"])
+        assert planning.set_waiting(overdue, today() - timedelta(days=1), recheck_time="09:00")
         evidence = "교재 개발 결과보고서 제출 기한 2027-03-15 17:00까지 도착분"
         header = "공문번호: 교무-137\n발신처: 교무처\n시행일: 2027-03-01"
         prior = store.create_source(header)

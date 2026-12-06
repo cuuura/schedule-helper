@@ -7,7 +7,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 
 DEFAULT_HOTKEY = 0x00060048  # Windows Forms Ctrl+Alt+H.
-PLACEMENTS = ("오버레이", "가장자리 접힘", "자리 확보")
+PLACEMENTS = ("화면 위에 띄우기", "가장자리 접힘", "자리 확보")
 FILTERS = ("마감만", "전체", "우선순위", "혼합")
 
 _CTRLS = (("Ctrl", 0x20000, 2), ("Alt", 0x40000, 1), ("Shift", 0x10000, 4))

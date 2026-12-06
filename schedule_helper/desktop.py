@@ -423,6 +423,9 @@ class Workspace(QMainWindow):
             holder.addWidget(self.preferences_panel.diagnose_button)
             holder.addStretch()
             diagnostics_layout.addLayout(holder)
+            from .qt_ai_settings import troubleshoot_hint
+            diagnostics_layout.addWidget(troubleshoot_hint(
+                "앱 버전, 저장소 위치와 무결성, 최근 자동 백업을 보여 줍니다. 이 PC에서만 확인하며 자료를 보내지 않습니다."))
         trouble_layout.addWidget(diagnostics)
         for card in (self.preferences_panel.restart_card, self.preferences_panel.danger_card):
             if card is not None:
@@ -824,6 +827,8 @@ class Workspace(QMainWindow):
 
         reset_cleanup_waiting = cleanup_pending(self.store)
         self.preferences_panel.reset_cleanup.setVisible(reset_cleanup_waiting)
+        if self.preferences_panel.reset_cleanup_hint is not None:
+            self.preferences_panel.reset_cleanup_hint.setVisible(reset_cleanup_waiting)
         self._refresh_settings_status(reset_cleanup_waiting)
         if reset_cleanup_waiting:
             summary = "    ·    ".join(filter(None, (summary, "원본 사본 정리 대기 · 설정의 문제 해결에서 다시 시도")))
@@ -1366,7 +1371,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path)
     parser.add_argument("--dashboard",action="store_true")
-    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","advanced","planning","chat","inbox","reminder","connection","subscription","duplicate","materials","unverified","omitted","history","setup","records","deletion"))
+    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","advanced","planning","chat","inbox","reminder","connection","subscription","duplicate","materials","unverified","omitted","history","setup","records","deletion","backup","troubleshoot","review-actions","compact"))
     parser.add_argument("--output",type=Path)
     args = parser.parse_args(argv)
     if args.snapshot and (not args.output or args.db is None or args.db.resolve() == default_path().resolve()):
@@ -1453,6 +1458,17 @@ def main(argv=None):
                 window.navigate("설정" if args.snapshot == "settings" else "연간 업무")
             elif args.snapshot == "advanced":
                 advanced_view = open_advanced(window)
+            elif args.snapshot in ("backup", "troubleshoot"):
+                window.navigate("설정")
+                window.show_settings_category(args.snapshot)
+            elif args.snapshot == "review-actions":
+                window.navigate("확인함")
+                row = next(i for i, item in enumerate(window.review_items) if item["kind"] == "waiting")
+                window.entries.setCurrentRow(row)
+                if not window.review_actions.body.isVisibleTo(window.review_actions):
+                    app.exit(2)
+            elif args.snapshot == "compact":
+                window.resize(window.navbar.threshold - 120, window.height())
             elif args.snapshot in ("connection", "subscription"):
                 window.navigate("설정")
                 window.show_settings_category("ai")

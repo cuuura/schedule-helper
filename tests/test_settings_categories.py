@@ -160,7 +160,7 @@ class SettingsCategoryTests(unittest.TestCase):
                           "시각 미명시 마감 알림 기준", "여러 업무 알림을 묶는 시간", "적극적 알림 마감 전 분",
                           "조용한 시간 시작", "조용한 시간 종료", "분류별 알림 대상", "분류별 알림 강도",
                           "업무별 알림 대상", "업무별 알림 강도", "근무 예외 날짜", "단축 근무 종료 시각",
-                          "일반 준비 업무 최대 건수", "패널 위치", "포인터가 본문 위에 있을 때 패널 투명도"],
+                          "일반 준비 업무 최대 건수", "패널 위치", "마우스를 올렸을 때 보이는 정도"],
             },
             "categories": {"ids": ["meta.categoryAdd", "meta.categoryEdit", "meta.categoryMove", "meta.categoryArchive",
                                    "meta.categoryRestore", "meta.categoryDelete"], "names": ["등록된 업무 구분"]},
@@ -319,6 +319,32 @@ class SettingsCategoryTests(unittest.TestCase):
             claude_check.assert_not_called()
         self.assertIsNone(window.ai_settings.open_subscription_probe())
 
+    def test_every_troubleshooting_row_says_what_it_does_and_what_it_sends(self):
+        """PHASE 7: a grey line under each row; rows that call Claude state the subscription quota use."""
+        window = self.open_window("none")
+        show_settings_category(window, "troubleshoot")
+        page = self.page(window, "troubleshoot")
+        texts = [label.text() for label in page.findChildren(QLabel) if label.isVisibleTo(page)]
+        for row in ("AI 연결 화면에서", "글자를 이 PC에서", "자동으로 등록한 업무 묶음", "Claude 시험 창", "앱 버전", "처음부터 고릅니다",
+                    "모두 지웁니다"):
+            matching = [text for text in texts if row in text]
+            self.assertEqual(len(matching), 1, row)
+            self.assertRegex(matching[0], "보내지 않|보내며|보내고|전송", row)
+        self.assertTrue(any("구독 사용량" in text for text in texts))
+        window2 = self.open_window("claude")
+        show_settings_category(window2, "troubleshoot")
+        claude_texts = [label.text() for label in self.page(window2, "troubleshoot").findChildren(QLabel)
+                        if label.isVisibleTo(self.page(window2, "troubleshoot"))]
+        self.assertTrue(any("합성 공문 1건" in text and "구독 사용량" in text for text in claude_texts))
+        self.assertFalse(any("Claude 시험 창" in text for text in claude_texts))
+
+    def test_preset_radio_hover_and_focus_never_fill(self):
+        """Only the checked option may be filled; hover and focus are outlines."""
+        from schedule_helper.qt_preferences import _STYLE
+        rules = {key.strip(): value for key, value in re.findall(r"(QRadioButton#preferenceOption[^{]*)\{([^}]*)\}", _STYLE)}
+        for selector in ("QRadioButton#preferenceOption:hover", "QRadioButton#preferenceOption:focus"):
+            self.assertIn("background:#fff;", rules[selector], selector)
+
     def test_links_move_between_connection_and_troubleshooting(self):
         window = self.open_window("claude")
         show_settings_category(window, "ai")
@@ -404,7 +430,7 @@ class SettingsCategoryTests(unittest.TestCase):
     # SN-25 ----------------------------------------------------------------------------------------------------
     def test_guidance_names_the_new_locations_and_they_exist(self):
         stale = re.compile(r"AI 연결·등록|설정 → 일반 → 세부 설정|설정의 세부 설정|설정의 업무 데이터 초기화에서|"
-                           r"일반 → 세부 설정|보관·백업|보관 및 백업")
+                           r"일반 → 세부 설정|보관·백업|보관 및 백업|사용할 에이전트|AI 등록·대화 처리 방식|확인 우선|위험도 기반|자동 처리 우선")
         offenders = []
         for path in sorted((ROOT / "schedule_helper").glob("*.py")):
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):

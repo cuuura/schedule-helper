@@ -78,10 +78,10 @@ class OverlayNotificationTests(unittest.TestCase):
                 panel = PreferencesPanel(store, lambda: None, overlay=lambda: overlay, ordinary_workspace=False)
                 try:
                     field = next(spin for spin in panel.findChildren(QSpinBox)
-                                 if spin.accessibleName() == "포인터가 본문 위에 있을 때 패널 투명도")
-                    self.assertEqual(field.value(), 85)
+                                 if spin.accessibleName() == "마우스를 올렸을 때 보이는 정도")
+                    self.assertEqual(field.value(), 15)
                     overlay._hovered = True
-                    field.setValue(60)
+                    field.setValue(40)
                     field.editingFinished.emit()
                     self.assertAlmostEqual(overlay.body.windowOpacity(), 0.4, delta=0.01)
                     overlay._set_input(True)

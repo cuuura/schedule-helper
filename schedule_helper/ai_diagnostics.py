@@ -25,7 +25,7 @@ _STATUSES = {
     "storage_failed": "저장 확인 실패",
     "session_disabled": "현재 실행에서 분석 중단",
     "isolation_unverified": "실자료 분석에 필요한 격리 미검증",
-    "authorization_changed": "에이전트 또는 전송 설정 변경",
+    "authorization_changed": "사용할 AI 또는 전송 설정 변경",
     "policy": "실행 또는 전송 정책 제한",
     "unverified": "연결을 확인하지 못함",
     "unsigned_cli": "공식 게시자 서명 확인 실패",

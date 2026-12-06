@@ -64,7 +64,7 @@ class GeneralPreferencesTests(unittest.TestCase):
         apply_theme(app)
         with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "settings.sqlite") as store:
             workspace = Workspace(store)
-            workspace.resize(680, 720)  # the page footer (change line, undo scope) takes about 50 px
+            workspace.resize(680, 760)  # the page footer (change line, undo scope) takes about 50 px; the AI가 바꿀 때 effect line about 40 px
             workspace.navigate("설정")
             workspace.show()
             app.processEvents()

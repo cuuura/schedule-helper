@@ -73,6 +73,18 @@ class RecordsArchiveTests(unittest.TestCase):
         items = [self.panel.record_kind.itemText(i) for i in range(self.panel.record_kind.count())]
         self.assertEqual(items, ["업무 기록", "변경 이력", "업무 자료 검색", "기간 보고", ARCHIVED])
 
+    def test_archive_time_is_shown_as_korean_local_time(self):
+        from schedule_helper.planning_ui import kst_minutes
+        self.assertEqual(kst_minutes("2026-12-06T05:30:12.1234560Z"), "2026-12-06 14:30")
+        self.assertEqual(kst_minutes("2026-12-06T16:30:00Z"), "2026-12-07 01:30")  # UTC+9 crosses midnight
+        self.assertEqual(kst_minutes(None), "")
+        self.assertEqual(kst_minutes("not a time"), "not a time")
+        self.assertTrue(self.planner.archive_task(self.task))
+        self.open_archive()
+        shown = self.panel.archive.item(0, 1).text()
+        self.assertRegex(shown, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+        self.assertEqual(shown, kst_minutes(self.planner.archived()[0]["archived_utc"]))
+
     def test_archive_view_shows_the_table_and_only_its_actions(self):
         self.assertTrue(self.planner.archive_task(self.task))
         self.open_archive()

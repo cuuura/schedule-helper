@@ -40,6 +40,17 @@ _RUN_NAME = "ScheduleHelper"
 _LEGACY_RUN_NAME = "ScheduleHelperSample"
 _ALERT_EFFECTS = ("패널에서만 표시합니다.", "패널과 Windows 알림에 표시합니다.",
                   "마감 전에 단계별로 알립니다.", "확인할 때까지 알림 창을 표시합니다.")
+# "AI가 바꿀 때": shown in the mockup order; the stored command_review_mode values (MODES) are unchanged.
+_REVIEW_ORDER = ("confirm", "risk", "auto")
+_REVIEW_LABELS = {"confirm": "항상 확인", "risk": "중요한 것만 확인", "auto": "자동 처리"}
+_REVIEW_TITLE = "AI가 바꿀 때"
+# Stored as hover_transparency (how see-through); shown as 100 - stored (how visible).
+_VISIBLE_TITLE = "마우스를 올렸을 때 보이는 정도"
+_REVIEW_EFFECTS = (
+    "AI가 제안한 모든 변경을 확인함에서 승인해야 적용합니다.",
+    "마감일 변경·삭제·반복 규칙·습관 변경과 여러 업무에 걸친 변경은 확인함에서 승인하고, 나머지는 바로 적용합니다.",
+    "명확한 변경은 바로 적용합니다. 마감일 변경·삭제 등 중요한 변경은 이 방식에서도 확인함에서 승인합니다.",
+)
 _WORK_END_PATTERN = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 _WORK_END_HINT = ("비워 두면 ‘설정 안 함’입니다. 날짜만 있는 마감은 그 날짜가 지난 뒤에 초과로 표시하고, "
                   "오늘 마감 알림은 ‘시각 미명시 마감 알림’ 시각에만 나갑니다.")
@@ -58,10 +69,11 @@ QRadioButton#preferenceOption {
     background:#fff;color:#243951;border:1px solid #bdcbd9;border-radius:5px;padding:4px 8px;spacing:0;
 }
 QRadioButton#preferenceOption::indicator {width:0;height:0;border:none;background:transparent;image:none;}
-QRadioButton#preferenceOption:hover {background:#edf3fa;border-color:#7897b7;}
-QRadioButton#preferenceOption:checked {background:#245c97;color:#fff;border-color:#245c97;}
-QRadioButton#preferenceOption:focus {border:2px solid #316ba7;padding:3px 7px;}
-QRadioButton#preferenceOption:checked:focus {border-color:#122f52;}
+/* Hover and focus are outline-only: a fill belongs to the checked option alone. */
+QRadioButton#preferenceOption:hover {background:#fff;border-color:#5f86ad;}
+QRadioButton#preferenceOption:checked, QRadioButton#preferenceOption:checked:hover {background:#245c97;color:#fff;border-color:#245c97;}
+QRadioButton#preferenceOption:focus {background:#fff;border:2px solid #316ba7;padding:3px 7px;}
+QRadioButton#preferenceOption:checked:focus {background:#245c97;border-color:#122f52;}
 QRadioButton#preferenceOption:disabled {background:#edf2f7;color:#566881;border-color:#d3dce6;}
 QToolButton[sectionToggle="true"] {background:transparent;border:1px solid transparent;border-radius:4px;color:#263f5b;
     font-weight:700;padding:3px 6px;}
@@ -136,6 +148,15 @@ def _button(title: str, callback: Callable[[], Any], name: str = "") -> QPushBut
         button.setAccessibleName(title)
     button.clicked.connect(callback)
     return button
+
+
+def _hint(text: str) -> QLabel:
+    """Grey one-line explanation under a 문제 해결 row (styled inline: these cards leave the panel's stylesheet)."""
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setStyleSheet("color:#54667b;font-size:9pt;")
+    return label
 
 
 def _line(*widgets: QWidget) -> QWidget:
@@ -216,22 +237,26 @@ class PreferencesPanel(QWidget):
         # Troubleshooting controls are built here (they need the window callbacks) and placed on the
         # 문제 해결 page by the workspace; they stay unparented until then.
         self.diagnose_button = _button("버전·저장소 진단", diagnose, "prefs.diagnose") if diagnose is not None else None
-        self.restart_card = self.reset_cleanup = self.danger_card = None
+        self.restart_card = self.reset_cleanup = self.reset_cleanup_hint = self.danger_card = None
         if setup is not None or retry_reset_cleanup is not None:
             self.restart_card = QGroupBox("다시 시작")
             self.restart_card.setObjectName("settingsCard")
             restart = QVBoxLayout(self.restart_card)
             if setup is not None:
                 restart.addWidget(_line(_button("처음 설정 다시 열기…", setup, "prefs.setup")))
+                restart.addWidget(_hint("패널·알림·근무 시각을 처음부터 고릅니다. 업무는 그대로이며 자료를 보내지 않습니다."))
             if retry_reset_cleanup is not None:
                 self.reset_cleanup = _line(_button("원본 사본 정리 다시 시도", retry_reset_cleanup, "prefs.resetCleanupRetry"))
                 self.reset_cleanup.hide()  # only while a cleanup is pending
                 restart.addWidget(self.reset_cleanup)
+                self.reset_cleanup_hint = _hint("초기화 뒤 남은 원본 사본을 다시 지웁니다. 이 PC에서만 실행하며 자료를 보내지 않습니다.")
+                self.reset_cleanup_hint.hide()
+                restart.addWidget(self.reset_cleanup_hint)
         if reset_workspace is not None:
             self.danger_card = QGroupBox("위험 영역")
             self.danger_card.setObjectName("settingsDanger")
             danger = QVBoxLayout(self.danger_card)
-            hint = QLabel("업무 데이터를 모두 지웁니다. 확인함에서 한 번 더 승인해야 실행됩니다.")
+            hint = QLabel("업무 데이터를 모두 지웁니다. 확인함에서 한 번 더 승인해야 실행됩니다. 자료를 보내지 않으며 구독 사용량도 쓰지 않습니다.")
             hint.setObjectName("presetHint")
             hint.setWordWrap(True)
             danger.addWidget(hint)
@@ -359,7 +384,7 @@ class PreferencesPanel(QWidget):
     def _panel_summary(self) -> str:
         value = OverlaySettings.read(self.store)
         side = "왼쪽" if value.side == "left" else "오른쪽"
-        return f"위치 {side} · 투명도 {value.hover_transparency}% · 준비 업무 최대 {value.preparation_limit}건"
+        return f"위치 {side} · 마우스를 올리면 {100 - value.hover_transparency}%만 보임 · 준비 업무 최대 {value.preparation_limit}건"
 
     def _workday_summary(self) -> str:
         connection = self.store._connection
@@ -482,10 +507,8 @@ class PreferencesPanel(QWidget):
     # -- 이 화면 기본값으로 --------------------------------------------------------------------------------
     def _default_plan(self) -> list[tuple[str, str, Any, str, str]]:
         """(setting, label, default raw value, current text, default text) for every setting that is not at its default."""
-        from .command_store import MODES
-
         store = self.store
-        review_text = dict(zip(MODES, ("확인 우선", "자동 처리 우선", "위험도 기반")))
+        review_text = _REVIEW_LABELS
         current_overlay, default_overlay = OverlaySettings.read(store), OverlaySettings()
 
         def notification_mode(source):
@@ -499,7 +522,7 @@ class PreferencesPanel(QWidget):
             ("overlay_placement", "패널 표시 방식", None, PLACEMENTS[current_overlay.placement],
              PLACEMENTS[default_overlay.placement]),
             ("overlay_content", "패널에 표시할 업무", None, FILTERS[current_overlay.content], FILTERS[default_overlay.content]),
-            (_REVIEW, "AI 등록·대화 처리 방식", "risk", review_text[self._read_value(_REVIEW)], review_text["risk"]),
+            (_REVIEW, _REVIEW_TITLE, "risk", review_text[self._read_value(_REVIEW)], review_text["risk"]),
             ("notification_grouping", "여러 업무 알림 방식", None,
              grouping.get(store.get_setting("notification_grouping", "mixed"), "혼합"), "혼합"),
             ("notification_group_minutes", "여러 업무 묶는 시간", None, f"{current_values.group_minutes}분", "5분"),
@@ -510,8 +533,8 @@ class PreferencesPanel(QWidget):
             ("notification_date_only_time", "시각 미명시 마감 알림", None,
              current_values.date_only_alert.strftime("%H:%M"), DEFAULT_DATE_ONLY_ALERT_TIME.strftime("%H:%M")),
             ("overlay_side", "패널 위치", None, "왼쪽" if current_overlay.side == "left" else "오른쪽", "오른쪽"),
-            ("overlay_hover_transparency", "마우스를 올렸을 때 투명도", None, f"{current_overlay.hover_transparency}%",
-             f"{default_overlay.hover_transparency}%"),
+            ("overlay_hover_transparency", _VISIBLE_TITLE, None, f"{100 - current_overlay.hover_transparency}%",
+             f"{100 - default_overlay.hover_transparency}%"),
             ("overlay_preparation_limit", "일반 준비 업무 최대 건수", None, f"{current_overlay.preparation_limit}건",
              f"{default_overlay.preparation_limit}건"),
             ("overlay_hotkey", "패널 숨김 단축키", None, hotkey_text(current_overlay.hotkey), hotkey_text(DEFAULT_HOTKEY)),
@@ -902,11 +925,12 @@ class PreferencesPanel(QWidget):
                _ALERT_EFFECTS)
         overlay_option("placement", "패널 표시 방식", "panelPlacement", PLACEMENTS)
         overlay_option("content", "패널에 표시할 업무", "panelContent", FILTERS)
-        from .command_store import MODES, review_mode
+        from .command_store import review_mode
 
-        option("reviewMode", "AI 등록·대화 처리 방식", ("확인 우선", "자동 처리 우선", "위험도 기반"),
-               lambda: MODES.index(review_mode(self.store)),
-               lambda index: self._commit("reviewMode", "AI 등록·대화 처리 방식", {_REVIEW: MODES[index]}))
+        option("reviewMode", _REVIEW_TITLE, tuple(_REVIEW_LABELS[mode] for mode in _REVIEW_ORDER),
+               lambda: _REVIEW_ORDER.index(review_mode(self.store)),
+               lambda index: self._commit("reviewMode", _REVIEW_TITLE, {_REVIEW: _REVIEW_ORDER[index]}),
+               _REVIEW_EFFECTS)
         if self.store.get_setting("ai_review_mode") in ("0", "1", "2"):
             legacy = QLabel("이전에 선택한 AI 등록 방식은 이 공통 설정을 적용할 때까지 유지됩니다.")
             legacy.setObjectName("presetHint")
@@ -934,10 +958,10 @@ class PreferencesPanel(QWidget):
         transparency.setObjectName("prefs.transparency")
         transparency.setRange(0, 100)
         transparency.setSuffix(" %")
-        transparency.setAccessibleName("포인터가 본문 위에 있을 때 패널 투명도")
+        transparency.setAccessibleName(_VISIBLE_TITLE)
         self._bind("preparationLimit", lambda: OverlaySettings.read(store).preparation_limit, limit.setValue)
         self._bind("side", lambda: OverlaySettings.read(store).side, lambda value: side.setCurrentIndex(side.findData(value)))
-        self._bind("transparency", lambda: OverlaySettings.read(store).hover_transparency, transparency.setValue)
+        self._bind("transparency", lambda: 100 - OverlaySettings.read(store).hover_transparency, transparency.setValue)
 
         def toggle():
             live = self._overlay() if self._overlay else None
@@ -954,9 +978,9 @@ class PreferencesPanel(QWidget):
                 self._commit("side", "패널 위치", {_OVERLAY_FIELDS["side"]: side.currentData()})
 
         def commit_transparency():
-            if not self._syncing and transparency.value() != OverlaySettings.read(store).hover_transparency:
-                self._commit("transparency", "마우스를 올렸을 때 투명도",
-                             {_OVERLAY_FIELDS["hover_transparency"]: str(transparency.value())})
+            stored = 100 - transparency.value()
+            if not self._syncing and stored != OverlaySettings.read(store).hover_transparency:
+                self._commit("transparency", _VISIBLE_TITLE, {_OVERLAY_FIELDS["hover_transparency"]: str(stored)})
 
         limit.editingFinished.connect(commit_limit)
         side.currentIndexChanged.connect(commit_side)
@@ -968,7 +992,7 @@ class PreferencesPanel(QWidget):
 
         form.addRow("일반 준비 업무 최대 건수", self._with_error("preparationLimit", limit, limit))
         form.addRow("패널 위치", self._with_error("side", side, side))
-        form.addRow("본문에 마우스를 올렸을 때 투명도", self._with_error("transparency", transparency, transparency))
+        form.addRow(_VISIBLE_TITLE, self._with_error("transparency", transparency, transparency))
         form.addRow("기본 단축키 복원", _line(_button("기본 단축키", restore_default_hotkey, "prefs.hotkeyDefault")))
         if self._overlay is not None:
             form.addRow(_line(_button("패널 표시 / 숨김", toggle, "prefs.panelToggle")))

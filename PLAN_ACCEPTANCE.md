@@ -6,6 +6,19 @@
 
 Codex·Claude Code 연결 버튼, 진행 표시, 지원용 진단 복사와 공식 CLI 무자료 확인 범위는 [에이전트 연결 시험 기록](docs/qa/CLAUDE-21309-REGISTRATION.md)에 정리했다.
 
+## 설정·탐색 개편 (2026-12-06, 브랜치 claude/settings-nav-redesign)
+
+§7.1 탭 목적지와 설정 범주, §7.2 즉시 실행 취소·키보드·기본값 복원, Q48·Q53·Q54·Q56·Q61, 목업 4·6·7쪽, AT-12·13·14·16·24·25·27·28·30. 설계는 [설정 화면과 상단 탐색 고도화안](docs/ux/settings-nav/README.md), 시나리오와 SN-00~26 결과는 [SETTINGS-NAV-REDESIGN](docs/qa/SETTINGS-NAV-REDESIGN.md), 구현 캡처와 목업 대조는 README 10절이다. DB 구조 변경과 기능 삭제는 없다. **모두 합성 DB·offscreen Qt 시험과 Windows 스냅샷까지이며 실제 125·150% 모니터와 패키지 UI 스모크는 실행하지 못했다(실기 미검증).**
+
+| 항목 | 상태 | 근거 (시험 · 캡처) | 미검증 |
+|---|---|---|---|
+| 설정 범주 6개·상태 줄·즉시 적용·되돌리기·이 화면 기본값으로 | 구현됨, 실기 미검증 | `tests/test_settings_categories.py` · `test_settings_apply.py` · [일반](docs/ux/settings-nav/after/settings.png) · [고급](docs/ux/settings-nav/after/advanced.png) · [AI 연결](docs/ux/settings-nav/after/connection.png) | Windows 로그인 시 실행(레지스트리)·전역 단축키의 실기 동작 |
+| 문구 정리: 사용할 AI · AI가 바꿀 때(항상 확인/중요한 것만 확인/자동 처리) · 화면 위에 띄우기 · 마우스를 올렸을 때 보이는 정도(표시 = 100 − 저장값) | 구현됨(저장값·키 불변) | `test_settings_apply.py`(SN-12 왕복, 모드 순서) · `test_qt_preferences_pairwise.py` | 자동 처리와 중요한 것만 확인은 현재 명령 처리에서 같은 후보를 쓴다(`command_store._REVIEWED`): 차이는 등록 쪽 `ai_review_mode`에만 있다. 안내 문구는 이 사실에 맞춰 썼다 |
+| 상단 탐색(그룹·배지·좁은 창 접힘) | 구현됨, 실기 미검증 | `tests/test_qt_navigation.py` · [넓은 창](docs/ux/settings-nav/after/dashboard.png) · [좁은 창](docs/ux/settings-nav/after/compact.png) | 125·150% 배율에서의 접힘 폭, 포커스 표시 |
+| 백업·복구 범주와 보관된 업무(업무 기록) | 구현됨, 실기 미검증 | `tests/test_records_archive.py`(보관 시각 KST 표시 포함) · [백업·복구](docs/ux/settings-nav/after/backup.png) · [업무 기록](docs/ux/settings-nav/after/records.png) | 실제 외장·OneDrive 폴더, 복원 후 재시작 |
+| 확인함에서 대기 재확인·학습 제안 처리 | 구현됨 | `tests/test_review_actions.py` · [확인함](docs/ux/settings-nav/after/inbox.png) · [대기 재확인 선택](docs/ux/settings-nav/after/review-actions.png) | 실제 알림 시각 경과 후의 흐름 |
+| 문제 해결 범주(줄마다 하는 일·구독 사용량·전송 여부) | 구현됨 | `test_settings_categories.py` · [문제 해결](docs/ux/settings-nav/after/troubleshoot.png) | 구독 사용량 시험은 구독·네트워크 없이 실행하지 못함 |
+
 ## 개발 후 판정 · 2026-12-05
 
 **개인용 정식 1.0 인수는 진행 중이다.** 아래는 최종 재감사 기준 커밋 `4bb9b8f`을 원본 §1~15·AT-01~32, 검토서 Q47~65, 목업 및 승인안과 대조한 결과다. 승인안 확정은 설계의 승인이다. 제품 경로·SQLite/Qt 재현, Windows CI, 기관 환경·실제 구독 증거를 따로 기재한다. 기존 `96e7e47`의 세부 기록은 뒤의 ‘개발 전 기준’에 보존했다. [승인안](IMPLEMENTATION_PLAN.md)
@@ -432,8 +445,8 @@ PDF 7쪽은 네 줄 프리셋 먼저, 고급 항목 접기, 18:00 임시 값을 
 | 일부 | AI 엔진 | 수동 선택, Claude 분석, Codex 실분석 보류. [연결 설정](schedule_helper/qt_ai_settings.py) |
 | 일부 | 전송 정책 | 명시 입력과 기본 민감검사 생략은 Q52/57에 부합. 선택형 마스킹/확인의 B/C 경로는 미확인이다. [최초 전달 안내](schedule_helper/desktop.py#L825) |
 | 일부 | 원본 보관 | 원본과 추출/추출만 두 방식. 경로 참조 모드는 없다. [보관 선택](schedule_helper/planning_ui.py#L203) |
-| 구현됨 | 패널 방식 | 오버레이·자리 확보·가장자리 접힘. 검토 Q61의 기본은 오버레이다. [표시 기본값](schedule_helper/overlay_placement.py#L56) |
-| 구현됨 | 투명도와 해제 | hover 조절, 헤더·ESC가 있다. 코드 85% 투명은 15% 불투명이다. [hover 설정](schedule_helper/overlay_placement.py#L61) |
+| 구현됨 | 패널 방식 | 설정에는 ‘화면 위에 띄우기’(저장값 0)·가장자리 접힘·자리 확보로 표시한다. 검토 Q61의 기본은 화면 위에 띄우기(오버레이)다. [표시 기본값](schedule_helper/overlay_placement.py#L56) |
+| 구현됨 | 투명도와 해제 | hover 조절, 헤더·ESC가 있다. 코드 85% 투명은 15% 불투명이다. 설정에는 ‘마우스를 올렸을 때 보이는 정도 15%’로 표시하며 저장값은 그대로다. [hover 설정](schedule_helper/overlay_placement.py#L61) |
 | 일부 | 재시작/복귀 알림 | 통합 요약 C, A/B 선택 미확인. [복귀 집계](schedule_helper/desktop_timing.py#L489) |
 | 구현됨 | 근무일 | 주중, 공휴일 번들, 사용자 예외·단축 종료가 있다. [근무일](schedule_helper/desktop_timing.py#L43) |
 | 일부 | 중요도 | UI/DB 세 단계. 원본에서는 제안이며 이번 사용자 지시 J에서 네 단계가 확정됐다. [우선순위 스키마](schedule_helper/_desktop_schema.py) |

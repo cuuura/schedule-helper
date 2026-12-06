@@ -202,7 +202,7 @@ class ImmediateApplyTests(AppliedSettingsBase):
         self.assertEqual(self.store.get_setting("overlay_content"), "1")
         preset_option(panel, "reviewMode", 0).click()
         self.assertEqual(self.store.get_setting("command_review_mode"), "confirm")
-        self.assertEqual(self.log.latest("general").label, "AI 등록·대화 처리 방식")
+        self.assertEqual(self.log.latest("general").label, "AI가 바꿀 때")
 
     def test_combo_and_spin_apply_when_committed(self):
         panel = self.panel()
@@ -224,10 +224,46 @@ class ImmediateApplyTests(AppliedSettingsBase):
         self.commit(limit)
         self.assertEqual(self.store.get_setting("overlay_preparation_limit"), "8")
         transparency = self.field(panel, "prefs.transparency", QSpinBox)
-        transparency.setValue(60)
+        transparency.setValue(40)
         self.commit(transparency)
         self.assertEqual(self.store.get_setting("overlay_hover_transparency"), "60")
         self.assertEqual(self.live.calls[-1].hover_transparency, 60)
+
+    def test_hover_visibility_is_shown_inverted_and_stored_unchanged(self):
+        """SN-12: stored 85 reads 15 %; typing 40 stores 60; merely opening and closing writes nothing."""
+        panel = self.panel()
+        field = self.field(panel, "prefs.transparency", QSpinBox)
+        self.assertEqual(field.accessibleName(), "마우스를 올렸을 때 보이는 정도")
+        self.assertEqual(field.value(), 15)
+        self.assertEqual(panel.section_summary("panel").split(" · ")[1], "마우스를 올리면 15%만 보임")
+        self.assertIsNone(self.store.get_setting("overlay_hover_transparency"))
+        toggle = expand_section(panel, "panel")
+        toggle.click()  # collapse, then open again
+        toggle.click()
+        self.assertIsNone(self.store.get_setting("overlay_hover_transparency"))
+        self.assertIsNone(self.log.latest("general"))
+        field.setValue(40)
+        self.commit(field)
+        self.assertEqual(self.store.get_setting("overlay_hover_transparency"), "60")
+        self.assertEqual(panel.section_summary("panel").split(" · ")[1], "마우스를 올리면 40%만 보임")
+        self.assertTrue(self.log.undo("general").ok)
+        self.assertEqual(field.value(), 15)
+        self.store.set_setting("overlay_hover_transparency", "70")
+        reopened = self.panel()
+        self.assertEqual(self.field(reopened, "prefs.transparency", QSpinBox).value(), 30)
+
+    def test_review_mode_options_use_the_mockup_order_and_keep_stored_values(self):
+        panel = self.panel()
+        shown = [preset_option(panel, "reviewMode", index) for index in range(3)]
+        self.assertEqual([option.text() for option in shown], ["항상 확인", "중요한 것만 확인", "자동 처리"])
+        self.assertTrue(shown[1].isChecked())  # new installs: stored "risk"
+        for index, stored in enumerate(("confirm", "risk", "auto")):
+            shown[index].click()
+            self.assertEqual(self.store.get_setting("command_review_mode"), stored)
+            self.assertTrue(all(shown[i].isChecked() == (i == index) for i in range(3)))
+            self.assertEqual(shown[index].toolTip(), shown[index].accessibleDescription())
+        self.assertEqual([preset_option(panel, "panelPlacement", i).text() for i in range(3)],
+                         ["화면 위에 띄우기", "가장자리 접힘", "자리 확보"])
 
     def test_unchanged_values_write_and_log_nothing(self):
         panel = self.panel()
@@ -510,10 +546,10 @@ class UndoTests(AppliedSettingsBase):
 
     def test_undoing_the_review_mode_restores_the_mode(self):
         panel = self.panel()
-        preset_option(panel, "reviewMode", 1).click()
+        preset_option(panel, "reviewMode", 2).click()
         self.assertEqual(self.store.get_setting("command_review_mode"), "auto")
         self.assertTrue(self.log.undo("general").ok)
-        self.assertTrue(preset_option(panel, "reviewMode", 2).isChecked())
+        self.assertTrue(preset_option(panel, "reviewMode", 1).isChecked())
 
     def test_undoing_the_work_end_clears_or_restores_it(self):
         panel = self.panel()

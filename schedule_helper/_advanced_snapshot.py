@@ -11,7 +11,7 @@ from .qt_preferences import PreferencesPanel
 
 _CONTROLS = (
     (QComboBox, "패널 위치"),
-    (QSpinBox, "포인터가 본문 위에 있을 때 패널 투명도"),
+    (QSpinBox, "마우스를 올렸을 때 보이는 정도"),
     (QKeySequenceEdit, "패널 숨김 단축키"),
     (QLineEdit, "근무 종료 시각"),
     (QDateEdit, "근무 예외 날짜"),
