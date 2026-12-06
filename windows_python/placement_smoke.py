@@ -11,9 +11,9 @@ import sys
 import tempfile
 import time
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt
 from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import QApplication, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from schedule_helper.overlay_placement import OverlaySettings, _MonitorInfo
 from schedule_helper.qt_overlay import OverlayController
@@ -386,6 +386,276 @@ def _probe(root: Path, *, workspace_only: bool = False) -> dict:
         overlay._windows.restore(original_foreground, original_identity)
 
 
+class _MouseInput(ctypes.Structure):
+    _fields_ = (("dx", wintypes.LONG), ("dy", wintypes.LONG), ("data", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("extra", ctypes.c_size_t))
+
+
+class _KeyInput(ctypes.Structure):
+    _fields_ = (("vk", wintypes.WORD), ("scan", wintypes.WORD), ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                ("extra", ctypes.c_size_t))
+
+
+class _InputUnion(ctypes.Union):
+    _fields_ = (("mi", _MouseInput), ("ki", _KeyInput))
+
+
+class _Input(ctypes.Structure):
+    _fields_ = (("type", wintypes.DWORD), ("u", _InputUnion))
+
+
+class _Recorder(QObject):
+    """Counts what the text window would feel: deactivation, focus loss (both end an IME composition) and Esc."""
+
+    def __init__(self, losses: list, escapes: list) -> None:
+        super().__init__()
+        self.losses, self.escapes = losses, escapes
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind in (QEvent.Type.WindowDeactivate, QEvent.Type.FocusOut):
+            self.losses.append(int(kind.value))
+        if kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+            self.escapes.append(1)
+        return False
+
+
+def drag_probe(root: Path) -> dict:
+    """Phase "drag": real SendInput presses on the panel header while another window holds keyboard focus.
+
+    The other window is a small Qt text window created here (never one of the user's applications). Checks that the
+    foreground window never changes and the text window receives no deactivation or focus loss (which would also end an
+    IME composition), that header and body stay adjacent natively, and that Esc, a right click and the release behave.
+    """
+    if sys.platform != "win32":
+        raise RuntimeError("The drag phase needs Windows.")
+    root.mkdir(parents=True, exist_ok=True)
+    app = QApplication([sys.argv[0]])
+    app.setQuitOnLastWindowClosed(False)
+    if app.platformName() != "windows":
+        raise RuntimeError("The drag phase needs the Qt Windows platform.")
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+    user.GetForegroundWindow.restype = wintypes.HWND
+    user.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
+    user.SetCursorPos.argtypes = (ctypes.c_int, ctypes.c_int)
+    user.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+    user.GetWindowLongW.restype = wintypes.LONG
+    user.GetSystemMetrics.argtypes = (ctypes.c_int,)
+    user.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(_Input), ctypes.c_int)
+    user.SendInput.restype = wintypes.UINT
+    callback_type = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG,
+                                      wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
+    user.SetWinEventHook.argtypes = (wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, callback_type,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.DWORD)
+    user.SetWinEventHook.restype = wintypes.HANDLE
+    user.UnhookWinEvent.argtypes = (wintypes.HANDLE,)
+
+    def send(*inputs):
+        array = (_Input * len(inputs))(*inputs)
+        if user.SendInput(len(inputs), array, ctypes.sizeof(_Input)) != len(inputs):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def mouse(flags, x=0, y=0):
+        return _Input(0, _InputUnion(mi=_MouseInput(x, y, 0, flags, 0, 0)))
+
+    def key(vk, up=False):
+        return _Input(1, _InputUnion(ki=_KeyInput(vk, 1, 2 if up else 0, 0, 0)))
+
+    desk_left, desk_top = user.GetSystemMetrics(76), user.GetSystemMetrics(77)
+    desk_width, desk_height = user.GetSystemMetrics(78), user.GetSystemMetrics(79)
+
+    def move_to(x, y):  # real input: an absolute move on the virtual desktop (MOVE | ABSOLUTE | VIRTUALDESK)
+        send(mouse(0x0001 | 0x8000 | 0x4000, round((x - desk_left) * 65535 / (desk_width - 1)),
+                   round((y - desk_top) * 65535 / (desk_height - 1))))
+
+    def rect(hwnd):
+        bounds = wintypes.RECT()
+        if not user.GetWindowRect(hwnd, ctypes.byref(bounds)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return _rect_tuple(bounds)
+
+    def foreground():
+        return int(user.GetForegroundWindow() or 0)
+
+    def pump(seconds=0.05):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            app.processEvents()
+            time.sleep(0.005)
+
+    def until(condition, label, seconds=5):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            app.processEvents()
+            if condition():
+                return
+            time.sleep(0.01)
+        raise AssertionError(label)
+
+    losses, escapes = [], []
+    editor = QWidget(None, Qt.WindowType.Window)
+    editor.setWindowTitle("ScheduleHelper drag test text window")
+    line = QLineEdit()
+    line.setText("한글 입력 중")
+    layout = QVBoxLayout(editor)
+    layout.addWidget(line)
+    recorder = _Recorder(losses, escapes)
+    editor.installEventFilter(recorder)
+    line.installEventFilter(recorder)
+    overlay = OverlayController(lambda: None, lambda: None, lambda _: None)
+    original_foreground = int(user.GetForegroundWindow() or 0)
+    original_identity = overlay._windows.identity(original_foreground) if original_foreground else None
+    original_pointer = wintypes.POINT()
+    user.GetCursorPos(ctypes.byref(original_pointer))
+    hook = None
+    try:
+        work = app.primaryScreen().availableGeometry()
+        editor.setGeometry(work.x() + 60, work.y() + 300, 420, 120)
+        editor.show()
+        pump(0.3)
+        box = rect(int(editor.winId()))
+        move_to((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+        pump(0.1)
+        send(mouse(0x0002), mouse(0x0004))  # a real click gives the text window real foreground input
+        editor_hwnd = int(editor.winId())
+        until(lambda: foreground() == editor_hwnd and line.hasFocus(), "text window did not get focus")
+        losses.clear()
+        overlay.update([{"id": 1, "title": "끌기 테스트", "due": "2030-01-01", "status": "할 일"}])
+        overlay.show()
+        until(overlay.body.isVisible, "panel did not appear")
+        pump(0.4)
+        if foreground() != editor_hwnd:
+            raise AssertionError("showing the panel took the foreground")
+        header_hwnd, body_hwnd = overlay._hotkey_window, overlay._body_hwnd
+        no_activate = bool(user.GetWindowLongW(header_hwnd, -20) & 0x08000000)
+        if not no_activate:
+            raise AssertionError("the header lost WS_EX_NOACTIVATE")
+        events = []
+
+        @callback_type
+        def record(_hook, _event, hwnd, _object, _child, _thread, _when):
+            events.append(int(hwnd or 0))
+
+        hook = user.SetWinEventHook(3, 3, None, record, 0, 0, 0)  # EVENT_SYSTEM_FOREGROUND, out of context
+
+        def heading_point():
+            header = rect(header_hwnd)
+            local = overlay._heading.mapTo(overlay.header, overlay._heading.rect().center())
+            return (header[0] + round(local.x() * (header[2] - header[0]) / overlay.header.width()),
+                    header[1] + round(local.y() * (header[3] - header[1]) / overlay.header.height()))
+
+        def adjacent(label):
+            header, body = rect(header_hwnd), rect(body_hwnd)
+            if abs(header[0] - body[0]) > 1 or abs(header[2] - body[2]) > 1 or abs(header[3] - body[1]) > 1:
+                raise AssertionError(f"{label}: header {header} and body {body} are not adjacent")
+            return header, body
+
+        def steady(label):
+            if foreground() != editor_hwnd or losses:
+                raise AssertionError(f"{label}: focus left the text window (foreground {foreground()}, losses {losses})")
+            if not line.hasFocus() or app.activeWindow() is not editor:
+                raise AssertionError(f"{label}: the text field lost keyboard focus")
+
+        def drag_left(distance, label, *, release):
+            x, y = heading_point()
+            move_to(x, y)
+            pump(0.1)
+            send(mouse(0x0002))
+            samples = []
+            for step in range(1, distance // 20 + 1):
+                move_to(x - 20 * step, y)
+                pump(0.04)
+                if step >= 2:
+                    if overlay._drag is None:
+                        raise AssertionError(f"{label}: drag did not start")
+                    samples.append(adjacent(f"{label} step {step}")[0][0])
+                    steady(f"{label} step {step}")
+            mid_header = adjacent(f"{label} end")[0]
+            text = overlay._heading.text()
+            if not text.startswith("화면 "):
+                raise AssertionError(f"{label}: header shows {text!r} instead of the drop target")
+            overlay.header.grab().save(str(root / f"drag-{label}.png"))  # this app window only
+            if release:
+                send(mouse(0x0004))
+                until(lambda: overlay._drag is None, f"{label}: drag did not end")
+                pump(0.3)
+            return mid_header, samples, text
+
+        first_header = adjacent("before")[0]
+        steady("before")
+        mid_header, samples, text = drag_left(200, "drop", release=True)
+        steady("after drop")
+        moved = rect(header_hwnd)
+        delta = moved[0] - first_header[0]
+        if abs(delta + 200) > 4 or abs(moved[1] - first_header[1]) > 2:
+            raise AssertionError(f"panel moved by {delta} px instead of about -200: {first_header} -> {moved}")
+        adjacent("after drop")
+        if abs(moved[0] - mid_header[0]) > 2:
+            raise AssertionError("the dropped panel is not where it was released")
+        stored = (overlay._preferences.anchor, overlay._preferences.offset)
+
+        # Esc during a drag restores the position. It is polled (no keyboard hook), so it also reaches the text window.
+        before_esc = rect(header_hwnd)
+        escapes.clear()
+        drag_left(160, "esc", release=False)
+        if rect(header_hwnd)[0] >= before_esc[0] - 100:
+            raise AssertionError("the Esc drag did not move the panel")
+        send(key(0x1B))
+        pump(0.12)  # held like a person's key press: the drag polls GetAsyncKeyState every 15 ms
+        send(key(0x1B, up=True))
+        until(lambda: overlay._drag is None, "Esc did not end the drag")
+        pump(0.3)
+        after_esc = rect(header_hwnd)
+        if max(abs(a - b) for a, b in zip(after_esc, before_esc)) > 1:
+            raise AssertionError(f"Esc did not restore the position: {before_esc} -> {after_esc}")
+        send(mouse(0x0004))  # release the physical button after the cancel
+        pump(0.3)
+        adjacent("after esc")
+        steady("after esc")
+        if (overlay._preferences.anchor, overlay._preferences.offset) != stored or overlay._editing:
+            raise AssertionError("a cancelled drag changed the stored placement or toggled the operation mode")
+
+        # A right click while dragging cancels as well.
+        before_right = rect(header_hwnd)
+        drag_left(120, "right", release=False)
+        send(mouse(0x0008), mouse(0x0010))
+        until(lambda: overlay._drag is None, "right click did not cancel the drag")
+        pump(0.3)
+        send(mouse(0x0004))
+        pump(0.3)
+        if max(abs(a - b) for a, b in zip(rect(header_hwnd), before_right)) > 1:
+            raise AssertionError("the right-click cancel did not restore the position")
+        steady("after right click")
+
+        user.UnhookWinEvent(hook)
+        hook = None
+        unexpected = [handle for handle in events if handle != editor_hwnd]
+        if unexpected:
+            raise AssertionError(f"foreground activation events reached other windows: {unexpected}")
+        evidence = {
+            "text_window_foreground_unchanged": True, "foreground_events_for_other_windows": 0,
+            "focus_losses_in_text_window": len(losses), "header_ws_ex_noactivate": no_activate,
+            "drag_200px": {"header_before": first_header, "header_after": moved, "delta_x": delta,
+                           "drop_target_text": text, "stored_anchor": stored[0], "stored_offset": list(stored[1])},
+            "adjacent_samples_during_drag": samples,
+            "esc": {"restored": True, "escape_reached_text_window": bool(escapes), "detection": "GetAsyncKeyState polling"},
+            "right_click_cancel": True,
+            "not_run": ["physical Korean IME composition (ImmGetCompositionString needs an active IME; device checklist)",
+                        "drag between monitors / mixed DPI", "Alt+Tab capture loss by a person"],
+        }
+        print("PASS Windows header drag keeps the text window's foreground and focus, moves header and body together, "
+              "and cancels with Esc and right click", flush=True)
+        return evidence
+    finally:
+        if hook:
+            user.UnhookWinEvent(hook)
+        overlay.close()
+        editor.close()
+        user.SetCursorPos(original_pointer.x, original_pointer.y)
+        overlay._windows.restore(original_foreground, original_identity)
+
+
 def main(root: Path) -> None:
     evidence = _probe(root)
     # A dashboard owns additional top-level Qt windows. Its destruction must
@@ -396,6 +666,13 @@ def main(root: Path) -> None:
                        check=True, timeout=75)
         evidence["foreground"]["workspace_yield"] = json.loads((path / "workspace-yield-result.json").read_text(
             encoding="utf-8"))
+    with tempfile.TemporaryDirectory(prefix="schedule-placement-drag-") as isolated:
+        path = Path(isolated).resolve()
+        subprocess.run([sys.executable, "-m", "windows_python.placement_smoke", "--drag", str(path)],
+                       check=True, timeout=90)
+        evidence["drag"] = json.loads((path / "drag-result.json").read_text(encoding="utf-8"))
+        for image in path.glob("drag-*.png"):  # screenshots of the panel header only
+            (root / image.name).write_bytes(image.read_bytes())
     (root / "placement-result.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
 
 
@@ -408,6 +685,11 @@ if __name__ == "__main__":
         (root / "workspace-yield-result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         print("PASS Windows dashboard yields its panel and a genuine external click restores it without focus theft",
               flush=True)
+        sys.exit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--drag":
+        root = Path(sys.argv[2]).resolve()
+        result = drag_probe(root)
+        (root / "drag-result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         sys.exit(0)
     if len(sys.argv) == 2:
         main(Path(sys.argv[1]).resolve())

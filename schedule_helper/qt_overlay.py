@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from .overlay_placement import (ANCHORS, ANCHOR_LABELS, DEFAULT_HOTKEY, DEFAULT_OFFSET, POSITION_KEYS, MonitorRef, OverlaySettings,
                                 ScreenInfo, WindowsAppBar, anchor_values, find_monitor, hotkey_native, hotkey_text,
-                                place_panel, placement_summary, resolve_screen, screen_label, screen_number,
+                                place_panel, placement_summary, resolve_screen, screen_at, screen_label, screen_number,
                                 select_tasks)
 from .display_text import current_day, is_overdue_label, schedule_date, schedule_from_iso, split_overdue
 from .waiting import recheck_text
@@ -41,6 +41,9 @@ _PANEL_WIDTH = 352
 _PANEL_HEIGHT = 420
 _HEADER_HEIGHT = 48
 _QT_MAX_WIDGET_SIZE = 16777215
+_DRAG_THRESHOLD = 6  # logical px a header press must move before it is a drag instead of a click
+_SNAP_DISTANCE = 12  # logical px from a work-area edge inside which a dragged panel sticks to it
+_DRAG_HINT = "헤더를 끌어 패널을 옮길 수 있습니다. 키보드는 ≡ 메뉴의 패널 위치를 사용하세요."
 # Status labels the "마감 … · 오늘/내일" date line already says.
 _DATE_LINE_STATUSES = {"할 일", "마감 초과", "알림 도달", "24시간 이내", "기다리는 중", "오늘 마감", "내일 마감"}
 _GROUPS = ("마감 초과", "알림 도달", "24시간 이내", "미리 챙길 일", "기다리는 중", "마감일 없음")
@@ -152,6 +155,14 @@ class _WindowsInput:
             ("GetWindowThreadProcessId", (hwnd, ctypes.POINTER(wintypes.DWORD)), wintypes.DWORD),
             ("RegisterHotKey", (hwnd, ctypes.c_int, wintypes.UINT, wintypes.UINT), wintypes.BOOL),
             ("UnregisterHotKey", (hwnd, ctypes.c_int), wintypes.BOOL),
+            ("GetAsyncKeyState", (ctypes.c_int,), ctypes.c_short),
+            ("GetCapture", (), hwnd),
+            ("SetCapture", (hwnd,), hwnd),
+            ("ReleaseCapture", (), wintypes.BOOL),
+            ("BeginDeferWindowPos", (ctypes.c_int,), ctypes.c_void_p),
+            ("DeferWindowPos", (ctypes.c_void_p, hwnd, hwnd, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                wintypes.UINT), ctypes.c_void_p),
+            ("EndDeferWindowPos", (ctypes.c_void_p,), wintypes.BOOL),
         )
         for name, argtypes, restype in signatures:
             member = getattr(win, name)
@@ -190,6 +201,23 @@ class _WindowsInput:
     def restore(self, hwnd: int, identity: tuple[int, int] | None = None) -> None:
         if hwnd and self.win.IsWindowVisible(hwnd) and (identity is None or identity == self.identity(hwnd)):
             self.win.SetForegroundWindow(hwnd)
+
+    def move_together(self, parts: Sequence[tuple[int, int, int, int, int]]) -> bool:
+        """Move and size several top-level windows (hwnd, x, y, width, height in native pixels) in one batch.
+
+        SWP_NOACTIVATE | SWP_NOZORDER: the windows neither take the foreground nor change their stacking.
+        """
+        batch = self.win.BeginDeferWindowPos(len(parts))
+        if not batch:
+            return False
+        for hwnd, x, y, width, height in parts:
+            batch = self.win.DeferWindowPos(batch, hwnd, None, x, y, width, height, 0x0014)
+            if not batch:  # the failed call already released the batch
+                return False
+        return bool(self.win.EndDeferWindowPos(batch))
+
+    def key_down(self, virtual_key: int) -> bool:
+        return bool(self.win.GetAsyncKeyState(virtual_key) & 0x8000)
 
 
 class _WindowsEvents(QAbstractNativeEventFilter):
@@ -296,6 +324,16 @@ class OverlayController(QObject):
         self._recovery_overdue = 0
         self._inactive_interval: tuple[datetime, datetime] | None = None
         self._acknowledge: Callable[[], Any] | None = None
+        self._press: tuple[QPoint, bool] | None = None  # header press: global point, on the 업무 비서 button
+        self._drag: dict[str, Any] | None = None
+        self._capture_lost_at: float | None = None
+        # Signals that end a drag without a mouse release: returns "esc" or "capture" (see _native_drag_signal).
+        self.drag_signal: Callable[[], str | None] = self._native_drag_signal
+        self._native_drag = bool(self._windows) and app.platformName() == "windows"
+        self._escape_armed = False  # Esc must be seen released once before a press cancels (it may be held at the start)
+        self._drag_timer = QTimer(self)
+        self._drag_timer.setInterval(15)
+        self._drag_timer.timeout.connect(self._poll_drag)
 
         self.header = self._window("업무 비서 · 오버레이 헤더", "overlayHeader")
         self.header.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus, True)
@@ -303,12 +341,16 @@ class OverlayController(QObject):
         head.setContentsMargins(8, 5, 8, 5)
         head.setSpacing(5)
         self._heading = _button("업무 비서", "headerAction", self._toggle_edit)
-        self._heading.setAccessibleDescription("패널 조작 모드 전환")
+        self._heading.setAccessibleDescription("패널 조작 모드 전환. " + _DRAG_HINT)
         self._heading.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._heading.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         head.addWidget(self._heading, 1)
         self._count = _text("미완료 0", "countChip")
+        self._count.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)  # presses reach the header
         head.addWidget(self._count)
+        self.header.setAccessibleDescription(_DRAG_HINT)
+        self.header.installEventFilter(self)
+        self._heading.installEventFilter(self)
         dashboard = _button("≡", "dashboard", self._open_menu)
         dashboard.setAccessibleName("패널 메뉴")
         dashboard.setAccessibleDescription("대시보드 열기와 패널 위치")
@@ -432,6 +474,8 @@ class OverlayController(QObject):
         return ()
 
     def eventFilter(self, watched, event):
+        if (watched is self.header or watched is self._heading) and self._header_mouse(watched, event):
+            return True
         if (self._visible and not self._workspace_poll_pending and isinstance(watched, QWidget)
                 and watched.isWindow() and event.type() in (
                     QEvent.Type.WindowActivate, QEvent.Type.WindowDeactivate, QEvent.Type.Move, QEvent.Type.Resize,
@@ -455,6 +499,7 @@ class OverlayController(QObject):
                    for window in self._workspace_windows(active))
 
     def hide(self) -> None:
+        self._end_drag(commit=False)
         self._leave_edit(True)
         if self._appbar:
             self._appbar.remove()
@@ -579,7 +624,7 @@ class OverlayController(QObject):
         QTimer.singleShot(0, apply)
 
     def _place(self, *, point: QPoint | None = None) -> bool:
-        if self._placing:
+        if self._placing or self._drag is not None:
             return True
         self._placing = True
         try:
@@ -806,11 +851,16 @@ class OverlayController(QObject):
         self._place_floating(self._actual_placement)
         return requested != 2
 
-    def _place_floating(self, mode: int) -> None:
-        area = self._target.available
+    @staticmethod
+    def _panel_size(area: tuple[int, int, int, int]) -> tuple[int, int, int]:
+        """(width, header height, body height) in logical pixels for a screen's work area."""
         width = min(_PANEL_WIDTH, area[2])
         header_height = min(_HEADER_HEIGHT, max(1, area[3] // 4))
-        body_height = min(_PANEL_HEIGHT, max(1, area[3] - header_height - 24))
+        return width, header_height, min(_PANEL_HEIGHT, max(1, area[3] - header_height - 24))
+
+    def _place_floating(self, mode: int) -> None:
+        area = self._target.available
+        width, header_height, body_height = self._panel_size(area)
         settings = self._preferences
         if mode == 1:  # 가장자리 접힘: flush with the chosen side, vertical position as before
             anchor, offset = f"top-{settings.side}", (0, DEFAULT_OFFSET[1])
@@ -858,7 +908,7 @@ class OverlayController(QObject):
         self._recovery_button.setEnabled(editing)
 
     def _poll_pointer(self) -> None:
-        if not self._visible:
+        if not self._visible or self._drag is not None:
             return
         infos = tuple(self._screens_source())
         self._track_layout(infos)
@@ -889,6 +939,189 @@ class OverlayController(QObject):
             self._set_body_opacity(hovered)
             if self._windows:
                 self._windows.style(int(self.body.winId()), passive=True, transparent=True)
+
+    # -- dragging the header ---------------------------------------------------------------------------------
+    def _drag_allowed(self) -> bool:
+        # Floating mode only (edge and AppBar dragging are a later stage); not while the panel takes input.
+        return (self._visible and not self._editing and self._drag is None and self._target is not None
+                and self._actual_placement == 0 and self._preferences.placement == 0 and self.header.isVisible())
+
+    def _header_mouse(self, watched: QWidget, event) -> bool:
+        """Press, move and release on the header. True when the event was used up by a drag."""
+        kind = event.type()
+        if kind not in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease):
+            return False
+        point = event.globalPosition().toPoint()
+        on_heading = watched is self._heading
+        if kind == QEvent.Type.MouseButtonPress:
+            if event.button() == Qt.MouseButton.LeftButton and self._drag_allowed():
+                self._press = (point, on_heading)
+            elif self._drag is not None:
+                self._end_drag(commit=False)  # another button during a drag cancels it
+                return True
+            return False
+        if kind == QEvent.Type.MouseMove:
+            if self._drag is not None:
+                self._drag_to(point)
+                return True
+            if self._press is not None and self._drag_allowed():
+                start = self._press[0]
+                if max(abs(point.x() - start.x()), abs(point.y() - start.y())) >= _DRAG_THRESHOLD:
+                    self._heading.setDown(False)  # no click will follow this press
+                    self._begin_drag(start)
+                    self._drag_to(point)
+                    return True
+            return False
+        if event.button() != Qt.MouseButton.LeftButton:
+            return False
+        press, self._press = self._press, None
+        if self._drag is not None:
+            self._drag_to(point)
+            self._end_drag(commit=True)
+            return True
+        if press is not None and not press[1] and self.header.rect().contains(event.position().toPoint()):
+            self._toggle_edit()  # the bare header toggles like the 업무 비서 button does
+        return False
+
+    def _begin_drag(self, start: QPoint) -> None:
+        target = self._target
+        self._capture_lost_at = None
+        self._drag = {"start": start, "origin": self.header.pos(), "screen": target,
+                      "text": self._heading.text(), "rect": None, "drop": None}
+        if self._native_drag:
+            self._windows.win.SetCapture(self._hotkey_window)  # also taken by Qt's own press; keep it explicit
+            self._escape_armed = not self._windows.key_down(0x1B)
+        self._drag_timer.start()
+
+    @staticmethod
+    def _screen_for(infos: Sequence[ScreenInfo], point: QPoint) -> ScreenInfo:
+        found = screen_at(infos, point.x(), point.y())
+        if found is not None:
+            return found
+
+        def gap(info: ScreenInfo) -> int:
+            left, top, width, height = info.geometry
+            return (max(left - point.x(), 0, point.x() - (left + width - 1)) ** 2
+                    + max(top - point.y(), 0, point.y() - (top + height - 1)) ** 2)
+        return min(infos, key=gap)
+
+    @staticmethod
+    def _snap(area: tuple[int, int, int, int], x: int, y: int, size: tuple[int, int]) -> tuple[int, int]:
+        """Keep the panel inside the work area. Within 12 px of an edge it takes the 16 px margin the menu corners use."""
+        left, top, width, height = area
+        high_x, high_y = left + width - size[0], top + height - size[1]
+        x, y = max(left, min(x, high_x)), max(top, min(y, high_y))
+        margin_x, margin_y = DEFAULT_OFFSET
+        if x - left <= _SNAP_DISTANCE:
+            x = max(left, min(left + margin_x, high_x))
+        elif high_x - x <= _SNAP_DISTANCE:
+            x = max(left, min(high_x - margin_x, high_x))
+        if y - top <= _SNAP_DISTANCE:
+            y = max(top, min(top + margin_y, high_y))
+        elif high_y - y <= _SNAP_DISTANCE:
+            y = max(top, min(high_y - margin_y, high_y))
+        return x, y
+
+    @staticmethod
+    def _drop_anchor(area: tuple[int, int, int, int], position: tuple[int, int],
+                     size: tuple[int, int]) -> tuple[str, tuple[int, int]]:
+        """The nearest corner of the work area and the gaps from it (what M1 stores)."""
+        left, top, width, height = area
+        x, y = position
+        right_gap, bottom_gap = left + width - (x + size[0]), top + height - (y + size[1])
+        near_left, near_top = x - left <= right_gap, y - top <= bottom_gap
+        anchor = f"{'top' if near_top else 'bottom'}-{'left' if near_left else 'right'}"
+        return anchor, (max(0, x - left if near_left else right_gap), max(0, y - top if near_top else bottom_gap))
+
+    def _drag_to(self, point: QPoint) -> None:
+        drag = self._drag
+        infos = tuple(self._screens_source())
+        if drag is None or not infos:
+            return
+        screen = self._screen_for(infos, point)
+        sizes = self._panel_size(screen.available)
+        width, header_height, body_height = sizes
+        size = (width, header_height + body_height)
+        x = drag["origin"].x() + point.x() - drag["start"].x()
+        y = drag["origin"].y() + point.y() - drag["start"].y()
+        x, y = self._snap(screen.available, x, y, size)
+        previous = drag["rect"]
+        resized = previous is None or previous[2:] != sizes or drag["screen"] != screen
+        drag["screen"], drag["rect"] = screen, (x, y, *sizes)
+        anchor, offset = self._drop_anchor(screen.available, (x, y), size)
+        drag["drop"] = (screen, anchor, offset)
+        text = placement_summary(infos, screen, anchor)
+        if self._heading.text() != text:
+            self._heading.setText(text)
+        self._move_panel(x, y, sizes, screen, resized and previous is not None and previous[2:] != sizes)
+
+    def _move_panel(self, x: int, y: int, sizes: tuple[int, int, int], screen: ScreenInfo, resized: bool) -> None:
+        """Header and body move in one native batch (no gap between them); Qt geometry is the fallback."""
+        width, header_height, body_height = sizes
+        if self._native_drag and not resized and self._body_hwnd:
+            ratio = screen.ratio
+            left, top = screen.geometry[0], screen.geometry[1]  # Qt keeps a screen's origin in native pixels
+            native_x, native_y = left + round((x - left) * ratio), top + round((y - top) * ratio)
+            native_width, native_head = round(width * ratio), round(header_height * ratio)
+            parts = [(self._hotkey_window, native_x, native_y, native_width, native_head)]
+            if self.body.isVisible():
+                parts.append((self._body_hwnd, native_x, native_y + native_head, native_width,
+                              round(body_height * ratio)))
+            if self._windows.move_together(parts):
+                return
+        for part in (self.header, self.body):
+            if part.width() != width or part.minimumWidth() != width:
+                part.setFixedWidth(width)
+        self.header.setGeometry(x, y, width, header_height)
+        self.body.setGeometry(x, y + header_height, width, body_height)
+
+    def _native_drag_signal(self) -> str | None:
+        if not self._native_drag:
+            return None
+        # Esc is polled, not hooked: no global keyboard hook runs in this app. The key also reaches the foreground app.
+        if not self._windows.key_down(0x1B):
+            self._escape_armed = True
+        elif self._escape_armed:
+            return "esc"
+        if self._windows.key_down(0x02):
+            return "capture"  # the right button went down: not a drag any more
+        if self._windows.win.GetCapture() == self._hotkey_window:
+            self._capture_lost_at = None
+            return None
+        # Capture is gone: another window took it (Alt+Tab, a menu) while the button is held, or the button was just
+        # released and its release message is still on its way to the header. Only the first one cancels at once.
+        if self._windows.key_down(0x01):
+            return "capture"
+        now = self.clock()
+        self._capture_lost_at = self._capture_lost_at or now
+        return "capture" if now - self._capture_lost_at > 0.25 else None
+
+    def _poll_drag(self) -> None:
+        if self._drag is None:
+            self._drag_timer.stop()
+        elif self.drag_signal() is not None:
+            self._end_drag(commit=False)
+
+    def _end_drag(self, *, commit: bool) -> None:
+        drag, self._drag, self._press = self._drag, None, None
+        if drag is None:
+            return
+        self._drag_timer.stop()
+        if self._native_drag and self._windows.win.GetCapture() == self._hotkey_window:
+            self._windows.win.ReleaseCapture()
+        self._heading.setText(drag["text"])
+        if commit and drag["drop"] is not None:
+            screen, anchor, offset = drag["drop"]
+            values: dict[str, str | None] = {**anchor_values(anchor),
+                                             "overlay_offset": None if offset == DEFAULT_OFFSET else f"{offset[0]},{offset[1]}"}
+            if self._preferences.screen_rule != "primary":
+                values["overlay_monitor"] = MonitorRef.of(screen).encode()
+            elif not screen.primary:
+                values["overlay_monitor"] = MonitorRef.of(screen).encode()
+                values["overlay_screen_rule"] = None  # dropping on another screen means "last used" again
+            self._commit_placement(values)  # a refusal leaves the settings alone; the place below restores
+        self._place()  # the spot from the stored settings: the drop, or the original one
+        self._poll_pointer()
 
     def _toggle_edit(self) -> None:
         if self._editing:
