@@ -23,6 +23,8 @@ def verify(database, originals):
         source = store.source(pending[0]["id"])
         if source["memo"] != "두 페이지를 한 공문으로 등록" or len(source["images"]) != 2:
             raise ValueError("The memo or notice pages changed after the settings round trip")
+        if source["input"].strip() != "교육자료 배부 대상은 2학년입니다":
+            raise ValueError("Mixed-input source text changed after restart")
         if source["has_receipt"] or source["proposals"]:
             raise ValueError("Registration produced a response without a working connection")
         tasks = store.tasks()
