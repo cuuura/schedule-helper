@@ -1,0 +1,229 @@
+"""Top navigation bar: grouped tabs, count badges and compact menus (docs/ux/settings-nav/README.md section 3).
+
+Layout: 보기 (5 pages) | 계획·기록 (2 pages) ---- 확인함 · 미처리 자료함 | 설정.
+Below ``NavigationBar.threshold`` logical pixels the two left groups collapse into "보기 ▾" and "계획·기록 ▾" menus
+(the current page stays visible as a selected tab) and the right group shortens its labels without being hidden.
+The threshold is measured from the widgets' own size hints, never hard-coded.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy, QToolButton
+
+VIEW_SECTIONS = ("통합 현황", "달력", "업무 진행판", "일자별 업무", "브리핑")
+PLAN_SECTIONS = ("연간 업무", "업무 기록")
+INBOX_SECTIONS = ("확인함", "미처리 자료함")
+SETTINGS_SECTION = "설정"
+SHORT_TEXT = {"미처리 자료함": "미처리"}
+FULL_TEXT = {}
+MARGIN = 24  # logical pixels added to the measured width (bold checked tabs, badge digits)
+
+NAVIGATION_STYLE = """
+QFrame#navigation {background:#ffffff;border-bottom:1px solid #d2dce8;}
+QFrame#navigation QToolButton {background:white;color:#44596f;border:0;border-bottom:3px solid transparent;border-radius:0;padding:9px 10px;}
+QFrame#navigation QToolButton[badge="true"] {padding-right:34px;}
+QFrame#navigation QToolButton::menu-indicator {image:none;width:0;}
+QFrame#navigation QToolButton:checked {color:#174e87;border-bottom:3px solid #245c97;font-weight:bold;}
+QFrame#navigation QToolButton:hover,QFrame#navigation QToolButton:focus {background:#eff4fa;}
+QFrame#navigation QToolButton:pressed {background:#e1edfa;}
+QFrame#navSeparator {background:#d2dce8;min-width:1px;max-width:1px;}
+QLabel#navBadge {background:#c8362e;color:#ffffff;border-radius:9px;font-size:8pt;font-weight:700;padding:0 5px;}
+"""
+
+
+class NavButton(QToolButton):
+    """A tab button that can carry a red count pill on its right edge."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.badge = QLabel(self)
+        self.badge.setObjectName("navBadge")
+        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.badge.setFixedHeight(18)
+        self.badge.setMinimumWidth(18)
+        self.badge.hide()
+
+    def set_badge(self, count: int):
+        shown = count > 0
+        if shown:
+            self.badge.setText("99+" if count > 99 else str(count))
+            self.badge.adjustSize()
+        self.badge.setVisible(shown)
+        if self.property("badge") != shown:
+            self.setProperty("badge", shown)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        self.updateGeometry()
+        self._place_badge()
+
+    def _place_badge(self):
+        self.badge.move(self.width() - 10 - self.badge.width(), (self.height() - self.badge.height()) // 2 - 1)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._place_badge()
+
+
+def _separator(parent):
+    line = QFrame(parent)
+    line.setObjectName("navSeparator")
+    line.setFixedHeight(20)
+    line.setAccessibleName("")
+    return line
+
+
+class NavigationBar(QFrame):
+    """Owns the navigation QActions (``nav.<key>``) and the compact/wide presentation."""
+
+    def __init__(self, window, keys: dict[str, str], navigate):
+        super().__init__(window)
+        self.setObjectName("navigation")
+        self.setAccessibleName("화면 이동")
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.keys = keys
+        self.actions_by_name: dict[str, QAction] = {}
+        self.buttons: dict[str, NavButton] = {}
+        self.counts: dict[str, int] = {}
+        self.compact = False
+        self.current = ""
+        self._needed = None
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 0, 10, 1)  # the frame's 1px bottom border stays visible
+        layout.setSpacing(1)
+        self._layout = layout
+        self.view_menu = self._group_button("보기", "view", VIEW_SECTIONS, layout, window, navigate)
+        self._separators = [_separator(self)]
+        layout.addWidget(self._separators[0])
+        self.plan_menu = self._group_button("계획·기록", "plan", PLAN_SECTIONS, layout, window, navigate)
+        layout.addStretch(1)
+        for name in INBOX_SECTIONS:
+            self._tab(name, layout, window, navigate)
+        self._separators.append(_separator(self))
+        layout.addWidget(self._separators[1])
+        self._tab(SETTINGS_SECTION, layout, window, navigate)
+        self.buttons[SETTINGS_SECTION].setToolTip("설정 (Ctrl+,)")
+        self.group_names = {"보기": VIEW_SECTIONS, "계획·기록": PLAN_SECTIONS}
+        self._shortcuts = []
+        for number, name in enumerate(VIEW_SECTIONS + PLAN_SECTIONS, 1):
+            self._shortcut(window, f"Ctrl+{number}", name, navigate)
+            self.buttons[name].setToolTip(f"{name} (Ctrl+{number})")
+        self._shortcut(window, "Ctrl+,", SETTINGS_SECTION, navigate)
+
+    # -- construction -------------------------------------------------------------------------------------------
+    def _tab(self, name, layout, window, navigate):
+        key = self.keys[name]
+        action = QAction(FULL_TEXT.get(name, name), window)
+        action.setObjectName(f"nav.{key}")
+        action.setCheckable(True)
+        action.triggered.connect(lambda _=False, section=name: navigate(section))
+        button = NavButton(self)
+        button.setDefaultAction(action)
+        button.setObjectName(f"nav.{key}")
+        button.setAccessibleName(name)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        layout.addWidget(button)
+        self.actions_by_name[name] = action
+        self.buttons[name] = button
+        return button
+
+    def _group_button(self, caption, key, sections, layout, window, navigate):
+        for name in sections:
+            self._tab(name, layout, window, navigate)
+        menu_button = QToolButton(self)
+        menu_button.setObjectName(f"nav.group.{key}")
+        menu_button.setText(f"{caption} ▾")
+        menu_button.setAccessibleName(caption)
+        menu_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(menu_button)
+        menu.setObjectName(f"nav.group.{key}.menu")
+        for name in sections:
+            menu.addAction(self.actions_by_name[name])
+        menu_button.setMenu(menu)
+        menu_button.hide()
+        layout.addWidget(menu_button)
+        return menu_button
+
+    def _shortcut(self, window, sequence, name, navigate):
+        shortcut = QShortcut(QKeySequence(sequence), window)
+        shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        shortcut.activated.connect(lambda section=name: navigate(section))
+        self._shortcuts.append(shortcut)
+
+    # -- state --------------------------------------------------------------------------------------------------
+    def set_count(self, name: str, count: int):
+        if self.counts.get(name) == count:
+            return
+        self.counts[name] = count
+        self.buttons[name].set_badge(count)
+        self._update_names(name)
+        self._needed = None
+        self._update_mode()
+
+    def _update_names(self, name):
+        count = self.counts.get(name, 0)
+        self.buttons[name].setAccessibleName(f"{name}, {count}건" if count else name)
+
+    def set_current(self, name: str):
+        self.current = name
+        for section, action in self.actions_by_name.items():
+            action.setChecked(section == name)
+        self._apply(self.compact)
+
+    # -- measurement and mode -----------------------------------------------------------------------------------
+    @property
+    def threshold(self) -> int:
+        """Logical width below which the bar collapses: measured width of the fully expanded row plus MARGIN."""
+        if self._needed is None:
+            self._needed = self._measure() + MARGIN
+        return self._needed
+
+    def _measure(self) -> int:
+        """Width of every tab and the right group in one row, from the widgets' own size hints."""
+        shortened = {name: self.actions_by_name[name].text() for name in SHORT_TEXT}
+        for name in SHORT_TEXT:
+            self.actions_by_name[name].setText(FULL_TEXT.get(name, name))
+        widgets = [self.buttons[name] for name in VIEW_SECTIONS + PLAN_SECTIONS + INBOX_SECTIONS + (SETTINGS_SECTION,)]
+        for widget in widgets + self._separators:
+            widget.ensurePolished()
+        widths = [widget.sizeHint().width() for widget in widgets] + [widget.sizeHint().width() for widget in self._separators]
+        gaps = self._layout.spacing() * (len(widths) - 1)
+        margins = self._layout.contentsMargins()
+        for name, text in shortened.items():
+            self.actions_by_name[name].setText(text)
+        return sum(widths) + gaps + margins.left() + margins.right()
+
+    def _apply(self, compact: bool):
+        self.compact = compact
+        self.setProperty("compact", compact)
+        for sections, menu_button in ((VIEW_SECTIONS, self.view_menu), (PLAN_SECTIONS, self.plan_menu)):
+            for name in sections:
+                self.buttons[name].setVisible(not compact or name == self.current)
+            menu_button.setVisible(compact)
+        for name in SHORT_TEXT:
+            self.actions_by_name[name].setText(SHORT_TEXT[name] if compact else FULL_TEXT.get(name, name))
+        self.buttons[SETTINGS_SECTION].setToolTip("설정 (Ctrl+,)")
+        self.buttons["미처리 자료함"].setToolTip("미처리 자료함" if compact else "")
+        self._layout.invalidate()
+
+    def _update_mode(self):
+        compact = self.width() < self.threshold
+        if compact != self.compact:
+            self._apply(compact)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_mode()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._needed = None
+        self._update_mode()
+
+    def changeEvent(self, event):
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange, QEvent.Type.ApplicationFontChange):
+            self._needed = None
+        super().changeEvent(event)

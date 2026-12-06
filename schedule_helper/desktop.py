@@ -9,12 +9,12 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from sqlite3 import DatabaseError
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-    QPushButton, QScrollArea, QSizePolicy, QTabWidget, QStyle, QSystemTrayIcon, QToolBar,
+    QPushButton, QScrollArea, QSizePolicy, QTabWidget, QStyle, QSystemTrayIcon, QToolButton,
     QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -22,6 +22,7 @@ from .working_database import validate_existing_workspace, working_database
 from .desktop_store import DesktopStore
 from .desktop_timing import decorate_tasks, read_workday_calendar
 from .qt_input import QuickInput, button, fit_window_to_screen, heading
+from .qt_navigation import NAVIGATION_STYLE, NavigationBar
 
 KST = timezone(timedelta(hours=9))
 STATES = ("할 일", "하는 중", "기다리는 중", "끝남")
@@ -33,7 +34,6 @@ QMainWindow,QDialog,QWidget#page {background:#f3f6fa;}
 QFrame#rail {background:#172c47;}
 QLabel#brand {color:#ffffff;font-size:15pt;font-weight:700;}
 QLabel#dateStamp {color:#d8e4f1;font-size:9pt;}
-QToolBar#navigation {spacing:1px;padding:0 10px;border:0;background:#ffffff;border-bottom:1px solid #d2dce8;}
 QPushButton {background:#ffffff;border:1px solid #bdcbd9;border-radius:6px;padding:6px 12px;}
 QPushButton:hover {background:#edf3fa;border-color:#7897b7;}
 QPushButton:focus {border-color:#316ba7;background:#eaf2fe;}
@@ -42,9 +42,6 @@ QPushButton[primary="true"] {background:#245c97;color:white;border:1px solid #24
 QPushButton[primary="true"]:hover {background:#184a80;}
 QPushButton[primary="true"]:focus {border:2px solid #122f52;}
 QPushButton[primary="true"]:disabled {background:#dde5ef;color:#647488;border-color:#d4deea;}
-QToolBar#navigation QToolButton {background:white;color:#44596f;border:0;border-bottom:3px solid transparent;border-radius:0;padding:9px 10px;}
-QToolBar#navigation QToolButton:checked {color:#174e87;border-bottom:3px solid #245c97;font-weight:bold;}
-QToolBar#navigation QToolButton:hover,QToolBar#navigation QToolButton:focus {background:#eff4fa;}
 QLabel#heading {font-size:20pt;font-weight:700;color:#172b43;}
 QLabel#subhead {font-size:12pt;font-weight:700;color:#263f5b;}
 QLabel#muted {color:#54667b;font-size:9pt;}
@@ -73,7 +70,17 @@ QTableWidget::item {padding:3px 6px;border-bottom:1px solid #e6ecf2;}
 QHeaderView::section {background:#eef3f8;color:#405872;border:0;border-bottom:1px solid #ccd8e5;padding:6px;font-weight:bold;}
 QFrame#chatReview {background:#fffaef;border:1px solid #dfc48b;border-radius:6px;}
 QTextBrowser#chatHistory {background:white;border:0;}
-"""
+QFrame#quickSplit {background:#245c97;border:1px solid #245c97;border-radius:6px;}
+QFrame#quickSplit QPushButton {background:transparent;color:#ffffff;border:1px solid transparent;border-radius:4px;font-weight:700;padding:5px 4px 5px 11px;}
+QFrame#quickSplit QPushButton:hover {background:#2c689f;}
+QFrame#quickSplit QPushButton:focus {border:1px solid #ffffff;}
+QFrame#quickSplit QLabel#quickHint {background:transparent;border:0;color:#cfe0f3;font-size:8pt;padding:0 8px 0 2px;}
+QFrame#quickSplit QToolButton {background:transparent;color:#ffffff;border:0;border-left:1px solid #5a86b6;border-radius:0;padding:6px 8px;}
+QFrame#quickSplit QToolButton:hover,QFrame#quickSplit QToolButton:focus {background:#184a80;}
+QFrame#quickSplit QToolButton::menu-indicator {image:none;width:0;}
+QFrame#rail QPushButton[chatToggle="true"] {background:transparent;color:#ffffff;border:1px dashed #7f97b3;font-weight:700;}
+QFrame#rail QPushButton[chatToggle="true"]:hover,QFrame#rail QPushButton[chatToggle="true"]:focus {background:#223d5d;border-color:#c9d8e8;}
+""" + NAVIGATION_STYLE
 
 
 def apply_theme(app):
@@ -173,24 +180,46 @@ class Workspace(QMainWindow):
         masthead.addWidget(label("업무 비서", "brand"))
 
         self.stamp = label("", "dateStamp")
-        self.stamp.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        masthead.addWidget(self.stamp, 1, Qt.AlignRight)
+        self.stamp.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # never widens the minimum window width
+        masthead.addSpacing(10)
+        masthead.addWidget(self.stamp, 1, Qt.AlignLeft)
+        split = QFrame()
+        split.setObjectName("quickSplit")
+        split_layout = QHBoxLayout(split)
+        split_layout.setContentsMargins(0, 0, 0, 0)
+        split_layout.setSpacing(0)
+        quick = button("＋  빠른 입력", lambda: self.open_input())
+        quick.setObjectName("masthead.quickInput")
+        quick.setAccessibleName("＋  빠른 입력")
+        quick.setToolTip("빠른 입력 (Ctrl+Space)")
+        split_layout.addWidget(quick)
+        hint = label("Ctrl+Space", "quickHint")
+        hint.setAccessibleName("")
+        split_layout.addWidget(hint)
+        arrow = QToolButton()
+        arrow.setObjectName("masthead.quickMenu")
+        arrow.setText("▾")
+        arrow.setAccessibleName("빠른 입력 메뉴")
+        arrow.setToolTip("빠른 입력 메뉴")
+        arrow.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        quick_menu = QMenu(arrow)
+        manual_action = quick_menu.addAction("직접 등록", self.manual)
+        manual_action.setObjectName("masthead.manual")
+        arrow.setMenu(quick_menu)
+        self.quick_menu = quick_menu
+        split_layout.addWidget(arrow)
+        masthead.addWidget(split)
+        masthead.addSpacing(8)
+        self.chat_toggle = button("AI 대화 ▸", self.toggle_chat)
+        self.chat_toggle.setObjectName("masthead.chat")
+        self.chat_toggle.setProperty("chatToggle", True)
+        self.chat_toggle.setAccessibleName("AI 대화")
+        self.chat_toggle.setToolTip("AI 대화 열기")
+        masthead.addWidget(self.chat_toggle)
         shell.addWidget(mast)
-        navigation = QToolBar("화면 이동", self)
-        navigation.setObjectName("navigation")
-        navigation.setAccessibleName("화면 이동")
-        navigation.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        navigation.setMovable(False)
-        navigation.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        self.links = {}
-        for section in ("통합 현황","달력","업무 진행판","일자별 업무","브리핑","연간 업무","업무 기록","확인함","미처리 자료함","설정"):
-            action = navigation.addAction(section)
-            action.setObjectName(f"nav.{NAV_KEYS[section]}")
-            navigation.widgetForAction(action).setObjectName(f"nav.{NAV_KEYS[section]}")
-            action.setCheckable(True)
-            action.triggered.connect(lambda _, name=section: self.navigate(name))
-            self.links[section] = action
-        shell.addWidget(navigation)
+        self.navbar = NavigationBar(self, NAV_KEYS, self.navigate)
+        self.links = self.navbar.actions_by_name
+        shell.addWidget(self.navbar)
         root = QHBoxLayout()
         root.setSpacing(0)
         shell.addLayout(root,1)
@@ -224,14 +253,6 @@ class Workspace(QMainWindow):
         self.recovery_button = button("복구 요약…", self.open_reminder_recovery)
         self.recovery_button.hide()
         bar.addWidget(self.recovery_button)
-        masthead.addSpacing(12)
-        for key, caption, action, primary in (("chat", "AI 대화", self.toggle_chat, False),
-                                              ("manual", "직접 등록", self.manual, False),
-                                              ("quickInput", "＋  빠른 입력", lambda: self.open_input(), True)):
-            control = button(caption, action, primary)
-            control.setObjectName(f"masthead.{key}")
-            control.setAccessibleName(caption)
-            masthead.addWidget(control)
         layout.addLayout(bar)
 
         tools = QHBoxLayout()
@@ -366,8 +387,20 @@ class Workspace(QMainWindow):
             self.chat.updated.connect(self.refresh)
             self.chat.set_task(self.task_selection)
             self.chat.hide()
+            self.chat.installEventFilter(self)
             self._update_chat_settings_link()
         return self.chat
+
+    def eventFilter(self, watched, event):
+        if watched is self.chat and event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
+            QTimer.singleShot(0, self._sync_chat_toggle)
+        return super().eventFilter(watched, event)
+
+    def _sync_chat_toggle(self):
+        """The masthead toggle's text shows whether the dashboard chat panel is open; its accessible name does not change."""
+        opened = bool(self.chat is not None and self.chat_layout.indexOf(self.chat) >= 0 and not self.chat.isHidden())
+        self.chat_toggle.setText("AI 대화 ◂" if opened else "AI 대화 ▸")
+        self.chat_toggle.setToolTip("AI 대화 닫기" if opened else "AI 대화 열기")
 
     def toggle_chat(self):
         if self._workspace_reset_active:
@@ -689,13 +722,12 @@ class Workspace(QMainWindow):
         self.review_items = entries(self.store)
         review_count = len(self.review_items)
         pending_count = sum(r["state"]=="pending" for r in sources)
-        self.links["확인함"].setText(f"확인함   {review_count}")
-        self.links["미처리 자료함"].setText(f"미처리 자료함   {pending_count}")
-        for key, link in self.links.items():
-            link.setChecked(key == self.section)
-        self.stamp.setText(f"{now.year}년 {now.month}월 {now.day}일  {'월화수목금토일'[now.weekday()]}요일    {now:%H:%M}")
+        self.navbar.set_count("확인함", review_count)
+        self.navbar.set_count("미처리 자료함", pending_count)
+        self.navbar.set_current(self.section)
+        self.stamp.setText(f"{now.month}월 {now.day}일({'월화수목금토일'[now.weekday()]}) {now:%H:%M}")
         self.title.setText(self.section)
-        summary = "" if show_inbox else f"미완료 {len(active)}건  ·  확인할 항목 {review_count}건"
+        summary = f"미완료 {len(active)}건  ·  확인할 항목 {review_count}건" if self.section == "통합 현황" else ""
         from .workspace_reset import cleanup_pending
 
         reset_cleanup_waiting = cleanup_pending(self.store)
@@ -706,6 +738,7 @@ class Workspace(QMainWindow):
             summary = "    ·    ".join(filter(None, (summary, self.backup_failure)))
         self.summary.setText(summary)
         self.reference_settings.setVisible(self.section in ("브리핑","달력"))
+        self._sync_chat_toggle()
         if self.runtime and self.tray:
             from .reference_notices import claim_notices
             notices = claim_notices(self.store, now)

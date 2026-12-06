@@ -145,6 +145,28 @@ function Press-ControlById($Owner, [string]$Id, $Type, [string]$NameRegex = '') 
     Click-Control $Owner (Wait-ControlById $Owner $Id $Type $NameRegex)
 }
 
+# Open a navigation destination. The right-hand tabs (확인함, 미처리 자료함, 설정) never collapse. The two left groups
+# collapse into "보기 ▾" / "계획·기록 ▾" menus in narrow windows, so fall back to the group menu when the tab is hidden.
+function Open-Section($Owner, [string]$Id, [string]$Name, [string]$NameRegex = '') {
+    $key = $Id -replace '^nav\.', ''
+    $groups = [ordered]@{ view = @('dashboard', 'calendar', 'board', 'daily', 'briefing'); plan = @('annual', 'records') }
+    if ($NameRegex -eq '') { $NameRegex = '^' + [regex]::Escape($Name) + '$' }
+    $tab = $null
+    try { $tab = Wait-For "Navigation tab [$Id]" { Find-ControlById $Owner $Id ([System.Windows.Automation.ControlType]::CheckBox) $NameRegex } 3 } catch { }
+    if ($tab) { Click-Control $Owner $tab; return }
+    $group = $groups.Keys | Where-Object { $groups[$_] -contains $key } | Select-Object -First 1
+    if (-not $group) { Click-Control $Owner (Wait-ControlById $Owner $Id ([System.Windows.Automation.ControlType]::CheckBox) $NameRegex); return }
+    Press-ControlById $Owner "nav.group.$group" $null
+    [void](Wait-For "Menu item [$Name]" {
+        foreach ($root in (Process-Windows)) {
+            $found = Find-Control $root ('^' + [regex]::Escape($Name) + '$') ([System.Windows.Automation.ControlType]::MenuItem) -Regex
+            if ($found) { $found; break }
+        }
+    })
+    $steps = '{DOWN}' * ([array]::IndexOf($groups[$group], $key) + 1)
+    [Windows.Forms.SendKeys]::SendWait($steps + '{ENTER}')
+}
+
 function Wait-Control($Owner, [string]$Name, $Type, [switch]$Regex) {
     Wait-For "Control [$Name] ($Type)" { Find-Control $Owner $Name $Type -Regex:$Regex }
 }
@@ -420,7 +442,7 @@ function Find-ResetPreference($Window, [string]$Id) {
 
 function Request-WorkspaceReset($Window, [switch]$ExpandSettings) {
     $script:stage = 'request work-data reset from general settings'
-    Press-ControlById $Window 'nav.settings' $navigation '^설정$'
+    Open-Section $Window 'nav.settings' '설정'
     if ($ExpandSettings) { Click-Control $Window (Find-ResetPreference $Window 'preferencesDisclosure') }
     $entry = Find-ResetPreference $Window 'prefs.workspaceReset'
     Click-Control $Window $entry
@@ -509,7 +531,7 @@ function Test-WorkspaceReset {
     Press-ControlById $window 'masthead.chat' $button '^AI 대화$'
     Ask-Chat $window '오늘 할 일 알려줘' '찾은 업무가 없습니다.'
     Save-Window $window '05-restarted-empty-workspace'
-    Press-ControlById $window 'nav.settings' $navigation '^설정$'
+    Open-Section $window 'nav.settings' '설정'
     [void](Wait-Control $window '근무 종료 시각' $null)
     Save-Window $window '06-restarted-settings'
     Press-Control $window '업무 구분·습관' $tab
@@ -554,7 +576,7 @@ try {
     Save-Window $window '01-empty-local-query'
 
     $script:stage = 'navigate settings and preserve the shared chat'
-    Press-ControlById $window 'nav.settings' $navigation '^설정$'
+    Open-Section $window 'nav.settings' '설정'
     [void](Wait-Control $window '근무 종료 시각' $null)
     Press-Control $window 'AI 연결·등록' $tab
     [void](Wait-ControlById $window 'ai.claudeCheck' $button '^Claude Code 연결 확인$')
@@ -575,9 +597,9 @@ try {
     if (Get-Window 'Claude 등록 시험') { throw 'The Codex diagnostic opened a Claude trial' }
     Save-Window $window '10-codex-diagnostic-guard'
     Press-ControlById $window 'ai.useClaude' $button '^Claude Code 사용$'
-    Press-ControlById $window 'nav.records' $navigation '^업무 기록$'
+    Open-Section $window 'nav.records' '업무 기록'
     [void](Wait-Control $window '검색·기록·보고' $tab)
-    Press-ControlById $window 'nav.dashboard' $navigation '^통합 현황$'
+    Open-Section $window 'nav.dashboard' '통합 현황'
     [void](Read-Chat $window '찾은 업무가 없습니다.')
 
     $script:stage = 'failed AI message, connection test and draft recovery'
@@ -640,7 +662,16 @@ try {
     $window = Wait-Window $script:caption
 
     $script:stage = 'direct registration through the packaged dialog'
-    Press-ControlById $window 'masthead.manual' $button '^직접 등록$'
+    # Direct registration lives in the quick-input split button's menu (PHASE 2). Verify the item is exposed, then
+    # choose it with the keyboard because the popup is a separate top-level window.
+    Press-ControlById $window 'masthead.quickMenu' $button
+    $directItem = Wait-For 'Direct registration menu item' {
+        foreach ($root in (Process-Windows)) {
+            $found = Find-Control $root '^직접 등록$' ([System.Windows.Automation.ControlType]::MenuItem) -Regex
+            if ($found) { $found; break }
+        }
+    }
+    [Windows.Forms.SendKeys]::SendWait('{DOWN}{ENTER}')
     $manual = Wait-Window '직접 등록'
     Enter-Text $manual (Wait-Control $manual '' $edit) '합성 시설점검'
     Press-Control $manual '등록' $button
@@ -657,7 +688,7 @@ try {
     Save-Window $window '03-restarted-local-query'
 
     $script:stage = 'reopen the failed capture draft from the materials inbox after restart'
-    Click-Control $window (Wait-ControlById $window 'nav.materials' $navigation '^미처리 자료함\s+1$')
+    Open-Section $window 'nav.materials' '미처리 자료함' '^미처리 자료함, 1건$'
     $inbox = Wait-Control $window '저장한 자료 목록' $null
     Click-Control $window (Wait-Control $inbox $captureText $listItem)
     Press-Control $window '처리 화면 열기' $button

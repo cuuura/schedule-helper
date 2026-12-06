@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget
 from schedule_helper.desktop import Workspace
 from schedule_helper.desktop_store import DesktopStore
@@ -14,7 +15,8 @@ from ui_ids import NAV, PLAN_TABS, SETTINGS_TABS, nav_action, plan_tab, preset_o
 NAV_TEXT = {"dashboard": "통합 현황", "calendar": "달력", "board": "업무 진행판", "daily": "일자별 업무",
             "briefing": "브리핑", "annual": "연간 업무", "records": "업무 기록", "review": "확인함",
             "materials": "미처리 자료함", "settings": "설정"}
-MASTHEAD = {"masthead.chat": "AI 대화", "masthead.manual": "직접 등록", "masthead.quickInput": "＋  빠른 입력"}
+# (visible text, accessible name). The chat toggle shows its state in the text; the menu entry is a QAction (PHASE 2).
+MASTHEAD = {"masthead.chat": ("AI 대화 ▸", "AI 대화"), "masthead.quickInput": ("＋  빠른 입력", "＋  빠른 입력")}
 SETTINGS_TEXT = {"general": "일반", "ai": "AI 연결·등록", "metadata": "업무 구분·습관"}
 PLAN_TEXT = {"annual": "연간 업무", "waiting": "대기 재확인", "repeat": "반복·습관", "archive": "보관·백업",
              "records": "검색·기록·보고"}
@@ -33,7 +35,9 @@ class UiIdentifierTests(unittest.TestCase):
         self.window = Workspace(self.store)
         self.addCleanup(self.window.close)
         self.window.clock.stop()
+        self.window.resize(1400, 820)  # wide enough for the uncollapsed navigation row
         self.window.show()
+        self.app.processEvents()
 
     def unique(self, name, kind=QWidget):
         found = self.window.findChildren(kind, name)
@@ -50,9 +54,11 @@ class UiIdentifierTests(unittest.TestCase):
             self.assertEqual(self.window.section, text)
 
     def test_masthead_ids_keep_the_visible_text_as_accessible_name(self):
-        for name, text in MASTHEAD.items():
+        for name, texts in MASTHEAD.items():
             control = self.unique(name, QAbstractButton)
-            self.assertEqual((control.text(), control.accessibleName()), (text, text))
+            self.assertEqual((control.text(), control.accessibleName()), texts)
+        manual = self.unique("masthead.manual", QAction)
+        self.assertEqual(manual.text(), "직접 등록")
 
     def test_settings_and_planning_tabs_have_ids(self):
         self.assertEqual(set(SETTINGS_TEXT), set(SETTINGS_TABS))
