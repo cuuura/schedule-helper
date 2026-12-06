@@ -1,6 +1,6 @@
 # ScheduleHelper v2.0 설계 인수 대조표
 
-[RC12 개발·검증 결과](docs/qa/RC12-RESULTS.md) · [RC11 Windows 직접 조작 결과와 남은 현장 시험](docs/qa/RC11-RESULTS.md) · [AT-01~32 순차·병렬 시험 계획](docs/qa/WINDOWS-HANDS-ON.md)
+[RC13 등록·연결 복구 검증](docs/qa/RC13-RESULTS.md) · [RC12 개발·검증 결과](docs/qa/RC12-RESULTS.md) · [RC11 Windows 직접 조작 결과와 남은 현장 시험](docs/qa/RC11-RESULTS.md) · [AT-01~32 순차·병렬 시험 계획](docs/qa/WINDOWS-HANDS-ON.md)
 
 ## 개발 후 판정 · 2026-12-05
 
