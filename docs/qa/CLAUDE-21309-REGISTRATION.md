@@ -53,3 +53,9 @@ AI 연결 화면의 기본 확인은 설치 서명과 버전, 개인 구독 로�
 [Codex를 선택한 설정 화면](codex-connection-diagnostics.png)은 합성 연결 결과를 주입해 캡처했다. Codex 확인은 1회, Claude 확인은 0회였고 Claude 등록 시험은 표시되지 않았다. 현재 검증 결과가 성공이나 취소로 바뀌더라도 같은 작업에서 직전에 발생한 실패 한 건은 UTC 시각과 함께 지원 보고서에 남는다.
 
 최종 Linux 독립 Python 3.12.14에서 `QT_QPA_PLATFORM=offscreen python -m windows_python.test_suite`를 실행했다. 83개 모듈 514건 중 511건 통과, 실패 0건, 한국어 OCR 데이터·Windows 파이프 신원·Windows Job 종료 시험 각 1건 건너뜀. 사용자 Windows 계정과 패키지의 실구독 연결은 미검증이다.
+
+## RC18 Windows 배포 검증
+
+빌드 커밋 `180c2c7`에서 독립 Windows Python으로 `python -m windows_python.test_suite`를 실행했다. 514건 통과, 실패 0건, 건너뜀 0건이다. 패키징한 실행 파일로 UI 조작, 업무 데이터 초기화 후 재시작, 공식 CLI의 무자료 진단, 설치판과 포터블의 PDF 처리를 확인했다. 대화 시험에서는 사용자 지시를 키보드로 입력하고 자료를 클립보드로 전달했다. 로그인한 구독에서 실제 모델 응답으로 일정을 등록하는 과정은 이번 배포에서 미검증이다. [Windows 작업 로그](https://github.com/cuuura/schedule-helper/actions/runs/47636006492)
+
+Windows 실행 화면은 빌드의 `python-desktop-windows` 산출물에 포함된다. 설치 EXE, 포터블 ZIP, 음성 키트 ZIP을 게시 후 다시 내려받아 세 파일의 SHA-256이 GitHub 릴리스에 기록된 값과 일치하는지 확인했다. [Windows 화면 캡처가 포함된 산출물](https://github.com/cuuura/schedule-helper/actions/runs/47636006492/artifacts/15982386141) · [RC18 배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc18)
