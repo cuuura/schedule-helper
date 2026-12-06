@@ -30,14 +30,20 @@ def _digest(data):
     return sha256(data).hexdigest()
 
 
+def _append_provider_log(path, event):
+    with Path(path).open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+
 def _local_provider(log_path, mode, arguments):
     """Sign-in and source receipts from a local subprocess with no provider account."""
+    phase = "version" if arguments == ["--version"] else "auth" if "auth" in arguments else "stream"
+    _append_provider_log(log_path, {"step": "process-started", "mode": mode, "phase": phase})
     protocol = run_path(str(Path(__file__).with_name("claude_cli_fixture.py")))
     emit, receive, result = (protocol[name] for name in ("emit", "receive", "result"))
 
     def log(event):
-        with Path(log_path).open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(event, ensure_ascii=False) + "\n")
+        _append_provider_log(log_path, event)
 
     if arguments == ["--version"]:
         print("2.1.332 (Claude Code)")
@@ -46,9 +52,11 @@ def _local_provider(log_path, mode, arguments):
         log({"auth": mode})
         if mode == "signed-out":
             emit({"loggedIn": False})
+            log({"step": "auth-flushed", "mode": mode})
             return 1
         emit({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
               "subscriptionType": "pro", "apiKeySource": "none"})
+        log({"step": "auth-flushed", "mode": mode})
         return 0
     if mode != "signed-in":
         log({"unexpected_interactive_session": mode})
@@ -83,12 +91,16 @@ def _local_provider(log_path, mode, arguments):
 
 
 if __name__ == "__main__" and sys.argv[1:2] == ["--local-provider"]:
-    raise SystemExit(_local_provider(sys.argv[2], sys.argv[3], sys.argv[4:]))
+    try:
+        raise SystemExit(_local_provider(sys.argv[2], sys.argv[3], sys.argv[4:]))
+    except Exception as error:
+        _append_provider_log(sys.argv[2], {"step": "fixture-error", "type": type(error).__name__})
+        raise
 
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QTimer, Qt
+    from PySide6.QtCore import QByteArray, QBuffer, QEventLoop, QIODevice, QTimer, Qt
     from PySide6.QtGui import QImage
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QCheckBox, QDialogButtonBox, QLabel, QLineEdit, QMessageBox, QPushButton
@@ -143,11 +155,27 @@ class TwoPageRegistrationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def wait_for(self, predicate, message):
-        end = monotonic() + 12
-        while not predicate() and monotonic() < end:
-            QTest.qWait(15)
-        self.assertTrue(predicate(), message())
+    def _click_and_wait(self, button, changed, finished, message):
+        loop = QEventLoop()
+        deadline = QTimer(singleShot=True, interval=30000)
+        deadline.timeout.connect(loop.quit)
+
+        def complete(*_):
+            if finished():
+                loop.quit()
+
+        # A real Qt loop leaves time for the Python worker and its pipe-reader threads.
+        # Repeated QTest.qWait calls can starve those threads on the Windows runner.
+        changed.connect(complete)
+        try:
+            button.click()
+            if not finished():
+                deadline.start()
+                loop.exec()
+        finally:
+            deadline.stop()
+            changed.disconnect(complete)
+        self.assertTrue(finished(), f"Qt did not complete {button.text()!r}: {message()}")
 
     def _clipboard_capture(self, dialog, path):
         image = QImage(str(path))
@@ -227,11 +255,18 @@ class TwoPageRegistrationTests(unittest.TestCase):
 
             @contextmanager
             def provider(_deadline):
+                _append_provider_log(provider_log, {"step": "provider-resolved", "mode": mode})
                 command = [sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--local-provider", str(provider_log), mode]
                 yield command, sys.executable, None
 
+            def transcript():
+                try:
+                    return provider_log.read_text(encoding="utf-8")
+                except FileNotFoundError:
+                    return ""
+
             def events():
-                return [json.loads(line) for line in provider_log.read_text(encoding="utf-8").splitlines()]
+                return [event for event in map(json.loads, transcript().splitlines()) if "step" not in event]
 
             with (DesktopStore(database, product_profile=True) as store, patch.object(claude, "_verified_binary", provider),
                   patch.object(claude, "_check_policy"), patch.object(claude, "_SESSION", claude._SessionPolicy())):
@@ -242,6 +277,10 @@ class TwoPageRegistrationTests(unittest.TestCase):
                 try:
                     source_id, captures = self._register_from_dashboard(window, store, events, make_available)
                     expected = _registration_snapshot(store, source_id)
+                except Exception as error:
+                    trace = transcript() or "(no provider subprocess reached)"
+                    error.add_note(f"Synthetic provider trace:\n{trace}")
+                    raise
                 finally:
                     if window.dialog and window.dialog.isVisible():
                         window.dialog.reject()
@@ -250,7 +289,8 @@ class TwoPageRegistrationTests(unittest.TestCase):
                     self.app.processEvents()
 
             child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--reopen-database", str(database), str(source_id)],
-                                   cwd=ROOT, capture_output=True, check=True, timeout=20)
+                                   cwd=ROOT, capture_output=True, timeout=20)
+            self.assertEqual(child.returncode, 0, child.stderr.decode("utf-8", errors="replace"))
             reopened = json.loads(child.stdout)
             self.assertEqual(reopened, expected)
             self.assertEqual(reopened["state"], "approved")
@@ -289,9 +329,8 @@ class TwoPageRegistrationTests(unittest.TestCase):
         self.assertFalse(store.tasks())
         self.assertEqual(dialog.preview.count(), 2)
 
-        dialog.analyze_button.click()
-        self.assertIsNotNone(dialog.attempt)
-        self.wait_for(lambda: dialog.attempt is None, dialog.message.text)
+        self._click_and_wait(dialog.analyze_button, dialog.analysis_changed, lambda: dialog.attempt is None,
+                             dialog.message.text)
         self.assertEqual(events(), [{"auth": "signed-out"}])
         self.assertIn("로그인", dialog.message.text())
         self.assertTrue(dialog.connection_button.isVisible())
@@ -306,8 +345,8 @@ class TwoPageRegistrationTests(unittest.TestCase):
         self.assertEqual(window.settings_page.tabText(window.settings_page.currentIndex()), "AI 연결·등록")
         self.assertTrue(window.input_return.isVisible())
         make_available()
-        window.ai_settings.claude_check.click()
-        self.wait_for(window.ai_settings.claude_check.isEnabled, window.ai_settings.claude_status.text)
+        self._click_and_wait(window.ai_settings.claude_check, window.ai_settings.connection_checked,
+                             window.ai_settings.claude_check.isEnabled, window.ai_settings.claude_status.text)
         self.assertIn("로그인 확인", window.ai_settings.claude_status.text())
         window.input_return.click()
         dialog = window.dialog
@@ -321,9 +360,8 @@ class TwoPageRegistrationTests(unittest.TestCase):
         self.assertTrue(dialog.analyze_button.isEnabled())
         self.assertIsNone(dialog.attempt)
 
-        dialog.analyze_button.click()
-        self.assertIsNotNone(dialog.attempt)
-        self.wait_for(lambda: dialog.attempt is None, dialog.message.text)
+        self._click_and_wait(dialog.analyze_button, dialog.analysis_changed, lambda: dialog.attempt is None,
+                             dialog.message.text)
         self.assertEqual(events()[-1], {"memo": MEMO, "pages": [_digest(data) for _, data in captures]})
         self.assertEqual(store.source(source_id)["state"], "ready", dialog.message.text())
         self.assertFalse(store.tasks())
