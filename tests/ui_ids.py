@@ -5,7 +5,7 @@ expected to change. Every identifier below is an ``objectName`` set in product c
 (see docs/qa/SETTINGS-NAV-REDESIGN.md, SN-00).
 """
 NAV = ("dashboard", "calendar", "board", "daily", "briefing", "annual", "records", "review", "materials", "settings")
-SETTINGS_TABS = ("general", "ai", "metadata")
+SETTINGS_CATEGORIES = ("general", "categories", "habits", "ai", "troubleshoot")
 PLAN_TABS = ("annual", "waiting", "repeat", "archive", "records")
 
 
@@ -18,15 +18,28 @@ def nav_action(window, key):
     return action
 
 
-def settings_tab(window):
-    """Key of the visible settings tab, e.g. ``general`` or ``ai``."""
-    return window.settings_page.currentWidget().objectName().removeprefix("settingsTab.")
+def settings_category(window):
+    """Key of the open settings category, e.g. ``general`` or ``ai`` (the page ``settingsPage.<key>``)."""
+    return window.settings_page.currentWidget().objectName().removeprefix("settingsPage.")
 
 
-def show_settings_tab(window, key):
-    from PySide6.QtWidgets import QWidget
-    assert key in SETTINGS_TABS, key
-    window.settings_page.setCurrentWidget(window.settings_page.findChild(QWidget, f"settingsTab.{key}"))
+def show_settings_category(window, key):
+    """Click the category button ``settingsCat.<key>`` (a real button with its own AutomationId)."""
+    from PySide6.QtWidgets import QPushButton
+    assert key in SETTINGS_CATEGORIES, key
+    category = window.findChild(QPushButton, f"settingsCat.{key}")
+    assert category is not None, key
+    category.click()
+
+
+def expand_section(window, key):
+    """Expand a collapsible general-settings section (``notify``, ``panel`` or ``workday``)."""
+    from PySide6.QtWidgets import QToolButton
+    toggle = window.findChild(QToolButton, f"prefs.sectionToggle.{key}")
+    assert toggle is not None, key
+    if not toggle.isChecked():
+        toggle.click()
+    return toggle
 
 
 def plan_tab(window):

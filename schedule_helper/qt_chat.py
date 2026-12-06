@@ -438,7 +438,7 @@ class TaskChat(QWidget):
             material = question
         if workspace_reset_requested(direct) or workspace_reset_requested(question):
             if not direct or self.reset_workspace is None:
-                self.notice.setText("설정의 업무 데이터 초기화에서 직접 요청하세요.")
+                self.notice.setText("설정 → 문제 해결의 업무 데이터 초기화에서 직접 요청하세요.")
             elif self.reset_workspace(direct):
                 self.question.clear()
                 self._refresh()

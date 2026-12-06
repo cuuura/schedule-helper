@@ -13,7 +13,7 @@ except ImportError:
 from schedule_helper.desktop_store import DesktopStore
 
 
-from ui_ids import show_settings_tab
+from ui_ids import show_settings_category
 
 
 @unittest.skipIf(QApplication is None, "PySide6 desktop dependency is unavailable")
@@ -43,9 +43,9 @@ class WindowMovementTests(unittest.TestCase):
         self.assertIn("찾은 업무가 없습니다", chat.history.toPlainText())
         self.assertNotIn("찾은 업무가 없습니다", chat.notice.text())
         self.window.navigate("설정")
-        show_settings_tab(self.window, "ai")
+        show_settings_category(self.window, "ai")
         self.assertTrue(chat.connection_button.isHidden())
-        show_settings_tab(self.window, "general")
+        show_settings_category(self.window, "general")
         self.assertFalse(chat.connection_button.isHidden())
         self.window.navigate("통합 현황")
         self.assertFalse(chat.connection_button.isHidden())

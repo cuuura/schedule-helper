@@ -67,9 +67,9 @@ _MISMATCH_FIELDS = {
     "unexpected_condition": "예상 밖 조건",
 }
 _NEXT_STEPS = {
-    "auth": "설정의 ‘AI 연결·등록’에서 ‘구독 로그인’을 선택한 뒤 다시 시험하세요.",
-    "unavailable": "설정의 ‘AI 연결·등록’에서 ‘설치 안내’를 확인하세요.",
-    "native_required": "설정의 ‘AI 연결·등록’에서 공식 Windows용 설치 안내를 확인하세요.",
+    "auth": "설정의 ‘AI 연결’에서 ‘구독 로그인’을 선택한 뒤 다시 시험하세요.",
+    "unavailable": "설정의 ‘AI 연결’에서 ‘설치 안내’를 확인하세요.",
+    "native_required": "설정의 ‘AI 연결’에서 공식 Windows용 설치 안내를 확인하세요.",
     "unsupported_cli": "공식 Claude Code 업데이트를 확인한 뒤 연결을 다시 확인하세요.",
     "version_changed": "Claude Code 업데이트가 완료된 뒤 앱을 다시 열어 시험하세요.",
     "limit": "구독 사용량이 다시 제공된 뒤 시험하세요.",

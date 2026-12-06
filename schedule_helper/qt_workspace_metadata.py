@@ -154,14 +154,36 @@ def _habit_editor(parent, store, row):
     return _save_dialog(dialog, root, save)
 
 
+class _Section(QWidget):
+    """One settings page worth of the metadata panel; reloads the shared lists whenever it is shown."""
+
+    def __init__(self, refresh):
+        super().__init__()
+        self._refresh = refresh
+
+    def showEvent(self, event):
+        self._refresh()
+        super().showEvent(event)
+
+
 class WorkspaceMetadataPanel(QWidget):
+    """Both halves share one store and one refresh: ``categories_section`` is the 업무 구분 settings page and
+    ``habits_section`` the AI 업무 습관 page. Standalone the panel shows both stacked; the workspace moves each
+    section onto its own settings page."""
+
     def __init__(self, store, changed):
         super().__init__()
         self.store = store
         self.changed = changed
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         self.notice = _label()
-        categories, self.category_rows = self._group(layout, "업무 구분")
+        self.category_notice = _label()
+        self.categories_section = _Section(self.refresh)
+        self.categories_section.setObjectName("meta.categoriesSection")
+        category_layout = QVBoxLayout(self.categories_section)
+        category_layout.setContentsMargins(0, 0, 0, 0)
+        categories, self.category_rows = self._group(category_layout, "업무 구분")
         self.category_rows.setAccessibleName("등록된 업무 구분")
         self.category_rows.setMinimumHeight(125)
         _actions(categories, _button("구분 추가…", lambda: self._category(), "meta.categoryAdd"),
@@ -169,12 +191,20 @@ class WorkspaceMetadataPanel(QWidget):
                  _button("소속 업무 이동…", self._move_category, "meta.categoryMove"),
                  _button("구분 보관", lambda: self._remove_category(True), "meta.categoryArchive"),
                  _button("사용 재개", self._restore_category, "meta.categoryRestore"), _button("구분 삭제…", lambda: self._remove_category(False), "meta.categoryDelete"))
-        habits, self.habit_rows = self._group(layout, "AI 업무 습관")
+        categories.addWidget(self.category_notice)
+        category_layout.addStretch()
+        layout.addWidget(self.categories_section)
+        self.habits_section = _Section(self.refresh)
+        self.habits_section.setObjectName("meta.habitsSection")
+        habit_layout = QVBoxLayout(self.habits_section)
+        habit_layout.setContentsMargins(0, 0, 0, 0)
+        habits, self.habit_rows = self._group(habit_layout, "AI 업무 습관")
         self.habit_rows.setAccessibleName("등록된 업무 습관")
         _actions(habits, _button("습관 추가…", lambda: self._habit(), "meta.habitAdd"),
                  _button("선택 습관 편집…", lambda: self._edit_selected(self.habit_rows, self._habit), "meta.habitEdit"),
                  _button("습관 중지", self._stop_habit, "meta.habitStop"), _button("변경 되돌리기", self._undo_habit, "meta.habitUndo"))
         auto = QCheckBox("반복 수정에서 자동으로 습관 제안")
+        auto.setObjectName("meta.autoLearning")
         auto.setChecked(store.get_setting("rule_auto_learning", "0") == "1")
         auto.toggled.connect(self._toggle_learning)
         habits.addWidget(auto)
@@ -187,7 +217,8 @@ class WorkspaceMetadataPanel(QWidget):
         _actions(habits, _button("반복 수정 검토", self._scan_suggestions, "meta.suggestionScan"),
                  _button("제안 승인…", self._review_suggestion, "meta.suggestionApprove"), _button("제안 제외", self._dismiss_suggestion, "meta.suggestionDismiss"),
                  _button("제안 승인 취소", self._undo_suggestion, "meta.suggestionUndo"))
-        layout.addStretch()
+        habit_layout.addStretch()
+        layout.addWidget(self.habits_section)
         self.refresh()
 
     @staticmethod
@@ -242,14 +273,15 @@ class WorkspaceMetadataPanel(QWidget):
         self.refresh()
         super().showEvent(event)
 
-    def _run(self, operation):
+    def _run(self, operation, notice=None):
+        notice = notice or self.notice
         try:
             operation()
-            self.notice.setText("저장했습니다.")
+            notice.setText("저장했습니다.")
             self.refresh()
             self.changed()
         except (ValueError, DatabaseError) as error:
-            self.notice.setText(str(error))
+            notice.setText(str(error))
 
     def _edit_selected(self, listing, edit):
         row = self._selected(listing)
@@ -268,12 +300,12 @@ class WorkspaceMetadataPanel(QWidget):
         if not archive and QMessageBox.question(self, "업무 구분 삭제", f"‘{row['name']}’ 구분을 삭제할까요?",
                                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        self._run(lambda: self.store.delete_category(row["id"], archive=archive))
+        self._run(lambda: self.store.delete_category(row["id"], archive=archive), self.category_notice)
 
     def _restore_category(self):
         row = self._selected(self.category_rows)
         if row:
-            self._run(lambda: self.store.restore_category(row["id"]))
+            self._run(lambda: self.store.restore_category(row["id"]), self.category_notice)
 
     def _move_category(self):
         row = self._selected(self.category_rows)

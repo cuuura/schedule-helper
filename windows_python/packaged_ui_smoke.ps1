@@ -167,6 +167,12 @@ function Open-Section($Owner, [string]$Id, [string]$Name, [string]$NameRegex = '
     [Windows.Forms.SendKeys]::SendWait($steps + '{ENTER}')
 }
 
+# Settings categories are real buttons named settingsCat.<key> (general, categories, habits, ai, troubleshoot). Qt may expose
+# a checkable button as Button or CheckBox, so the lookup accepts any control type and checks the visible name instead.
+function Open-SettingsCategory($Owner, [string]$Key, [string]$Name) {
+    Press-ControlById $Owner "settingsCat.$Key" $null ('^' + [regex]::Escape($Name))
+}
+
 function Wait-Control($Owner, [string]$Name, $Type, [switch]$Regex) {
     Wait-For "Control [$Name] ($Type)" { Find-Control $Owner $Name $Type -Regex:$Regex }
 }
@@ -440,10 +446,10 @@ function Find-ResetPreference($Window, [string]$Id) {
     throw "Could not expose preference [$Id] by scrolling"
 }
 
-function Request-WorkspaceReset($Window, [switch]$ExpandSettings) {
-    $script:stage = 'request work-data reset from general settings'
+function Request-WorkspaceReset($Window) {
+    $script:stage = 'request work-data reset from the troubleshooting category'
     Open-Section $Window 'nav.settings' '설정'
-    if ($ExpandSettings) { Click-Control $Window (Find-ResetPreference $Window 'preferencesDisclosure') }
+    Open-SettingsCategory $Window 'troubleshoot' '문제 해결'
     $entry = Find-ResetPreference $Window 'prefs.workspaceReset'
     Click-Control $Window $entry
     $row = Wait-Control $Window '^업무 데이터 초기화' $listItem -Regex
@@ -500,7 +506,7 @@ function Test-WorkspaceReset {
     Check-ResetDatabase 'seed'
     Start-Application
     $window = Wait-Window $script:caption
-    $row = Request-WorkspaceReset $window -ExpandSettings
+    $row = Request-WorkspaceReset $window
     Save-Window $window '01-confirmation-inbox'
     Check-ResetDatabase 'requested'
 
@@ -534,7 +540,7 @@ function Test-WorkspaceReset {
     Open-Section $window 'nav.settings' '설정'
     [void](Wait-Control $window '근무 종료 시각' $null)
     Save-Window $window '06-restarted-settings'
-    Press-Control $window '업무 구분·습관' $tab
+    Open-SettingsCategory $window 'categories' '업무 구분'
     [void](Wait-Control $window '초기화 시험 구분' $listItem)
     Save-Window $window '07-restarted-work-categories'
     Check-ResetDatabase 'restarted'
@@ -578,11 +584,17 @@ try {
     $script:stage = 'navigate settings and preserve the shared chat'
     Open-Section $window 'nav.settings' '설정'
     [void](Wait-Control $window '근무 종료 시각' $null)
-    Press-Control $window 'AI 연결·등록' $tab
+    Open-SettingsCategory $window 'ai' 'AI 연결'
     [void](Wait-ControlById $window 'ai.claudeCheck' $button '^Claude Code 연결 확인$')
     [void](Wait-Control $window '선택 안 함' $null)
     [void](Wait-ControlById $window 'ai.codexCheck' $button '^Codex 연결 확인$')
     Save-Window $window '02-connection-settings'
+    # With no AI selected the Claude diagnostic tool lives on the troubleshooting page, never on the connection page.
+    if (Find-ControlById $window 'ai.diagnosticTools' $button) { throw 'The Claude diagnostic tool is shown on the AI connection page' }
+    Open-SettingsCategory $window 'troubleshoot' '문제 해결'
+    [void](Wait-ControlById $window 'ai.diagnosticTools' $button '^Claude 진단 도구')
+    if (Find-ControlById $window 'ai.registrationCheck' $button) { throw 'The Claude registration trial is shown with no AI selected' }
+    Open-SettingsCategory $window 'ai' 'AI 연결'
     Press-ControlById $window 'ai.useCodex' $button '^Codex 사용$'
     [void](Wait-Control $window 'Codex · 자료 분석 보류' $null)
     Save-Window $window '05-codex-selected'
@@ -591,12 +603,23 @@ try {
         -not (Find-ControlById $window 'ai.registrationCheck' $button) -and
         -not (Find-ControlById $window 'ai.claudeCheck' $button)
     })
+    # The same hiding rule must hold on the troubleshooting page that now hosts the Claude tools.
+    Open-SettingsCategory $window 'troubleshoot' '문제 해결'
+    [void](Wait-ControlById $window 'prefs.diagnose' $button)
+    [void](Wait-For 'Codex troubleshooting hides the Claude tools' {
+        -not (Find-ControlById $window 'ai.diagnosticTools' $button) -and
+        -not (Find-ControlById $window 'ai.registrationCheck' $button) -and
+        -not (Find-ControlById $window 'ai.claudeCheck' $button)
+    })
+    Open-SettingsCategory $window 'ai' 'AI 연결'
     Press-ControlById $window 'ai.codexCheck' $button '^Codex 연결 확인$'
     [void](Wait-Control $window '설치된 Codex CLI를 찾지 못했습니다\.' $null -Regex)
     [void](Wait-Control $window '분석 보류 · 전송 없음' $null)
     if (Get-Window 'Claude 등록 시험') { throw 'The Codex diagnostic opened a Claude trial' }
     Save-Window $window '10-codex-diagnostic-guard'
     Press-ControlById $window 'ai.useClaude' $button '^Claude Code 사용$'
+    Open-SettingsCategory $window 'troubleshoot' '문제 해결'
+    [void](Wait-ControlById $window 'ai.registrationCheck' $button '^합성 공문 등록 시험')
     Open-Section $window 'nav.records' '업무 기록'
     [void](Wait-Control $window '검색·기록·보고' $tab)
     Open-Section $window 'nav.dashboard' '통합 현황'

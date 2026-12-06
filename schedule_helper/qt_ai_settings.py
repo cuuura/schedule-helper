@@ -7,7 +7,7 @@ from PySide6.QtCore import QUrl, Signal, Slot, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QLabel, QFormLayout, QGroupBox, QHBoxLayout, QMessageBox, QProgressBar, QProgressDialog,
-    QPushButton,
+    QPushButton, QSizePolicy,
     QToolButton, QWidget,
 )
 
@@ -19,6 +19,8 @@ from .operations import undo_auto
 from .qt_input import button
 from .transmission import POLICIES, set_policy
 
+_LINK_STYLE = ("QPushButton {border:0;background:transparent;color:#205889;text-align:left;padding:3px 0;}"
+               "QPushButton:hover,QPushButton:focus {text-decoration:underline;}")
 _SETUP_GUIDE = "https://code.claude.com/docs/en/setup"
 _CODEX_GUIDE = "https://developers.openai.com/codex/cli/"
 _OCR_GUIDE = "https://tesseract-ocr.github.io/tessdoc/Installation.html"
@@ -82,15 +84,38 @@ class _ConnectionProgress(QProgressDialog):
             event.ignore()
 
 
+class _Troubleshooting(QWidget):
+    """The diagnostic half of the AI settings. Its visibility rules stay in ``AiSettings.refresh_engine``."""
+
+    def __init__(self, shown):
+        super().__init__()
+        self._shown = shown
+
+    def showEvent(self, event):
+        self._shown()
+        super().showEvent(event)
+
+
 class AiSettings(QGroupBox):
+    """The AI 연결 settings page plus ``troubleshooting``, the diagnostic widget of the 문제 해결 page.
+
+    With ``inline_troubleshooting`` (the first-run wizard) the diagnostics stay under a "문제 해결 및 고급 설정"
+    toggle inside this group. The workspace passes False and places ``troubleshooting`` on its own settings page;
+    ``refresh_engine`` still decides which engine-specific controls are visible in both places.
+    """
+
     connection_checked = Signal(str, str, str)
     _connection_completed = Signal(object, str, str, str, object)
     engine_changed = Signal()
+    status_changed = Signal()
+    troubleshoot_requested = Signal()
+    connection_requested = Signal()
 
-    def __init__(self, store, changed):
+    def __init__(self, store, changed, *, inline_troubleshooting=True):
         super().__init__("AI 연결")
         self.store = store
         self.changed = changed
+        self._outcomes = {}
         self._connection_mask = None
         self._connection_cancel = None
         form = QFormLayout(self)
@@ -123,6 +148,7 @@ class AiSettings(QGroupBox):
         form.addRow(_line("연결 확인은 자료를 보내지 않습니다."))
         self.codex_setup = _named(button("Codex 설치·로그인 안내…", lambda: QDesktopServices.openUrl(QUrl(_CODEX_GUIDE))), "ai.codexSetup")
         form.addRow("", self.codex_setup)
+        form.setAlignment(self.codex_setup, Qt.AlignmentFlag.AlignLeft)
         self.codex_setup.hide()
         self.codex_details = QGroupBox("Codex 자료 분석")
         codex_form = QFormLayout(self.codex_details)
@@ -149,6 +175,7 @@ class AiSettings(QGroupBox):
         self.diagnostic_feedback.hide()
         copy_row = QHBoxLayout()
         copy_row.addWidget(self.copy_diagnostics)
+        self.copy_diagnostics.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         copy_row.addWidget(self.diagnostic_feedback, 1)
         form.addRow(copy_row)
         self.transmission_policy = QComboBox()
@@ -161,29 +188,56 @@ class AiSettings(QGroupBox):
                           "가림을 선택하면 로컬에서 감지한 민감정보를 가리고 캡처를 새 이미지로 만듭니다. "
                           "가림이나 확인에서 캡처 글자를 판독할 수 없으면 전송을 중단합니다. "
                           "기관이 전송을 금지하면 ‘외부 AI 전송 금지’를 선택하세요."))
-        self.advanced_toggle = QToolButton()
-        self.advanced_toggle.setText("문제 해결 및 고급 설정")
-        self.advanced_toggle.setObjectName("ai.advancedToggle")
-        self.advanced_toggle.setAccessibleName("문제 해결 및 고급 설정")
-        self.advanced_toggle.setCheckable(True)
-        self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        form.addRow(self.advanced_toggle)
-        self.advanced = QWidget()
-        detail = QFormLayout(self.advanced)
+        self.ocr_warning = _named(_line("가림 정책을 선택했지만 캡처 OCR이 설치되어 있지 않아 캡처는 전송하지 않습니다. "
+                                        "OCR 설치 상태는 설정의 문제 해결에서 확인하세요."), "ai.ocrWarning")
+        self.ocr_warning.setAccessibleName("캡처 OCR 경고")
+        self.ocr_warning.hide()
+        form.addRow(self.ocr_warning)
+        self.troubleshoot_link = _named(button("연결이 계속 안 되나요? 문제 해결에서 진단 도구 열기 ›",
+                                               self.troubleshoot_requested.emit), "ai.openTroubleshoot")
+        self.troubleshoot_link.setFlat(True)
+        self.troubleshoot_link.setStyleSheet(_LINK_STYLE)
+        form.addRow(self.troubleshoot_link)
+        form.setAlignment(self.troubleshoot_link, Qt.AlignmentFlag.AlignLeft)
+        self.troubleshooting = self.advanced = _Troubleshooting(self._load_ocr)
+        self.troubleshooting.setObjectName("ai.troubleshooting")
+        detail = QFormLayout(self.troubleshooting)
         detail.setContentsMargins(0, 0, 0, 0)
+        self.connection_link = _named(button("AI 연결로 이동 ›", self.connection_requested.emit), "ai.openConnection")
+        self.connection_link.setFlat(True)
+        self.connection_link.setStyleSheet(_LINK_STYLE)
+        detail.addRow(self.connection_link)
+        detail.setAlignment(self.connection_link, Qt.AlignmentFlag.AlignLeft)
         self.ocr_languages = _line()
         detail.addRow("캡처 OCR", self.ocr_languages)
-        detail.addRow(button("OCR 설치 안내…", lambda: QDesktopServices.openUrl(QUrl(_OCR_GUIDE))))
-        detail.addRow("자동 등록", button("자동 등록 취소…", self.undo))
+        self.ocr_guide = _named(button("OCR 설치 안내…", lambda: QDesktopServices.openUrl(QUrl(_OCR_GUIDE))), "ai.ocrGuide")
+        detail.addRow(self.ocr_guide)
+        detail.setAlignment(self.ocr_guide, Qt.AlignmentFlag.AlignLeft)
+        self.undo_button = _named(button("자동 등록 취소…", self.undo), "ai.autoUndo")
+        detail.addRow("자동 등록", self.undo_button)
+        detail.setAlignment(self.undo_button, Qt.AlignmentFlag.AlignLeft)
         self.claude_test_details = QGroupBox("Claude 등록 시험")
         trial = QFormLayout(self.claude_test_details)
         trial.addRow(self.claude_registration)
         trial.addRow(self.registration_check)
+        trial.setAlignment(self.registration_check, Qt.AlignmentFlag.AlignLeft)
         detail.addRow(self.claude_test_details)
         detail.addRow(self.diagnostic_tools)
-        form.addRow(self.advanced)
-        self.advanced_toggle.toggled.connect(self._show_advanced)
-        self._show_advanced(False)
+        detail.setAlignment(self.diagnostic_tools, Qt.AlignmentFlag.AlignLeft)
+        self.advanced_toggle = None
+        if inline_troubleshooting:
+            self.troubleshoot_link.hide()
+            self.connection_link.hide()
+            self.advanced_toggle = QToolButton()
+            self.advanced_toggle.setText("문제 해결 및 고급 설정")
+            self.advanced_toggle.setObjectName("ai.advancedToggle")
+            self.advanced_toggle.setAccessibleName("문제 해결 및 고급 설정")
+            self.advanced_toggle.setCheckable(True)
+            self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            form.addRow(self.advanced_toggle)
+            form.addRow(self.troubleshooting)
+            self.advanced_toggle.toggled.connect(self._show_advanced)
+            self._show_advanced(False)
         self.refresh_engine()
 
         self._connection_completed.connect(self._finish_connection, Qt.ConnectionType.QueuedConnection)
@@ -192,15 +246,46 @@ class AiSettings(QGroupBox):
         value = self.transmission_policy.currentData()
         if value is not None:
             set_policy(self.store, value)
+            self._refresh_ocr_warning()
             if getattr(self, "_subscription_probe", None) is not None:
                 self._subscription_probe.refresh_live_policy()
 
     def _show_advanced(self, shown):
         self.advanced_toggle.setArrowType(Qt.DownArrow if shown else Qt.RightArrow)
-        self.advanced.setVisible(shown)
+        self.troubleshooting.setVisible(shown)
         if shown:
-            languages = installed_languages()
-            self.ocr_languages.setText("설치 언어 · " + ", ".join(languages) if languages else "Tesseract OCR 설치 필요")
+            self._load_ocr()
+
+    def _load_ocr(self):
+        languages = installed_languages()
+        self.ocr_languages.setText("설치 언어 · " + ", ".join(languages) if languages else "Tesseract OCR 설치 필요")
+
+    def _refresh_ocr_warning(self):
+        masking = self.transmission_policy.currentData() in ("mask", "mask_confirm")
+        self.ocr_warning.setVisible(masking and not installed_languages())
+
+    def status_summary(self):
+        """A one-line connection state for the settings category list; never claims more than was verified."""
+        engine = selected_engine(self.store)
+        if engine is None:
+            return "선택 안 함"
+        name = "Codex" if engine == CODEX else "Claude Code"
+        outcome = self._outcomes.get(engine)
+        if outcome == "verified":
+            state = "연결 확인됨"
+        elif outcome == "auth":
+            state = "로그인 필요"
+        elif outcome in ("unavailable", "native_required"):
+            state = "설치 필요"
+        elif outcome in ("timeout",):
+            state = "확인 시간 초과"
+        elif outcome:
+            state = "연결 확인 실패"
+        elif self.store.get_setting("codex_login_verified_utc" if engine == CODEX else "claude_login_verified_utc"):
+            state = "이전에 확인함"
+        else:
+            state = "연결 확인 전"
+        return f"{name} · {state}" + (" · 분석 보류" if engine == CODEX and outcome == "verified" else "")
 
     def _copy_diagnostics(self):
         from .ai_diagnostics import format_report
@@ -319,6 +404,9 @@ class AiSettings(QGroupBox):
         status = self.codex_status if provider == "codex" else self.claude_status
         status.setText(f"{datetime.now():%H:%M} · {message}")
         self._enable_diagnostic(provider, True)
+        if outcome != "cancelled":
+            self._outcomes[CODEX if provider == "codex" else CLAUDE] = outcome or "failed"
+            self.status_changed.emit()
         from .ai_diagnostics import record
 
         record(self.store, CODEX if provider == "codex" else CLAUDE, "connection", phase="connection",
@@ -396,6 +484,8 @@ class AiSettings(QGroupBox):
         self.use_claude_button.setEnabled(engine != CLAUDE)
         self.use_codex_button.setEnabled(engine != CODEX)
         self._refresh_previous_checks()
+        self._refresh_ocr_warning()
+        self.status_changed.emit()
         if (dialog := getattr(self, "_subscription_probe", None)) is not None:
             dialog.refresh_live_policy()
             if engine == CODEX and dialog.isVisible():
@@ -454,6 +544,8 @@ class AiSettings(QGroupBox):
         cli = f"Claude Code {version}" if version else "공식 Claude Code"
         if auth == "verified":
             self.claude_status.setText(f"{datetime.now():%H:%M} · {cli} · 설치·개인 구독 로그인 확인")
+            self._outcomes[CLAUDE] = "verified"
+            self.status_changed.emit()
             self._highlight_next_action("verified")
             self._record_success("claude_login_verified_utc")
         elif auth:
@@ -461,6 +553,8 @@ class AiSettings(QGroupBox):
             if auth == "auth" and report.get("custom_config_ignored"):
                 reason += " " + CUSTOM_CONFIG_GUIDANCE
             self.claude_status.setText(f"{datetime.now():%H:%M} · {cli} · {reason}")
+            self._outcomes[CLAUDE] = auth
+            self.status_changed.emit()
             self._highlight_next_action(auth)
         if mode == "auth-only":
             return

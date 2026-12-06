@@ -32,7 +32,7 @@ else:
         reached = Signal()
 
 
-from ui_ids import nav_action, show_settings_tab
+from ui_ids import nav_action, show_settings_category
 
 
 @skipIf(QApplication is None, "Qt is required for Quick Input registration")
@@ -59,7 +59,7 @@ class CodexQuickInputTests(TestCase):
         self.window.show()
         self.addCleanup(self._close_window)
         nav_action(self.window, "settings").trigger()
-        show_settings_tab(self.window, "ai")
+        show_settings_category(self.window, "ai")
         self.window.ai_settings.use_codex_button.click()
         self.window.open_input(self.source_id)
         self.app.processEvents()
@@ -192,7 +192,7 @@ class CodexQuickInputTests(TestCase):
               patch.object(codex_registration, "analyze_receipt") as codex_call,
               patch.object(claude, "analyze_receipt") as claude_call):
             nav_action(self.window, "settings").trigger()
-            show_settings_tab(self.window, "ai")
+            show_settings_category(self.window, "ai")
             self.app.processEvents()
             check.assert_not_called()
             self._check_codex_from(self.dialog.connection_button)
@@ -205,7 +205,7 @@ class CodexQuickInputTests(TestCase):
             self.assertIn(codex.ISOLATION_MESSAGE, dialog.message.text())
             self.assertEqual((dialog.source_id, dialog.memo.text()), (self.source_id, "진단 전에 적은 새 메모"))
             nav_action(self.window, "settings").trigger()
-            show_settings_tab(self.window, "ai")
+            show_settings_category(self.window, "ai")
             self.app.processEvents()
             check.assert_called_once_with(cancel=ANY)
             codex_call.assert_not_called()

@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-    QPushButton, QScrollArea, QSizePolicy, QTabWidget, QStyle, QSystemTrayIcon, QToolButton,
+    QGroupBox, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QStyle, QSystemTrayIcon, QToolButton,
     QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -23,11 +23,12 @@ from .desktop_store import DesktopStore
 from .desktop_timing import decorate_tasks, read_workday_calendar
 from .qt_input import QuickInput, button, fit_window_to_screen, heading
 from .qt_navigation import NAVIGATION_STYLE, NavigationBar
+from .qt_settings_nav import SETTINGS_NAV_STYLE, SettingsArea, SettingsCategoryBar
 
 KST = timezone(timedelta(hours=9))
 STATES = ("할 일", "하는 중", "기다리는 중", "끝남")
 _RESET_CLEANUP_HELP = ("업무 데이터는 초기화했습니다. 사용 중이거나 접근할 수 없는 원본 사본의 파일 정리가 남아 있습니다. "
-                       "파일을 사용하는 프로그램을 닫고 설정 → 일반 → 세부 설정에서 ‘원본 사본 정리 다시 시도’를 선택하세요.")
+                       "파일을 사용하는 프로그램을 닫고 설정 → 문제 해결에서 ‘원본 사본 정리 다시 시도’를 선택하세요.")
 STYLE = """
 * { font-family:'Malgun Gothic','Noto Sans CJK KR',sans-serif; font-size:10pt; color:#20334c; }
 QMainWindow,QDialog,QWidget#page {background:#f3f6fa;}
@@ -80,7 +81,7 @@ QFrame#quickSplit QToolButton:hover,QFrame#quickSplit QToolButton:focus {backgro
 QFrame#quickSplit QToolButton::menu-indicator {image:none;width:0;}
 QFrame#rail QPushButton[chatToggle="true"] {background:transparent;color:#ffffff;border:1px dashed #7f97b3;font-weight:700;}
 QFrame#rail QPushButton[chatToggle="true"]:hover,QFrame#rail QPushButton[chatToggle="true"]:focus {background:#223d5d;border-color:#c9d8e8;}
-""" + NAVIGATION_STYLE
+""" + NAVIGATION_STYLE + SETTINGS_NAV_STYLE
 
 
 def apply_theme(app):
@@ -312,7 +313,43 @@ class Workspace(QMainWindow):
         from .qt_preferences import PreferencesPanel
         self.plan_panel = PlanningPanel(store, self.refresh, adopt_restored=adopt_restored)
         layout.addWidget(self.plan_panel, 1)
-        self.settings_page = QTabWidget()
+        self.settings_area = SettingsArea()
+        self.settings_area.setObjectName("settingsArea")
+        area = QVBoxLayout(self.settings_area)
+        area.setContentsMargins(0, 0, 0, 0)
+        area.setSpacing(6)
+        # Return buttons stay above the category list so they show whichever category is open.
+        self.input_return = button("입력하던 일정으로 돌아가기", self._resume_input)
+        self.input_return.setObjectName("settings.inputReturn")
+        self.input_return.hide()
+        area.addWidget(self.input_return, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.chat_return = button("작성하던 대화로 돌아가기", self._resume_chat)
+        self.chat_return.setObjectName("settings.chatReturn")
+        self.chat_return.hide()
+        area.addWidget(self.chat_return, alignment=Qt.AlignmentFlag.AlignLeft)
+        body = QHBoxLayout()
+        body.setSpacing(10)
+        self.settings_bar = self.settings_area.bar = SettingsCategoryBar()
+        body.addWidget(self.settings_bar, alignment=Qt.AlignmentFlag.AlignTop)
+        self.settings_page = QStackedWidget()
+        self.settings_page.setObjectName("settingsPages")
+        body.addWidget(self.settings_page, 1)
+        area.addLayout(body, 1)
+        self.settings_pages = {}
+
+        def add_page(key, page):
+            page.setObjectName(f"settingsPage.{key}")
+            self.settings_pages[key] = page
+            self.settings_page.addWidget(page)
+            return page
+
+        def scrolled(content):
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidget(content)
+            return scroll
+
         general_page = QWidget()
         general_layout = QVBoxLayout(general_page)
         general_layout.setContentsMargins(0, 0, 0, 0)
@@ -335,35 +372,43 @@ class Workspace(QMainWindow):
         general.setWidget(options)
         general_layout.addWidget(general, 1)
         general_layout.addWidget(notice)
-        general_page.setObjectName("settingsTab.general")
-        self.settings_page.addTab(general_page,"일반")
-        ai = QScrollArea()
-        ai.setWidgetResizable(True)
+        add_page("general", general_page)
+        from .qt_workspace_metadata import WorkspaceMetadataPanel
+        self.metadata_settings = WorkspaceMetadataPanel(store, self.refresh)
+        add_page("categories", scrolled(self.metadata_settings.categories_section))
+        add_page("habits", scrolled(self.metadata_settings.habits_section))
+        self.ai_settings = AiSettings(store, self.refresh, inline_troubleshooting=False)
+        self.ai_settings.engine_changed.connect(self.refresh_input_engine)
+        self.ai_settings.status_changed.connect(self._refresh_settings_status)
+        self.ai_settings.troubleshoot_requested.connect(lambda: self.show_settings_category("troubleshoot"))
+        self.ai_settings.connection_requested.connect(lambda: self.show_settings_category("ai"))
         ai_options = QWidget()
         ai_layout = QVBoxLayout(ai_options)
-        self.ai_settings = AiSettings(store, self.refresh)
-        self.ai_settings.engine_changed.connect(self.refresh_input_engine)
-        self.input_return = button("입력하던 일정으로 돌아가기", self._resume_input)
-        self.input_return.hide()
-        ai_layout.addWidget(self.input_return, alignment=Qt.AlignmentFlag.AlignLeft)
-        self.chat_return = button("작성하던 대화로 돌아가기", self._resume_chat)
-        self.chat_return.hide()
-        ai_layout.addWidget(self.chat_return, alignment=Qt.AlignmentFlag.AlignLeft)
         ai_layout.addWidget(self.ai_settings)
         ai_layout.addStretch()
-        ai.setWidget(ai_options)
-        ai.setObjectName("settingsTab.ai")
-        self.ai_page = ai
-        self.settings_page.addTab(ai,"AI 연결·등록")
-        from .qt_workspace_metadata import WorkspaceMetadataPanel
-        metadata = QScrollArea()
-        metadata.setWidgetResizable(True)
-        self.metadata_settings = WorkspaceMetadataPanel(store, self.refresh)
-        metadata.setWidget(self.metadata_settings)
-        metadata.setObjectName("settingsTab.metadata")
-        self.settings_page.addTab(metadata, "업무 구분·습관")
-        self.settings_page.currentChanged.connect(self._update_chat_settings_link)
-        layout.addWidget(self.settings_page, 1)
+        self.ai_page = add_page("ai", scrolled(ai_options))
+        # 문제 해결: 진단 · 다시 시작 · (임시) 백업·복구 · 위험 영역. AiSettings owns the engine-dependent diagnostic
+        # controls and keeps deciding their visibility (refresh_engine), whichever page they sit on.
+        trouble = QWidget()
+        trouble_layout = QVBoxLayout(trouble)
+        diagnostics = QGroupBox("진단")
+        diagnostics.setObjectName("settingsCard")
+        diagnostics_layout = QVBoxLayout(diagnostics)
+        diagnostics_layout.addWidget(self.ai_settings.troubleshooting)
+        if self.preferences_panel.diagnose_button is not None:
+            holder = QHBoxLayout()
+            holder.addWidget(self.preferences_panel.diagnose_button)
+            holder.addStretch()
+            diagnostics_layout.addLayout(holder)
+        trouble_layout.addWidget(diagnostics)
+        for card in (self.preferences_panel.restart_card, self.preferences_panel.backup_card,
+                     self.preferences_panel.danger_card):
+            if card is not None:
+                trouble_layout.addWidget(card)
+        trouble_layout.addStretch()
+        add_page("troubleshoot", scrolled(trouble))
+        self.settings_bar.category_changed.connect(self._show_settings_page)
+        layout.addWidget(self.settings_area, 1)
         self.chat_layout = root
         self.entries.itemClicked.connect(lambda item: self.select_task(item.data(Qt.UserRole)) if self.section in ("일자별 업무","브리핑") else None)
         self.refresh()
@@ -457,10 +502,38 @@ class Workspace(QMainWindow):
             self.chat.setVisible(owner.restore_dashboard_chat)
             self._update_chat_settings_link()
 
+    def _show_settings_page(self, key):
+        self.settings_page.setCurrentWidget(self.settings_pages[key])
+        self._update_chat_settings_link()
+
+    def show_settings_category(self, key):
+        """Open a settings category (general, categories, habits, ai, troubleshoot) like a click on its button."""
+        self.settings_bar.select(key)
+
+    def settings_category(self):
+        return self.settings_bar.current
+
+    def _refresh_settings_status(self, cleanup_waiting=None):
+        """One truthful status line per category, shown at the right edge of its button."""
+        if not hasattr(self, "settings_bar") or self.store.closed:
+            return
+        if cleanup_waiting is None:
+            from .workspace_reset import cleanup_pending
+            cleanup_waiting = cleanup_pending(self.store)
+        enabled = sum(1 for habit in self.store.work_habits() if habit["enabled"])
+        for key, text in (
+            ("general", self.preferences_panel.status_summary()),
+            ("categories", f"구분 {len(self.store.categories())}개"),
+            ("habits", f"습관 {enabled}개"),
+            ("ai", self.ai_settings.status_summary()),
+            ("troubleshoot", "원본 사본 정리 대기" if cleanup_waiting else ""),
+        ):
+            self.settings_bar.set_status(key, text)
+
     def _update_chat_settings_link(self, *_):
         if self.chat is not None:
             in_popup = self.dialog is not None and self.dialog.workspace.indexOf(self.chat) >= 0
-            in_settings = self.section == "설정" and self.settings_page.currentWidget() is self.ai_page
+            in_settings = self.section == "설정" and self.settings_bar.current == "ai"
             self.chat.connection_button.setVisible(in_popup or not in_settings)
 
     def _configure_chat(self):
@@ -732,8 +805,9 @@ class Workspace(QMainWindow):
 
         reset_cleanup_waiting = cleanup_pending(self.store)
         self.preferences_panel.reset_cleanup.setVisible(reset_cleanup_waiting)
+        self._refresh_settings_status(reset_cleanup_waiting)
         if reset_cleanup_waiting:
-            summary = "    ·    ".join(filter(None, (summary, "원본 사본 정리 대기 · 설정의 세부 설정에서 다시 시도")))
+            summary = "    ·    ".join(filter(None, (summary, "원본 사본 정리 대기 · 설정의 문제 해결에서 다시 시도")))
         if self.backup_failure:
             summary = "    ·    ".join(filter(None, (summary, self.backup_failure)))
         self.summary.setText(summary)
@@ -763,7 +837,7 @@ class Workspace(QMainWindow):
         self.category.setVisible(show_cal or show_board or self.section == "일자별 업무")
         show_plan = self.section in ("연간 업무", "업무 기록")
         self.plan_panel.setVisible(show_plan)
-        self.settings_page.setVisible(self.section == "설정")
+        self.settings_area.setVisible(self.section == "설정")
         self.search.setVisible(self.section in ("일자별 업무","업무 진행판","통합 현황","달력","브리핑"))
         if show_plan:
             self.plan_panel.refresh()
@@ -967,7 +1041,7 @@ class Workspace(QMainWindow):
 
         start_codex_check = check_codex and selected_engine(self.store) == CODEX
         self.navigate("설정")
-        self.settings_page.setCurrentWidget(self.ai_page)
+        self.show_settings_category("ai")
         self.open_dashboard()
         if start_codex_check:
             self.ai_settings.diagnose(CODEX)
@@ -1293,7 +1367,7 @@ def main(argv=None):
                 advanced_view = open_advanced(window)
             elif args.snapshot in ("connection", "subscription"):
                 window.navigate("설정")
-                window.settings_page.setCurrentWidget(window.ai_page)
+                window.show_settings_category("ai")
                 if args.snapshot == "subscription":
                     from .qt_ai_settings import AiSettings
                     target = window.settings_page.findChild(AiSettings).open_subscription_probe()

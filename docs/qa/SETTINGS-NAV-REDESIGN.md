@@ -60,6 +60,7 @@
 - **조작 순서:** 이동 표의 각 행에 대해 새 위치로 가서 기능을 실행한다. 예: 설정 → 백업·복구 → 지금 백업, 설정 → 문제 해결 → 처음 설정 다시 열기, 확인함 → 대기 재확인 카드 → 계속 대기, 업무 기록 → 보관된 업무 필터 → 보관 해제.
 - **관찰·합격:** 이동 표의 모든 행이 새 위치에서 실행되어 이전과 같은 저장 결과를 낸다. 컨트롤 목록을 이전/이후로 추출해 비교하면 사라진 항목이 없다(이름이 바뀐 항목은 이동 표에 대응이 있다). 같은 기능의 입구가 둘이면 한쪽은 링크이고 같은 대화상자를 연다.
 - **환경:** Qt가 컨트롤 목록 비교(변경 전 목록은 PHASE 1에서 고정)를 수행한다. 스냅샷으로 화면을 확인한다.
+- **PHASE 3 결과:** **변경 전 관찰(PHASE 3, main 7550d5c, `QT_QPA_PLATFORM=offscreen`, 새 시험 `tests/test_settings_categories.py` 19건을 변경 전 코드에 실행):** 17건 실패·3건 오류(하위 시험 포함). 설정은 `QTabWidget` 탭 3개(일반 / AI 연결·등록 / 업무 구분·습관)였고 `settingsCat.*` 버튼·`settings_bar`·`settingsPage.*`가 없었다. 변경 후 같은 시험 19건 통과. SN-01은 `test_every_control_of_the_moved_pages_is_reachable_in_exactly_one_category`가 범주별 `objectName`·접근성 이름 목록을 열거해 각 컨트롤이 정확히 한 범주 안에 한 번만 있는지 확인한다(패널 숨김 단축키 입력은 창 전체에서 1개). 접힌 세부 영역은 펼치면 보이는지도 확인한다. 백업·복구는 P4까지 문제 해결의 임시 행이 기존 `open_backup`을 연다. 전체 회귀는 기준선(변경 전 HEAD에서 이 환경에 측정) 86개 모듈 536건 → 87개 모듈 555건, 실패 0, 건너뜀 2.
 
 ## SN-02 상단 탐색: 구성·배지·접근성 이름
 
@@ -102,6 +103,7 @@
 - **조작 순서:** 설정 진입 후 범주 6개를 위·아래 키와 클릭으로 순서대로 연다.
 - **관찰·합격:** 범주 순서와 이름이 §7.1과 같다. 각 범주 옆 한 줄 상태(예: "AI 연결 · 로그인 필요", "백업·복구 · 오늘 09:02")가 실제 저장 상태와 같고 설정을 바꾸면 갱신된다. 이동 표의 기능이 정확히 한 범주에만 있다. 범주 선택은 마지막에 연 범주를 같은 실행 중에는 기억한다(재시작 후 기억은 제안값이므로 합격 조건에 넣지 않는다).
 - **환경:** Qt + 스냅샷.
+- **PHASE 3 결과(5개 범주, 백업·복구는 P4):** 순서 일반 · 업무 구분 · AI 업무 습관 · AI 연결 · 문제 해결. 범주는 체크 가능한 `QPushButton`(`settingsCat.<key>`)이며 오른쪽 한 줄 상태는 일반 "알림 <강도>", 업무 구분 "구분 N개", AI 업무 습관 "습관 N개"(사용 중), AI 연결 "선택 안 함" 또는 "Claude Code/Codex · 연결 확인 전 · 이전에 확인함 · 연결 확인됨 · 로그인 필요 · 설치 필요 · 확인 시간 초과 · 연결 확인 실패"(이번 실행에서 앱이 실제 확인한 결과만 반영), 문제 해결 "원본 사본 정리 대기"(해당 때만)다. 좁은 창(<760 논리 px)에서는 상태 글을 숨기고 접근성 설명·툴팁에 둔다. Up/Down은 범주 이동, Tab은 페이지 진입(QButtonGroup의 체크된 버튼만 Tab 초점)이며 마지막 범주는 같은 실행 중 기억한다. 시험: `test_category_list_is_real_buttons_in_the_designed_order`, `test_status_lines_follow_the_saved_state_and_never_claim_unverified_connections`, `test_up_down_move_between_categories_and_tab_enters_the_page`, `test_the_last_opened_category_is_remembered_within_a_run`.
 
 ## SN-07 즉시 적용·되돌리기
 
@@ -182,6 +184,7 @@
 - **조작 순서:** 각 상태에서 AI 연결 범주를 열어 연결 확인(Claude Code, Codex), 사용 선택, 선택 해제, 전송 정책 변경, 진단 정보 복사를 실행한다. Codex 선택 상태에서 문제 해결 범주를 연다.
 - **관찰·합격:** 현행 AiSettings의 표시 규칙이 새 구조에서도 같다. Claude 로그인·등록 시험 영역은 Claude Code 선택 때만, Codex 자료 분석 영역은 Codex 선택 때만, Claude 진단 도구는 선택이 없을 때만 보인다. Codex 선택 중에는 Claude 연결 확인·합성 공문 등록 시험·Claude 진단 도구가 어디에도 활성으로 보이지 않고 Claude 등록 시험 대화상자가 열리지 않는다(자료 전송 0회). "연결 확인은 자료를 보내지 않습니다" 안내와 외부 전송 정책 문구가 유지된다. 전송 정책은 즉시 저장되고 열려 있는 시험 대화상자의 정책 표시를 갱신한다. 선택 변경 시 `engine_changed`로 열린 빠른 입력·대화의 수신 에이전트 표시가 갱신된다. 연결 확인 중 진행 마스크가 컨트롤을 막고 중단하면 상태가 복구된다(기존 `test_qt_ai_engine_panels` 합격 기준 유지). 외부 전송 정책 "가림"에서 OCR이 없으면 경고 한 줄이 AI 연결에 보인다.
 - **환경:** Qt(`test_qt_ai_engine_panels`, `test_ai_selection`, `test_qt_codex_registration`을 새 식별자로 갱신) + 스냅샷 `connection`·`subscription` + 실기(실제 CLI 설치 유무는 환경 의존, 합성 어댑터 증거와 구분 기록).
+- **PHASE 3 결과:** `AiSettings`가 AI 연결 영역(선택·연결 확인·상태·진단 정보 복사·이전 기록·전송 정책·OCR 경고·문제 해결 링크)과 `troubleshooting` 위젯(OCR 상태·설치 안내, 자동 등록 취소, Claude 등록 시험, Claude 진단 도구, AI 연결 링크)을 함께 소유하고, `refresh_engine()`이 두 곳의 표시 규칙을 계속 결정한다. 규칙 시험: `test_engine_visibility_rules_hold_on_the_new_pages`(선택 없음·Claude·Codex 각각 AI 연결·문제 해결 양쪽 페이지 확인, Codex에서 `open_subscription_probe()`가 None), `test_switching_the_engine_updates_the_other_page`, `test_codex_selection_blocks_claude_checks_even_when_called_directly`, 기존 `test_qt_ai_engine_panels`·`test_codex`·`test_qt_codex_registration`은 변경 없이 통과. 가림 정책에서 OCR이 없으면 AI 연결에 경고 한 줄(`ai.ocrWarning`). 실기·실제 CLI는 미검증.
 
 ## SN-17 문제 해결 범주: 진단·시험·OCR
 
@@ -190,6 +193,7 @@
 - **조작 순서:** 문제 해결 → AI 연결 진단, 합성 공문 등록 시험(확인 대화상자의 수신 에이전트·합성 자료·임시 저장 위치 확인), Claude 진단 도구, OCR 상태·설치 안내, 버전·저장소 진단, 처음 설정 다시 열기, 자동 등록 취소를 차례로 연다.
 - **관찰·합격:** 각 기능이 이동 전과 같은 대화상자·결과를 낸다. 자동 등록 취소는 취소할 항목이 없을 때 "취소할 자동 등록이 없습니다"를 알린다. OCR 상태가 설치 언어 또는 "Tesseract OCR 설치 필요"로 보인다. 연결 설명이 "연결이 계속 안 되나요? → 문제 해결" 링크로 한 번에 이동한다(반대 방향도 마찬가지). 등록 시험을 취소해도 상태가 변하지 않고 구독 사용량 표시가 있다.
 - **환경:** Qt(모의 CLI 픽스처 `tests/claude_cli_fixture.py`) + 실기(실제 구독 사용량은 구독이 없으면 미검증).
+- **PHASE 3 결과:** 문제 해결 = 진단 카드(AI 연결 링크, 캡처 OCR 상태·설치 안내, 자동 등록 취소, Claude 등록 시험, Claude 진단 도구, 버전·저장소 진단) / 다시 시작 카드(처음 설정 다시 열기, 대기 중일 때만 원본 사본 정리 다시 시도) / 백업·복구 임시 카드 / 위험 영역. "구독 로그인…/설치 안내…/Codex 설치·로그인 안내…"는 현재 UI에서 연결 상태 줄의 다음 행동 버튼(Claude 선택 시, Codex는 확인이 실패한 뒤)이라 AI 연결에 둔다(README 5절 "다음 행동 버튼"). 시험: `test_diagnostic_actions_keep_their_dialogs_on_the_troubleshooting_page`, `test_links_move_between_connection_and_troubleshooting`, `test_ocr_state_and_masking_warning`.
 
 ## SN-18 대화·빠른 입력 복귀
 
@@ -198,6 +202,7 @@
 - **조작 순서:** 초안 작성 → 보내기 실패 → "AI 연결 설정…" → 설정이 AI 연결 범주로 열림 → 연결 확인 → "작성하던 대화로 돌아가기"(빠른 입력은 "입력하던 일정으로 돌아가기"). Codex 선택 상태에서는 설정이 열리면서 Codex 연결 확인이 자동 시작된다. 설정 도중 다른 범주·화면으로 이동했다가 복귀한다.
 - **관찰·합격:** 복귀 버튼이 어느 범주에서도 보인다(공통 상단 안내줄). 초안 문장·대상 업무·초점·창 위치가 복원되고 자동 전송은 0회다. 연결 확인이 돌고 있는 동안 중복 요청(`_configure_chat` 재진입)이 무시된다. 대화가 설정 화면 안에서 연결 버튼을 숨기는 동작(`_update_chat_settings_link`의 "설정이 AI 연결 범주일 때")이 새 범주 구조에서도 유지된다.
 - **환경:** Qt(`test_qt_chat`, `test_qt_codex_registration`, `test_two_page_registration`) + 실기(`packaged_ui_smoke.ps1`의 draft recovery 단계).
+- **PHASE 3 결과:** 복귀 버튼(`settings.inputReturn`, `settings.chatReturn`)은 범주 목록 위 공통 줄에 있어 어느 범주에서나 보인다. `_update_chat_settings_link`는 AI 연결 범주일 때만 대화의 연결 버튼을 숨기고, `_show_ai_settings`는 AI 연결 범주를 연다. 시험: `test_return_buttons_show_on_every_category_and_chat_link_hides_only_on_ai`, `test_show_ai_settings_targets_the_connection_category`, 기존 `test_qt_chat`·`test_two_page_registration`·`test_qt_codex_registration`.
 
 ## SN-19 위험 영역: 업무 데이터 초기화
 
@@ -206,6 +211,7 @@
 - **조작 순서:** 설정 → 문제 해결 → 위험 영역 → 업무 데이터 초기화 요청 → 확인함에서 확인창 열기 → 취소·닫기·Esc → 승인. 정리 대기 DB에서는 "원본 사본 정리 다시 시도"를 실행한다.
 - **관찰·합격:** F-WORKSPACE-RESET 1~6단계 합격 기준이 그대로 유지된다(승인 전 삭제 0건, 중복 요청 없음, 재시작 일관성). 위험 영역은 다른 범주보다 뒤에 있고 평소 첫 화면에서 보이지 않으며 접힘 상태에서도 키보드로 닿는다. 정리 대기가 없으면 "다시 시도"가 보이지 않는다. 화면 어디에서나 보이는 안내("원본 사본 정리 대기 · 설정의 …에서 다시 시도")와 `_RESET_CLEANUP_HELP`, 대화의 "설정의 업무 데이터 초기화에서 직접 요청하세요" 문구가 새 위치(문제 해결)를 가리키고 그 위치에 실제 컨트롤이 있다.
 - **환경:** Qt(`test_qt_workspace_reset`) + 패키지 Reset 스모크(`verify_workspace_reset.py`, `packaged_ui_smoke.ps1`의 Reset 단계).
+- **PHASE 3 결과:** 업무 데이터 초기화는 문제 해결의 빨간 테두리 "위험 영역" 카드(맨 아래)에 있고 흐름은 그대로 확인함 승인을 거친다(`test_qt_workspace_reset` 8건 통과). 안내 문구(`_RESET_CLEANUP_HELP`, 상단 요약 "설정의 문제 해결에서 다시 시도", 대화의 "설정 → 문제 해결의 업무 데이터 초기화")가 새 위치를 가리킨다. 시험: `test_danger_zone_is_last_outlined_and_cleanup_retry_only_when_pending`.
 
 ## SN-20 백업·복구 이동: 정상·취소·중복·실패
 
@@ -254,6 +260,7 @@
 - **조작 순서:** 코드의 사용자 문구에서 위치를 가리키는 모든 문자열(설정 › 일반 › 세부 설정, 설정의 ‘AI 연결·등록’, 설정의 업무 데이터 초기화, 연간 업무의 대기 재확인 등)을 모은다. 새 구조에서 각 문구를 따라 이동한다.
 - **관찰·합격:** 모든 안내가 새 범주 이름·위치를 정확히 가리키고, 가리키는 위치에 안내한 컨트롤이 있다. 옛 이름("AI 연결·등록", "세부 설정", "보관·백업")이 사용자 문구에 남지 않는다(정규식 검사 시험을 만든다).
 - **환경:** Qt(소스 문자열 검사 + 화면 이동).
+- **PHASE 3 결과:** 바꾼 문구: `AI 연결·등록`→`AI 연결`(구독 시험 다음 행동 3곳, README, WINDOWS-HANDS-ON), `설정 → 일반 → 세부 설정`→`설정 → 문제 해결`(원본 사본 정리 도움말), `설정의 세부 설정`→`설정의 문제 해결`(상단 요약), `설정의 업무 데이터 초기화`→`설정 → 문제 해결의 업무 데이터 초기화`(대화), README의 일반 세부 설정 안내→`알림 세부`·`상시 패널 세부`. 시험 `test_guidance_names_the_new_locations_and_they_exist`는 `schedule_helper/*.py` 소스에서 옛 위치 이름을 정규식으로 검사한다. **남은 것:** `보관·백업`(업무 기록 하위 탭 이름)은 P4에서 백업이 설정으로 이동할 때까지 실제 탭 이름이므로 검사에서 제외했고, `AI 연결 설정…` 버튼 문구는 P7 범위다.
 
 ## SN-26 스냅샷 20종과 패키지 UI 스모크
 

@@ -13,7 +13,7 @@ except ImportError:
     QApplication = None
 
 
-from ui_ids import button, show_settings_tab
+from ui_ids import button, show_settings_category
 
 
 @unittest.skipIf(QApplication is None, "Qt needs PySide6")
@@ -35,7 +35,7 @@ class WorkspaceMetadataUiTests(unittest.TestCase):
             window = Workspace(store)
             try:
                 window.navigate("설정")
-                show_settings_tab(window, "metadata")
+                show_settings_category(window, "categories")
                 window.show()
                 self.app.processEvents()
                 panel = window.metadata_settings
@@ -52,11 +52,11 @@ class WorkspaceMetadataUiTests(unittest.TestCase):
                     editor.findChild(QDialogButtonBox).button(QDialogButtonBox.Save).click()
 
                 QTimer.singleShot(30, save)
-                button(panel, "meta.categoryAdd").click()
+                button(window, "meta.categoryAdd").click()
                 self.assertEqual(result, ["업무 구분 편집"])
                 self.assertEqual(panel.category_rows.count(), 4)
                 self.assertIn("행사 지원", store.ai_categories())
-                self.assertEqual(window.ai_page.objectName(), "settingsTab.ai")
+                self.assertEqual(window.ai_page.objectName(), "settingsPage.ai")
             finally:
                 self.delete_widget(window)
 

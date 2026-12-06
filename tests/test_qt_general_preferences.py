@@ -7,7 +7,7 @@ import unittest
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QRadioButton, QTimeEdit, QWidget
+    from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QRadioButton, QTimeEdit, QToolButton, QWidget
 except ImportError:
     QApplication = None
 
@@ -44,8 +44,8 @@ class GeneralPreferencesTests(unittest.TestCase):
             self.assertTrue(work_end.isVisible())
             self.assertFalse(work_end.isEnabled())
             self.assertIsNone(store.get_setting("work_end"))
-            disclosure = panel.findChild(QPushButton, "preferencesDisclosure")
-            advanced = panel.findChild(QWidget, "advancedPreferences")
+            disclosure = panel.findChild(QToolButton, "prefs.sectionToggle.notify")
+            advanced = panel.findChild(QWidget, "prefs.sectionBody.notify")
             self.assertTrue(advanced.isHidden())
             QTest.keyClick(disclosure, Qt.Key_Space)
             self.assertFalse(advanced.isHidden())
@@ -69,7 +69,7 @@ class GeneralPreferencesTests(unittest.TestCase):
             app.processEvents()
             panel = workspace.preferences_panel
             scroll = workspace.findChild(QScrollArea, "preferencesScroll")
-            disclosure = panel.findChild(QPushButton, "preferencesDisclosure")
+            disclosure = panel.findChild(QToolButton, "prefs.sectionToggle.notify")
             self.assertTrue(scroll.viewport().rect().contains(disclosure.mapTo(scroll.viewport(), disclosure.rect().center())))
             QTest.keyClick(disclosure, Qt.Key_Space)
             # Wait for the newly visible group to update the scroll range, and
@@ -112,7 +112,7 @@ class GeneralPreferencesTests(unittest.TestCase):
             panel = workspace.preferences_panel
             workspace.resize(750, 700)
             workspace.navigate("설정")
-            panel.findChild(QPushButton, "preferencesDisclosure").click()
+            panel.findChild(QToolButton, "prefs.sectionToggle.notify").click()
             target = next(combo for combo in panel.findChildren(QComboBox) if combo.accessibleName() == "업무별 알림 대상")
             self.assertFalse(target.isEnabled())
             new_id = store.add_manual("신규 업무")

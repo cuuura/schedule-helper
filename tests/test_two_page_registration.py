@@ -152,7 +152,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--reopen-database"]:
     raise SystemExit(0)
 
 
-from ui_ids import nav_action, settings_tab, show_settings_tab
+from ui_ids import nav_action, settings_category, show_settings_category
 
 
 @unittest.skipIf(QApplication is None, "Qt is required for the ordinary Quick Input path")
@@ -312,7 +312,7 @@ class TwoPageRegistrationTests(unittest.TestCase):
 
     def _register_from_dashboard(self, window, store, events, make_available):
         nav_action(window, "settings").trigger()
-        show_settings_tab(window, "ai")
+        show_settings_category(window, "ai")
         window.ai_settings.use_claude_button.click()
         nav_action(window, "dashboard").trigger()
         quick_input = window.findChild(QPushButton, "masthead.quickInput")
@@ -348,7 +348,7 @@ class TwoPageRegistrationTests(unittest.TestCase):
         dialog.connection_button.click()
         self.assertFalse(dialog.isVisible())
         self.assertEqual(window.section, "설정")
-        self.assertEqual(settings_tab(window), "ai")
+        self.assertEqual(settings_category(window), "ai")
         self.assertTrue(window.input_return.isVisible())
         make_available()
         self._click_and_wait(window.ai_settings.claude_check, window.ai_settings.connection_checked,

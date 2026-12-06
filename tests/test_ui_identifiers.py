@@ -10,14 +10,14 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget
 from schedule_helper.desktop import Workspace
 from schedule_helper.desktop_store import DesktopStore
 
-from ui_ids import NAV, PLAN_TABS, SETTINGS_TABS, nav_action, plan_tab, preset_option, settings_tab, show_settings_tab
+from ui_ids import NAV, PLAN_TABS, SETTINGS_CATEGORIES, nav_action, plan_tab, preset_option, settings_category, show_settings_category
 
 NAV_TEXT = {"dashboard": "통합 현황", "calendar": "달력", "board": "업무 진행판", "daily": "일자별 업무",
             "briefing": "브리핑", "annual": "연간 업무", "records": "업무 기록", "review": "확인함",
             "materials": "미처리 자료함", "settings": "설정"}
 # (visible text, accessible name). The chat toggle shows its state in the text; the menu entry is a QAction (PHASE 2).
 MASTHEAD = {"masthead.chat": ("AI 대화 ▸", "AI 대화"), "masthead.quickInput": ("＋  빠른 입력", "＋  빠른 입력")}
-SETTINGS_TEXT = {"general": "일반", "ai": "AI 연결·등록", "metadata": "업무 구분·습관"}
+SETTINGS_TEXT = {"general": "일반", "categories": "업무 구분", "habits": "AI 업무 습관", "ai": "AI 연결", "troubleshoot": "문제 해결"}
 PLAN_TEXT = {"annual": "연간 업무", "waiting": "대기 재확인", "repeat": "반복·습관", "archive": "보관·백업",
              "records": "검색·기록·보고"}
 
@@ -60,12 +60,13 @@ class UiIdentifierTests(unittest.TestCase):
         manual = self.unique("masthead.manual", QAction)
         self.assertEqual(manual.text(), "직접 등록")
 
-    def test_settings_and_planning_tabs_have_ids(self):
-        self.assertEqual(set(SETTINGS_TEXT), set(SETTINGS_TABS))
+    def test_settings_categories_and_planning_tabs_have_ids(self):
+        self.assertEqual(set(SETTINGS_TEXT), set(SETTINGS_CATEGORIES))
         for key, text in SETTINGS_TEXT.items():
-            show_settings_tab(self.window, key)
-            self.assertEqual(settings_tab(self.window), key)
-            self.assertEqual(self.window.settings_page.tabText(self.window.settings_page.currentIndex()), text)
+            show_settings_category(self.window, key)
+            self.assertEqual(settings_category(self.window), key)
+            self.assertEqual(self.unique(f"settingsCat.{key}", QAbstractButton).text(), text)
+            self.assertEqual(self.unique(f"settingsCat.{key}", QAbstractButton).accessibleName(), text)
         self.assertEqual(set(PLAN_TEXT), set(PLAN_TABS))
         for key, text in PLAN_TEXT.items():
             self.window.plan_panel.show_tab(key)
@@ -73,12 +74,15 @@ class UiIdentifierTests(unittest.TestCase):
             self.assertEqual(self.window.plan_panel.tabs.tabText(self.window.plan_panel.tabs.currentIndex()), text)
 
     def test_preference_and_ai_ids_exist(self):
-        for name in ("preferencesDisclosure", "prefs.workspaceReset", "prefs.resetCleanupRetry", "prefs.panelSave",
+        for name in ("prefs.sectionToggle.notify", "prefs.sectionToggle.panel", "prefs.sectionToggle.workday",
+                     "prefs.hotkeySave", "prefs.workspaceReset", "prefs.resetCleanupRetry", "prefs.panelSave",
                      "prefs.setup", "prefs.backup", "prefs.diagnose", "ai.claudeCheck", "ai.codexCheck", "ai.useClaude",
                      "ai.useCodex", "ai.diagnosticTools", "ai.registrationCheck", "ai.copyDiagnostics",
-                     "ai.advancedToggle", "meta.categoryAdd", "meta.habitAdd", "meta.suggestionApprove"):
+                     "ai.openTroubleshoot", "ai.openConnection", "ai.autoUndo", "ai.ocrGuide",
+                     "meta.categoryAdd", "meta.habitAdd", "meta.suggestionApprove",
+                     "settings.inputReturn", "settings.chatReturn", "settingsPages", "prefs.sectionBody.panel"):
             self.unique(name)
-        self.unique("prefs.panelGroup")
+        self.assertEqual(self.window.findChildren(QWidget, "ai.advancedToggle"), [])  # only the first-run wizard has it
         for key, count in (("notificationMode", 4), ("panelPlacement", None), ("panelContent", None), ("reviewMode", 3)):
             self.assertTrue(preset_option(self.window.preferences_panel, key, 0))
             if count:

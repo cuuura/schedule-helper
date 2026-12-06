@@ -112,7 +112,7 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
         dialog = self.make_dialog(lambda **_: (3, report))
         dialog.auth.click()
         self.wait_for(dialog.save.isEnabled, dialog)
-        self.assertIn("AI 연결·등록", dialog.guidance.text())
+        self.assertIn("설정의 ‘AI 연결’", dialog.guidance.text())
         self.assertIn("수동", dialog.guidance.text())
         self.assertIn("CLAUDE_CONFIG_DIR", dialog.guidance.text())
         self.assertIn("설치 확인 버전 · Claude Code 2.1.337", dialog.summary.toPlainText())

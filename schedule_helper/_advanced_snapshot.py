@@ -3,8 +3,8 @@
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
-    QComboBox, QDateEdit, QGroupBox, QKeySequenceEdit, QLineEdit, QPushButton, QRadioButton, QScrollArea,
-    QSpinBox, QTimeEdit, QWidget,
+    QComboBox, QDateEdit, QKeySequenceEdit, QLineEdit, QRadioButton, QScrollArea,
+    QSpinBox, QTimeEdit, QToolButton, QWidget,
 )
 
 from .qt_preferences import PreferencesPanel
@@ -39,11 +39,12 @@ def open_advanced(window):
     window.resize(size)
     QWidget.move(window, area.center() - window.rect().center())
     window.navigate("설정")
-    window.settings_page.setCurrentWidget(window.settings_page.findChild(QWidget, "settingsTab.general"))
+    window.show_settings_category("general")
     general = window.settings_page.currentWidget().findChild(QScrollArea, "preferencesScroll")
     panel = general.findChild(PreferencesPanel)
-    toggle = panel.findChild(QPushButton, "preferencesDisclosure")
-    toggle.setChecked(True)
+    # The panel and workday sections hold four of the five measured controls; the work card holds the fifth.
+    for key in ("panel", "workday"):
+        panel.findChild(QToolButton, f"prefs.sectionToggle.{key}").setChecked(True)
     return general, panel
 
 
@@ -69,7 +70,7 @@ def _painted_text(control, background):
 
 
 def check_advanced(general, panel):
-    group = panel.findChild(QGroupBox, "prefs.panelGroup")
+    group = panel.findChild(QWidget, "prefs.sectionBody.panel")
     general.verticalScrollBar().setValue(group.mapTo(general.widget(), QPoint()).y() - 8)
     ratios, painted = [], []
     visible = 0
