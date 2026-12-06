@@ -15,3 +15,7 @@
 ## Windows 첫 실기에서 발견한 화면 문제
 
 첫 Windows 빌드에서 실제 클립보드로 두 PNG를 붙이고 메모를 입력했다. 두 썸네일은 보였지만 빈 ‘원문 미리보기’가 하단 대부분을 차지했다. 첫 화면에서 ‘Claude Code로 분석’을 클릭할 수 없어 이 시점의 조작 시험은 실패로 기록했다. [수정 전 Windows 화면](../ux/rc13/before-capture-preview.png) · [실패한 Windows 빌드](https://github.com/cuuura/schedule-helper/actions/runs/47609167080)
+
+이미지 전용 자료에서는 빈 원문 제목과 본문을 숨기고, 실제 텍스트가 있는 자료에서는 미리보기를 복원했다. 스크롤하는 본문과 별도로 창 하단에 분석·등록·연결 복구 버튼을 고정했다. 620×570 논리 픽셀 창에서 이미지 전용 → 혼합 → 이미지 전용 전환, 원문과 메모, 분석 버튼의 전체 경계와 클릭 대상을 확인했다. [빠른 입력 화면](../../schedule_helper/qt_input.py) · [화면 회귀](../../tests/test_quick_input_design.py)
+
+제품 코드 커밋 `189b5aa`의 독립 작업 폴더에서 `QT_QPA_PLATFORM=offscreen python -m windows_python.test_suite`를 실행했다. Linux 70개 모듈에서 392건 통과, 플랫폼·언어 데이터 조건 3건 건너뜀이었다. 같은 커밋의 Windows 회귀는 395건 모두 통과했다. 두 페이지 합성 CLI 시험은 Windows에서 처음 시간 초과가 난 후 Qt 완료 신호를 기다리도록 시험을 수정해 재실행했다. Windows 공식 CLI 시험은 임시 사용자 폴더에서 두 버전을 분리해 실행한다. [Windows 회귀 로그](https://github.com/cuuura/schedule-helper/actions/runs/47609854740/job/145956798322)
