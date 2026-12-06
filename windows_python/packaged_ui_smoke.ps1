@@ -395,7 +395,7 @@ function Confirm-WorkspaceResetPaths($Dialog) {
     $visiblePaths = {
         foreach ($control in $Dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any)) {
             $current = $control.Current
-            if ($current.IsOffscreen -or $current.ControlType -eq $button) { continue }
+            if ($current.IsOffscreen -or ($current.ControlType -ne $edit -and $current.ControlType -ne $document)) { continue }
             $value = Read-Control $control
             if ($value.IndexOf($database, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
                 $value.IndexOf($backupDirectory, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
@@ -475,6 +475,7 @@ function Test-WorkspaceReset {
 $button = [System.Windows.Automation.ControlType]::Button
 $navigation = [System.Windows.Automation.ControlType]::CheckBox
 $edit = [System.Windows.Automation.ControlType]::Edit
+$document = [System.Windows.Automation.ControlType]::Document
 $tab = [System.Windows.Automation.ControlType]::TabItem
 $listItem = [System.Windows.Automation.ControlType]::ListItem
 $clipboard = [Windows.Forms.Clipboard]::GetDataObject()
