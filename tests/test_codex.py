@@ -18,6 +18,22 @@ except ImportError:
 
 
 class CodexStatusTests(unittest.TestCase):
+    def test_windows_npm_global_install_discovers_the_native_binary(self):
+        with TemporaryDirectory() as folder:
+            prefix = Path(folder)
+            (prefix / "codex.cmd").write_text("fixture", encoding="utf-8")
+            modules = prefix / "node_modules" / "@openai"
+            vendors = [modules, modules / "codex" / "node_modules" / "@openai"]
+            with patch.dict(os.environ, {"PATH": str(prefix)}):
+                for vendor in vendors:
+                    native = (vendor / "codex-win32-x64" / "vendor" /
+                              "x86_64-pc-windows-msvc" / "bin" / "codex.exe")
+                    native.parent.mkdir(parents=True)
+                    native.touch()
+                    with self.subTest(vendor=vendor):
+                        self.assertIn(native, list(codex._candidates()))
+                self.assertNotIn(prefix / "codex.cmd", list(codex._candidates()))
+
     def test_subscription_probe_uses_only_fixed_metadata_commands(self):
         binary = Path("codex.exe")
         with patch.object(codex, "_run", side_effect=[

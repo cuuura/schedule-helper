@@ -32,6 +32,12 @@ def _candidates():
         if location.is_absolute():
             for filename in ("codex.exe", "codex-x86_64-pc-windows-msvc.exe", "codex-aarch64-pc-windows-msvc.exe"):
                 yield location / filename
+            if (location / "codex.cmd").is_file():
+                modules = location / "node_modules" / "@openai"
+                for scope in (modules, modules / "codex" / "node_modules" / "@openai"):
+                    for arch, target in (("x64", "x86_64"), ("arm64", "aarch64")):
+                        vendor = scope / f"codex-win32-{arch}" / "vendor" / f"{target}-pc-windows-msvc"
+                        yield vendor / "bin" / "codex.exe"
 
 
 def _environment(work):
