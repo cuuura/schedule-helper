@@ -1,7 +1,7 @@
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, mock
 
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.desktop_timing import KST, ReminderRuntime, _signals, _stamp, read_workday_calendar
@@ -36,6 +36,9 @@ class DesktopTimingTests(TestCase):
         self.store = DesktopStore(Path(folder.name) / "timing.sqlite3")
         self.addCleanup(self.store.close)
         self.now = datetime(2026, 6, 16, 16, 30, tzinfo=KST)
+        clock = mock.patch("schedule_helper.display_text._override", lambda: self.now.date())
+        clock.start()
+        self.addCleanup(clock.stop)
         self.presenter = NotificationPresenter()
         self.runtime = self.new_runtime()
 
@@ -258,7 +261,7 @@ class DesktopTimingTests(TestCase):
             self.tick(1)
         self.assertEqual([title for title, _, _ in self.presenter.cards], ["긴급 마감"])
         self.assertEqual(self.presenter.cards[0][2]["task_id"], urgent)
-        self.assertIn("기한 2026-06-16 16:36", self.presenter.cards[0][1])
+        self.assertIn("기한 6/16(화) 16:36", self.presenter.cards[0][1])
         self.tick(1)
         self.assertEqual([title for title, _, _ in self.presenter.cards], ["긴급 마감", "챙길 업무 2건"])
 
@@ -301,7 +304,7 @@ class DesktopTimingTests(TestCase):
         self.assertEqual(calendar.end_on(date(2026, 6, 16)), time(16, 30))
         self.assertFalse(calendar.working(date(2026, 8, 17)))
         exact = self.store.add_manual("단축 업무", "2026-06-16")
-        self.assertEqual(self.tick()[0]["status"], "마감 초과")
+        self.assertEqual(self.tick()[0]["status"], "마감 초과 · 근무 종료 지남")
         self.store.set_setting("workday_override:2026-06-16", None)
         self.tick(30)
         self.assertEqual(self.tick()[0]["status"], "사전 경고")
@@ -357,7 +360,7 @@ class DesktopTimingTests(TestCase):
         self.store._connection.execute("UPDATE tasks SET created_at=?", (_stamp(self.now - timedelta(days=2)),))
         initial = {task["id"]: task for task in self.tick()}
         self.assertTrue(initial[old]["deadline_overdue"])
-        self.assertEqual(initial[old]["status"], "기한 날짜 지남 · 근무 종료 미설정")
+        self.assertEqual(initial[old]["status"], "마감 초과 · 근무 종료 미설정")
         self.assertFalse(initial[current]["deadline_overdue"])
         self.store.set_setting("work_end", "18:00")
         self.store.set_setting("workday_override:2026-06-16", "holiday")

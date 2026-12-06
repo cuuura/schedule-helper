@@ -32,7 +32,10 @@ class WaitingReviewWindowTests(TestCase):
                     window.wait_task(ident)
                 app.processEvents()
                 active = window._dashboard_board_rows["기다리는 중"].item(0)
-                self.assertIn("09:00 재확인", active.data(Qt.ItemDataRole.AccessibleDescriptionRole))
+                from schedule_helper.display_text import schedule_with_relative
+
+                self.assertIn("재확인 " + schedule_with_relative(due, today(), "09:00"),
+                              active.data(Qt.ItemDataRole.AccessibleDescriptionRole))
                 window.navigate("확인함")
                 app.processEvents()
                 self.assertEqual(window.review_items[0]["kind"], "waiting")
@@ -40,6 +43,6 @@ class WaitingReviewWindowTests(TestCase):
                 window.open_row(window.entries.item(0))
                 self.assertEqual(window.section, "확인함")
                 self.assertTrue(window.review_actions.isVisible())
-                self.assertIn(f"{due.isoformat()} 09:00", window.review_actions.detail.text())
+                self.assertIn("현재 재확인  " + schedule_with_relative(due, today(), "09:00"), window.review_actions.detail.text())
             finally:
                 window.close()

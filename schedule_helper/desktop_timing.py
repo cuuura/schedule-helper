@@ -10,6 +10,7 @@ from typing import Any
 
 from .workspace_settings import settings_table
 from .korean_holidays import KOREAN_HOLIDAYS
+from .display_text import current_day, schedule_date, REASON_HOLIDAY, REASON_NO_WORK_END, REASON_WORK_END, overdue_label
 from .waiting import recheck_moment
 
 
@@ -170,10 +171,10 @@ def _deadline_label(task: Mapping[str, Any], calendar: WorkdayCalendar) -> str:
         return ""
     day = date.fromisoformat(task["due"])
     if exact := _time(task.get("due_time")):
-        return f"기한 {day:%Y-%m-%d} {exact:%H:%M}"
+        return f"기한 {schedule_date(day, current_day(), exact)}"
     if end := calendar.end_on(day):
-        return f"기한 {day:%Y-%m-%d} · 시각 미명시 · 근무 종료 {end:%H:%M}"
-    return f"기한 {day:%Y-%m-%d} · 시각 미명시"
+        return f"기한 {schedule_date(day, current_day())} · 시각 미명시 · 근무 종료 {end:%H:%M}"
+    return f"기한 {schedule_date(day, current_day())} · 시각 미명시"
 
 
 def habit_preparation_day(task: Mapping[str, Any], calendar: WorkdayCalendar) -> date | None:
@@ -305,9 +306,16 @@ def decorate_tasks(tasks: Iterable[Mapping[str, Any]], calendar: WorkdayCalendar
         overdue = _overdue(day, cutoff, moment)
         task["deadline_overdue"] = overdue
         if overdue:
-            task["deadline_status"] = "마감 초과" if cutoff else (
-                "기한 날짜 지남 · 근무 종료 미설정" if calendar.working(day) else "기한 날짜 지남 · 휴무일"
-            )
+            # One name everywhere (P10); the reason says why the date counts as past.
+            if exact is not None:
+                reason = ""
+            elif cutoff:
+                reason = REASON_WORK_END
+            elif calendar.working(day):
+                reason = REASON_NO_WORK_END
+            else:
+                reason = REASON_HOLIDAY
+            task["deadline_status"] = overdue_label(reason)
         reminder = _utc(task.get("reminder_utc"))
         highlight = bool(cutoff and timedelta(0) < cutoff - moment <= timedelta(hours=1) and options
                          and options.mode(task) == "aggressive" and not options.quiet_at(moment))

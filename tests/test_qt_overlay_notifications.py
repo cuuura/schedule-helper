@@ -1,8 +1,9 @@
 import os
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -56,14 +57,17 @@ class OverlayNotificationTests(unittest.TestCase):
                 overlay.close()
 
     def test_estimate_and_low_importance_are_visible_without_an_actual_deadline(self):
+        clock = mock.patch("schedule_helper.display_text._override", lambda: date(2026, 12, 6))
+        clock.start()
+        self.addCleanup(clock.stop)
         overlay = OverlayController(lambda: None, lambda: None, lambda _: None)
         self.addCleanup(overlay.close)
         overlay.update([dict(id=7, title="회신 자료", estimated_due="2030-04-03", importance=3, status="할 일",
                              recommended_finish="2030-04-02", period_start="2030-04-01", period_end="2030-04-03")])
         labels = [label.text() for label in overlay.body.findChildren(QLabel)]
-        self.assertIn("추정 기한 · 2030-04-03", labels)
-        self.assertIn("권장 완료 · 2030-04-02", labels)
-        self.assertIn("기간 · 2030-04-01 ~ 2030-04-03", labels)
+        self.assertIn("추정 기한 · 2030/4/3(수) · 1214일 남음", labels)
+        self.assertIn("권장 완료 · 2030/4/2(화) · 1213일 남음", labels)
+        self.assertIn("기간 · 2030/4/1(월) ~ 2030/4/3(수)", labels)
         self.assertIn("낮음", labels)
         self.assertNotIn("마감 2030-04-03", labels)
 
@@ -93,6 +97,9 @@ class OverlayNotificationTests(unittest.TestCase):
                 self.assertEqual(OverlaySettings.read(reopened).hover_transparency, 60)
 
     def test_urgent_outline_clears_without_replacing_actual_due_and_preparation_labels(self):
+        clock = mock.patch("schedule_helper.display_text._override", lambda: date(2026, 12, 6))
+        clock.start()
+        self.addCleanup(clock.stop)
         overlay = OverlayController(lambda: None, lambda: None, lambda _: None)
         self.addCleanup(overlay.close)
         task = {"id": 1, "title": "확인서 제출", "due": "2026-12-09T18:00", "status": "1시간 이내",
@@ -104,8 +111,8 @@ class OverlayNotificationTests(unittest.TestCase):
         self.assertEqual(overlay._count.text(), "미완료 1 · 임박 1")
         meta = overlay.body.findChild(QLabel, "taskMeta")
         prep = overlay.body.findChild(QLabel, "recommendedStart")
-        self.assertIn("2026-12-09 18:00", meta.text())
-        self.assertEqual(prep.text(), "권장 착수 · 2026-12-07")
+        self.assertEqual(meta.text(), "마감 12/9(수) 18:00 · 3일 남음")
+        self.assertEqual(prep.text(), "권장 착수 · 12/7(월) · 내일")
 
         task["urgent_alert"] = False
         overlay.update([task])

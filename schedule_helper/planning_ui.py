@@ -18,6 +18,7 @@ from .desktop_timing import KST
 from .planning import PlanningStore, parse_annual_tsv, today
 from .qt_recurrence import RepeatOccurrenceDialog, RepeatRuleDialog
 from .recurrence_schedule import FREQUENCIES, RecurrenceRule
+from .display_text import format_change_summary, localize_dates, record_time, schedule_date, schedule_from_iso, schedule_with_relative
 from .waiting import recheck_text
 
 
@@ -71,17 +72,15 @@ def _table(headers, name):
     return list_view
 
 
+def _today():
+    from . import planning
+
+    return planning.today()
+
+
 def kst_minutes(value):
     """An ISO UTC stamp as Korean local time "YYYY-MM-DD HH:MM"; anything unparsable is shown as stored."""
-    if not value:
-        return ""
-    try:
-        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return str(value)
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(KST).strftime("%Y-%m-%d %H:%M")
+    return record_time(value)
 
 
 def _fill(table, rows, columns):
@@ -257,7 +256,7 @@ class PlanningPanel(QWidget):
         layout.addLayout(_row(*(_button(choice, lambda _, action=choice: self._annual_decision(action))
                                for choice in ("올해도 진행", "아직 모름", "올해 해당 없음")),
                               _button("전환한 업무 취소…", self._cancel_annual)))
-        self.cancellations = _table(["취소한 업무", "계획 연도", "확인 요청 시각"], "연간 업무 취소 확인")
+        self.cancellations = _table(["취소한 업무", "계획 연도", "확인 요청 시각 (한국 시각)"], "연간 업무 취소 확인")
         layout.addWidget(self.cancellations, 1)
         layout.addLayout(_row(_button("올해는 더 없음", lambda: self._answer_cancel(False)),
                               _button("다시 올 수 있음", lambda: self._answer_cancel(True))))
@@ -276,7 +275,7 @@ class PlanningPanel(QWidget):
                        "plan.repeat.reviewLink")
         link.setFlat(True)
         layout.addLayout(_row(QLabel("사용 중인 준비 알림"), link))
-        self.habits = _table(["업무", "완료 근거", "반복", "첫 알림"], "사용 중인 준비 알림")
+        self.habits = _table(["업무", "완료 근거", "반복", "첫 알림 (한국 시각)"], "사용 중인 준비 알림")
         layout.addWidget(self.habits, 1)
         layout.addLayout(_row(_button("완료 기록 다시 확인", lambda: self._run(self.planning.refresh_habits),
                                       "plan.repeat.refreshHabits"),
@@ -319,14 +318,14 @@ class PlanningPanel(QWidget):
         layout.addLayout(_row(self.search_category, self.search_status, self.search_priority, self.search_field))
         self.export_button = _button("내보내기…", self._export)
         layout.addLayout(_row(self.search_period, self.search_range, self.earliest, self.latest, self.export_button))
-        self.records = _table(["종류", "제목", "내용", "시각"], "업무 기록 검색과 보고")
+        self.records = _table(["종류", "제목", "내용", "시각 (한국 시각)"], "업무 기록 검색과 보고")
         self.records.cellDoubleClicked.connect(self._open_record)
         layout.addWidget(self.records, 1)
         self.archive_view = QWidget()
         self.archive_view.setObjectName("records.archiveView")
         archive_layout = QVBoxLayout(self.archive_view)
         archive_layout.setContentsMargins(0, 0, 0, 0)
-        self.archive = _table(["업무", "보관 시각", "처리"], "보관 업무")
+        self.archive = _table(["업무", "보관 시각 (한국 시각)", "처리"], "보관 업무")
         archive_layout.addWidget(self.archive, 1)
         archive_layout.addLayout(_row(_button("업무 보관…", self._choose_archive, "records.archiveTask"),
                                       _button("선택 업무 보관 해제", self._restore_task, "records.archiveRestore"),
@@ -348,11 +347,11 @@ class PlanningPanel(QWidget):
                                            self._projected_date, "state"))
                 if selected:
                     self._select_annual(selected)
-                _fill(self.cancellations, self.planning.annual_cancellations(), ("title", "year", "requested_utc"))
+                _fill(self.cancellations, self.planning.annual_cancellations(), ("title", "year", lambda row: kst_minutes(row.get("requested_utc"))))
             elif mode == "repeat":
                 selected = _selected(self.repeats)
                 _fill(self.repeats, self.planning.recurrences(),
-                      ("title", "first_date", lambda r: FREQUENCIES[r["frequency"]],
+                      ("title", lambda r: schedule_date(r["first_date"], _today()), lambda r: FREQUENCIES[r["frequency"]],
                        lambda r: "기준일 확인 필요" if r.get("pending") else "사용 중" if r["is_active"] else "중단"))
                 if selected:
                     for row in range(self.repeats.rowCount()):
@@ -361,7 +360,8 @@ class PlanningPanel(QWidget):
                             break
                 _fill(self.habits, [h for h in self.planning.list_habits() if h["state"] == "active"],
                       ("title", lambda r: " · ".join(r["evidence"]),
-                       lambda r: "매일" if r["interval_days"] == 1 else "매주", "first_local"))
+                       lambda r: "매일" if r["interval_days"] == 1 else "매주",
+                       lambda r: schedule_from_iso(r.get("first_local"), _today(), relative=False)))
             elif mode == "records":
                 self._refresh_records()
         except (ValueError, OSError, DatabaseError) as exc:
@@ -498,7 +498,7 @@ class PlanningPanel(QWidget):
     @staticmethod
     def _projected_date(item):
         offset = item["anchor_offset"]
-        day = item["preparation"]
+        day = schedule_with_relative(item["preparation"], _today())
         return day if offset is None else f"{day} · D{offset:+d}"
 
     def _show_annual_evidence(self):
@@ -728,14 +728,16 @@ class PlanningPanel(QWidget):
         elif kind == "변경 이력":
             from .command_store import CommandService
 
-            self.records.setHorizontalHeaderLabels(["시각", "업무", "변경 전후", "복구"])
+            self.records.setHorizontalHeaderLabels(["한국 시각", "업무", "변경 전후", "복구"])
             changes = CommandService(self.store).task_change_history(self.term.text())
-            _fill(self.records, changes, ("at_utc", "title", "event", lambda row: "처리됨" if row["closed"] else "복구…"))
+            _fill(self.records, changes, (lambda row: kst_minutes(row["at_utc"]), "title",
+                                   lambda row: format_change_summary(row["event"], _today()), lambda row: "처리됨" if row["closed"] else "복구…"))
         elif kind == "업무 기록":
             self.records.setHorizontalHeaderLabels(["한국 시각", "업무", "기록", "업무 번호"])
-            _fill(self.records, self.planning.history(self.term.text()), (lambda row: self.planning._display_timestamp(row["at_utc"]), "title", "event", "task_id"))
+            _fill(self.records, self.planning.history(self.term.text()), (lambda row: kst_minutes(row["at_utc"]), "title",
+                                                 lambda row: localize_dates(row["event"], _today()), "task_id"))
         else:
-            self.records.setHorizontalHeaderLabels(["종류", "제목", "내용", "시각"])
+            self.records.setHorizontalHeaderLabels(["종류", "제목", "내용", "한국 시각"])
             first = last = None
             if self.search_period.isChecked():
                 limit = self.search_range.currentData()
@@ -744,7 +746,7 @@ class PlanningPanel(QWidget):
             rows = self.planning.search(self.term.text(), category=self.search_category.currentData(),
                                         status=self.search_status.currentData(), priority=self.search_priority.currentData(),
                                         first=first, last=last, date_field=self.search_field.currentData())
-            _fill(self.records, rows, ("kind", "title", "detail", "at"))
+            _fill(self.records, rows, ("kind", "title", "detail", lambda row: kst_minutes(row.get("at"))))
 
     def _refresh_search_categories(self):
         names = sorted({row[0] for row in self.store._connection.execute(

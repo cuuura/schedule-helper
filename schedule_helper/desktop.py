@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from .working_database import validate_existing_workspace, working_database
 from .desktop_store import DesktopStore
+from .display_text import schedule_date, schedule_with_relative
 from .desktop_timing import decorate_tasks, read_workday_calendar
 from .qt_input import QuickInput, button, fit_window_to_screen, heading
 from .qt_navigation import NAVIGATION_STYLE, NavigationBar
@@ -883,20 +884,20 @@ class Workspace(QMainWindow):
                 from .task_semantics import deadline_note
 
                 if self.selected_day:
-                    self.title.setText(f"{self.selected_day:%m월 %d일} 업무")
+                    self.title.setText(f"{schedule_date(self.selected_day, today())} 업무")
                 if self.selected_day:
                     for kind, caption, ident in self.dates.get(self.selected_day.isoformat(), ()):
                         action = "tab/repeat" if kind == "반복 예정" else "tab/annual"
                         self.add_row(self.entries, caption+"\n"+kind, ident if ident is not None else action)
                 else:
                     for task in visible:
-                        self.add_row(self.entries,task["title"]+"\n"+deadline_note(task),task["id"])
+                        self.add_row(self.entries,task["title"]+"\n"+deadline_note(task, today()),task["id"])
             elif self.section == "브리핑":
                 from .task_semantics import deadline_note
 
                 for task in sorted(active, key=lambda t: (t["due"] or "9999", t["id"])):
                     if term in task["title"].casefold():
-                        self.add_row(self.entries,task["title"]+"\n"+deadline_note(task)+"  ·  "+task["status"],task["id"])
+                        self.add_row(self.entries,task["title"]+"\n"+deadline_note(task, today())+"  ·  "+task["status"],task["id"])
             else:
                 if self.section == "확인함":
                     for idx, row in enumerate(self.review_items):
@@ -909,6 +910,7 @@ class Workspace(QMainWindow):
             self.review_actions.show_item(None)
         if self.overlay:
             self.overlay.set_queue_counts(review_count, pending_count)
+            self.overlay.today_source = today
             self.overlay.update([dict(task, recommended_start=task.get("recommended_start") or starts.get(task["id"]))
                                  for task in panel_tasks])
 
@@ -965,9 +967,12 @@ class Workspace(QMainWindow):
         focused_day = focused.day if isinstance(focused, CalendarDay) and focused.parent() is self.cal else None
         reset(self.grid)
         hidden = {task["id"] for task in self.store.tasks() if not task.get("category_calendar", True)}
+        closed = frozenset(task["id"] for task in self.store.tasks()
+                           if task.get("completed_utc") or task.get("status") in ("완료", "끝남", "취소", "보관"))
         calendar_dates = {day: [entry for entry in entries if entry[2] not in hidden] for day, entries in self.dates.items()}
         cells = fill_calendar(self.grid, self.view_month, today(), self.selected_day, calendar_dates, overdue, self.day,
-                              week_anchor=self.week_anchor if self.section == "달력" and self.calendar_period.currentIndex() == 1 else None)
+                              week_anchor=self.week_anchor if self.section == "달력" and self.calendar_period.currentIndex() == 1 else None,
+                              closed=closed)
         if focused_day in cells:
             cell = cells[focused_day]
             cell.show()
@@ -1070,8 +1075,8 @@ class Workspace(QMainWindow):
         message = QMessageBox(self)
         message.setWindowTitle("학사 일정 변경 영향")
         message.setTextFormat(Qt.PlainText)
-        message.setText(f"{item['title']}\n{item['event']} · {item['old_day']} → {item['new_day']}")
-        due = " ".join(filter(None, (item["due"], item["due_time"]))) or "미정"
+        message.setText(f"{item['title']}\n{item['event']} · {schedule_date(item['old_day'], today())} → {schedule_date(item['new_day'], today())}")
+        due = schedule_with_relative(item["due"], today(), item["due_time"]) if item["due"] else "미정"
         message.setInformativeText(f"{item['reason']}\n현재 실제 마감 {due}\n업무 일정 조정이 필요한지 확인하세요.")
         open_task = message.addButton("업무 상세…", QMessageBox.ActionRole)
         reviewed = message.addButton("검토 완료", QMessageBox.AcceptRole)

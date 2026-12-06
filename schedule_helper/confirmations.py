@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
+from .display_text import current_day, schedule_from_iso, schedule_with_relative
 from .planning import KST, PlanningStore
 from .waiting import recheck_text
 
@@ -27,8 +28,14 @@ def install(store):
         """)
 
 
+def _shown(value, today, relative=False):
+    return schedule_from_iso(value, today, relative=relative) if value else ""
+
+
 def entries(store, *, current: date | datetime | None = None):
     rows = [dict(row) for row in store._connection.execute("SELECT * FROM confirmations")]
+    shown_day = (current.astimezone(KST).date() if isinstance(current, datetime) and current.utcoffset() is not None
+                 else current.date() if isinstance(current, datetime) else current) or current_day()
     from .academic_impact import pending as academic_impacts
     from .command_store import CommandService
 
@@ -38,11 +45,11 @@ def entries(store, *, current: date | datetime | None = None):
             kind, caption = "workspace_reset", "업무 데이터 초기화 확인"
         rows.append(dict(kind=kind, target=item["id"], position=None, title=item["question"], caption=caption, category=None))
     rows.extend(dict(kind="academic_impact", target=item["id"], task_id=item["task_id"], position=None,
-                     title=item["title"], caption=f"학사 일정 변경 영향 · {item['event']} · {item['new_day']}",
+                     title=item["title"], caption=f"학사 일정 변경 영향 · {item['event']} · {_shown(item['new_day'], shown_day)}",
                      category=None) for item in academic_impacts(store))
     planning = PlanningStore(store)
     for item in planning.waiting_reviews(current):
-        moment = recheck_text(item["recheck_date"], item["recheck_time"])
+        moment = _shown(recheck_text(item["recheck_date"], item["recheck_time"]), shown_day, True)
         rows.append(dict(kind="waiting", target=item["id"], position=None, title=item["title"],
                          caption=f"대기 재확인 · {moment}", category=None))
     annual_day = current
@@ -53,7 +60,7 @@ def entries(store, *, current: date | datetime | None = None):
     for item in planning.annual_period_candidates(period_year, basis):
         if item["state"] == "확인 대기":
             rows.append(dict(kind="annual", target=None, position=None, title=item["title"], category=item["category"],
-                             caption=f"연간 업무 · {item['preparation']}", year=item["year"],
+                             caption=f"연간 업무 · {_shown(item['preparation'], shown_day, True)}", year=item["year"],
                              period_year=period_year, basis=basis))
     priority = {"source": 0, "waiting": 1}
     return sorted(rows, key=lambda row: (priority.get(row["kind"], 2), row["title"],

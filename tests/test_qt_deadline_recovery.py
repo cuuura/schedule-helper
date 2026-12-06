@@ -66,12 +66,11 @@ class DeadlineAndRecoveryTests(TestCase):
 
         groups, captions, days = marks()
         self.assertNotEqual(groups, [0])
-        self.assertIn("오늘 마감", captions[today_task])
-        self.assertNotIn("경과", captions[today_task])
-        self.assertIn("경과", captions[prior_task])
+        self.assertIn("마감 6/16(화) · 오늘", captions[today_task])
+        self.assertNotIn("마감 초과", captions[today_task])
+        self.assertIn("마감 초과 · 6/15(월) · 1일 지남", captions[prior_task])
         prior_day = days[self.now.date() - timedelta(days=1)].accessibleDescription()
-        self.assertIn("기한 날짜 지남 · 휴무일 · 휴무일 업무", prior_day)
-        self.assertNotIn("마감 초과", prior_day)
+        self.assertIn("마감 초과 · 휴무일 · 휴무일 업무", prior_day)
         self.assertNotIn("마감 초과 · 오늘 업무", days[self.now.date()].accessibleDescription())
         old_cell = days[self.now.date()]
 
@@ -81,8 +80,8 @@ class DeadlineAndRecoveryTests(TestCase):
         self.app.processEvents()
         groups, captions, days = marks()
         self.assertEqual(groups, [0])
-        self.assertIn("오늘 마감 경과", captions[today_task])
-        self.assertIn("마감 초과 · 오늘 업무", days[self.now.date()].accessibleDescription())
+        self.assertIn("마감 초과 · 6/16(화) · 오늘 · 근무 종료 지남", captions[today_task])
+        self.assertIn("마감 초과 · 근무 종료 지남 · 오늘 업무", days[self.now.date()].accessibleDescription())
         self.assertTrue(any(label.text() == "마감 초과" for label in overlay.body.findChildren(QLabel) if label.isVisible()))
 
     def test_empty_recovery_is_user_opened_and_acknowledged_in_both_surfaces(self):
@@ -109,7 +108,7 @@ class DeadlineAndRecoveryTests(TestCase):
         def acknowledge(box):
             self.assertIn("3일 중단", box.windowTitle())
             self.assertIn("놓친 알림 0건", box.text())
-            self.assertIn("새로 기한 지남 0건", box.text())
+            self.assertIn("새로 마감 초과 0건", box.text())
             next(control for control in box.buttons() if control.text() == "요약 확인").click()
             return box.result()
 

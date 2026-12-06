@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from .display_text import current_day, format_change_summary, schedule_date, schedule_from_iso
 from .claude import ClaudeError, disable_ai_for_session, propose_task_commands, session_block_reason
 from .ai_selection import CLAUDE, CODEX, SELECTION_CHANGED, codex_diagnostic_notice, engine_label, engine_problem, selection_snapshot
 from .command_intent import direct_user_input, workspace_reset_requested
@@ -51,6 +52,14 @@ class _ChatFailure:
     @classmethod
     def from_claude(cls, error):
         return cls(str(error), error.code, error.cli_version, error.isolation_check)
+
+
+def _shown(summary):
+    return format_change_summary(summary, current_day())
+
+
+def _shown_day(value):
+    return schedule_date(value, current_day()) if value else "없음"
 
 
 def _summary_requested(question):
@@ -232,7 +241,7 @@ class TaskChat(QWidget):
             self.question.restore(self._drafts.pop(scope, ChatDraft()))
         self.available = bool(target and not target["completed_utc"])
         if target:
-            badge = target["title"] + "\n" + (f"마감 {target['due']}" if target["due"] else "마감일 없음")
+            badge = target["title"] + "\n" + (f"마감 {schedule_from_iso(target['due'], current_day())}" if target["due"] else "마감일 없음")
         else:
             draft = self.question.draft()
             direct, _ = draft.split()
@@ -274,7 +283,7 @@ class TaskChat(QWidget):
             self.command_pending = None
         self.review.setVisible(self.command_pending is not None or self.pending is not None)
         if self.command_pending is not None:
-            self.change.setText(self.command_pending["summary"])
+            self.change.setText(_shown(self.command_pending["summary"]))
         elif self.pending is not None:
             self.change.setText(self._change_text(self.pending))
         self.applied = self.store.last_task_chat_update(self.task_id) if target else None
@@ -338,7 +347,7 @@ class TaskChat(QWidget):
     @staticmethod
     def _change_text(row):
         action = "완료 처리" if row["action"] == "COMPLETE" else (
-            f"마감일 변경: {row['original_due'] or '없음'} → {row['new_due']}"
+            f"마감일 변경: {_shown_day(row['original_due'])} → {_shown_day(row['new_due'])}"
         )
         return row["title"] + "\n" + action
 
@@ -633,8 +642,8 @@ class TaskChat(QWidget):
                 result = self.commands.save(request_id, proposal)
                 self.command_review_id = request_id if self.commands.review(request_id) else None
                 # What changed (before -> after) stays visible next to the undo button (§4.4).
-                self.notice.setText(f"{result['applied']}건 적용 · {result['pending']}건 확인 대기\n{result['summary']}"
-                                    if result["applied"] else result["summary"])
+                self.notice.setText(f"{result['applied']}건 적용 · {result['pending']}건 확인 대기\n{_shown(result['summary'])}"
+                                    if result["applied"] else _shown(result["summary"]))
         except CommandReceiptError:
             self.commands.dismiss(request_id, failed=True)
             disable_ai_for_session("invalid_response")
@@ -662,7 +671,7 @@ class TaskChat(QWidget):
         dialog = QMessageBox(self)
         dialog.setWindowTitle("업무 변경 취소")
         dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText((row["summary"] if command else self._change_text(row)) + "\n이 변경을 되돌릴까요?")
+        dialog.setText((_shown(row["summary"]) if command else self._change_text(row)) + "\n이 변경을 되돌릴까요?")
         dialog.setIcon(QMessageBox.Icon.Question)
         dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         dialog.setDefaultButton(QMessageBox.StandardButton.No)
@@ -690,7 +699,7 @@ class TaskChat(QWidget):
         dialog = QMessageBox(self)
         dialog.setWindowTitle("업무 영구 삭제 확인" if permanent else "업무 변경 확인")
         dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText(row["summary"] if command else self._change_text(row))
+        dialog.setText(_shown(row["summary"]) if command else self._change_text(row))
         dialog.setIcon(QMessageBox.Icon.Warning if permanent else QMessageBox.Icon.Question)
         dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         dialog.setDefaultButton(QMessageBox.StandardButton.No)

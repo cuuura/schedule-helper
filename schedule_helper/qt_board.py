@@ -11,6 +11,11 @@ from PySide6.QtWidgets import (
     QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
+from .display_text import (
+    OVERDUE_FILL, OVERDUE_INK, SOON_FILL, SOON_INK, deadline_tone, relative_day, schedule_date,
+    schedule_from_iso, schedule_with_relative, split_overdue,
+)
+
 _TEXT = "#24374C"
 _MUTED = "#526478"
 _ACCENT = "#14685D"
@@ -65,7 +70,7 @@ def _tooltip(lines):
 class CalendarDay(QPushButton):
     """Native button with full event text available to assistive technology."""
 
-    def __init__(self, day, events, *, current, selected, outside, overdue, parent=None):
+    def __init__(self, day, events, *, current, selected, outside, overdue, today=None, closed=frozenset(), parent=None):
         super().__init__(str(day.day), parent)
         self.day = day
         self.events = tuple(events)
@@ -73,6 +78,8 @@ class CalendarDay(QPushButton):
         self.selected = selected
         self.outside = outside
         self.overdue = overdue
+        self.today = today or (day if current else None)
+        self.closed = closed
         self.neighbors = {}
         self.setObjectName("calendarDay")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
@@ -82,10 +89,20 @@ class CalendarDay(QPushButton):
         weekday = _WEEKDAYS[day.weekday()]
         self.setAccessibleName(f"{day.year}년 {day.month}월 {day.day}일 {weekday}요일")
         states = [name for shown, name in ((current, "오늘"), (selected, "선택됨"), (outside, "다른 달")) if shown]
-        details = [f"{overdue[ident] if kind == '마감' and ident in overdue else kind} · {title}"
-                   for kind, title, ident in self.events]
+        details = [f"{self._kind_text(kind, ident)} · {title}" for kind, title, ident in self.events]
         self.setAccessibleDescription(". ".join([*states, *(details or ["일정 없음"]), "일자별 업무 열기"]))
         self.setToolTip(_tooltip([self.accessibleName(), *states, *details]))
+
+    def _kind_text(self, kind, ident):
+        if kind != "마감":
+            return kind
+        if ident in self.closed:
+            return kind
+        if ident in self.overdue:
+            return self.overdue[ident]
+        if self.today is not None and deadline_tone(self.day, self.today) == "soon":
+            return f"마감 {relative_day(self.day, self.today)}"
+        return kind
 
     def sizeHint(self):
         return QSize(90, 55)
@@ -141,11 +158,13 @@ class CalendarDay(QPushButton):
             _draw_text(painter, overflow, count, _MUTED, count_font, Qt.AlignmentFlag.AlignHCenter)
         for index, (kind, title, ident) in enumerate(self.events[:visible]):
             fill, ink, prefix = _EVENT_STYLES.get(kind, ("#EDF0F3", _MUTED, kind))
-            late = kind == "마감" and ident in self.overdue
+            late = kind == "마감" and ident in self.overdue and ident not in self.closed
+            soon = kind == "마감" and not late and ident not in self.closed and self.today is not None and deadline_tone(self.day, self.today) == "soon"
             if late:
-                fill, ink = "#FBEBD8", "#864225"
-                prefix = "초과" if self.overdue[ident] == "마감 초과" else "기한 날짜 지남"
-            caption = f"{prefix} · {title}" if late or (prefix and content.width() >= 112) else title
+                fill, ink, prefix = OVERDUE_FILL, OVERDUE_INK, "초과"
+            elif soon:
+                fill, ink, prefix = SOON_FILL, SOON_INK, relative_day(self.day, self.today)
+            caption = f"{prefix} · {title}" if late or soon or (prefix and content.width() >= 112) else title
             y = content.y() + 18 + index * step
             chip = QRect(content.x(), y, content.width(), chip_height)
             if chip.width() > 10:
@@ -157,7 +176,7 @@ class CalendarDay(QPushButton):
             painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 4, 4)
 
 
-def fill_calendar(grid, month, current, selected, events, overdue, activate, *, week_anchor=None):
+def fill_calendar(grid, month, current, selected, events, overdue, activate, *, week_anchor=None, closed=frozenset()):
     cells = {}
     for column, text in enumerate(_WEEKDAYS):
         head = QLabel(text)
@@ -180,7 +199,7 @@ def fill_calendar(grid, month, current, selected, events, overdue, activate, *, 
         for column, day in enumerate(week):
             entries = sorted(events.get(day.isoformat(), ()), key=lambda entry: priority.get(entry[0], len(priority)))
             cell = CalendarDay(day, entries, current=day == current, selected=day == selected,
-                               outside=week_anchor is None and day.month != month.month, overdue=overdue)
+                               outside=week_anchor is None and day.month != month.month, overdue=overdue, today=current, closed=closed)
             cell.clicked.connect(lambda _checked, value=day: activate(value))
             grid.addWidget(cell, row, column)
             cells[day] = cell
@@ -197,7 +216,7 @@ class BoardCards(QStyledItemDelegate):
         return QSize(0, 51)
 
     def paint(self, painter, option, index):
-        title, subtitle, accent, status = index.data(_CARD_DATA_ROLE)
+        title, subtitle, accent, status, ink = index.data(_CARD_DATA_ROLE)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         mouseover = bool(option.state & QStyle.StateFlag.State_MouseOver)
         focus = bool(option.state & QStyle.StateFlag.State_HasFocus)
@@ -211,7 +230,7 @@ class BoardCards(QStyledItemDelegate):
         title_color = _MUTED if status == "끝남" else _TEXT
         _draw_text(painter, QRect(text.x(), text.y(), text.width(), 19), title, title_color, _font(option.font, 13, True))
         _draw_text(painter, QRect(text.x(), text.y() + 19, text.width(), 15), subtitle,
-                   accent if accent == "#9A402F" else _MUTED, _font(option.font, 11))
+                   ink or _MUTED, _font(option.font, 11))
         painter.restore()
 
 
@@ -237,39 +256,39 @@ def _task_caption(task, state, current, zone, overdue):
         group = f"묶음 {done}/{total}" if total else "묶음 취소"
         if cancelled:
             group += f" · 취소 {cancelled}건"
+    ink = None
     if state == "끝남":
         done = datetime.fromisoformat(task["completed_utc"]).astimezone(zone).date()
-        return " · ".join(filter(None, (f"{done.month}/{done.day} 완료", group))), accent
+        return " · ".join(filter(None, (f"{schedule_date(done, current)} 완료", group))), accent, ink
     details = []
     if state == "기다리는 중" and task.get("recheck_date"):
-        check = date.fromisoformat(task["recheck_date"])
-        clock = " " + task["recheck_time"] if task.get("recheck_time") else ""
-        details.append(f"{check.month}/{check.day}{clock} 재확인")
+        details.append("재확인 " + schedule_with_relative(task["recheck_date"], current, task.get("recheck_time")))
     if due:
-        difference = (due - current).days
-        date_label = "오늘" if difference == 0 else "내일" if difference == 1 else f"{due.month}/{due.day}"
         explicit_time = task.get("due_time")
-        deadline = f"{date_label} {explicit_time} 마감" if explicit_time else f"{date_label} 마감"
         if overdue:
-            deadline += " 경과" if overdue == "마감 초과" else " 날짜 경과 · " + overdue.split(" · ", 1)[1]
-            accent = "#9A402F"
-        elif difference == 0:
-            accent = "#94701C"
+            head, reason = split_overdue(overdue)
+            deadline = " · ".join(filter(None, (
+                head, schedule_date(due, current, explicit_time), relative_day(due, current), reason)))
+            accent, ink = OVERDUE_INK, OVERDUE_INK
+        else:
+            deadline = "마감 " + schedule_with_relative(due, current, explicit_time)
+            if deadline_tone(due, current) == "soon":
+                accent, ink = "#B87122", SOON_INK
         details.append(deadline)
         if origin := DEADLINE_LABELS.get(task.get("deadline_source")):
             details.append(origin)
     if task.get("estimated_due") and task["estimated_due"] != task["due"]:
-        details.append("추정 " + task["estimated_due"])
+        details.append("추정 " + schedule_with_relative(task["estimated_due"], current))
     from .task_recommendations import schedule_labels
 
-    details.extend(schedule_labels(task))
+    details.extend(schedule_labels(task, current))
     if importance := task.get("importance"):
         details.append(IMPORTANCE_LABELS[importance])
     if task.get("category"):
         details.append(task["category"])
     if group:
         details.append(group)
-    return " · ".join(details) or "기한 미정", accent
+    return " · ".join(details) or "기한 미정", accent, ink
 
 
 def make_lane(state, tasks, current, zone, selected_task, select, activate, *, overdue, wait=None):
@@ -318,15 +337,15 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
     rows.setMouseTracking(True)
     rows.setItemDelegate(BoardCards(rows))
     for task in tasks:
-        subtitle, accent = _task_caption(task, state, current, zone, overdue.get(task["id"]))
+        subtitle, accent, ink = _task_caption(task, state, current, zone, overdue.get(task["id"]))
         item = QListWidgetItem(f"{task['title']}\n{subtitle}")
         item.setData(Qt.ItemDataRole.UserRole, task["id"])
-        item.setData(_CARD_DATA_ROLE, (task["title"], subtitle, accent, state))
+        item.setData(_CARD_DATA_ROLE, (task["title"], subtitle, accent, state, ink))
         item.setData(Qt.ItemDataRole.AccessibleTextRole, task["title"])
         item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"{state}. {subtitle}. 업무 상세 열기.")
         item.setToolTip(_tooltip([task["title"], state, subtitle,
                                   *([task["group_title"]] if task.get("group_title") else []),
-                                  *([task["due"]] if task["due"] else [])]))
+                                  *([schedule_from_iso(task["due"], current)] if task["due"] else [])]))
         rows.addItem(item)
         if task["id"] == selected_task:
             rows.setCurrentItem(item)

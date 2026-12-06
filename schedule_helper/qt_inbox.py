@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QTabBar, QVBoxLayout, QWidget,
 )
 
+from .display_text import record_time
 from .qt_details import source_view
 from .qt_input import button, heading
 from .qt_work_list import WorkListDelegate
@@ -80,14 +81,7 @@ class MaterialsInbox(QWidget):
             if record["document_count"]:
                 details.append(f"문서 {record['document_count']}개")
             if record["created_utc"]:
-                try:
-                    created = datetime.fromisoformat(record["created_utc"])
-                except ValueError:
-                    pass
-                else:
-                    if created.tzinfo is None:
-                        created = created.replace(tzinfo=timezone.utc)
-                    details.append(f"{created.astimezone(_KST):%Y.%m.%d %H:%M} KST")
+                details.append(record_time(record["created_utc"]))
             row = (ident, title, "  ·  ".join(details))
             self.groups[group].append(row)
             if group in (1, 2):

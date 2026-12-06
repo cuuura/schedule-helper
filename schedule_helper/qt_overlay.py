@@ -6,7 +6,7 @@ import ctypes
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from ctypes import wintypes
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,12 +30,15 @@ from PySide6.QtWidgets import (
 
 from .overlay_placement import (DEFAULT_HOTKEY, OverlaySettings, WindowsAppBar,
                                 hotkey_native, hotkey_text, select_tasks)
+from .display_text import current_day, is_overdue_label, schedule_date, schedule_from_iso, split_overdue
 from .waiting import recheck_text
 
 _PANEL_WIDTH = 352
 _PANEL_HEIGHT = 420
 _HEADER_HEIGHT = 48
 _QT_MAX_WIDGET_SIZE = 16777215
+# Status labels the "마감 … · 오늘/내일" date line already says.
+_DATE_LINE_STATUSES = {"할 일", "마감 초과", "알림 도달", "24시간 이내", "기다리는 중", "오늘 마감", "내일 마감"}
 _GROUPS = ("마감 초과", "알림 도달", "24시간 이내", "미리 챙길 일", "기다리는 중", "마감일 없음")
 _TOOL_FLAGS = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
 
@@ -112,6 +115,11 @@ def _visual_state(widget: QWidget, name: str, value: bool) -> None:
     widget.style().unpolish(widget)
     widget.style().polish(widget)
     widget.update()
+
+
+def _period_text(period: str, day: date) -> str:
+    start, _, end = period.partition(" ~ ")
+    return f"{schedule_date(start, day)} ~ {schedule_date(end, day)}" if end else period
 
 
 class _WindowsInput:
@@ -259,6 +267,8 @@ class OverlayController(QObject):
         self._hovered = False
         self._showing_from = 0
         self._previous = (0, None)
+        self.today_source: Callable[[], date] = lambda: current_day()
+        self._drawn_day: date | None = None
         self._snapshot: tuple[tuple[Any, str, str, str, int, str, str, str, str, str], ...] = ()
         self._urgent_count = 0
         self._complete_buttons: list[QPushButton] = []
@@ -741,7 +751,7 @@ class OverlayController(QObject):
             self._urgent_count = urgent
             for widget in (self.header, self.body, self._count):
                 _visual_state(widget, "urgent", urgent > 0)
-        if snapshot != self._snapshot:
+        if snapshot != self._snapshot or self.today_source() != self._drawn_day:
             self._snapshot = snapshot
             self._draw_tasks()
         count = f"미완료 {len(self._snapshot)}"
@@ -749,7 +759,7 @@ class OverlayController(QObject):
 
     @staticmethod
     def _group(due: str, status: str, recommended_start: str = "") -> int:
-        if "초과" in status or "기한 날짜 지남" in status:
+        if is_overdue_label(status):
             return 0
         if "알림 도달" in status:
             return 1
@@ -760,6 +770,7 @@ class OverlayController(QObject):
         return 3 if due or recommended_start else 5
 
     def _draw_tasks(self) -> None:
+        self._drawn_day = self.today_source()
         focused = QApplication.focusWidget()
         selected = focused.property("taskId") if focused in self._complete_buttons else None
         self._complete_buttons.clear()
@@ -818,36 +829,33 @@ class OverlayController(QObject):
             marker.setProperty("tone", "late" if priority > 1 else "normal")
             headline.addWidget(marker, alignment=Qt.AlignmentFlag.AlignTop)
         labels.addLayout(headline)
-        if due:
-            try:
-                has_time = "T" in due or " " in due
-                parsed = datetime.fromisoformat(due)
-                due = parsed.date().isoformat()
-                if has_time:
-                    due += parsed.strftime(" %H:%M")
-            except ValueError:
-                pass
+        day = self._drawn_day or self.today_source()
+        overdue = is_overdue_label(status)
         meta_row = QHBoxLayout()
         meta_row.setSpacing(7)
         if due:
-            meta = _text(f"마감 {due}", "taskMeta", wrap=True)
+            meta = _text(("마감 초과 · " if overdue else "마감 ") + schedule_from_iso(due, day), "taskMeta", wrap=True)
             meta.setProperty("tone", tone)
             meta_row.addWidget(meta)
-        if status and status not in {"할 일", "마감 초과", "알림 도달", "24시간 이내", "기다리는 중"}:
-            meta_row.addWidget(_text(status, "workflowStatus", wrap=True))
+        reason = split_overdue(status)[1] if overdue else ""
+        if reason:
+            meta_row.addWidget(_text(reason, "workflowStatus", wrap=True))
+        elif status and status not in _DATE_LINE_STATUSES and not overdue:
+            extra = status.removeprefix("오늘 마감 · ")
+            meta_row.addWidget(_text(extra, "workflowStatus", wrap=True))
         if meta_row.count():
             meta_row.addStretch()
             labels.addLayout(meta_row)
         if estimate:
-            labels.addWidget(_text(f"추정 기한 · {estimate}", "estimatedDeadline", wrap=True))
+            labels.addWidget(_text(f"추정 기한 · {schedule_from_iso(estimate, day)}", "estimatedDeadline", wrap=True))
         if period:
-            labels.addWidget(_text(f"기간 · {period}", "recommendedStart", wrap=True))
+            labels.addWidget(_text(f"기간 · {_period_text(period, day)}", "recommendedStart", wrap=True))
         if recommended_start:
-            labels.addWidget(_text(f"권장 착수 · {recommended_start}", "recommendedStart", wrap=True))
+            labels.addWidget(_text(f"권장 착수 · {schedule_from_iso(recommended_start, day)}", "recommendedStart", wrap=True))
         if finish:
-            labels.addWidget(_text(f"권장 완료 · {finish}", "recommendedFinish", wrap=True))
+            labels.addWidget(_text(f"권장 완료 · {schedule_from_iso(finish, day)}", "recommendedFinish", wrap=True))
         if recheck:
-            labels.addWidget(_text(f"재확인 · {recheck}", "recommendedStart", wrap=True))
+            labels.addWidget(_text(f"재확인 · {schedule_from_iso(recheck, day)}", "recommendedStart", wrap=True))
         row.addLayout(labels, 1)
         if self._editing:
             complete = _button("완료…", "completeAction", lambda: self._complete_task(identifier))
@@ -887,7 +895,7 @@ class OverlayController(QObject):
         missed, unknown, rechecks, occurrences = self._recovery
         acknowledge = self._acknowledge
         summary = (f"놓친 알림 {missed}건 · 표시 여부 미상 {unknown}건\n"
-                   f"새로 기한 지남 {self._recovery_overdue}건\n"
+                   f"새로 마감 초과 {self._recovery_overdue}건\n"
                    f"대기 재확인 {rechecks}건 · 새 반복 회차 {occurrences}건")
         title = "알림 복구 요약"
         if self._inactive_interval is not None:

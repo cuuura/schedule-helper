@@ -105,7 +105,7 @@ class AcademicImpactTests(TestCase):
                 QTimer.singleShot(0, lambda: click("업무 상세…"))
                 window.open_row(row)
                 detail.assert_called_once_with(task_id)
-            self.assertIn("현재 실제 마감 2032-03-18", observed[0])
+            self.assertIn("현재 실제 마감 2032/3/18(목)", observed[0])
             self.assertEqual(len(pending(store)), 1)
             QTimer.singleShot(0, lambda: click("검토 완료"))
             window.open_row(row)

@@ -267,8 +267,8 @@ class ChatAutoModeTests(AutoModeBase):
         self.submit(window, "안전표 제출 마감을 2028-03-16으로 변경해 줘")
         chat = window.chat
         self.assertEqual(self.row(self.first)["due"], "2028-03-16")
-        self.assertIn("2028-03-01", chat.notice.text())
-        self.assertIn("2028-03-16", chat.notice.text())
+        self.assertIn("2028/3/1(수)", chat.notice.text())
+        self.assertIn("2028/3/16(목)", chat.notice.text())
         self.assertFalse(chat.undo_button.isHidden())
         with mock.patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Yes):
             chat.undo()

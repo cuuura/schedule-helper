@@ -74,5 +74,5 @@ class FirstRunRecordsTests(unittest.TestCase):
         nav_action(self.window, "records").trigger()
         panel.record_kind.setCurrentText("업무 기록")
         panel._refresh_records()
-        self.assertRegex(panel.records.item(0, 0).text(), r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+        self.assertRegex(panel.records.item(0, 0).text(), r"^\d{4}-\d\d-\d\d \d\d:\d\d$")
         self.assertEqual(panel.records.horizontalHeader().sectionResizeMode(1), QHeaderView.Stretch)

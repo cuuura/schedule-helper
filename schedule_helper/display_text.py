@@ -1,0 +1,188 @@
+"""Shared, Qt-free wording for dates and the overdue state (design 7.2, 6.1, review Q53).
+
+Every function takes the reference day explicitly so screens and tests agree on one clock.
+Stored values and input fields keep ISO formats; only read-only text goes through here.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, time, timedelta, timezone
+
+KST = timezone(timedelta(hours=9))
+WEEKDAYS = "월화수목금토일"
+OVERDUE = "마감 초과"
+REASON_WORK_END = "근무 종료 지남"
+REASON_HOLIDAY = "휴무일"
+REASON_NO_WORK_END = "근무 종료 미설정"
+RECORD_TIME_HEADER = "한국 시각"
+
+
+_override = None  # tests may set a callable returning the fixed day
+
+
+def current_day() -> date:
+    """Today in Korean time (tests can replace `_override` with a fixed clock)."""
+    return _override() if _override is not None else datetime.now(KST).date()
+
+
+def _day(value: date | datetime | str | None) -> date | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def _clock(value: time | str | None) -> str:
+    if not value:
+        return ""
+    if isinstance(value, time):
+        return value.strftime("%H:%M")
+    return str(value)[:5]
+
+
+def to_kst(value: datetime | str | None, *, naive: timezone = timezone.utc) -> datetime | None:
+    """A datetime or ISO text as Korean time. Naive values are read in `naive` (UTC unless told)."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, datetime):
+        try:
+            value = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=naive)
+    return value.astimezone(KST)
+
+
+def schedule_date(day: date | datetime | str, today: date, clock: time | str | None = None) -> str:
+    """`M/D(요일)`, `YYYY/M/D(요일)` outside the current year, plus ` HH:MM` when a clock is given."""
+    parsed = _day(day)
+    if parsed is None:
+        return str(day)
+    base = f"{parsed.month}/{parsed.day}({WEEKDAYS[parsed.weekday()]})"
+    if parsed.year != today.year:
+        base = f"{parsed.year}/{base}"
+    time_text = _clock(clock)
+    return f"{base} {time_text}" if time_text else base
+
+
+def relative_day(day: date | datetime | str, today: date) -> str:
+    """Calendar-day distance in Korean time: 오늘, 내일, N일 남음, N일 지남."""
+    parsed = _day(day)
+    if parsed is None:
+        return ""
+    difference = (parsed - today).days
+    if difference == 0:
+        return "오늘"
+    if difference == 1:
+        return "내일"
+    # A no-break space keeps "6일 남음" on one line when a card wraps.
+    return f"{difference}일 남음" if difference > 0 else f"{-difference}일 지남"
+
+
+def schedule_with_relative(day: date | datetime | str, today: date, clock: time | str | None = None) -> str:
+    """`12/8(화) 18:00 · 내일`."""
+    parsed = _day(day)
+    if parsed is None:
+        return str(day)
+    return f"{schedule_date(parsed, today, clock)} · {relative_day(parsed, today)}"
+
+
+def schedule_from_iso(value: str | None, today: date, *, relative: bool = True) -> str:
+    """A stored `YYYY-MM-DD` or local `YYYY-MM-DDTHH:MM[:SS]` deadline in the schedule format."""
+    if not value:
+        return ""
+    text = str(value)
+    clock = text[11:16] if len(text) >= 16 and text[10] in "T " else None
+    if _day(text) is None:
+        return text
+    return (schedule_with_relative if relative else schedule_date)(text[:10], today, clock)
+
+
+def record_time(value: datetime | str | None, *, naive: timezone = timezone.utc) -> str:
+    """Korean `YYYY-MM-DD HH:MM` for a record timestamp; unparsable text is returned as stored."""
+    if value is None or value == "":
+        return ""
+    moment = to_kst(value, naive=naive)
+    return str(value) if moment is None else moment.strftime("%Y-%m-%d %H:%M")
+
+
+def overdue_reason(*, exact_time: bool, work_end_known: bool, working_day: bool) -> str:
+    """Why a deadline counts as past: empty when an exact time passed."""
+    if exact_time:
+        return ""
+    if not working_day:
+        return REASON_HOLIDAY
+    return REASON_WORK_END if work_end_known else REASON_NO_WORK_END
+
+
+def overdue_label(reason: str = "") -> str:
+    return f"{OVERDUE} · {reason}" if reason else OVERDUE
+
+
+def split_overdue(label: str) -> tuple[str, str]:
+    """`마감 초과 · 휴무일` -> (`마감 초과`, `휴무일`)."""
+    head, _, reason = (label or "").partition(" · ")
+    return head, reason
+
+
+def is_overdue_label(label: str) -> bool:
+    return (label or "").startswith(OVERDUE)
+
+
+# Colour families (6.1): a real overdue is red, an imminent deadline (today, tomorrow, within 24h) is orange.
+# Each pair is (text, background) and keeps at least 4.5:1 contrast.
+OVERDUE_INK, OVERDUE_FILL = "#962E28", "#FBE3DF"
+SOON_INK, SOON_FILL = "#794710", "#FFF1D6"
+
+
+def deadline_tone(day: date | datetime | str | None, today: date, *, overdue: bool = False) -> str:
+    """`late` (red), `soon` (orange) or `normal` for a deadline day relative to today."""
+    if overdue:
+        return "late"
+    parsed = _day(day)
+    if parsed is not None and 0 <= (parsed - today).days <= 1:
+        return "soon"
+    return "normal"
+
+
+_CHANGE_LINE = None
+
+
+def format_change_summary(text: str, today: date) -> str:
+    """Show the dates of a stored `before -> after` summary in the schedule format (read-only display).
+
+    Only lines made of an optional `마감`/`마감일 변경:`/`재확인`/`알림` label and two dates around ` → `
+    are rewritten, so titles and free text keep their own digits.
+    """
+    import re
+
+    global _CHANGE_LINE
+    if _CHANGE_LINE is None:
+        piece = r"(?:\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?|없음)"
+        _CHANGE_LINE = re.compile(rf"^(?P<label>(?:마감일 변경: |마감 |재확인 |알림 )?)(?P<a>{piece})(?P<ta>[^→\n]*?) → "
+                                  rf"(?P<b>{piece})(?P<tb>.*)$")
+    iso = re.compile(r"(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))?")
+
+    def one(match: re.Match) -> str:
+        return schedule_date(match.group(1), today, match.group(2))
+
+    lines = []
+    for line in (text or "").split("\n"):
+        if _CHANGE_LINE.match(line):
+            line = iso.sub(one, line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def localize_dates(text: str, today: date) -> str:
+    """Rewrite every `YYYY-MM-DD[ HH:MM]` in a system-written history event (read-only display)."""
+    import re
+
+    return re.sub(r"(?<![\d-])(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))?(?![\d-])",
+                  lambda match: schedule_date(match.group(1), today, match.group(2)), text or "")

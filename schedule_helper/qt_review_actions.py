@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 
 from . import planning_ui
 from .planning import KST, PlanningStore, today
+from .display_text import record_time, schedule_from_iso
 from .waiting import recheck_text
 
 STALE = "이미 처리되었거나 바뀐 항목입니다."
@@ -140,9 +141,9 @@ class ReviewActions(QFrame):
             "SELECT at_utc FROM task_history WHERE task_id=? AND event LIKE '대기 재확인 설정%' ORDER BY id DESC LIMIT 1",
             (target,))), None)
         lines = [f"이전 상태  {row['waiting_prior_state'] or '할 일'}",
-                 f"현재 재확인  {recheck_text(row['recheck_date'], row['recheck_time'])} (한국 시각)"]
+                 f"현재 재확인  {schedule_from_iso(recheck_text(row['recheck_date'], row['recheck_time']), today())} (한국 시각)"]
         if since:
-            lines.insert(0, f"대기 시작  {datetime.fromisoformat(since['at_utc']).astimezone(KST):%Y-%m-%d %H:%M}")
+            lines.insert(0, f"대기 시작  {record_time(since['at_utc'])}")
         self.heading.setText(f"대기 재확인 · {row['title']}")
         self.detail.setText("\n".join(lines))
         tomorrow = today() + timedelta(days=1)

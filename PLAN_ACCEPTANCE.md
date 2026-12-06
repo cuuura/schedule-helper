@@ -45,7 +45,7 @@ Windows 실행 기준은 `python-v1.0.0-rc9`의 제품 커밋 `cfe70f5`이다. �
 
 | 항목 | 구현 판정 | 제품 파일·함수 | 제품에서 확인한 동작 | 남은 조건 또는 증거 |
 |---|---|---|---|---|
-| A 날짜만 있는 업무 | 구현됨 | [desktop_timing.py · _signals](schedule_helper/desktop_timing.py) | D−1·당일 내부 경고 각 1회. 근무 종료 미설정 시 날짜 경과와 실제 시각 초과를 분리한다. 업무별 알림·조용히·연기·재시작을 검사했다. | 실제 절전/복귀 및 기관별 단축근무 확인. [알림 시험](tests/test_desktop_timing.py) |
+| A 날짜만 있는 업무 | 구현됨 | [desktop_timing.py · _signals](schedule_helper/desktop_timing.py) | D−1·당일 내부 경고 각 1회. 근무 종료 미설정·휴무일에는 확정 초과 시각을 만들지 않고, 화면 이름은 `마감 초과`로 통일하되 `근무 종료 미설정`/`휴무일`/`근무 종료 지남` 사유 문구로 구분한다(P10, `display_text.py`). 업무별 알림·조용히·연기·재시작을 검사했다. | 실제 절전/복귀 및 기관별 단축근무 확인. [알림 시험](tests/test_desktop_timing.py) |
 | B 업무 구분 | 구현됨 | [workspace_metadata.py · save_category](schedule_helper/workspace_metadata.py) | 기본 3종, 안정 ID, 수정·정렬·표시·알림, 참조 삭제 보호. GUI와 대화에서 추가·이름 변경·업무 배정 및 복구를 확인했다. | 여러 연도의 기존 사용자 분류·정책 이관 현장 확인. [분류 명령 시험](tests/test_workspace_metadata_commands.py) |
 | C 공문 묶음 | 구현됨 | [workspace_metadata.py · attach_work_group](schedule_helper/workspace_metadata.py) | 한 요청에서 구간별 여러 공문 연결, 독립 업무·취소·완료 집계, 사용자 선택 후 기존 자료 연결. | 혼합 공문과 부분 캡처의 실제 엔진 분리 정확도. [묶음 시험](tests/test_workspace_metadata.py) |
 | D 반복 | 구현됨 | [recurrence_schedule.py · materialize](schedule_helper/recurrence_schedule.py) | 월·분기·학기·연간, 근무일·N번째 요일·학사 기준 ID, 미래 미리보기, 개별 변경·건너뛰기·중단·이전 회차 보존. 대화의 회차 명령에 원본 구역 제한·실행 취소를 적용한다. | 기관 연간자료와 Windows 복귀 인수. [회차](tests/test_recurrence_schedule.py) · [대화](tests/test_recurrence_commands.py) |

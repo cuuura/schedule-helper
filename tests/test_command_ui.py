@@ -79,8 +79,8 @@ class CommandWindowTests(TestCase):
                     while chat.job and monotonic() < limit:
                         QTest.qWait(10)
                 self.assertIsNone(chat.job)
-                self.assertIn("2028-04-01", chat.change.text())
-                self.assertIn("2028-04-17", chat.change.text())
+                self.assertIn("2028/4/1(토)", chat.change.text())
+                self.assertIn("2028/4/17(월)", chat.change.text())
                 self.assertEqual([(row["id"], row["due"]) for row in store.tasks()],
                                  [(first, "2028-03-01"), (second, "2028-04-01")])
                 window.navigate("확인함")

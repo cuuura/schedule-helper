@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from .ai_selection import CLAUDE, CODEX, engine_label, select_engine, selected_engine
+from .display_text import record_time, to_kst
 from .capture_ocr import installed_languages
 from .claude import CUSTOM_CONFIG_GUIDANCE, MESSAGES, ClaudeError
 from .codex import ISOLATION_MESSAGE
@@ -538,11 +539,9 @@ class AiSettings(QGroupBox):
                 continue
             saved = self.store.get_setting(setting)
             if saved:
-                try:
-                    local = datetime.fromisoformat(saved).astimezone()
-                except (ValueError, OverflowError):
+                if (stamp := record_time(saved)) == saved and to_kst(saved) is None:
                     continue
-                previous.append(f"{label} {local:%Y.%m.%d %H:%M}")
+                previous.append(f"{label} {stamp}")
         self.previous_checks.setText("이전 성공 기록 · " + " / ".join(previous) if previous else "")
         self.previous_checks.setVisible(bool(previous))
 

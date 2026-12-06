@@ -105,7 +105,7 @@ class DashboardCalendarBoardTests(TestCase):
         rows = window._dashboard_board_rows["할 일"]
         self.assertEqual(rows.item(0).data(Qt.ItemDataRole.UserRole), ident)
         self.assertEqual(rows.item(0).data(Qt.ItemDataRole.AccessibleTextRole), "강의실 변경 결재 확인")
-        self.assertIn("오늘 마감", rows.item(0).data(Qt.ItemDataRole.AccessibleDescriptionRole))
+        self.assertIn("8/6(목) · 오늘", rows.item(0).data(Qt.ItemDataRole.AccessibleDescriptionRole))
         self.assertEqual(window._dashboard_board_rows["끝남"].count(), 0)
         self.assertEqual(window._dashboard_board_rows["기다리는 중"].count(), 1)
         coords = rows.visualItemRect(rows.item(0)).center()

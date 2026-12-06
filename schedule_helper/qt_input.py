@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from .claude import ClaudeError, build_source_prompt, disable_ai_for_session, session_block_reason
+from .display_text import current_day, schedule_from_iso
 from .deadline_evidence import requires_date_confirmation
 from .transmission import TransmissionError, authorize
 from .ai_selection import CLAUDE, CODEX, SELECTION_CHANGED, codex_diagnostic_notice, engine_label, engine_problem, selection_snapshot
@@ -588,7 +589,8 @@ class QuickInput(QDialog):
             if pos in self.confirmed:
                 due, status = self.confirmed[pos], "사용자 확인"
             unresolved = needs_date and pos not in self.confirmed
-            deadline = f"{'AI 날짜 제안' if unresolved else '마감'} {due} · {status}" if due else status
+            shown_due = schedule_from_iso(due, current_day()) if due else ""
+            deadline = f"{'AI 날짜 제안' if unresolved else '마감'} {shown_due} · {status}" if due else status
             details = []
             if proposal.get("group_label"):
                 details.append(("업무 묶음 · " + proposal["group_label"], False))
@@ -601,7 +603,8 @@ class QuickInput(QDialog):
             if schedule := proposal.get("schedule"):
                 from .task_recommendations import schedule_labels
 
-                details.extend((line, False) for line in schedule_labels({**schedule, "due": due if not unresolved else None}))
+                details.extend((line, False) for line in schedule_labels(
+                    {**schedule, "due": due if not unresolved else None}, current_day()))
                 if schedule.get("period_evidence") and schedule["period_evidence"] != proposal["date_evidence"]:
                     details.append(("기간 근거 · " + schedule["period_evidence"], True))
             if proposal.get("due_time"):
@@ -1196,7 +1199,7 @@ class QuickInput(QDialog):
         title.setText(record["proposals"][pos]["title"])
         instruction = self._source_label(layout, "quickSourceMeta")
         if needs_date and due:
-            instruction.setText(f"AI가 제안한 날짜는 {due}입니다. 아래 원본에서 이 업무의 마감일을 확인하세요.")
+            instruction.setText(f"AI가 제안한 날짜는 {schedule_from_iso(due, current_day())}입니다. 아래 원본에서 이 업무의 마감일을 확인하세요.")
         else:
             instruction.setText("아래 원본에서 마감일을 확인한 뒤 입력하세요.")
         layout.addWidget(source_view(dict(record, memo="", proposals=[])), 1)

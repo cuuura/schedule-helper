@@ -178,14 +178,22 @@ def finish_day(task):
     return date.fromisoformat(task['recommended_finish']) if task.get('recommended_finish') and not task.get('due') else None
 
 
-def schedule_labels(task):
+def schedule_labels(task, today=None):
+    """Read-only schedule lines; with `today` the dates use the shared 7.2 format, otherwise ISO."""
+    from .display_text import schedule_date, schedule_with_relative
+
+    def shown(value, relative=True):
+        if today is None:
+            return value
+        return (schedule_with_relative if relative else schedule_date)(value, today)
+
     if task.get('period_start') and task.get('period_end'):
-        yield f"기간 {task['period_start']} ~ {task['period_end']}"
+        yield f"기간 {shown(task['period_start'], False)} ~ {shown(task['period_end'], False)}"
     due = task.get('due')
     if task.get('recommended_start') and (not due or task['recommended_start'] <= due[:10]):
-        yield f"권장 착수 {task['recommended_start']}"
+        yield f"권장 착수 {shown(task['recommended_start'])}"
     if task.get('recommended_finish') and not due:
-        yield f"권장 완료 {task['recommended_finish']}"
+        yield f"권장 완료 {shown(task['recommended_finish'])}"
 
 
 def validate_task_schedules(db):

@@ -51,10 +51,10 @@ class AnnualReviewWindowTests(TestCase):
                 self.assertEqual(window.section, "연간 업무")
                 self.assertEqual((panel.year.value(), panel.year_basis.currentData()), (2025, "fiscal"))
                 self.assertEqual((selected["title"], selected["year"]), ("입학 자료 안내", 2026))
-                self.assertIn("2026-01-20 · D-4", panel.annual.item(panel.annual.currentRow(), 3).text())
+                self.assertIn("1/20(화) · 12일 남음 · D-4", panel.annual.item(panel.annual.currentRow(), 3).text())
                 for value in ("2024-01-10", "2024-01-14", "2026-01-24", "2025", "다시 올 수 있음"):
                     self.assertIn(value, panel.annual_evidence.text())
                 panel.refresh()
-                self.assertIn("2026-01-20", panel.annual_evidence.text())
+                self.assertIn("예상 착수 1/20(화)", panel.annual_evidence.text())
             finally:
                 window.close()

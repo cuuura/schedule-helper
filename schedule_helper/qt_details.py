@@ -150,7 +150,9 @@ def show_task(parent,store,task):
         form.addRow("마감 근거", evidence)
     from .task_recommendations import schedule_labels
 
-    schedule = list(schedule_labels(task))
+    from .display_text import current_day
+
+    schedule = list(schedule_labels(task, current_day()))
     if task.get("period_evidence") and task["period_evidence"] != task.get("deadline_raw"):
         schedule.append(task["period_evidence"])
     if schedule:
