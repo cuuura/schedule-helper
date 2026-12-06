@@ -319,6 +319,7 @@ class Workspace(QMainWindow):
         self.metadata_settings = WorkspaceMetadataPanel(store, self.refresh)
         metadata.setWidget(self.metadata_settings)
         self.settings_page.addTab(metadata, "업무 구분·습관")
+        self.settings_page.currentChanged.connect(self._update_chat_settings_link)
         layout.addWidget(self.settings_page, 1)
         self.chat_layout = root
         self.entries.itemClicked.connect(lambda item: self.select_task(item.data(Qt.UserRole)) if self.section in ("일자별 업무","브리핑") else None)
@@ -342,6 +343,7 @@ class Workspace(QMainWindow):
             self.chat.updated.connect(self.refresh)
             self.chat.set_task(self.task_selection)
             self.chat.hide()
+            self._update_chat_settings_link()
         return self.chat
 
     def toggle_chat(self):
@@ -389,11 +391,19 @@ class Workspace(QMainWindow):
             if self.dialog.workspace.indexOf(chat) < 0:
                 self.dialog.restore_dashboard_chat = self.chat_layout.indexOf(chat) >= 0 and not chat.isHidden()
             self.dialog.dock_chat(chat)
+            self._update_chat_settings_link()
 
     def _restore_chat_from_input(self, owner):
         if self.chat and owner.workspace.indexOf(self.chat) >= 0:
             self.chat_layout.addWidget(self.chat)
             self.chat.setVisible(owner.restore_dashboard_chat)
+            self._update_chat_settings_link()
+
+    def _update_chat_settings_link(self, *_):
+        if self.chat is not None:
+            in_popup = self.dialog is not None and self.dialog.workspace.indexOf(self.chat) >= 0
+            in_settings = self.section == "설정" and self.settings_page.currentIndex() == 1
+            self.chat.connection_button.setVisible(in_popup or not in_settings)
 
     def _configure_chat(self):
         owner = self.dialog if self.dialog and self.dialog.workspace.indexOf(self.chat) >= 0 else None
@@ -437,6 +447,7 @@ class Workspace(QMainWindow):
         if section in ("연간 업무", "업무 기록"):
             self.plan_panel.select_section(section)
         self.section = section
+        self._update_chat_settings_link()
         self.refresh()
 
     def change_calendar_period(self):

@@ -411,7 +411,7 @@ class TaskChat(QWidget):
             self.commands.record_local_read(question, local)
             self.question.clear()
             self._refresh()
-            self.notice.setText(local)
+            self.notice.clear()
             return
         if session_block_reason():
             self.notice.setText(session_block_reason())

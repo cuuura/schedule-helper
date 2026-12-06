@@ -100,7 +100,7 @@ class LocalCommandQueryTests(TestCase):
                 window.chat.send_button.click()
                 provider.assert_not_called()
                 authorize.assert_not_called()
-            self.assertIn("시설 점검", window.chat.notice.text())
+            self.assertIn("시설 점검", window.chat.history.toPlainText())
             self.assertIn("오늘 일정 알려줘", window.chat.history.toPlainText())
             self.assertEqual(self.store.tasks()[0]["status"], "할 일")
         finally:

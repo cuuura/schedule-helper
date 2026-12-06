@@ -32,6 +32,21 @@ class WindowMovementTests(unittest.TestCase):
         self.assertEqual(self.window.view_month, month)
         self.assertEqual(self.window.pos(), QPoint(5, 7))
 
+    def test_settings_link_tracks_visible_page_and_lookup_has_one_answer(self):
+        self.window.toggle_chat()
+        chat = self.window.chat
+        chat.question.setText("오늘 할 일 알려줘")
+        chat.send_button.click()
+        self.assertIn("찾은 업무가 없습니다", chat.history.toPlainText())
+        self.assertNotIn("찾은 업무가 없습니다", chat.notice.text())
+        self.window.navigate("설정")
+        self.window.settings_page.setCurrentIndex(1)
+        self.assertTrue(chat.connection_button.isHidden())
+        self.window.settings_page.setCurrentIndex(0)
+        self.assertFalse(chat.connection_button.isHidden())
+        self.window.navigate("통합 현황")
+        self.assertFalse(chat.connection_button.isHidden())
+
     def test_new_workspace_fits_screen(self):
         area = self.window.screen().availableGeometry()
         frame = self.window.frameGeometry()

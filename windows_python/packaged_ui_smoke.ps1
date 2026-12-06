@@ -257,7 +257,7 @@ try {
     Start-Application
     $setup = Wait-Window $script:intro
     Press-Control $setup '다음' $button
-    [void](Wait-Control $setup '연결 확인' $button)
+    [void](Wait-Control $setup 'Claude Code 연결 확인' $button)
     Press-Control $setup '다음' $button
     [void](Wait-Control $setup '음성 입력 확인' $null)
     Press-Control $setup '다음' $button
@@ -278,8 +278,14 @@ try {
     Press-Control $window '설정' $navigation
     [void](Wait-Control $window '근무 종료 시각' $null)
     Press-Control $window 'AI 연결·등록' $tab
-    [void](Wait-Control $window '연결 확인' $button)
+    [void](Wait-Control $window 'Claude Code 연결 확인' $button)
+    [void](Wait-Control $window '선택 안 함' $null)
+    [void](Wait-Control $window 'Codex 연결 확인' $button)
     Save-Window $window '02-connection-settings'
+    Press-Control $window 'Codex 사용' $button
+    [void](Wait-Control $window 'Codex · 자료 분석 보류' $null)
+    Save-Window $window '05-codex-selected'
+    Press-Control $window 'Claude Code 사용' $button
     Press-Control $window '업무 기록' $navigation
     [void](Wait-Control $window '검색·기록·보고' $tab)
     Press-Control $window '통합 현황' $navigation

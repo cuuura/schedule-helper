@@ -292,7 +292,7 @@ class NativeTaskChatTests(unittest.TestCase):
                         QTest.keyClick(pane.question, Qt.Key.Key_Return)
                     else:
                         QTest.mouseClick(pane.send_button, Qt.MouseButton.LeftButton)
-                    self.assertIn(expected, pane.notice.text())
+                    self.assertIn(expected, pane.history.toPlainText())
                     self.assertEqual(pane.question.text(), "")
             provider.assert_not_called()
         self.assertFalse(registration)

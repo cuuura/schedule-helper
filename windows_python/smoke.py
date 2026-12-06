@@ -19,6 +19,7 @@ def main(folder):
         db = Path(temp)/"registration.sqlite3"
         with DesktopStore(db) as store:
             store.set_setting("notification_category:교무", "2")
+            store.set_setting("ai_engine", "claude-code")
             ui = QuickInput(store)
             ui.show()
             quote = "성적 입력 점검표를 2027-03-15 17:00까지 제출 · 도착분만 인정"

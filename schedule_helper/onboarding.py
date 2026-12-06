@@ -3,7 +3,7 @@ import re
 from datetime import datetime, timezone
 
 from PySide6.QtWidgets import (
-    QComboBox, QFormLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWizard, QWizardPage,
+    QComboBox, QFormLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWizard, QWizardPage,
 )
 from .desktop_timing import MODE_LABELS
 from .overlay_placement import OverlaySettings, PLACEMENTS
@@ -32,7 +32,12 @@ class SetupWizard(QWizard):
         intro.addWidget(notice)
         engine = self.page_layout("AI 연결", "공식 CLI 설치와 로그인 상태를 확인하세요. 연결은 나중에 설정할 수 있습니다.")
         self.engine = AiSettings(self.store, workspace.refresh_input_engine)
-        engine.addWidget(self.engine)
+        self.engine.engine_changed.connect(workspace.refresh_input_engine)
+        self.engine.engine_changed.connect(workspace.ai_settings.refresh_engine)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.engine)
+        engine.addWidget(scroll)
 
         voice = self.page_layout("음성 입력 확인", "설치형에서 한국어 음성을 시험할 수 있습니다.")
         controller = getattr(workspace, "voice", None)

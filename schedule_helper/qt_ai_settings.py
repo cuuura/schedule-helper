@@ -7,6 +7,7 @@ from PySide6.QtCore import QUrl, Signal, Slot, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QComboBox, QLabel, QFormLayout, QGroupBox, QHBoxLayout, QMessageBox, QToolButton, QWidget
 
+from .ai_selection import CLAUDE, CODEX, engine_label, select_engine, selected_engine
 from .capture_ocr import installed_languages
 from .claude import ClaudeError
 from .codex import ISOLATION_MESSAGE
@@ -15,6 +16,7 @@ from .qt_input import button
 from .transmission import POLICIES, set_policy
 
 _SETUP_GUIDE = "https://code.claude.com/docs/en/setup"
+_CODEX_GUIDE = "https://developers.openai.com/codex/cli/"
 _OCR_GUIDE = "https://tesseract-ocr.github.io/tessdoc/Installation.html"
 _CONNECTION_GUIDANCE = {
     "auth": "설치 확인 · 개인 Claude 구독 로그인이 필요합니다. ‘구독 로그인’을 선택하세요.",
@@ -41,36 +43,53 @@ class AiSettings(QGroupBox):
         self.changed = changed
         form = QFormLayout(self)
         self.analysis_engine = _line()
-        self.use_claude_button = button("Claude Code로 전환", self.use_claude)
-        analysis = QHBoxLayout()
-        analysis.addWidget(self.analysis_engine, 1)
-        analysis.addWidget(self.use_claude_button)
-        form.addRow("사용할 AI", analysis)
-        self.refresh_engine()
+        self.clear_selection = button("선택 해제", lambda: self.choose_engine(None))
+        current = QHBoxLayout()
+        current.addWidget(self.analysis_engine, 1)
+        current.addWidget(self.clear_selection)
+        form.addRow("사용할 에이전트", current)
 
         self.claude_status = _line("연결 확인 전")
+        self.codex_status = _line("연결 확인 전")
         self.claude_registration = _line("합성 자료 등록 검증 전")
-        for status in (self.claude_status, self.claude_registration):
-            status.setObjectName("material")
         self.previous_checks = _line()
-        form.addRow("설치·로그인", self.claude_status)
-        self.claude_check = button("연결 확인", lambda: self.diagnose("claude"), True)
+        self.claude_check = button("연결 확인", lambda: self.diagnose("claude"))
+        self.codex_check = button("연결 확인", lambda: self.diagnose("codex"))
+        self.claude_check.setAccessibleName("Claude Code 연결 확인")
+        self.codex_check.setAccessibleName("Codex 연결 확인")
+        self.use_claude_button = button("Claude Code 사용", lambda: self.choose_engine(CLAUDE))
+        self.use_codex_button = button("Codex 사용", lambda: self.choose_engine(CODEX))
+        for title, status, check, use in (
+            ("Claude Code", self.claude_status, self.claude_check, self.use_claude_button),
+            ("Codex", self.codex_status, self.codex_check, self.use_codex_button),
+        ):
+            row = QHBoxLayout()
+            row.addWidget(status, 1)
+            row.addWidget(check)
+            row.addWidget(use)
+            form.addRow(title, row)
+        form.addRow(_line("연결 확인은 자료를 보내지 않습니다. Codex는 구독 확인이 가능하며 공문 분석은 보류 중입니다."))
+        self.codex_setup = button("Codex 설치·로그인 안내…", lambda: QDesktopServices.openUrl(QUrl(_CODEX_GUIDE)))
+        form.addRow("", self.codex_setup)
+        self.codex_setup.hide()
+        self.claude_details = QGroupBox("Claude Code 로그인·등록 시험")
+        detail_form = QFormLayout(self.claude_details)
         self.claude_login = button("구독 로그인…", lambda: self.diagnose("login"))
         self.claude_setup = button("설치 안내…", lambda: QDesktopServices.openUrl(QUrl(_SETUP_GUIDE)))
         actions = QHBoxLayout()
-        actions.addWidget(self.claude_check)
         actions.addWidget(self.claude_login)
         actions.addWidget(self.claude_setup)
         actions.addStretch()
-        form.addRow(actions)
-        form.addRow(_line("연결 확인은 자료 전송 없이 Claude Code 설치와 구독 로그인을 검사합니다."))
-        form.addRow("등록 시험", self.claude_registration)
+        detail_form.addRow(actions)
+        detail_form.addRow("등록 시험", self.claude_registration)
         self.registration_check = button("합성 공문 등록 시험…", self.open_subscription_probe)
         registration_action = QHBoxLayout()
         registration_action.addWidget(self.registration_check)
         registration_action.addStretch()
-        form.addRow(registration_action)
-        form.addRow(_line("시험은 합성 공문 1건으로 분석부터 임시 저장까지 확인합니다."))
+        detail_form.addRow(registration_action)
+        detail_form.addRow(_line("시험은 Claude에 합성 공문 1건을 보내고 임시 DB에서 등록 결과를 확인합니다."))
+        form.addRow(self.claude_details)
+        self.refresh_engine()
         form.addRow(self.previous_checks)
         self._refresh_previous_checks()
         self.transmission_policy = QComboBox()
@@ -94,10 +113,6 @@ class AiSettings(QGroupBox):
         self.ocr_languages = _line()
         detail.addRow("캡처 OCR", self.ocr_languages)
         detail.addRow(button("OCR 설치 안내…", lambda: QDesktopServices.openUrl(QUrl(_OCR_GUIDE))))
-        detail.addRow("Codex", _line("설치·ChatGPT 로그인 확인 전용 · 자료 분석 보류"))
-        self.codex_status = _line("연결 확인 전")
-        self.codex_check = button("Codex 연결 확인", lambda: self.diagnose("codex"))
-        detail.addRow(self.codex_check, self.codex_status)
         detail.addRow("자동 등록", button("자동 등록 취소…", self.undo))
         form.addRow(self.advanced)
         self.advanced_toggle.toggled.connect(self._show_advanced)
@@ -119,11 +134,11 @@ class AiSettings(QGroupBox):
 
     def diagnose(self, provider):
         status = self.codex_status if provider == "codex" else self.claude_status
+        if provider != "codex":
+            self.claude_details.show()
         status.setText("공식 로그인 창을 준비합니다. 창이 열리면 로그인 절차를 진행하세요." if provider == "login"
                        else "공식 CLI 설치와 구독 로그인 상태를 확인하고 있습니다.")
-        self.claude_check.setEnabled(False)
-        self.claude_login.setEnabled(False)
-        self.codex_check.setEnabled(False)
+        self._enable_diagnostic(provider, False)
 
         def run():
             outcome = ""
@@ -134,6 +149,7 @@ class AiSettings(QGroupBox):
                     report = check_subscription()
                     version = f"Codex {report.version} · " if report.version else ""
                     message = version + report.message
+                    outcome = "verified" if report.subscription else "unverified"
                 else:
                     from .claude import check_subscription, login_subscription
 
@@ -157,14 +173,22 @@ class AiSettings(QGroupBox):
     def _display_connection(self, provider, message, outcome):
         status = self.codex_status if provider == "codex" else self.claude_status
         status.setText(f"{datetime.now():%H:%M} · {message}")
-        self.claude_check.setEnabled(True)
-        self.claude_login.setEnabled(True)
-        self.codex_check.setEnabled(True)
+        self._enable_diagnostic(provider, True)
         if provider == "codex":
+            self.codex_setup.setVisible(outcome != "verified")
+            if outcome == "verified":
+                self._record_success("codex_login_verified_utc")
             return
         self._highlight_next_action(outcome)
         if outcome == "verified":
             self._record_success("claude_login_verified_utc")
+
+    def _enable_diagnostic(self, provider, enabled):
+        if provider == "codex":
+            self.codex_check.setEnabled(enabled)
+        else:
+            self.claude_check.setEnabled(enabled)
+            self.claude_login.setEnabled(enabled)
 
     def _highlight_next_action(self, outcome):
         next_action = {
@@ -180,7 +204,8 @@ class AiSettings(QGroupBox):
 
     def _refresh_previous_checks(self):
         previous = []
-        for label, setting in (("구독 확인", "claude_login_verified_utc"), ("합성 등록", "claude_test_verified_utc")):
+        for label, setting in (("Claude 구독 확인", "claude_login_verified_utc"), ("Claude 합성 등록", "claude_test_verified_utc"),
+                               ("Codex 구독 확인", "codex_login_verified_utc")):
             saved = self.store.get_setting(setting)
             if saved:
                 try:
@@ -199,15 +224,23 @@ class AiSettings(QGroupBox):
         self._refresh_previous_checks()
 
     def refresh_engine(self):
-        codex = self.store.get_setting("ai_engine", "claude-code").lower() == "codex"
-        self.analysis_engine.setText(ISOLATION_MESSAGE if codex else "Claude Code · 선택됨")
-        self.use_claude_button.setVisible(codex)
+        engine = selected_engine(self.store)
+        if engine == CODEX:
+            self.analysis_engine.setText("Codex · 자료 분석 보류")
+            self.analysis_engine.setToolTip(ISOLATION_MESSAGE)
+        else:
+            self.analysis_engine.setText(engine_label(engine) if engine else "선택 안 함")
+            self.analysis_engine.setToolTip("")
+        self.clear_selection.setEnabled(bool(self.store.get_setting("ai_engine")))
+        self.claude_details.setVisible(engine == CLAUDE)
+        self.use_claude_button.setEnabled(engine != CLAUDE)
+        self.use_codex_button.setEnabled(engine != CODEX)
 
-    def use_claude(self):
+    def choose_engine(self, engine):
         try:
-            self.store.set_setting("ai_engine", "claude-code")
+            select_engine(self.store, engine)
         except DatabaseError:
-            self.analysis_engine.setText("AI 분석 설정을 저장하지 못했습니다. 다시 전환해 주세요.")
+            self.analysis_engine.setText("에이전트 선택을 저장하지 못했습니다. 다시 시도해 주세요.")
             return
         self.refresh_engine()
         self.engine_changed.emit()
