@@ -140,6 +140,9 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 self._ensure_schema(product_profile=product_profile,
                                     file_attachments=product_profile if file_attachments is None else file_attachments,
                                     require_existing=require_existing)
+                from .workspace_reset import collect_pending
+
+                collect_pending(self)
         except BaseException:
             self.close()
             raise

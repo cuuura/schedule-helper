@@ -3,6 +3,7 @@
 from hashlib import sha256
 from pathlib import Path
 import re
+import sqlite3
 from uuid import uuid4
 
 from .workspace_settings import settings_table, write_setting
@@ -41,6 +42,7 @@ _KEY_PATTERNS = ("notification_task:*", "task_chat_session/*", "notification_dat
 _DATA_KEYS = ("chat_session", "queued_notifications_v1", "reminder_recovery_counts_v1",
               "reminder_recovery_overdue_v1", "reminder_inactive_interval_v1")
 _GENERATION = "workspace_reset_generation"
+_CLEANUP = "workspace_reset_attachment_cleanup"
 _COUNTS = {
     "tasks": ("tasks",), "sources": ("ai_registration_requests",), "history_imports": ("history_import_drafts",),
     "attachments": ("ai_registration_images", "ai_registration_documents", "history_attachment_files"),
@@ -204,7 +206,29 @@ def clear(db, snapshot, *, batch_id):
         db.execute(f"DELETE FROM {settings} WHERE key GLOB ?", (pattern,))
     for key in _DATA_KEYS:
         write_setting(db, key, None)
-    write_setting(db, _GENERATION, uuid4().hex)
+    generation = uuid4().hex
+    write_setting(db, _GENERATION, generation)
+    if "attachment_objects" in tables and db.execute("SELECT 1 FROM attachment_objects LIMIT 1").fetchone():
+        write_setting(db, _CLEANUP, generation)
     if db.execute("PRAGMA foreign_key_check").fetchone():
         raise ValueError("초기화 후 데이터베이스 연결을 확인하지 못했습니다.")
     return snapshot["counts"]["tasks"]
+
+
+def cleanup_pending(store):
+    return store.get_setting(_CLEANUP) is not None
+
+
+def collect_pending(store):
+    """Retry only recorded, unreferenced app copies after the reset commits."""
+    generation = store.get_setting(_CLEANUP)
+    if generation is None:
+        return True
+    if not store.collect_attachment_objects():
+        return False
+    try:
+        with store._write() as db:
+            db.execute(f"DELETE FROM {settings_table(db)} WHERE key=? AND value=?", (_CLEANUP, generation))
+    except sqlite3.Error:
+        return False
+    return not cleanup_pending(store)

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, mock
 
 from schedule_helper.command_store import CommandService
 from schedule_helper.desktop_store import DesktopStore
@@ -105,6 +105,30 @@ class WorkspaceResetStorageTests(TestCase):
             workspace_reset.clear(db, before, batch_id=None)
         self.assertGreater(self.store.add_manual("초기화 뒤 업무"), task)
 
+    def test_reset_removes_direct_rules_and_approved_learning_but_preserves_learning_preference(self):
+        from schedule_helper import workspace_reset
+        from schedule_helper.operations import save_details
+
+        manual = self.store.save_habit("default_clock", "직접 만든 업무 규칙", "08:15")
+        details = dict(condition="", completion_check="", priority=0, lead_days=0, habit_start_days=2)
+        for _ in range(3):
+            task = self.store.add_manual("반복 교정 업무", "2030-12-31")
+            original = next(item for item in self.store.tasks() if item["id"] == task)
+            save_details(self.store, original, original["title"], original["due"], details, "")
+        self.store.refresh_habit_suggestions()
+        proposal = next(item for item in self.store.habit_suggestions() if item["kind"] == "reminder_start")
+        learned = self.store.accept_habit_suggestion(proposal["id"], proposal["revision"])
+        self.assertEqual({item["id"] for item in self.store.work_habits()}, {manual, learned})
+        self.store.set_setting("rule_auto_learning", "1")
+        before = workspace_reset.examine(self.store._connection, batch_id=None)
+        self.assertEqual(before["counts"]["habits"], 2)
+        with self.store._write() as db:
+            workspace_reset.clear(db, before, batch_id=None)
+        self.assertFalse(self.store.work_habits())
+        self.assertFalse(self.store.habit_suggestions(include_resolved=True))
+        self.assertEqual(self.store.get_setting("rule_auto_learning"), "1")
+        self.assertFalse(self.store._connection.execute("PRAGMA foreign_key_check").fetchall())
+
     def test_attachment_copy_recovery_backup_and_outside_file_have_distinct_lifetimes(self):
         from schedule_helper import workspace_reset
         from schedule_helper.planning import PlanningStore
@@ -136,3 +160,34 @@ class WorkspaceResetStorageTests(TestCase):
             self.assertFalse(store._connection.execute("PRAGMA foreign_key_check").fetchall())
         with DesktopStore(backup, read_only=True) as retained:
             self.assertEqual(retained.source(copy)["images"], [("image/png", png)])
+
+    def test_committed_attachment_cleanup_failure_retries_on_next_writable_open(self):
+        from schedule_helper import workspace_reset
+
+        png = (Path(__file__).resolve().parents[1] / "poc2_fixtures" / "table.png").read_bytes()
+        path = self.path.with_name("locked-attachment.sqlite3")
+        with DesktopStore(path, product_profile=True, file_attachments=True) as store:
+            source = store.create_source(images=[("image/png", png)])
+            root = path.parent / "attachments" / path.name
+            copied = next(root.glob("*/*"))
+            snapshot = workspace_reset.examine(store._connection, batch_id=None)
+            with self.assertRaises(RuntimeError), store._write() as db:
+                workspace_reset.clear(db, snapshot, batch_id=None)
+                self.assertTrue(workspace_reset.cleanup_pending(store))
+                raise RuntimeError("cancel before commit")
+            self.assertFalse(workspace_reset.cleanup_pending(store))
+            with store._write() as db:
+                workspace_reset.clear(db, snapshot, batch_id=None)
+            self.assertIsNone(store.source(source))
+            self.assertTrue(workspace_reset.cleanup_pending(store))
+            with mock.patch("schedule_helper.attachments._relative_to_root", side_effect=PermissionError("file in use")):
+                self.assertFalse(workspace_reset.collect_pending(store))
+            self.assertTrue(workspace_reset.cleanup_pending(store))
+            self.assertTrue(copied.is_file())
+        with DesktopStore(path, read_only=True) as read_only:
+            self.assertTrue(workspace_reset.cleanup_pending(read_only))
+            self.assertTrue(copied.is_file())
+        with DesktopStore(path, product_profile=True, file_attachments=True) as reopened:
+            self.assertFalse(workspace_reset.cleanup_pending(reopened))
+            self.assertFalse(copied.exists())
+        self.assertFalse(list(root.glob("*/*")))
