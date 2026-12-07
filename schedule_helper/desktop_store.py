@@ -883,8 +883,15 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
     @staticmethod
     def _clause_dates(connection, source_id, proposals):
         """A dateless proposal whose condition quotes its own deadline clause gets the date the app computes from it."""
-        none, inferred = _DATE_STATUS.index("none"), _DATE_STATUS.index("inferred")
-        if not any(row[1] is None and row[2] == none and row[4] and row[4]["condition"] and not row[7] for row in proposals):
+        undated = (_DATE_STATUS.index("none"), _DATE_STATUS.index("unreadable"))
+        inferred = _DATE_STATUS.index("inferred")
+
+        def quotes(row):
+            """Quotations of the proposal that could be its own deadline clause: date evidence, then condition."""
+            return [(value, kind) for value, kind in ((row[3], "evidence"), ((row[4] or {}).get("condition"), "condition"))
+                    if value]
+
+        if not any(row[1] is None and row[2] in undated and not row[7] and quotes(row) for row in proposals):
             return proposals
         from .relative_dates import clause_date
 
@@ -894,11 +901,13 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         result = []
         for row in proposals:
             title, due, status, evidence, details, category, section, schedule = row
-            if due is None and status == none and details and details["condition"] and not schedule:
-                if found := clause_date(title, details["condition"], originals, reference):
-                    kept = dict(details, condition=None)
-                    row = (title, found[0], inferred, found[1], kept if kept["due_time"] else None,
-                           category, section, schedule)
+            if due is None and status in undated and not schedule:
+                for quote, kind in quotes(row):
+                    if found := clause_date(title, quote, originals, reference):
+                        kept = dict(details, condition=None) if kind == "condition" else details
+                        row = (title, found[0], inferred, found[1], kept if kept and (kept["due_time"] or kept["condition"]) else None,
+                               category, section, schedule)
+                        break
             result.append(row)
         return result
 

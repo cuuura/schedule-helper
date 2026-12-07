@@ -523,6 +523,35 @@ class EvidenceOnlyDates(Harness):
                 proposal = self.store.source(source)["proposals"][0]
                 self.assertEqual((added, proposal["due_date"], proposal["date_status"]), (0, None, "none"))
 
+    def test_ar16_an_unreadable_date_whose_evidence_is_the_deadline_clause_is_computed(self):
+        from schedule_helper.task_semantics import deadline_note
+        source, status, added = self.live("multi-relative-v4")
+        self.assertEqual((status, added), ("applied", 2))
+        self.assertEqual(self.titles(), {"교무처에 강의계획서 올리기": "2026-12-08", "성적 입력": "2026-12-20"})
+        row = [item for item in self.store.tasks() if item["title"] == "성적 입력"][0]
+        self.assertIn("추론한 날짜(근거: 12/20 성적입력 마감)", deadline_note(row))
+        self.assertEqual(self.pending(source), ["학과회의"])
+
+    def test_ar16_any_undated_status_with_a_clause_quote_gets_the_date_in_review(self):
+        for index, (status, field) in enumerate((("none", "condition"), ("unreadable", "date_evidence"),
+                                                  ("unreadable", "condition"))):
+            with self.subTest(status=status, field=field):
+                folder = TemporaryDirectory()
+                self.addCleanup(folder.cleanup)
+                self.store = DesktopStore(Path(folder.name) / f"u{index}.sqlite3")
+                self.addCleanup(self.store.close)
+                row = dict(title="성적 입력", due_date=None, date_status=status, date_evidence=None)
+                row[field] = "12/20 성적입력 마감"
+                source, _, added = self.run_raw("12/20 성적입력 마감이래", dict(tasks=[row]), mode=0)
+                proposal = self.store.source(source)["proposals"][0]
+                self.assertEqual((added, proposal["due_date"], proposal["date_status"]), (0, "2026-12-20", "inferred"))
+
+    def test_ar16_an_unreadable_date_without_a_computable_clause_stays_unreadable(self):
+        row = dict(title="성적 입력", due_date=None, date_status="unreadable", date_evidence="성적입력 마감 즈음")
+        source, _, _ = self.run_raw("성적입력 마감 즈음", dict(tasks=[row]), mode=0)
+        proposal = self.store.source(source)["proposals"][0]
+        self.assertEqual((proposal["due_date"], proposal["date_status"]), (None, "unreadable"))
+
     def test_ar14_a_quotation_that_is_not_in_the_source_gets_no_dates(self):
         raw = dict(tasks=[task("학과회의", None, schedule=dict(period_evidence="담주 목요일"))])
         source, _, _ = self.run_raw("담주 수요일 3시 학과회의", raw)
