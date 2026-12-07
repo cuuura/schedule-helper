@@ -262,4 +262,4 @@ class TaskRecommendationTests(unittest.TestCase):
             self.assertIn(('권장 착수', task['title'], task['id']), events['2030-03-08'])
             self.assertIn(('마감', task['title'], task['id']), events['2030-03-10'])
             self.assertEqual([signal.detail for signal in _signals(task, 'normal', calendar)],
-                             ['권장 착수일 도래', '내일 마감 · 내부 알림 기준', '오늘 마감 · 내부 알림 기준'])
+                             ['권장 착수일 도래', '2030/3/10(일) 마감 · 시각 미명시'])  # AL-12: Sunday deadline, announced on the Friday before

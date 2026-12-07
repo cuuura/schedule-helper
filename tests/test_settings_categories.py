@@ -167,7 +167,7 @@ class SettingsCategoryTests(unittest.TestCase):
                           "시각 미명시 마감 알림 기준", "여러 업무 알림을 묶는 시간", "적극적 알림 마감 전 분",
                           "조용한 시간 시작", "조용한 시간 종료", "분류별 알림 대상", "분류별 알림 강도",
                           "업무별 알림 대상", "업무별 알림 강도", "근무 예외 날짜", "단축 근무 종료 시각",
-                          "일반 준비 업무 최대 건수", "표시할 화면", "고정할 모니터", "모니터 배치", "패널 높이", "패널 너비", "마우스를 올렸을 때 보이는 정도"],
+                          "마감 임박이 아닌 업무 최대 건수", "표시할 화면", "고정할 모니터", "모니터 배치", "패널 높이", "패널 너비", "마우스를 올렸을 때 보이는 정도"],
             },
             "categories": {"ids": ["meta.categoryAdd", "meta.categoryEdit", "meta.categoryMove", "meta.categoryArchive",
                                    "meta.categoryRestore", "meta.categoryDelete"], "names": ["등록된 업무 구분"]},

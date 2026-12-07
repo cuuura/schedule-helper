@@ -6,7 +6,7 @@ from unittest import TestCase
 
 class GroupingModesTests(TestCase):
     def test_22_simultaneous_notifications_group_or_deliver_individually(self):
-        for grouping, count in (("individual",22), ("combined",1), ("mixed",1)):
+        for grouping, count in (("individual",22), ("combined",1), ("mixed",2)):  # AL-07: mixed sends the first at once, the 21 that follow as one group
             with self.subTest(grouping=grouping):
                 case = timing.DesktopTimingTests()
                 case.setUp()

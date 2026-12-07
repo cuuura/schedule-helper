@@ -21,16 +21,18 @@ from PySide6.QtCore import QDate, QTime, QTimer, Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout, QKeySequenceEdit, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QTimeEdit, QToolButton, QVBoxLayout,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QTimeEdit, QToolButton, QVBoxLayout,
     QWidget,
 )
 
 from .workspace_settings import settings_table, write_setting
 from .desktop_timing import (
-    DEFAULT_AGGRESSIVE_MINUTES, DEFAULT_DATE_ONLY_ALERT_TIME, KST, MODE_LABELS, NotificationPreferences, reminder_stages,
+    DEFAULT_AGGRESSIVE_MINUTES, DEFAULT_DATE_ONLY_ALERT_TIME, KST, MODE_LABELS, NotificationPreferences, quiet_overlap_hint,
+    reminder_stages, stored_setting_problems,
 )
 from .korean_holidays import KOREAN_HOLIDAYS
-from .overlay_placement import (ANCHOR_LABELS, PLACEMENT_EFFECTS, DEFAULT_HOTKEY, DEFAULT_QUICK_HOTKEY, FILTERS, HEIGHT_LABELS, HEIGHT_STEPS, PLACEMENTS,
+from .overlay_placement import (ANCHOR_LABELS, PLACEMENT_EFFECTS, DEFAULT_HOTKEY, DEFAULT_QUICK_HOTKEY, FILTERS, FILTER_EFFECTS,
+                                HEIGHT_LABELS, hotkey_rule_problem, HEIGHT_STEPS, PLACEMENTS,
                                 POSITION_KEYS, SCREEN_RULE_LABELS, SCREEN_RULES, SIZE_KEYS, WIDTH_LABELS, WIDTH_STEPS,
                                 MonitorRef, OverlaySettings, ScreenInfo, anchor_values, find_monitor, hotkey_text,
                                 panel_size, parse_hotkey, place_panel, position_text, resolve_screen, screen_label,
@@ -51,6 +53,7 @@ _REVIEW_LABELS = {"confirm": "항상 확인", "risk": "중요한 것만 확인",
 _REVIEW_TITLE = "AI가 바꿀 때"
 # Stored as hover_transparency (how see-through); shown as 100 - stored (how visible).
 _VISIBLE_TITLE = "마우스를 올렸을 때 보이는 정도"
+_LIMIT_TITLE = "마감 임박이 아닌 업무 최대 건수"
 _REVIEW_EFFECTS = (
     "AI가 제안한 모든 변경을 확인함에서 승인해야 적용합니다.",
     "마감일 변경·업무 취소·삭제·반복 규칙·습관 변경, 여러 업무에 걸친 변경, 끝난 업무의 변경은 확인함에서 승인하고, "
@@ -60,7 +63,8 @@ _REVIEW_EFFECTS = (
 )
 _WORK_END_PATTERN = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 _WORK_END_HINT = ("비워 두면 ‘설정 안 함’입니다. 날짜만 있는 마감은 그 날짜가 지난 뒤에 초과로 표시하고, "
-                  "오늘 마감 알림은 ‘시각 미명시 마감 알림’ 시각에만 나갑니다.")
+                  "오늘 마감 알림은 ‘시각 미명시 마감 알림’ 시각에 나갑니다. 적극적·확실하게 알림의 마감 전 단계도 "
+                  "근무 종료가 없으면 ‘시각 미명시 마감 알림’ 시각을 기준으로 알립니다.")
 # Pseudo setting names for values that are not plain rows of the settings table.
 _LOGIN = "startup.login"
 _REVIEW = "command_review_mode"
@@ -585,7 +589,7 @@ class PreferencesPanel(QWidget):
             ("overlay_side", "패널 위치·크기", None, position_text(current_overlay), position_text(default_overlay)),
             ("overlay_hover_transparency", _VISIBLE_TITLE, None, f"{100 - current_overlay.hover_transparency}%",
              f"{100 - default_overlay.hover_transparency}%"),
-            ("overlay_preparation_limit", "일반 준비 업무 최대 건수", None, f"{current_overlay.preparation_limit}건",
+            ("overlay_preparation_limit", _LIMIT_TITLE, None, f"{current_overlay.preparation_limit}건",
              f"{default_overlay.preparation_limit}건"),
             ("overlay_hotkey", "패널 숨김 단축키", None, hotkey_text(current_overlay.hotkey), hotkey_text(DEFAULT_HOTKEY)),
             ("overlay_quick_hotkey", "빠른 입력 단축키", None, hotkey_text(current_overlay.quick_hotkey),
@@ -653,18 +657,36 @@ class PreferencesPanel(QWidget):
         special_end.setObjectName("prefs.workdayShortEnd")
         special_end.setAccessibleName("단축 근무 종료 시각")
         holiday_label = QLabel()
-        holiday_label.setObjectName("presetHint")
+        holiday_label.setObjectName("prefs.workdayStatus")
+        holiday_label.setStyleSheet("color:#54667b;font-size:9pt;")
         holiday_label.setWordWrap(True)
 
         def resolve_day() -> str:
             return day.date().toString("yyyy-MM-dd")
+
+        def day_status(text: str, override: str) -> str:
+            """What the chosen day is: weekday, holiday name or the user's own setting."""
+            from datetime import date as _date
+            chosen = _date.fromisoformat(text)
+            weekday = "월화수목금토일"[chosen.weekday()] + "요일"
+            holiday = KOREAN_HOLIDAYS.get(text)
+            default_off = chosen.weekday() >= 5 or holiday is not None
+            if override == "holiday":
+                return f"{weekday} · 쉬는 날(직접 지정)"
+            if override == "workday":
+                return f"{weekday} · 근무일(직접 지정)" + (f" · 원래 {holiday}" if holiday else " · 원래 쉬는 날" if default_off else "")
+            if override.startswith("short:"):
+                return f"{weekday} · 단축 근무일(직접 지정) {override[6:]}까지"
+            if holiday:
+                return f"{holiday} · 공휴일(쉬는 날)"
+            return f"{weekday} · 쉬는 날" if default_off else f"{weekday} · 근무일"
 
         def show(value):
             kind.setCurrentIndex(3 if value.startswith("short:") else {"holiday": 1, "workday": 2}.get(value, 0))
             if value.startswith("short:"):
                 special_end.setTime(QTime.fromString(value[6:], "HH:mm"))
             special_end.setEnabled(kind.currentIndex() == 3)
-            holiday_label.setText(KOREAN_HOLIDAYS.get(resolve_day(), "토·일과 1948–2100년 한국 공휴일이 기본 휴무일입니다."))
+            holiday_label.setText(day_status(resolve_day(), value))
 
         load_day = self._bind("workday", lambda: (resolve_day(), store.get_setting("workday_override:" + resolve_day()) or ""),
                               lambda value: show(value[1]))
@@ -680,6 +702,47 @@ class PreferencesPanel(QWidget):
         special_end.editingFinished.connect(lambda: commit_day() if kind.currentIndex() == 3 else None)
         form.addRow("날짜별 예외", self._with_error("workday", _line(day, kind, special_end), kind))
         form.addRow("", holiday_label)
+        exceptions = QListWidget()
+        exceptions.setObjectName("prefs.workdayList")
+        exceptions.setAccessibleName("지정한 날짜별 예외")
+        exceptions.setMaximumHeight(120)
+        remove = _button("선택한 예외 지우기", lambda: None, "prefs.workdayRemove")
+        remove.setEnabled(False)
+        remove.setAccessibleName("선택한 날짜 예외 지우기")
+
+        def rows():
+            found = store._connection.execute(
+                f"SELECT key,value FROM {settings_table(store._connection)} WHERE key GLOB 'workday_override:*' ORDER BY key")
+            return tuple((key.split(":", 1)[1], value) for key, value in found)
+
+        def show_rows(items):
+            exceptions.clear()
+            for text, override in items:
+                try:
+                    from datetime import date as _date
+                    weekday = "월화수목금토일"[_date.fromisoformat(text).weekday()]
+                except ValueError:
+                    weekday = "?"
+                label = {"holiday": "휴무일", "workday": "일반 근무일"}.get(override)
+                label = label or (f"단축 근무일 {override[6:]}" if override.startswith("short:") else override)
+                item = QListWidgetItem(f"{text}({weekday}) · {label}", exceptions)
+                item.setData(Qt.ItemDataRole.UserRole, text)
+            remove.setEnabled(exceptions.currentItem() is not None)
+
+        load_rows = self._bind("workdayList", rows, show_rows)
+
+        def remove_selected():
+            item = exceptions.currentItem()
+            if item is None or self._syncing:
+                return
+            self._commit("workday", "날짜별 근무 예외", {"workday_override:" + item.data(Qt.ItemDataRole.UserRole): None})
+            load_rows(True)
+
+        remove.clicked.connect(remove_selected)
+        exceptions.currentItemChanged.connect(lambda current, _: remove.setEnabled(current is not None))
+        exceptions.itemActivated.connect(lambda item: day.setDate(QDate.fromString(item.data(Qt.ItemDataRole.UserRole), "yyyy-MM-dd")))
+        form.addRow("지정한 예외", exceptions)
+        form.addRow("", remove)
         return work
 
     def _notification_settings(self) -> QWidget:
@@ -794,6 +857,14 @@ class PreferencesPanel(QWidget):
 
         date_only.editingFinished.connect(commit_date_only)
         alert_form.addRow("시각 미명시 마감 알림", self._with_error("dateOnly", date_only, date_only))
+        date_only_hint = QLabel()
+        date_only_hint.setObjectName("prefs.dateOnlyHint")
+        date_only_hint.setStyleSheet("color:#54667b;font-size:9pt;")
+        date_only_hint.setWordWrap(True)
+        date_only_hint.hide()
+        self._bind("dateOnlyHint", lambda: quiet_overlap_hint(store),
+                   lambda text: (date_only_hint.setText(text), date_only_hint.setVisible(bool(text))))
+        alert_form.addRow("", date_only_hint)
         self._add_override(alert_form, "분류별", "notification_category:", "overrideCategory",
                            lambda: [("미분류", ""), *((name, name) for name in store.ai_categories())], logged=True)
 
@@ -822,6 +893,15 @@ class PreferencesPanel(QWidget):
         end.setMaximumWidth(90)
         end.setAccessibleName("근무 종료 시각")
         end.setAccessibleDescription("날짜만 있는 마감의 초과 판단에 적용하는 일반 근무 종료입니다. 비우면 설정 안 함입니다.")
+        problems = QLabel()
+        problems.setObjectName("prefs.storedProblems")
+        problems.setProperty("fieldError", True)
+        problems.setWordWrap(True)
+        problems.setTextFormat(Qt.TextFormat.PlainText)
+        problems.setAccessibleName("읽을 수 없는 저장값")
+        problems.hide()
+        self._bind("storedProblems", lambda: tuple(stored_setting_problems(self.store).values()),
+                   lambda texts: (problems.setText("\n".join(texts)), problems.setVisible(bool(texts))))
         end_hint = QLabel(_WORK_END_HINT)
         end_hint.setObjectName("prefs.workEndHint")
         end_hint.setProperty("presetHint", True)
@@ -847,6 +927,7 @@ class PreferencesPanel(QWidget):
         end_layout.addWidget(self._error_line("workEnd", end))
         system_form.addRow("근무 종료 시각", end_holder)
         system_form.addRow(end_hint)
+        system_form.addRow(problems)
         startup = QCheckBox("Windows 로그인 시 실행")
         startup.setObjectName("prefs.login")
         self._startup = startup
@@ -887,6 +968,26 @@ class PreferencesPanel(QWidget):
         self._bind("hotkey", lambda: OverlaySettings.read(store).hotkey,
                    lambda value: self._shortcut.setKeySequence(QKeySequence(hotkey_text(value))))
         self._shortcut.editingFinished.connect(self._commit_hotkey)
+        self._hide_warning = QLabel()
+        self._hide_warning.setObjectName("prefs.warn.hideHotkey")
+        self._hide_warning.setProperty("fieldError", True)
+        self._hide_warning.setWordWrap(True)
+        self._hide_warning.setTextFormat(Qt.TextFormat.PlainText)
+        self._hide_warning.setAccessibleName("단축키 경고")
+        self._hide_warning.hide()
+        system_form.addRow("", self._hide_warning)
+        self._rule_warning = QLabel()
+        self._rule_warning.setObjectName("prefs.warn.hotkeyRule")
+        self._rule_warning.setProperty("fieldError", True)
+        self._rule_warning.setWordWrap(True)
+        self._rule_warning.setTextFormat(Qt.TextFormat.PlainText)
+        self._rule_warning.setAccessibleName("단축키 규칙 경고")
+        self._rule_warning.hide()
+        system_form.addRow("", self._rule_warning)
+        self._bind("hideHotkeyWarning", self._hide_hotkey_warning, lambda text: (self._hide_warning.setText(text),
+                                                                                  self._hide_warning.setVisible(bool(text))))
+        self._bind("hotkeyRule", self._hotkey_rule_warning, lambda text: (self._rule_warning.setText(text),
+                                                                           self._rule_warning.setVisible(bool(text))))
         quick_row = self._with_error("quickHotkey", _line(self._quick_shortcut), self._quick_shortcut)
         self._quick_warning = QLabel("다른 프로그램이 사용 중이라 업무 비서 창 안에서만 동작합니다. 다른 키로 바꿔 보세요.")
         self._quick_warning.setObjectName("prefs.warn.quickHotkey")
@@ -903,6 +1004,22 @@ class PreferencesPanel(QWidget):
                    lambda failed: self._quick_warning.setVisible(bool(failed)))
         self._quick_shortcut.editingFinished.connect(self._commit_quick_hotkey)
         layout.addWidget(system)
+
+    def _hide_hotkey_warning(self) -> str:
+        live = self._overlay() if self._overlay else None
+        wanted = getattr(live, "hide_hotkey_failed", "")
+        if not wanted:
+            return ""
+        active = getattr(live, "hide_hotkey_active", wanted)
+        if active == wanted:
+            return f"다른 프로그램이 사용 중이라 {wanted}를 전역 키로 등록하지 못했습니다. 업무 비서 창 안에서만 동작합니다. 다른 키로 바꿔 보세요."
+        return f"다른 프로그램이 사용 중이라 {wanted} 대신 {active}로 등록했습니다. 다른 키로 바꿔 보세요."
+
+    def _hotkey_rule_warning(self) -> str:
+        settings = OverlaySettings.read(self.store)
+        found = [f"{name}: {problem}" for name, key in (("패널 숨김 단축키", settings.hotkey), ("빠른 입력 단축키", settings.quick_hotkey))
+                 if (problem := hotkey_rule_problem(key))]
+        return "저장된 단축키가 현재 규칙에 맞지 않습니다. 계속 쓸 수는 있지만 바꾸기를 권합니다.\n" + "\n".join(found) if found else ""
 
     def _quick_hotkey_failed(self) -> bool:
         live = self._overlay() if self._overlay else None
@@ -1012,7 +1129,7 @@ class PreferencesPanel(QWidget):
                lambda index: self._commit("notificationMode", "알림 강도", {"notification_mode": str(index)}),
                _ALERT_EFFECTS)
         overlay_option("placement", "패널 표시 방식", "panelPlacement", PLACEMENTS, PLACEMENT_EFFECTS)
-        overlay_option("content", "패널에 표시할 업무", "panelContent", FILTERS)
+        overlay_option("content", "패널에 표시할 업무", "panelContent", FILTERS, FILTER_EFFECTS)
         from .command_store import review_mode
 
         option("reviewMode", _REVIEW_TITLE, tuple(_REVIEW_LABELS[mode] for mode in _REVIEW_ORDER),
@@ -1058,11 +1175,11 @@ class PreferencesPanel(QWidget):
         store = self.store
         limit = QSpinBox()
         limit.setObjectName("prefs.preparationLimit")
-        limit.setRange(0, 99)
-        limit.setAccessibleName("일반 준비 업무 최대 건수")
+        limit.setRange(1, 99)
+        limit.setAccessibleName(_LIMIT_TITLE)
         transparency = QSpinBox()
         transparency.setObjectName("prefs.transparency")
-        transparency.setRange(0, 100)
+        transparency.setRange(10, 100)  # the panel stays at least 10 % visible under the pointer
         transparency.setSuffix(" %")
         transparency.setAccessibleName(_VISIBLE_TITLE)
         self._bind("preparationLimit", lambda: OverlaySettings.read(store).preparation_limit, limit.setValue)
@@ -1168,7 +1285,7 @@ class PreferencesPanel(QWidget):
 
         def commit_limit():
             if not self._syncing and limit.value() != OverlaySettings.read(store).preparation_limit:
-                self._commit("preparationLimit", "일반 준비 업무 최대 건수",
+                self._commit("preparationLimit", _LIMIT_TITLE,
                              {_OVERLAY_FIELDS["preparation_limit"]: str(limit.value())})
 
         def commit_rule(rule):
@@ -1245,7 +1362,22 @@ class PreferencesPanel(QWidget):
         form.addRow(picture_hint)
         form.addRow("패널 높이", self._with_error("heightStep", height, height))
         form.addRow("패널 너비", self._with_error("widthStep", width, width))
-        form.addRow("일반 준비 업무 최대 건수", self._with_error("preparationLimit", limit, limit))
+        limit_reason = QLabel()
+        limit_reason.setObjectName("prefs.limitReason")
+        limit_reason.setStyleSheet("color:#54667b;font-size:9pt;")
+        limit_reason.setWordWrap(True)
+        limit_reason.hide()
+
+        def show_limit_use(content):
+            useful = content in (2, 3)
+            limit.setEnabled(useful)
+            limit_reason.setText("" if useful else f"‘{FILTERS[content]}’에서는 건수와 상관없이 정해진 업무를 모두 보여 "
+                                                    "이 설정이 쓰이지 않습니다.")
+            limit_reason.setVisible(not useful)
+
+        self._bind("limitUse", lambda: OverlaySettings.read(store).content, show_limit_use)
+        form.addRow(_LIMIT_TITLE, self._with_error("preparationLimit", limit, limit))
+        form.addRow("", limit_reason)
         form.addRow(_VISIBLE_TITLE, self._with_error("transparency", transparency, transparency))
         form.addRow("기본 단축키 복원", _line(_button("기본 단축키", restore_default_hotkey, "prefs.hotkeyDefault")))
         if self._overlay is not None:

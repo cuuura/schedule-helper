@@ -72,7 +72,7 @@ class OverlayPlacementTests(unittest.TestCase):
         group = lambda due, status: 0 if "초과" in status else 5
         self.assertEqual([task[0] for task in select_tasks(tasks, 0, group)], [11])
         self.assertEqual([task[0] for task in select_tasks(tasks, 2, group)], [11, 10])
-        self.assertEqual(select_tasks(((12,"먼 마감","2031-02-04","할 일",0),), 0, group), [])
+        self.assertEqual([task[0] for task in select_tasks(((12,"먼 마감","2031-02-04","할 일",0),), 0, group)], [12])  # AL-02: 마감만 lists every dated task
         self.assertEqual([task[0] for task in select_tasks(tasks, 3, group)], [11, 10, 1, 2, 3, 4])
         self.assertEqual(len(select_tasks(tasks, 1, group)), 10)
 

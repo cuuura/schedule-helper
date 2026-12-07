@@ -25,6 +25,7 @@ _OVERDUE_KEY = "reminder_recovery_overdue_v1"
 _INACTIVE_KEY = "reminder_inactive_interval_v1"
 _INACTIVE_GAP = timedelta(minutes=2)
 _PREPARATION_NOTICE_TIME = time(9)
+QUIET_BATCH_TITLE = "조용한 시간 동안 챙길 업무"
 DEFAULT_DATE_ONLY_ALERT_TIME = time(17)
 ANNUAL_SNOOZE_PREFIX = "annual_preparation_snooze:"
 
@@ -33,6 +34,15 @@ def _time(value: str | None) -> time | None:
     if not value:
         return None
     return time.fromisoformat(value)
+
+
+def _safe_time(value: str | None) -> time | None:
+    """`_time` for stored settings: a value that is not a clock time means "not set" instead of an exception."""
+    try:
+        parsed = _time(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed is None or parsed.tzinfo is None else None
 
 
 def _utc(value: str | None) -> datetime | None:
@@ -60,7 +70,7 @@ class WorkdayCalendar:
     def end_on(self, day: date) -> time | None:
         setting = self.overrides.get(day.isoformat(), "")
         if setting.startswith("short:"):
-            return _time(setting[6:])
+            return _safe_time(setting[6:])
         return self.normal_end if self.working(day) else None
 
     def subtract_workdays(self, day: date, count: int) -> date:
@@ -84,9 +94,49 @@ class WorkdayCalendar:
         return datetime.combine(day, target, KST) if target is not None else None
 
 
+def _override_ok(value: str) -> bool:
+    return value in ("holiday", "workday") or (value.startswith("short:") and _safe_time(value[6:]) is not None)
+
+
 def read_workday_calendar(store: Any) -> WorkdayCalendar:
+    """The work calendar; a stored value that cannot be read is ignored (see `stored_setting_problems`)."""
     rows = store._connection.execute(f"SELECT key,value FROM {settings_table(store._connection)} WHERE key GLOB 'workday_override:*'")
-    return WorkdayCalendar(_time(store.get_setting("work_end")), {key.split(":", 1)[1]: value for key, value in rows})
+    overrides = {key.split(":", 1)[1]: value for key, value in rows if _override_ok(value)}
+    return WorkdayCalendar(_safe_time(store.get_setting("work_end")), overrides)
+
+
+def _quiet_window(setting: str | None) -> tuple[time, time] | None:
+    parts = (setting or "").split("/")
+    if len(parts) != 2:
+        return None
+    start, end = _safe_time(parts[0]), _safe_time(parts[1])
+    return (start, end) if start is not None and end is not None and start != end else None
+
+
+def stored_setting_problems(store: Any) -> dict[str, str]:
+    """`{setting key: what is wrong and what is used instead}` for stored values the timing code cannot read."""
+    problems = {}
+    quiet = store.get_setting("notification_quiet_hours")
+    if quiet and _quiet_window(quiet) is None:
+        problems["notification_quiet_hours"] = f"조용한 시간 ‘{quiet}’을 읽을 수 없어 조용한 시간 없이 동작합니다(기본값). 다시 지정하세요."
+    end = store.get_setting("work_end")
+    if end and _safe_time(end) is None:
+        problems["work_end"] = f"근무 종료 시각 ‘{end}’을 읽을 수 없어 설정 안 함(기본값)으로 동작합니다. 다시 입력하세요."
+    rows = store._connection.execute(f"SELECT key,value FROM {settings_table(store._connection)} WHERE key GLOB 'workday_override:*'")
+    for key, value in rows:
+        if not _override_ok(value):
+            problems[key] = f"{key.split(':', 1)[1]}의 근무 예외 ‘{value}’을 읽을 수 없어 기본 달력(기본값)을 씁니다. 다시 지정하세요."
+    return problems
+
+
+def quiet_overlap_hint(store: Any) -> str:
+    """Why the date-only alert time is held back, when it lies inside the quiet hours; empty otherwise."""
+    options = NotificationPreferences(store)
+    probe = datetime.combine(date(2026, 1, 5), options.date_only_alert, KST)
+    if not options.quiet_at(probe):
+        return ""
+    return (f"‘시각 미명시 마감 알림’ {options.date_only_alert:%H:%M}은 조용한 시간 안입니다. "
+            "이 알림은 조용한 시간이 끝난 뒤 한꺼번에 알립니다.")
 
 
 def holiday_labels(calendar: WorkdayCalendar, start: date, end: date) -> dict[str, str]:
@@ -129,18 +179,16 @@ class NotificationPreferences:
             self.aggressive_minutes = reminder_stages(self.values["notification_aggressive_minutes"])
         except (KeyError, ValueError):
             self.aggressive_minutes = DEFAULT_AGGRESSIVE_MINUTES
-        try:
-            self.date_only_alert = _time(self.values.get("notification_date_only_time"))
-        except ValueError:
-            self.date_only_alert = None
-        if self.date_only_alert is None or self.date_only_alert.tzinfo is not None:
-            self.date_only_alert = DEFAULT_DATE_ONLY_ALERT_TIME
+        self.date_only_alert = _safe_time(self.values.get("notification_date_only_time")) or DEFAULT_DATE_ONLY_ALERT_TIME
+        self.quiet = _quiet_window(self.values.get("notification_quiet_hours"))
 
     def batchable(self, signal):
         grouping = self.values.get("notification_grouping", "mixed")
         if signal.snoozed or grouping == "individual":
             return False
-        return grouping == "combined" or signal.batchable
+        if grouping == "combined":  # an exact deadline is never held back for a group
+            return not (signal.detail == "마감 시각 도달" and signal.date_only is None)
+        return signal.batchable
 
     @property
     def group_minutes(self):
@@ -155,12 +203,18 @@ class NotificationPreferences:
         return "normal"
 
     def quiet_at(self, moment: datetime) -> bool:
-        setting = self.values.get("notification_quiet_hours")
-        if not setting:
+        if self.quiet is None:
             return False
-        start, end = (_time(part) for part in setting.split("/"))
+        start, end = self.quiet
         local = moment.astimezone(KST).time()
-        return (start <= local < end if start < end else (local >= start or local < end)) if start != end else False
+        return start <= local < end if start < end else (local >= start or local < end)
+
+    def quiet_end_after(self, moment: datetime) -> datetime:
+        """The instant the quiet hours that contain `moment` end."""
+        end = self.quiet[1]
+        local = moment.astimezone(KST)
+        candidate = datetime.combine(local.date(), end, KST)
+        return candidate if candidate > local else candidate + timedelta(days=1)
 
 
 @dataclass(frozen=True)
@@ -260,15 +314,26 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
     cutoff = calendar.cutoff(day, exact)
     advance = datetime.combine(day, date_only_alert, KST)
     date_only = exact is None and reminder is None
+    notice_urgent = task.get("priority") == 2
     if date_only and day > date.min:
-        previous_day = datetime.combine(day - timedelta(days=1), date_only_alert, KST)
-        yield from signal(previous_day, "내일 마감 · 내부 알림 기준", task.get("priority") == 2, date_only=day)
-    if cutoff is None:
-        if date_only:
-            yield from signal(advance, "오늘 마감 · 내부 알림 기준", task.get("priority") == 2, date_only=day)
-        return
+        # The day before is announced on that day; when it is a rest day, on the last workday before it (the text
+        # then names the real deadline day).
+        eve = day - timedelta(days=1)
+        if calendar.working(eve):
+            yield from signal(datetime.combine(eve, date_only_alert, KST), "내일 마감 · 시각 미명시", notice_urgent, date_only=day)
+        elif (before := calendar.preparation_day(eve)) is not None:
+            at = datetime.combine(before, date_only_alert, KST)
+            if created is not None and created > at and created.astimezone(KST).date() <= eve:
+                at = created  # registered after that workday's alert time (e.g. at the weekend): announced on registering
+            yield from signal(at, f"{schedule_date(day, current_day())} 마감 · 시각 미명시", notice_urgent, date_only=day)
     primary = None
-    if date_only or mode == "normal":
+    if cutoff is None:
+        # Without a work end the date-only alert time stands in for it, so that the staged alerts exist too.
+        if not (date_only and calendar.working(day)):
+            return
+        primary = cutoff = advance
+        yield from signal(advance, "오늘 마감 · 시각 미명시", notice_urgent, date_only=day)
+    elif date_only or mode == "normal":
         warning = date_only and advance < cutoff and (created is None or created <= advance)
         primary = advance if warning else cutoff
         yield from signal(primary, "오늘 마감 · 사전 경고" if warning else "마감 시각 도달",
@@ -333,7 +398,7 @@ def decorate_tasks(tasks: Iterable[Mapping[str, Any]], calendar: WorkdayCalendar
             task["deadline_status"] = overdue_label(reason)
         reminder = _utc(task.get("reminder_utc"))
         highlight = bool(cutoff and timedelta(0) < cutoff - moment <= timedelta(hours=1) and options
-                         and options.mode(task) == "aggressive" and not options.quiet_at(moment))
+                         and options.mode(task) == "aggressive")
         task["urgent_alert"] = highlight
         label = None
         if overdue:
@@ -375,6 +440,7 @@ class ReminderRuntime:
         self.overlay = overlay
         self._clock = clock or (lambda: datetime.now(UTC))
         self._previous: datetime | None = None
+        self._window_end: datetime | None = None  # end of the group window that the last immediate alert opened
         self._recovering = True
         if hasattr(overlay, "set_resume_callback"):
             overlay.set_resume_callback(self.resume)
@@ -400,11 +466,13 @@ class ReminderRuntime:
                 db.execute(f"DELETE FROM {settings_table(db)} WHERE key=?", (key,))
 
     @staticmethod
-    def _load_queue(db, tasks, options, calendar) -> dict[int, tuple[_Signal, datetime]]:
+    def _load_queue(db, tasks, options, calendar) -> dict[int, tuple[_Signal, datetime, bool]]:
+        """`{task id: (signal, release time, held for the end of quiet hours)}`."""
         saved = db.execute(f"SELECT value FROM {settings_table(db)} WHERE key=?", (_QUEUE_KEY,)).fetchone()
         queued = {}
         if saved is not None:
-            for task_id, at, release, detail, urgent, snoozed in json.loads(saved[0]):
+            for task_id, at, release, detail, urgent, snoozed, *rest in json.loads(saved[0]):
+                held = bool(rest and rest[0])
                 task = tasks.get(task_id)
                 if task is None or options.mode(task) == "quiet":
                     continue
@@ -416,14 +484,14 @@ class ReminderRuntime:
                     continue
                 signal = matching or _Signal(task_id, moment, task["title"], detail, mode, urgent, snoozed,
                                              task.get("completion_check") or "", _deadline_label(task, calendar))
-                queued[task_id] = signal, _utc(release) if options.batchable(signal) else moment
+                queued[task_id] = signal, _utc(release) if held or options.batchable(signal) else moment, held
         return queued
 
     @staticmethod
     def _save_queue(db, queued) -> None:
         if queued:
-            packed = json.dumps([(key, _stamp(signal.at), _stamp(release), signal.detail, signal.urgent, signal.snoozed)
-                                 for key, (signal, release) in queued.items()], ensure_ascii=False)
+            packed = json.dumps([(key, _stamp(signal.at), _stamp(release), signal.detail, signal.urgent, signal.snoozed, held)
+                                 for key, (signal, release, held) in queued.items()], ensure_ascii=False)
             db.execute(f"INSERT INTO {settings_table(db)}(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE "
                        "SET value=excluded.value WHERE value<>excluded.value", (_QUEUE_KEY, packed))
         else:
@@ -500,13 +568,16 @@ class ReminderRuntime:
             checkpoint = db.execute("SELECT through_utc FROM reminder_checkpoint WHERE id=1").fetchone()
             previous = _utc(checkpoint[0]) if checkpoint is not None else None
             queued = self._load_queue(db, open_tasks, options, calendar)
-            batch_ends = {release for signal, release in queued.values() if options.batchable(signal)}
+            batch_ends = {release for signal, release, held in queued.values() if options.batchable(signal) and not held}
+            fresh: list[_Signal] = []
             if recovery:
                 newly_unknown = db.execute("UPDATE notification_dispatch SET state='unknown' WHERE state='attempting'").rowcount
-                recovered_alerts = bool(newly_unknown or queued)
-                for signal, _ in queued.values():
+                lost = [signal for signal, _, held in queued.values() if not held]
+                recovered_alerts = bool(newly_unknown or lost)
+                for signal in lost:
                     recovered_rechecks += self._missed(db, signal)
-                queued.clear()
+                # What quiet hours are holding was recorded as missed already and is still announced when they end.
+                queued = {key: entry for key, entry in queued.items() if entry[2]}
             snoozes = {task_id: (_utc(value), value) for task_id, value in db.execute("SELECT task_id,due_utc FROM notification_snoozes")}
             if previous is not None and now > previous:
                 for task_id, task in open_tasks.items():
@@ -531,23 +602,18 @@ class ReminderRuntime:
                         else:
                             signals = []
                     ready = [item for item in signals if previous < item.at <= now and (created is None or created <= item.at)
-                             and not options.quiet_at(item.at) and not self._seen_date_only(db, item)]
+                             and not self._seen_date_only(db, item)]
                     if recovery:
                         for item in {event.at: event for event in ready if event.detail != "대기 재확인"}.values():
                             self._missed(db, item)
                             recovered_alerts = True
-                    elif ready and not quiet_now:
-                        signal = max(ready, key=lambda item: (item.at, item.urgent))
-                        release = signal.at
-                        if options.batchable(signal):
-                            release = min((end for end in batch_ends if signal.at <= end),
-                                          default=signal.at + timedelta(minutes=options.group_minutes))
-                            batch_ends.add(release)
-                        queued[task_id] = signal, release
-            if quiet_now:
-                queued.clear()
-            else:
-                self._claim_released(db, queued, deliveries, now, options)
+                    elif ready:
+                        fresh.append(max(ready, key=lambda item: (item.at, item.urgent)))
+                for signal in sorted(fresh, key=lambda item: (item.at, not item.urgent)):
+                    self._enqueue(db, queued, signal, options, batch_ends, now, quiet_now)
+            held_ids: set[int] = set()
+            if not quiet_now:
+                self._claim_released(db, queued, deliveries, held_ids, now, options)
             self._save_queue(db, queued)
             if recovery and (recovered_rechecks or new_occurrences):
                 rechecks, occurrences, seen_rechecks, seen_occurrences = self._recovery_counts(db)
@@ -566,14 +632,55 @@ class ReminderRuntime:
         self._previous = max(self._previous or now, now)
         self._recovering = False
         self._offer_recovery()
-        self._display(deliveries)
+        self._display(deliveries, held_ids)
         return decorate_tasks(tasks, calendar, now, options)
 
-    def _claim_released(self, db, queued, deliveries, now, options):
+    def _enqueue(self, db, queued, signal, options, batch_ends, now, quiet_now) -> None:
+        """Decide when `signal` is shown: at once, with the group that follows the first alert, or after quiet hours."""
+        held = quiet_now or options.quiet_at(signal.at)
+        release = signal.at
+        if held:
+            release = options.quiet_end_after(signal.at if options.quiet_at(signal.at) else now)
+        elif options.batchable(signal):
+            window = timedelta(minutes=options.group_minutes)
+            if options.values.get("notification_grouping", "mixed") == "combined":
+                release = min((end for end in batch_ends if signal.at <= end), default=signal.at + window)
+                batch_ends.add(release)
+            elif self._window_end is not None and signal.at <= self._window_end:
+                release = self._window_end  # follows the alert that opened the window: sent together at its end
+            else:
+                self._window_end = signal.at + window  # the first alert goes out now and opens the window
+            if options.quiet_at(release):
+                held, release = True, options.quiet_end_after(release)
+        if held:
+            self._missed(db, signal)  # kept for the recovery summary as well
+        queued[signal.task_id] = signal, release, held
+
+    @staticmethod
+    def _claim(db, signal) -> int | None:
+        claim = db.execute(
+            """INSERT OR IGNORE INTO notification_dispatch(task_id,intended_utc,state)
+               SELECT id,?,'attempting' FROM tasks WHERE id=? AND completed_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=tasks.id)""",
+            (_stamp(signal.at), signal.task_id),
+        )
+        return claim.lastrowid if claim.rowcount else None
+
+    def _claim_released(self, db, queued, deliveries, held_ids, now, options):
         available = getattr(self.overlay, "can_show_reminder", lambda _: True)
         channel = getattr(self.overlay, "reminder_channel", lambda mode: "card" if mode == "persistent" else "tray")
+        # What quiet hours held back goes out as one batch, in the strongest mode among its alerts.
+        held = sorted((signal for signal, release, hold in queued.values() if hold and release <= now), key=lambda s: s.at)
+        if held and available(max((signal.mode for signal in held), key=MODES.index)):
+            for signal in held:
+                del queued[signal.task_id]
+                if (identifier := self._claim(db, signal)) is not None:
+                    self._mark_date_only(db, signal)
+                    deliveries.append((signal, identifier))
+                    held_ids.add(identifier)
         claimed_channels = {}
-        ordered = sorted(queued.values(), key=lambda entry: (not entry[0].urgent, options.batchable(entry[0]), entry[1], entry[0].at))
+        ordered = sorted(((signal, release) for signal, release, hold in queued.values() if not hold),
+                         key=lambda entry: (not entry[0].urgent, options.batchable(entry[0]), entry[1], entry[0].at))
         for signal, release in ordered:
             surface = channel(signal.mode)
             if release > now or not available(signal.mode):
@@ -581,34 +688,36 @@ class ReminderRuntime:
             batch_key = release if options.batchable(signal) else None
             if surface in claimed_channels and (batch_key is None or claimed_channels[surface] != batch_key):
                 continue
-            claim = db.execute(
-                """INSERT OR IGNORE INTO notification_dispatch(task_id,intended_utc,state)
-                   SELECT id,?,'attempting' FROM tasks WHERE id=? AND completed_at IS NULL
-                   AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=tasks.id)""",
-                (_stamp(signal.at), signal.task_id),
-            )
+            identifier = self._claim(db, signal)
             del queued[signal.task_id]
-            if claim.rowcount:
+            if identifier is not None:
                 self._mark_date_only(db, signal)
                 claimed_channels[surface] = batch_key
-                deliveries.append((signal, claim.lastrowid))
+                deliveries.append((signal, identifier))
 
-    def _display(self, deliveries: list[tuple[_Signal, int]]) -> None:
-        persistent = [item for item in deliveries if item[0].mode == "persistent"]
-        regular = [item for item in deliveries if item[0].mode != "persistent"]
-        batches = [batch for batch in (regular, persistent) if batch]
-        for batch in sorted(batches, key=lambda items: not any(signal.urgent for signal, _ in items)):
+    def _display(self, deliveries: list[tuple[_Signal, int]], held_ids=frozenset()) -> None:
+        held = [item for item in deliveries if item[1] in held_ids]
+        rest = [item for item in deliveries if item[1] not in held_ids]
+        persistent = [item for item in rest if item[0].mode == "persistent"]
+        regular = [item for item in rest if item[0].mode != "persistent"]
+        batches = [(batch, False) for batch in (regular, persistent) if batch]
+        batches.sort(key=lambda entry: not any(signal.urgent for signal, _ in entry[0]))
+        if held:
+            batches.insert(0, (held, True))
+        for batch, after_quiet in batches:
             batch.sort(key=lambda pair: (not pair[0].urgent, pair[0].at))
             first = batch[0][0]
             ids = [dispatch_id for _, dispatch_id in batch]
             postponements = [(signal.task_id, 60 if signal.mode == "normal" else 10,
                               signal.detail == "권장 착수일 도래") for signal, _ in batch]
-            title = first.title if len(batch) == 1 else f"챙길 업무 {len(batch)}건"
-            if len(batch) == 1:
+            mode = max((signal.mode for signal, _ in batch), key=MODES.index) if after_quiet else first.mode
+            single = len(batch) == 1 and not after_quiet
+            title = first.title if single else f"{QUIET_BATCH_TITLE} {len(batch)}건" if after_quiet else f"챙길 업무 {len(batch)}건"
+            if single:
                 detail = "\n".join(filter(None, (first.detail, first.due_label, first.completion_check)))
             else:
-                detail = "\n".join(" · ".join(filter(None, (signal.title, signal.completion_check)))
-                                   for signal, _ in batch[:5])
+                names = [signal.title for signal, _ in batch]
+                detail = "\n".join(names[:5] + ([f"외 {len(names) - 5}건"] if len(names) > 5 else []))
 
             def finish(ids: list[int] = ids) -> None:
                 with self.store._write() as db:
@@ -625,7 +734,7 @@ class ReminderRuntime:
                                    ((identifier,) for identifier in ids))
                 self._offer_recovery()
 
-            offered = self.overlay.show_reminder(title, detail, mode=first.mode,
+            offered = self.overlay.show_reminder(title, detail, mode=mode,
                 task_id=first.task_id if len(batch) == 1 else None, snooze=snooze, delivered=finish, undelivered=undelivered,
                 related=tuple((signal.task_id, signal.title) for signal, _ in batch) if len(batch) > 1 else ())
             if not offered:
@@ -633,7 +742,16 @@ class ReminderRuntime:
 
     def _offer_recovery(self) -> None:
         db = self.store._connection
-        missed = tuple(row[0] for row in db.execute("SELECT id FROM missed_reminders WHERE acknowledged=0 ORDER BY id"))
+        rows = list(db.execute("SELECT id,task_id,title,reminder_utc FROM missed_reminders WHERE acknowledged=0 ORDER BY id"))
+        missed = tuple(row[0] for row in rows)
+        folded: dict[int, list] = {}  # one line per task, however many of its alerts were missed
+        for _, task_id, title, at in rows:
+            moment = _utc(at)
+            entry = folded.setdefault(task_id, [task_id, title, moment, 0])
+            entry[2], entry[3] = max(entry[2], moment), entry[3] + 1
+        items = tuple(tuple(entry) for entry in folded.values())
+        if hasattr(self.overlay, "set_missed_items"):
+            self.overlay.set_missed_items(items)
         unknown = tuple(row[0] for row in db.execute("SELECT id FROM notification_dispatch WHERE state='unknown' AND acknowledged=0 ORDER BY id"))
         rechecks, occurrences, seen_rechecks, seen_occurrences = self._recovery_counts(db)
         overdue, seen_overdue = self._overdue_counts(db)
@@ -655,5 +773,5 @@ class ReminderRuntime:
                     transaction.execute(f"DELETE FROM {settings_table(transaction)} WHERE key=? AND value=?", (_INACTIVE_KEY, stored_interval))
             self._offer_recovery()
 
-        self.overlay.show_recovery(len(missed), len(unknown), rechecks - seen_rechecks, occurrences - seen_occurrences,
+        self.overlay.show_recovery(len(items), len(unknown), rechecks - seen_rechecks, occurrences - seen_occurrences,
                                    acknowledge=acknowledge, inactive_interval=interval, newly_overdue=overdue - seen_overdue)

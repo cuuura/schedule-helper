@@ -57,21 +57,26 @@ class DesktopTimingTests(TestCase):
         return self.runtime.refresh(self.store.tasks(), **options)
 
     def test_normal_signals_created_in_same_five_minute_window_batch(self):
+        # AL-07 (was: the first alert also waited for the window): the first goes out at once, those that follow
+        # within its five-minute window are sent together at its end, as names only (AL-08).
         first = self.add_reminder("공문 A", 1)
         self.add_reminder("공문 B", 2)
+        self.add_reminder("공문 C", 3)
         self.store._connection.execute(
             "UPDATE task_plan SET completion_check=? WHERE task_id=?", ("결재 완료 확인", first),
         )
         self.tick()
-        for _ in range(5):
-            self.tick(1)
-        self.assertEqual(self.presenter.cards, [])
-        self.assertEqual(self.store._connection.execute("SELECT COUNT(*) FROM notification_dispatch").fetchone()[0], 0)
         self.tick(1)
         self.assertEqual([(title, detail) for title, detail, _ in self.presenter.cards],
-                         [("챙길 업무 2건", "공문 A · 결재 완료 확인\n공문 B · ‘공문 B’ 업무를 완료하셨나요?")])
+                         [("공문 A", "알림 시각 도달\n결재 완료 확인")])
+        for _ in range(4):
+            self.tick(1)
+        self.assertEqual(len(self.presenter.cards), 1)
+        self.tick(1)
+        self.assertEqual([(title, detail) for title, detail, _ in self.presenter.cards[1:]],
+                         [("챙길 업무 2건", "공문 B\n공문 C")])
         self.assertEqual([row[0] for row in self.store._connection.execute("SELECT state FROM notification_dispatch")],
-                         ["delivered", "delivered"])
+                         ["delivered", "delivered", "delivered"])
 
     def test_reminder_reuses_question_generated_when_a_proposal_was_registered(self):
         title = "결재 올림"
@@ -145,24 +150,28 @@ class DesktopTimingTests(TestCase):
         self.assertNotIn("마감 시각 도달", self.presenter.cards[0][1])
 
     def test_fresh_database_delivers_tomorrow_and_today_internal_alerts_once(self):
-        self.now = datetime(2026, 6, 20, 16, 59, tzinfo=KST)
+        # AL-12 (was: Saturday 17:00 "내일 마감" and Sunday 17:00 "오늘 마감"): a Sunday deadline is announced once,
+        # on the Friday before, with the real day in the text, and not again at the weekend or after a restart.
+        self.now = datetime(2026, 6, 19, 16, 59, tzinfo=KST)
         task = self.store.add_manual("주말 날짜만 마감", "2026-06-21")
-        self.store._connection.execute("UPDATE tasks SET created_at=? WHERE id=?", (_stamp(self.now), task))
+        self.store._connection.execute("UPDATE tasks SET created_at=? WHERE id=?",
+                                       (_stamp(self.now - timedelta(days=2)), task))
+        self.tick()
+        for _ in range(6):
+            self.tick(1)
+        self.assertEqual([text.splitlines()[0] for _, text, _ in self.presenter.cards],
+                         ["6/21(일) 마감 · 시각 미명시"])
+        self.runtime = self.new_runtime()
+        self.now += timedelta(days=1, minutes=-6)
         self.assertEqual(self.tick()[0]["status"], "내일 마감")
         for _ in range(6):
             self.tick(1)
-        self.assertEqual([text.splitlines()[0] for _, text, _ in self.presenter.cards],
-                         ["내일 마감 · 내부 알림 기준"])
-        self.runtime = self.new_runtime()
-        self.now += timedelta(days=1, minutes=-6)
-        self.assertEqual(self.tick()[0]["status"], "오늘 마감 · 시각 미명시")
-        for _ in range(6):
-            self.tick(1)
-        self.assertEqual([text.splitlines()[0] for _, text, _ in self.presenter.cards],
-                         ["내일 마감 · 내부 알림 기준", "오늘 마감 · 내부 알림 기준"])
+        self.now += timedelta(days=1)
+        self.tick()
+        self.assertEqual([text.splitlines()[0] for _, text, _ in self.presenter.cards], ["6/21(일) 마감 · 시각 미명시"])
         self.assertEqual(self.store._connection.execute(
             "SELECT COUNT(*) FROM notification_dispatch WHERE state='delivered'"
-        ).fetchone()[0], 2)
+        ).fetchone()[0], 1)
 
     def test_configured_internal_alert_survives_restart_and_time_change_without_repeating(self):
         self.store.set_setting("work_end", "18:00")
@@ -221,16 +230,18 @@ class DesktopTimingTests(TestCase):
         self.assertEqual(len(self.presenter.cards), 1)
 
     def test_restart_distinguishes_queued_and_attempted_alerts(self):
+        # AL-07: an opener goes out at once, so that "아직 발송 대기" still waits for the window that it opened.
+        self.add_reminder("먼저 나간 알림", 1)
         first = self.add_reminder("아직 발송 대기", 1)
         second = self.add_reminder("카드 표시 시도", 1)
         self.store.set_setting(f"notification_task:{second}", "3")
         self.presenter.deliver = False
         self.tick()
         self.tick(1)
-        self.assertEqual(len(self.presenter.cards), 1)
+        self.assertEqual(len(self.presenter.cards), 2)
         self.runtime = self.new_runtime()
         self.tick(1, new_occurrences=2)
-        self.assertEqual(self.presenter.counts, (1, 1, 0, 2))
+        self.assertEqual(self.presenter.counts, (1, 2, 0, 2))
         self.assertEqual(self.presenter.inactive_interval, (self.now - timedelta(minutes=1), self.now))
         self.assertEqual(self.store._connection.execute("SELECT task_id FROM missed_reminders").fetchone()[0], first)
         safe_checkpoint = self.store._connection.execute("SELECT through_utc FROM reminder_checkpoint").fetchone()[0]
@@ -240,7 +251,7 @@ class DesktopTimingTests(TestCase):
         prior_summary = self.presenter.acknowledge
         self.runtime = self.new_runtime()
         self.tick(3, new_occurrences=1)
-        self.assertEqual(self.presenter.counts, (1, 1, 0, 3))
+        self.assertEqual(self.presenter.counts, (1, 2, 0, 3))
         prior_summary()
         self.assertEqual(self.presenter.counts, (0, 0, 0, 1))
         self.assertEqual(self.presenter.inactive_interval, (self.now - timedelta(minutes=1), self.now))
@@ -259,11 +270,12 @@ class DesktopTimingTests(TestCase):
         self.tick()
         for _ in range(6):
             self.tick(1)
-        self.assertEqual([title for title, _, _ in self.presenter.cards], ["긴급 마감"])
-        self.assertEqual(self.presenter.cards[0][2]["task_id"], urgent)
-        self.assertIn("기한 6/16(화) 16:36", self.presenter.cards[0][1])
+        # AL-07: "일반 알림 A" opened the window at once; B (waiting for its end) yields to the urgent deadline.
+        self.assertEqual([title for title, _, _ in self.presenter.cards], ["일반 알림 A", "긴급 마감"])
+        self.assertEqual(self.presenter.cards[1][2]["task_id"], urgent)
+        self.assertIn("기한 6/16(화) 16:36", self.presenter.cards[1][1])
         self.tick(1)
-        self.assertEqual([title for title, _, _ in self.presenter.cards], ["긴급 마감", "챙길 업무 2건"])
+        self.assertEqual([title for title, _, _ in self.presenter.cards], ["일반 알림 A", "긴급 마감", "일반 알림 B"])
 
     def test_occupied_tray_does_not_merge_distinct_five_minute_windows(self):
         self.add_reminder("먼저 도착한 알림", 1)
@@ -292,7 +304,7 @@ class DesktopTimingTests(TestCase):
         self.assertTrue(self.tick(1)[0]["urgent_alert"])
         self.assertEqual(self.presenter.cards[1][1].splitlines()[0], "마감 1시간 전")
         self.store.set_setting("notification_quiet_hours", "18:30/20:00")
-        self.assertFalse(self.tick()[0]["urgent_alert"])
+        self.assertTrue(self.tick()[0]["urgent_alert"])  # AL-09: quiet hours hold alerts back, not the panel highlight
         self.store.set_setting("notification_quiet_hours", None)
         self.now = self.now.replace(hour=19)
         self.assertFalse(self.tick(recovering=True)[0]["urgent_alert"])
@@ -368,10 +380,10 @@ class DesktopTimingTests(TestCase):
         self.assertFalse(self.tick(recovering=True)[1]["deadline_overdue"])
         self.assertTrue(self.tick(1)[1]["deadline_overdue"])
         self.assertEqual(self.presenter.cards, [])
-        self.assertEqual(self.presenter.counts[0], 1)
-        self.assertEqual(self.store._connection.execute(
-            "SELECT task_id,reminder_utc FROM missed_reminders"
-        ).fetchone()[:], (current, _stamp(self.now.replace(day=16, hour=17))))
+        # AL-12: the holiday deadline was announced on the workday before (6/15 17:00), earlier than this run's
+        # checkpoint, so nothing counts as missed on the holiday itself any more.
+        self.assertEqual(self.presenter.counts[0], 0)
+        self.assertEqual(self.store._connection.execute("SELECT COUNT(*) FROM missed_reminders").fetchone()[0], 0)
 
     def test_no_event_three_day_gap_is_offered_once_until_acknowledged(self):
         start = self.now

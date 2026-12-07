@@ -51,7 +51,7 @@ class AnnualIntakeTests(TestCase):
         candidate = self.planning.annual_candidates(2026)[0]
         self.assertEqual((candidate["state"], candidate["task_id"]), ("올해도 진행", task["id"]))
         signal_names = [item.detail for item in _signals(task, "normal", read_workday_calendar(self.store))]
-        self.assertEqual(signal_names, ["내일 마감 · 내부 알림 기준", "오늘 마감 · 내부 알림 기준"])
+        self.assertEqual(signal_names, ["12/20(일) 마감 · 시각 미명시"])  # AL-12: a Sunday deadline is announced on the Friday before
 
     def test_existing_actual_deadline_change_requires_explicit_forecast_selection(self):
         title = "학사 계획 제출"

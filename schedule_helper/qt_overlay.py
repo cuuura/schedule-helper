@@ -118,6 +118,7 @@ def _text(value: str, name: str = "", *, wrap: bool = False) -> QLabel:
 def _button(text: str, name: str, action: Callable[[], Any]) -> QPushButton:
     button = QPushButton(text)
     button.setObjectName(name)
+    button.setAccessibleName(text)
     button.clicked.connect(action)
     return button
 
@@ -389,6 +390,7 @@ class OverlayController(QObject):
         self._hide_fallback = None
         self._quick_fallback = None
         self._quick_global = True  # False once the quick-input key could not be registered system-wide
+        self._hide_failed = ""  # the key that was wanted when the hide key could not be registered (replaced by a default)
         self._events = _WindowsEvents(self) if self._windows else None
         self._installed = False
         self._hotkey_window = 0
@@ -415,10 +417,15 @@ class OverlayController(QObject):
         self._complete_buttons: list[QPushButton] = []
         self._alert: QWidget | None = None
         self._alert_subject: tuple[Any, str] | None = None
-        self._tray: QSystemTrayIcon | None = None
+        self._tray: QSystemTrayIcon | None = None  # own icon, only when no application tray was attached
+        self._shared_tray: Any = None  # the application's tray icon: reminder messages go out through it
+        self._tray_click: Callable[[], Any] | None = None  # what a click on the message that is showing does
+        self._tray_token = 0
+        self._shown = 0  # task cards drawn (the rest are hidden by the filter or the maximum)
         self._tray_unconfirmed: Callable[[], Any] | None = None
         self._after_resume: Callable[[], Any] | None = None
         self._screen = None  # the QScreen of _target (None for injected test screens)
+        self._missed_items: tuple[tuple[Any, str, datetime, int], ...] = ()  # (task id, title, last alert time, alerts)
         self._recovery: tuple[int, int, int, int] = (0, 0, 0, 0)
         self._recovery_overdue = 0
         self._inactive_interval: tuple[datetime, datetime] | None = None
@@ -650,6 +657,8 @@ class OverlayController(QObject):
             self._ghost.close()
             self._ghost = None
         self._release_tray()
+        self._tray_click = None
+        self._shared_tray = None
         self._close_reminder_card()
 
     def _install_shortcuts(self) -> None:
@@ -658,7 +667,9 @@ class OverlayController(QObject):
             self._body_hwnd = int(self.body.winId())
             self._app.installNativeEventFilter(self._events)
         self._restore_quick(self._preferences.quick_hotkey)
+        self._hide_failed = ""
         if not self._register_hide(self._preferences.hotkey):
+            self._hide_failed = hotkey_text(self._preferences.hotkey)
             if not self._register_hide(DEFAULT_HOTKEY):
                 self._make_hide_fallback(self._preferences.hotkey)
             self._heading.setAccessibleDescription("지정한 전역 숨김 단축키를 등록하지 못했습니다.")
@@ -671,6 +682,15 @@ class OverlayController(QObject):
     @property
     def quick_hotkey_failed(self) -> bool:
         return not self._quick_global
+
+    @property
+    def hide_hotkey_failed(self) -> str:
+        """The wanted hide key when Windows refused it ("" when it is registered); the default key stands in."""
+        return self._hide_failed
+
+    @property
+    def hide_hotkey_active(self) -> str:
+        return hotkey_text(DEFAULT_HOTKEY if self._hide_failed and 0x246 in self._hotkeys else self._preferences.hotkey)
 
     def _make_quick_fallback(self, encoded: int) -> None:
         sequence = hotkey_text(encoded)
@@ -767,6 +787,8 @@ class OverlayController(QObject):
                     self._restore_quick(before.quick_hotkey)
                 raise ValueError("다른 프로그램이 사용 중인 단축키입니다.")
         self._preferences = requested
+        if hotkey_changed:
+            self._hide_failed = ""
         if quick_changed:
             self.quick_hotkey_changed.emit()
         if self._visible and before.position_key != requested.position_key:
@@ -780,7 +802,7 @@ class OverlayController(QObject):
             self._poll_pointer()
         if before.hover_transparency != requested.hover_transparency and self._hovered:
             self._set_body_opacity(True)
-        if before.content != requested.content:
+        if before.content != requested.content or before.preparation_limit != requested.preparation_limit:
             self._draw_tasks()
 
     def _toggle_visible(self) -> None:
@@ -1086,7 +1108,8 @@ class OverlayController(QObject):
 
     def _set_body_opacity(self, hovered: bool) -> None:
         normal = 0.99 if self._windows else 1.0
-        self.body.setWindowOpacity(min(normal, 1 - self._preferences.hover_transparency / 100) if hovered else normal)
+        dim = hovered and self._actual_placement != 2  # 자리 확보: nothing lies under the panel, so it is never dimmed
+        self.body.setWindowOpacity(min(normal, 1 - self._preferences.hover_transparency / 100) if dim else normal)
 
     def _set_input(self, editing: bool) -> None:
         for widget in (self.header, self.body):
@@ -1678,8 +1701,17 @@ class OverlayController(QObject):
         if snapshot != self._snapshot or self.today_source() != self._drawn_day:
             self._snapshot = snapshot
             self._draw_tasks()
-        count = f"미완료 {len(self._snapshot)}"
-        self._count.setText(f"{count} · 임박 {urgent}" if urgent else count)
+        self._update_count()
+
+    def _update_count(self) -> None:
+        total = len(self._snapshot)
+        hidden = total - self._shown
+        text = f"미완료 {total}" + (f" · 표시 {self._shown}" if hidden > 0 else "")
+        spoken = f"미완료 {total}건 중 {self._shown}건 표시" if hidden > 0 else f"미완료 {total}건"
+        if self._urgent_count:
+            text, spoken = f"{text} · 임박 {self._urgent_count}", f"{spoken}, 임박 {self._urgent_count}건"
+        self._count.setText(text)
+        self._count.setAccessibleName(spoken)
 
     @staticmethod
     def _group(due: str, status: str, recommended_start: str = "") -> int:
@@ -1704,6 +1736,7 @@ class OverlayController(QObject):
                 item.widget().hide()
                 item.widget().deleteLater()
         shown = select_tasks(self._snapshot, self._preferences.content, self._group, self._preferences.preparation_limit)
+        self._shown = len(shown)
         groups = [[] for _ in _GROUPS]
         for task in shown:
             groups[self._group(task[2], task[3], task[5] or task[8])].append(task)
@@ -1727,8 +1760,12 @@ class OverlayController(QObject):
             for identifier, title, due, status, priority, recommended_start, recheck, estimate, finish, period in items:
                 self._card_layout.addWidget(self._task_card(identifier, title, due, status, tone, priority,
                                                             recommended_start, recheck, estimate, finish, period))
+        if len(self._snapshot) > self._shown:
+            more = _button(f"외 {len(self._snapshot) - self._shown}건 · 대시보드에서 보기", "footerAction", self._visit_dashboard)
+            self._card_layout.addWidget(more)
         self._card_layout.addStretch()
         self._card_layout.activate()
+        self._update_count()
         if selected is not None:
             for button in self._complete_buttons:
                 if button.property("taskId") == selected:
@@ -1784,9 +1821,13 @@ class OverlayController(QObject):
             actions = QHBoxLayout()
             actions.addWidget(complete)
             if self._wait_task:
-                actions.addWidget(_button("대기…", "completeAction", lambda: self._wait_task(identifier)))
+                waiting = _button("대기…", "completeAction", lambda: self._wait_task(identifier))
+                waiting.setAccessibleName(f"{title} 대기")
+                actions.addWidget(waiting)
             if self._open_task:
-                actions.addWidget(_button("상세", "completeAction", lambda: self._open_task(identifier)))
+                detail = _button("상세", "completeAction", lambda: self._open_task(identifier))
+                detail.setAccessibleName(f"{title} 상세")
+                actions.addWidget(detail)
             actions.addStretch()
             labels.addLayout(actions)
         return card
@@ -1804,6 +1845,31 @@ class OverlayController(QObject):
         if available_before != self.recovery_available:
             self.recovery_available_changed.emit(self.recovery_available)
 
+    def set_missed_items(self, items) -> None:
+        self._missed_items = tuple(items)
+
+    def _open_missed_list(self, parent: QWidget | None) -> None:
+        from PySide6.QtWidgets import QDialog, QListWidget, QListWidgetItem
+
+        from .desktop_timing import KST
+        dialog = QDialog(parent)
+        dialog.setWindowTitle(f"놓친 알림 {len(self._missed_items)}건")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(_text("업무를 고르고 Enter(또는 더블클릭)를 누르면 상세가 열립니다.", "alertDetail", wrap=True))
+        rows = QListWidget()
+        rows.setObjectName("recoveryMissedList")
+        rows.setAccessibleName("놓친 알림 목록")
+        for task_id, title, at, count in self._missed_items:
+            when = at.astimezone(KST)
+            extra = f" · 알림 {count}개" if count > 1 else ""
+            item = QListWidgetItem(f"{title} · 원래 알림 {when.month}/{when.day} {when:%H:%M}{extra}", rows)
+            item.setData(Qt.ItemDataRole.UserRole, task_id)
+        rows.itemActivated.connect(lambda _: dialog.accept())
+        layout.addWidget(rows)
+        dialog.resize(480, 340)
+        if dialog.exec() and rows.currentItem() is not None and self._open_task is not None:
+            self._open_task(rows.currentItem().data(Qt.ItemDataRole.UserRole))
+
     @property
     def recovery_available(self) -> bool:
         return any(self._recovery) or self._recovery_overdue > 0 or self._inactive_interval is not None
@@ -1816,6 +1882,9 @@ class OverlayController(QObject):
         summary = (f"놓친 알림 {missed}건 · 표시 여부 미상 {unknown}건\n"
                    f"새로 마감 초과 {self._recovery_overdue}건\n"
                    f"대기 재확인 {rechecks}건 · 새 반복 회차 {occurrences}건")
+        if unknown:
+            summary += ("\n\n표시 여부 미상: Windows 알림이 떴지만 누르지 않아 보여 줬는지 확인하지 못한 알림입니다. "
+                        "알림 센터에서 확인하거나 요약을 확인해 지우세요.")
         title = "알림 복구 요약"
         if self._inactive_interval is not None:
             from .desktop_timing import KST
@@ -1832,10 +1901,13 @@ class OverlayController(QObject):
         box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText(summary)
         confirm = box.addButton("요약 확인", QMessageBox.ButtonRole.AcceptRole)
+        listing = box.addButton("놓친 알림 목록…", QMessageBox.ButtonRole.ActionRole) if self._missed_items else None
         close = box.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(close)
         box.exec()
-        if box.clickedButton() == confirm:
+        if listing is not None and box.clickedButton() == listing:
+            self._open_missed_list(parent)
+        elif box.clickedButton() == confirm:
             if acknowledge is not None:
                 acknowledge()
             else:
@@ -1845,11 +1917,36 @@ class OverlayController(QObject):
     def reminder_channel(mode: str) -> str:
         return "tray" if mode in {"normal", "aggressive"} and QSystemTrayIcon.isSystemTrayAvailable() else "card"
 
+    def attach_tray(self, tray: Any) -> None:
+        """Send reminder messages through the application's own tray icon instead of a second one."""
+        self._shared_tray = tray
+
+    def handle_tray_click(self) -> bool:
+        """The tray message was clicked: True when it was a reminder (now handled), False when it was another notice."""
+        click = self._tray_click
+        if click is None:
+            return False
+        self._tray_click = None
+        click()
+        return True
+
+    def supersede_tray_message(self) -> None:
+        """Another notice took the tray's message slot: a reminder still waiting there is no longer clickable."""
+        self._tray_click = None
+        self._tray_token += 1
+        callback, self._tray_unconfirmed = self._tray_unconfirmed, None
+        if callback is not None:
+            callback()
+
+    def expire_tray_message(self) -> None:
+        if self._tray_click is not None:
+            self.supersede_tray_message()
+
     def can_show_reminder(self, mode: str) -> bool:
         if mode == "quiet":
             return False
         if self.reminder_channel(mode) == "tray":
-            return self._tray is None
+            return self._tray is None and self._tray_click is None
         return self._alert is None or not self._alert.isVisible()
 
     def sync_reminder_card(self, active_modes: Mapping[Any, str]) -> None:
@@ -1872,10 +1969,7 @@ class OverlayController(QObject):
         self._alert_hwnd = 0
 
     def set_quiet_reminders(self, quiet: bool) -> None:
-        if quiet:
-            self._release_tray(unconfirmed=True)
-            if self._alert is not None:
-                self._alert.hide()
+        """Quiet hours hold new alerts back (see ReminderRuntime); a card or message already showing stays."""
 
     def show_reminder(self, title: str, detail: str = "", *, mode: str = "normal", task_id: Any = None,
                       snooze: Callable[[], Any] | None = None, delivered: Callable[[], Any] | None = None,
@@ -1883,6 +1977,23 @@ class OverlayController(QObject):
         """Offer an alert; a tray display is confirmed only when the user opens it."""
         if not self.can_show_reminder(mode):
             return False
+        if self.reminder_channel(mode) == "tray" and self._shared_tray is not None:
+            token = self._tray_token = self._tray_token + 1
+
+            def clicked() -> None:
+                self._tray_unconfirmed = None
+                if delivered is not None:
+                    delivered()
+                if related:
+                    self._open_related(related)
+                else:
+                    self._open_tray_message(title, detail, task_id, snooze)
+
+            self._tray_click = clicked
+            self._tray_unconfirmed = undelivered
+            self._shared_tray.showMessage(title, detail or "알림 시각에 도달했습니다.", QSystemTrayIcon.MessageIcon.Information)
+            QTimer.singleShot(30000, self, lambda: self._tray_token == token and self.expire_tray_message())
+            return True
         if self.reminder_channel(mode) == "tray":
             icon = self._app.windowIcon()
             if icon.isNull():
@@ -1959,9 +2070,12 @@ class OverlayController(QObject):
                 actions.addWidget(_button("상세", "footerAction", inspect_task))
             if self._settings_store:
                 def mute():
-                    self._settings_store.set_setting(f"notification_task:{task_id}", "0")
-                    alert.hide()
-                actions.addWidget(_button("팝업 끄기", "footerAction", mute))
+                    previous = self._mute_task(task_id)
+                    self._show_muted(alert, layout, title, task_id, previous)
+                silence = _button("이 업무 알림 끄기", "footerAction", mute)
+                silence.setAccessibleName(f"{title} 알림 끄기")
+                silence.setProperty("role", "mute")
+                actions.addWidget(silence)
         if related:
             def related_list():
                 alert.hide()
@@ -1994,8 +2108,50 @@ class OverlayController(QObject):
         if alert.isVisible() and delivered is not None:
             delivered()
         if mode != "persistent":
-            QTimer.singleShot(8000, alert, alert.hide)
+            QTimer.singleShot(8000, alert, lambda: None if alert.property("keepOpen") else alert.hide())
         return True
+
+    def _mute_task(self, task_id) -> str | None:
+        """Silence this task's alerts; returns the choice it had so that it can be put back."""
+        key = f"notification_task:{task_id}"
+        previous = self._settings_store.get_setting(key)
+        self._settings_store.set_setting(key, "0")
+        return previous
+
+    def _unmute_task(self, task_id, previous) -> None:
+        self._settings_store.set_setting(f"notification_task:{task_id}", previous)
+
+    @staticmethod
+    def _clear_layout(layout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().hide()
+                item.widget().deleteLater()
+            elif item.layout() is not None:
+                OverlayController._clear_layout(item.layout())
+
+    def _show_muted(self, alert, layout, title, task_id, previous) -> None:
+        """The card says what happened and offers 되돌리기 instead of just disappearing."""
+        alert.setProperty("keepOpen", True)
+        self._clear_layout(layout)
+        layout.addWidget(_text("이 업무 알림 끔", "alertBand", wrap=True))
+        layout.addWidget(_text(title, "alertTitle", wrap=True))
+        layout.addWidget(_text(f"‘{title}’ 업무의 알림을 껐습니다. 설정 › 알림 세부 › 업무별에서 다시 켤 수 있습니다.",
+                               "alertDetail", wrap=True))
+        actions = QHBoxLayout()
+        actions.setSpacing(5)
+
+        def undo() -> None:
+            self._unmute_task(task_id, previous)
+            alert.hide()
+
+        undo_button = _button("되돌리기", "completeAction", undo)
+        undo_button.setProperty("role", "undo")
+        actions.addWidget(undo_button)
+        actions.addWidget(_button("확인", "footerAction", alert.hide))
+        layout.addLayout(actions)
+        alert.resize(_PANEL_WIDTH, max(115, layout.totalHeightForWidth(_PANEL_WIDTH)))
 
     def _open_related(self, related):
         from PySide6.QtWidgets import QDialog, QListWidget, QListWidgetItem
@@ -2023,7 +2179,7 @@ class OverlayController(QObject):
         dashboard = box.addButton("상세" if detail_available else "목록 보기", QMessageBox.ButtonRole.ActionRole)
         delay = box.addButton("알림 연기", QMessageBox.ButtonRole.ActionRole) if snooze else None
         complete = box.addButton("완료…", QMessageBox.ButtonRole.ActionRole) if task_id is not None else None
-        mute = box.addButton("팝업 끄기", QMessageBox.ButtonRole.ActionRole) if self._settings_store and task_id is not None else None
+        mute = box.addButton("이 업무 알림 끄기", QMessageBox.ButtonRole.ActionRole) if self._settings_store and task_id is not None else None
         close = box.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(close)
         box.exec()
@@ -2036,7 +2192,17 @@ class OverlayController(QObject):
         elif delay is not None and chosen is delay:
             snooze()
         elif mute is not None and chosen is mute:
-            self._settings_store.set_setting(f"notification_task:{task_id}", "0")
+            previous = self._mute_task(task_id)
+            done = QMessageBox()
+            done.setWindowTitle("업무 알림")
+            done.setTextFormat(Qt.TextFormat.PlainText)
+            done.setText(f"‘{title}’ 업무의 알림을 껐습니다.")
+            done.setInformativeText("설정 › 알림 세부 › 업무별에서 다시 켤 수 있습니다.")
+            undo = done.addButton("되돌리기", QMessageBox.ButtonRole.ActionRole)
+            done.addButton("확인", QMessageBox.ButtonRole.AcceptRole)
+            done.exec()
+            if done.clickedButton() is undo:
+                self._unmute_task(task_id, previous)
         elif complete is not None and chosen is complete:
             self._complete_task(task_id)
 

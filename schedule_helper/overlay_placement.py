@@ -17,11 +17,16 @@ PLACEMENT_EFFECTS = ("항상 펼쳐 두고, 마우스를 올리면 반투명해�
                      "평소에는 펼쳐 두고, 마우스를 올리면 가장자리로 접힙니다.",
                      "Windows 작업 영역을 줄여 패널 자리를 확보합니다.")
 FILTERS = ("마감만", "전체", "우선순위", "혼합")
+FILTER_EFFECTS = ("마감일이 있는 업무를 모두 보입니다. 임박·초과 업무가 먼저, 그다음 마감 순입니다.",
+                  "미완료 업무를 모두 보입니다.",
+                  "임박·초과 업무와, 중요도·마감·권장일이 있는 업무를 일정 수만큼 보입니다.",
+                  "임박·초과 업무와, 그 밖의 업무를 일정 수만큼 보입니다.")
+MAX_HOVER_TRANSPARENCY = 90  # the panel stays at least 10 % visible under the pointer
 
 _CTRLS = (("Ctrl", 0x20000, 2), ("Alt", 0x40000, 1), ("Shift", 0x10000, 4))
 _KEYS = {**{chr(key): key for key in (*range(48, 58), *range(65, 91))},
          **{f"F{number}": 0x6F + number for number in range(1, 25)},
-         "Space": 0x20, "Tab": 0x09, "Escape": 0x1B, "Return": 0x0D,
+         "Space": 0x20, "Tab": 0x09, "Esc": 0x1B, "Escape": 0x1B, "Return": 0x0D, "Enter": 0x0D,
          "Up": 0x26, "Down": 0x28, "Left": 0x25, "Right": 0x27, "Home": 0x24,
          "End": 0x23, "PgUp": 0x21, "PgDown": 0x22, "Ins": 0x2D, "Del": 0x2E,
          "Backspace": 0x08, "Pause": 0x13, "Print": 0x2C}
@@ -39,11 +44,32 @@ def parse_hotkey(sequence: str, other: int | None = None, other_name: str = "") 
         modifier |= found
         sequence = tail
     key = next((code for name, code in _KEYS.items() if sequence.casefold() == name.casefold()), None)
+    if modifier and key is None and sequence:
+        raise ValueError(f"‘{sequence}’은 단축키로 쓸 수 없는 키입니다. 문자, 숫자 또는 기능 키(F1~F24)를 입력하세요.")
     if modifier == 0 or key is None:
-        raise ValueError("Ctrl, Alt, Shift 중 하나와 문자, 숫자 또는 기능 키를 입력하세요.")
+        raise ValueError("Ctrl, Alt, Shift 중 둘 이상과 문자, 숫자 또는 기능 키를 입력하세요.")
+    if problem := hotkey_rule_problem(modifier | key):
+        raise ValueError(problem)
     if other is not None and modifier | key == other:
         raise ValueError(f"{other_name}({hotkey_text(other)})와 같은 키입니다. 다른 키를 입력하세요.")
     return modifier | key
+
+
+# Keys that other programs use all the time: a global hot key on them would swallow copy, paste, close ...
+_COMMON_KEYS = {"Ctrl": ("C", "V", "X", "Z", "S", "A"), "Alt": ("F4", "Tab", "Space")}
+
+
+def hotkey_rule_problem(encoded: int) -> str | None:
+    """Why a global key is not allowed (None when it is): two or more of Ctrl/Alt/Shift, or a safe single-modifier key."""
+    names = [name for name, flag, _ in _CTRLS if encoded & flag]
+    key = next((name for name, value in _KEYS.items() if value == encoded & 0xFFFF), "")
+    text = "+".join((*names, key))
+    if len(names) == 1 and key in _COMMON_KEYS.get(names[0], ()):
+        return f"{text}는 다른 프로그램이 쓰는 키입니다. Ctrl+Alt+H처럼 수정키를 둘 이상 함께 쓰세요."
+    if len(names) >= 2 or text == "Ctrl+Space" or (len(names) == 1 and key[:1] == "F" and key[1:].isdigit()):
+        return None
+    return ("수정키(Ctrl, Alt, Shift)를 둘 이상 함께 쓰세요. 예: Ctrl+Alt+H. "
+            "하나만 쓸 수 있는 것은 Ctrl+Space와 기능 키(F1~F24) 조합뿐입니다.")
 
 
 def hotkey_text(encoded: int) -> str:
@@ -238,7 +264,8 @@ class OverlaySettings:
         return cls(placement=int(placement) if placement in ("0", "1", "2") else 0,
                    content=int(content) if content in ("0", "1", "2", "3") else 3,
                    side=side if side in ("left", "right") else "right", hotkey=hotkey, quick_hotkey=quick_hotkey,
-                   hover_transparency=transparency if 0 <= transparency <= 100 else 85, preparation_limit=limit,
+                   hover_transparency=min(transparency, MAX_HOVER_TRANSPARENCY) if 0 <= transparency <= 100 else 85,
+                   preparation_limit=max(1, limit),
                    anchor=anchor if anchor in ANCHORS else "",
                    offset=_decode_offset(store.get_setting("overlay_offset")),
                    screen_rule=rule if rule in SCREEN_RULES else "last",
@@ -390,7 +417,7 @@ def select_tasks(tasks: tuple, mode: int, group, preparation_limit=5) -> list:
     ordered = sorted(tasks, key=lambda task: (due_group(task), task[2] or "9999", -task[4], task[0]))
     urgent = [task for task in ordered if due_group(task) <= 2]
     if mode == 0:
-        return urgent
+        return [task for task in ordered if due_group(task) <= 2 or task[2]]
     if mode == 1:
         return ordered
     regular = [task for task in ordered if due_group(task) > 2]

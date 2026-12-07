@@ -50,7 +50,7 @@ class OverlayNotificationTests(unittest.TestCase):
             overlay = OverlayController(lambda: None, lambda: None, lambda _: self.fail("unexpected completion"), settings=store)
             try:
                 overlay.show_reminder("회신 확인", mode="persistent", task_id=ident)
-                next(b for b in overlay._alert.findChildren(QPushButton) if b.text() == "팝업 끄기").click()
+                next(b for b in overlay._alert.findChildren(QPushButton) if b.property("role") == "mute").click()
                 self.assertEqual(store.get_setting(f"notification_task:{ident}"), "0")
                 self.assertEqual(store.tasks()[0]["status"], "할 일")
             finally:

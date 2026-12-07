@@ -918,6 +918,8 @@ class Workspace(QMainWindow):
                 self.update_reference_button()
                 from .reference_notices import toast_text
                 message = toast_text(notices, today(), {"overdue": late_count, "today": today_count})
+                if self.overlay:
+                    self.overlay.supersede_tray_message()  # the next click belongs to this notice, not to a reminder
                 self.tray.showMessage("업무 비서", message)
         self.month_title.setText(f"{self.view_month.year}년 {self.view_month.month}월")
         show_cal = self.section in ("달력","통합 현황")
@@ -1464,6 +1466,12 @@ class Workspace(QMainWindow):
             self.reference_button.setText(caption if len(self.reference_queue) == 1
                                           else f"브리핑·학사 알림 {len(self.reference_queue)}건")
 
+    def tray_message_clicked(self):
+        """A click on the tray's message: the reminder that was shown last, else the reference notice."""
+        if self.overlay is not None and self.overlay.handle_tray_click():
+            return
+        self.open_reference_notice()
+
     def open_reference_notice(self):
         if not self.reference_queue:
             return
@@ -1575,7 +1583,9 @@ def install_tray(window, app):
             app.quit()
     menu.addAction("종료",quit_app)
     window.tray = tray
-    tray.messageClicked.connect(window.open_reference_notice)
+    if window.overlay is not None:
+        window.overlay.attach_tray(tray)  # reminders use this one icon; no second icon appears
+    tray.messageClicked.connect(window.tray_message_clicked)
     tray.setContextMenu(menu)
     tray.activated.connect(window.tray_activated)
     tray.show()
