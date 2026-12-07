@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from .claude import ClaudeError, build_source_prompt, disable_ai_for_session, session_block_reason
+from .attachments import describe_files
 from .display_text import current_day, schedule_from_iso
 from .deadline_evidence import requires_date_confirmation
 from .transmission import TransmissionError, authorize
@@ -332,6 +333,10 @@ class QuickInput(QDialog):
         self.source_broken = self._source_label(source, "quickDuplicate")
         self.source_broken.setObjectName("quick.brokenSources")
         self.source_broken.setStyleSheet("color:#684707;")
+        self.attachment_list = QVBoxLayout()
+        self.attachment_list.setSpacing(3)
+        source.addLayout(self.attachment_list)
+        self.thumb_remove_buttons = []
         self.work_groups_button = button("업무 묶음 보기…", self.show_work_groups)
         source.addWidget(self.work_groups_button, alignment=Qt.AlignLeft)
 
@@ -341,7 +346,7 @@ class QuickInput(QDialog):
         self.previews.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.previews.setWidgetResizable(True)
         self.previews.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.previews.setFixedHeight(84)
+        self.previews.setFixedHeight(112)
         thumbnails = QWidget()
         thumbnails.setObjectName("quickImageStrip")
         self.preview = QHBoxLayout(thumbnails)
@@ -635,8 +640,16 @@ class QuickInput(QDialog):
         if preview_key != self.last_preview:
             self.last_preview = preview_key
             while self.preview.count():
-                self.preview.takeAt(0).widget().deleteLater()
+                stale = self.preview.takeAt(0).widget()
+                stale.setParent(None)
+                stale.deleteLater()
+            self.thumb_remove_buttons = []
+            positions = record.get("image_positions", ()) if record else ()
             for idx, (_,data) in enumerate(record["images"] if record else (),1):
+                cell = QWidget()
+                cell_layout = QVBoxLayout(cell)
+                cell_layout.setContentsMargins(0, 0, 0, 0)
+                cell_layout.setSpacing(2)
                 thumb = QLabel()
                 thumb.setObjectName("quickThumb")
                 thumb.setFixedSize(110, 66)
@@ -646,7 +659,13 @@ class QuickInput(QDialog):
                     thumb.setPixmap(pixmap.scaled(104, 60, Qt.KeepAspectRatio, Qt.SmoothTransformation))
                 thumb.setAccessibleName(f"원본 캡처 {idx}")
                 thumb.setToolTip(f"캡처 {idx} · 원본·공문 정보에서 확대")
-                self.preview.addWidget(thumb)
+                cell_layout.addWidget(thumb)
+                remove = button("빼기", lambda _=False, position=positions[idx - 1]: self.remove_attachment("image", position))
+                remove.setObjectName("quick.thumbRemove")
+                remove.setAccessibleName(f"캡처 {idx} 빼기")
+                self.thumb_remove_buttons.append(remove)
+                cell_layout.addWidget(remove)
+                self.preview.addWidget(cell)
         self.previews.setVisible(self.preview.count() > 0)
         self.inspect_button.setEnabled(bool(record))
         self.dismiss_button.setEnabled(bool(record) and record["state"] in ("pending","ready") and self.cancel is None)
@@ -788,7 +807,78 @@ class QuickInput(QDialog):
         self.source_evidence.setVisible(bool(evidence))
         self.source_broken.setText(f"변경되었거나 연결이 끊긴 원본 {broken}개 · 원본·공문 정보에서 확인")
         self.source_broken.setVisible(broken > 0)
+        self._show_attachment_rows(record)
         self.work_groups_button.setVisible(bool(record and self.store.work_groups_for_source(record["id"])))
+
+    def _remove_block(self, record):
+        """Why [빼기] is unavailable ("" when it is available)."""
+        if self.cancel is not None:
+            return "분석 중에는 뺄 수 없습니다. 분석이 끝난 뒤 다시 시도하세요."
+        if self.attachment_job is not None:
+            return "파일을 읽는 중에는 뺄 수 없습니다."
+        if record["state"] != "pending" or record["has_receipt"]:
+            return "분석 결과가 있어 뺄 수 없습니다. 새 빠른 입력에서 다시 추가하세요."
+        return ""
+
+    def _show_attachment_rows(self, record):
+        """DI-04: one line per capture or document (name, kind, read state); DI-01: [빼기] before analysis."""
+        while self.attachment_list.count():
+            item = self.attachment_list.takeAt(0)
+            stale = item.widget()
+            if stale is not None:
+                stale.setParent(None)
+                stale.deleteLater()
+        block = self._remove_block(record) if record else ""
+        for entry in describe_files(record) if record else ():
+            row = QWidget()
+            row.setObjectName("quick.attachmentRow")
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(0, 0, 0, 0)
+            label = QLabel(f"{entry['name']} · {entry['kind_label']} · {entry['status']}")
+            label.setObjectName("quickEvidence" if entry["hint"] else "quickSourceMeta")
+            label.setTextFormat(Qt.PlainText)
+            label.setWordWrap(True)
+            if entry["hint"]:
+                label.setToolTip(entry["hint"])
+                label.setStyleSheet("color:#684707;")
+            layout.addWidget(label, 1)
+            remove = button("빼기", lambda _=False, kind=entry["kind"], position=entry["position"]:
+                            self.remove_attachment(kind, position))
+            remove.setObjectName("quick.attachmentRemove")
+            remove.setAccessibleName(f"{entry['name']} 빼기")
+            remove.setEnabled(not block)
+            remove.setToolTip(block or ("연결만 해제합니다. 원본 파일은 그대로 남습니다." if entry["mode"] == "path"
+                                        else "이 자료에서 뺍니다. 보관한 사본도 지웁니다."))
+            layout.addWidget(remove)
+            self.attachment_list.addWidget(row)
+        for remove in self.thumb_remove_buttons:
+            remove.setEnabled(not block)
+            remove.setToolTip(block or "이 캡처를 자료에서 뺍니다.")
+
+    def remove_attachment(self, kind, position):
+        record = self.store.source(self.source_id) if self.source_id else None
+        if not record or self._remove_block(record):
+            return False
+        name = next((entry["name"] for entry in describe_files(record)
+                     if (entry["kind"], entry["position"]) == (kind, position)), "자료")
+        linked = any(item["mode"] == "path" and (item["kind"], item["position"]) == (kind, position)
+                     for item in record.get("attachment_files", ()))
+        try:
+            removed = self.store.remove_source_attachment(self.source_id, kind, position,
+                                                          expected_revision=record["revision"])
+        except (DatabaseError, OSError, ValueError, RuntimeError) as error:
+            self.message.setText(f"자료에서 빼지 못했습니다. {error}")
+            return False
+        pending_memo = self.memo.text()
+        self.reload()
+        self.memo.setText(pending_memo)
+        if not removed:
+            self.message.setText("자료가 변경되었습니다. 목록을 다시 확인하세요.")
+            return False
+        self.updated.emit()
+        self.message.setText(f"{name}을(를) 자료에서 뺐습니다."
+                             + (" 연결만 해제했고 원본 파일은 그대로 있습니다." if linked else ""))
+        return True
 
     def show_work_groups(self):
         if self.source_id:
@@ -1062,7 +1152,7 @@ class QuickInput(QDialog):
             else:
                 error = self.message.text()
         if error:
-            job.notices.append(f"{path.name} · {error}")
+            job.notices.append(error if error.startswith("같은 파일이 이미 있습니다") else f"{path.name} · {error}")
         job.index += 1
         if job.index < len(job.paths):
             job.read_next()

@@ -199,13 +199,13 @@ class DesktopStoreTests(unittest.TestCase):
     def test_source_snapshot_joins_write_and_attachment_preserves_original_text(self):
         with DesktopStore(self.path) as store:
             source = store.create_source(" \n\t ", [("image/png", PNG)])
-            self.assertTrue(store.append_source(source, images=[("image/png", PNG)]))
+            self.assertTrue(store.append_source(source, images=[("image/png", PNG + b"2")]))
             with store._write() as connection:
                 connection.execute("UPDATE ai_registration_requests SET memo='수정' WHERE id=?", (source,))
                 record = store.source(source)
                 self.assertEqual(record["input"], " \n\t ")
                 self.assertEqual(record["memo"], "수정")
-                self.assertEqual(record["images"], [("image/png", PNG)] * 2)
+                self.assertEqual(record["images"], [("image/png", PNG), ("image/png", PNG + b"2")])
             self.assertEqual(store.source(source)["memo"], "수정")
 
     def test_category_confirmed_batch_uses_only_current_exact_proposals(self):

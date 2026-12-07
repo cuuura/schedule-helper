@@ -38,6 +38,22 @@
 - 전체 회귀, `windows_python.smoke`, `verify_workspace_reset.py` Python 단계, 패키지 스모크 문구 시험 유지. 문구·흐름이 바뀌면 `packaged_ui_smoke.ps1`도 함께 고친다.
 - 각 묶음은 이 문서에 자기 "실행 기록"(전/후 표)을 덧붙인다.
 
+
+## 실행 기록 (묶음 1)
+
+합격 기준(위 표)은 바꾸지 않았다. 시험: `tests/test_deferred_batch1.py`(17건: 저장소 단위 7, Qt 10). Qt 시험은 `QuickInput`·`source_view`를 직접 조작하고, 파일 선택 상자·메시지 상자·Windows 기본 프로그램 열기(`qt_details.open_with_default_app`)는 가짜로 바꾼다. "변경 전"은 `8631a5d` 트리에 같은 시험 파일을 먼저 실행한 결과다(17건 모두 실패: 실패 8, 오류 9 — 저장소 API·단추가 없어 생긴 오류 포함). 구현: `desktop_store`(`DuplicateSourceError`, `append_source`의 중복 검사 `_refuse_duplicates`, `remove_source_attachment`, `source()`의 `image_positions`·`document_positions`), `attachments`(`describe_files`, `file_label`, `FILE_TODO`, `export_for_open`), `qt_input`(첨부 목록 `quick.attachmentRow`·빼기 `quick.attachmentRemove`·`quick.thumbRemove`, `remove_attachment`), `qt_details`(`source_view`의 [열기] `source.openFile`·경로 `source.filePath`, `open_with_default_app`, `open_source_file`).
+
+| ID | 변경 전(8631a5d에 먼저 실행) | 변경 후 |
+|---|---|---|
+| DI-01 | **실패.** 캡처 썸네일·문서에 빼기 단추가 없고 저장소에도 첨부를 지우는 방법이 없다(`remove_source_attachment` 없음). 잘못 넣은 파일은 자료 전체를 처리 제외해야 한다 | 통과. 썸네일마다 [빼기](`quick.thumbRemove`)와 첨부 목록 줄마다 [빼기](`quick.attachmentRemove`). 복사 보관이면 보관 사본·개체까지 지우고(`collect_attachment_objects`), 연결 모드는 연결만 해제해 원본 파일이 그대로 남는다. 뺀 뒤 위치를 당겨 채우고 revision이 오른다. 하나 남은 것을 빼도 자료는 남는다. 분석 중("분석 중에는 뺄 수 없습니다…")·결과가 있을 때("분석 결과가 있어 뺄 수 없습니다…")·파일을 읽는 중에는 비활성이고 툴팁에 이유. 자료가 바뀐 사이(`expected_revision` 불일치)나 분석 뒤 호출은 `False` |
+| DI-02 | **실패.** 같은 글을 두 번 붙여넣으면 "글\n\n글"로 덧붙는다 | 통과. 공백을 정규화한 글이 이미 있는 글(전체 또는 빈 줄로 나뉜 덩어리)과 같으면 덧붙이지 않고 "같은 글이 이미 있습니다"를 보인다(붙여넣기·직접 입력·`add` 공통, `DuplicateSourceError`). 첨부와 함께 온 같은 글은 글만 건너뛴다. 받아쓰기(voice)는 대상이 아니다 |
+| DI-03 | **실패.** 내용이 같은 파일을 이름만 바꿔 다시 추가하면 두 번째 문서·캡처가 저장되어 한도(캡처 5·문서 4)를 쓴다 | 통과. 같은 자료의 파일과 해시(보관 개체·연결 기대 해시·본문 해시)가 같으면 한도 검사보다 먼저 거절하고 "같은 파일이 이미 있습니다 · 파일명"(붙여넣은 캡처는 "· 캡처")을 보인다. 문서 4개가 찬 자료에 같은 파일을 더해도 한도 오류가 아니라 중복 안내가 나온다 |
+| DI-04 | **실패.** 원본 영역에는 "캡처 N장 · 문서 N개" 요약과 깨진 원본 개수뿐, 첨부별 이름·상태 줄이 없다 | 통과. "원본 자료" 아래에 첨부마다 "이름 · 캡처/문서 · 상태" 한 줄이 늘 보인다(분석 뒤에도). 상태: 읽음·일부 읽음·읽지 못함(문서 추출 결과), 변경됨·연결 끊김(연결 원본, 위 상태보다 우선). 문제 줄은 갈색 글자와 툴팁으로 할 일("원본 다시 연결…로 파일을 찾거나 처리 제외", "일부만 읽었습니다. 원본을 확인하세요" 등) |
+| DI-05 | **실패.** 원본 보기에 [열기]가 없다. 원본 사본 저장…으로 저장한 뒤 직접 찾아 열어야 한다 | 통과. 원본 보기(빠른 입력 원본·공문 정보, 미처리 자료함, 업무 기록, 업무 상세 원본 탭)의 파일마다 [열기]. 복사 보관은 `%TEMP%\ScheduleHelper\open\<해시>\이름`에 읽기 전용으로 꺼내 열고(하루 지난 폴더 정리), 연결 모드는 연결된 경로를 열며 "경로 · …"를 보인다. 연결 끊김·변경됨·원본 미보관·지원하지 않는 형식·Windows가 열지 못함은 한국어 이유를 안내 상자로 보인다. 원본 보기의 줄 배치를 글 → 경로 → 단추 줄로 바꿔 폭이 좁아도 가로 스크롤이 생기지 않는다 |
+| 회귀 | 기준: 8631a5d 1218건 | 전체 회귀 **1235건 통과**(기준 1218 + 새 17), `windows_python.smoke` 통과, `verify_workspace_reset.py` Python 단계 중 앱 조작이 필요 없는 seed·cancelled 통과. 새 결정(같은 파일 두 번 거절)으로 바뀐 기존 시험만 고쳤다: `test_desktop_store`(같은 캡처를 두 번 더하던 시험을 다른 바이트로), `test_quick_input_design`(두 번 붙여넣는 캡처를 다르게, 썸네일을 `quickThumb`로 찾음). `packaged_ui_smoke.ps1`이 쓰는 문구·접근성 이름(`원본 보관됨 · 캡처 2장`, `원본 캡처 N`)은 그대로라 스크립트와 `test_packaged_smoke_strings.py`는 바꾸지 않았다 |
+
+캡처(오프스크린, 맑은 고딕 적용, 저장소 밖 작업 폴더): 첨부 목록과 썸네일 [빼기], 결과가 있을 때 비활성, 원본 보기의 경로·[열기].
+
 ## 실행 기록 (묶음 3)
 
 | 항목 | 전 | 후 | 근거 |

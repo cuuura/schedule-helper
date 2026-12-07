@@ -1,10 +1,12 @@
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QIODevice, QSaveFile, Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QIODevice, QSaveFile, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+from .attachments import FILE_TODO, export_for_open, file_label
 from .operations import FieldError, check_details, reminder_value, save_details, task_plan
 from .qt_input import button, heading
 from .waiting import WAIT_MODES, auto_return_enabled
@@ -30,40 +32,48 @@ def source_view(record, store=None, *, on_relink=None):
     layout.addWidget(text)
     statuses = {"available": "열람 가능", "unavailable": "연결할 수 없음",
                 "changed": "원본 내용 변경", "extracted": "추출 정보만 보관"}
-    todo = {"unavailable": "원본 다시 연결…로 파일을 찾거나, 쓰지 않을 자료면 처리 제외하세요.",
-            "changed": "원래 파일로 되돌려 다시 연결하거나, 처리 제외한 뒤 파일을 다시 추가하세요.",
-            "extracted": "원본 파일은 보관되지 않았습니다. 필요하면 파일을 다시 추가하세요."}
+    todo = FILE_TODO
     for item in record.get("attachment_files", ()):
-        if store is not None or item["mode"] != "copy" or item["state"] != "available":
-            row = QHBoxLayout()
-            name = item["name"]
-            if name in ("image/png", "image/jpeg"):
-                name = f"캡처 {item['position'] + 1}." + ("png" if name.endswith("png") else "jpg")
-            hint = todo.get(item["state"]) or ("원본 사본 저장…으로 사본을 보관할 수 있습니다." if item["mode"] == "path" else "")
-            status = QLabel(" · ".join(part for part in (name, statuses[item["state"]], hint) if part))
-            status.setTextFormat(Qt.PlainText)
-            status.setWordWrap(True)
-            row.addWidget(status, 1)
-            if store is not None and item["mode"] == "path":
-                def relink(*, file=item, status_label=status):
-                    path, _ = QFileDialog.getOpenFileName(box, "같은 원본 파일 다시 연결")
-                    if not path:
-                        return
-                    try:
-                        if not store.relink_attachment(record["id"], file["kind"], file["position"], path):
-                            raise ValueError("다시 연결할 자료를 찾을 수 없습니다.")
-                    except (OSError, ValueError) as error:
-                        QMessageBox.information(box, "원본 다시 연결", str(error))
-                        return
-                    if on_relink:
-                        on_relink()
-                    else:
-                        status_label.setText(f"{file['name']} · 다시 연결됨")
-                row.addWidget(button("원본 다시 연결…", relink))
-            if store is not None and item["state"] == "available":
-                row.addWidget(button("원본 사본 저장…", lambda _, file=item, title=name: _save_source_file(
-                    box, store, record["id"], file, title)))
-            layout.addLayout(row)
+        row = QHBoxLayout()
+        name = file_label(item["position"], item["name"])
+        hint = todo.get(item["state"]) or ("원본 사본 저장…으로 사본을 보관할 수 있습니다." if item["mode"] == "path" else "")
+        status = QLabel(" · ".join(part for part in (name, statuses[item["state"]], hint) if part))
+        status.setTextFormat(Qt.PlainText)
+        status.setWordWrap(True)
+        layout.addWidget(status)
+        row.addStretch()
+        if store is not None and item["mode"] == "path":
+            def relink(*, file=item, status_label=status):
+                path, _ = QFileDialog.getOpenFileName(box, "같은 원본 파일 다시 연결")
+                if not path:
+                    return
+                try:
+                    if not store.relink_attachment(record["id"], file["kind"], file["position"], path):
+                        raise ValueError("다시 연결할 자료를 찾을 수 없습니다.")
+                except (OSError, ValueError) as error:
+                    QMessageBox.information(box, "원본 다시 연결", str(error))
+                    return
+                if on_relink:
+                    on_relink()
+                else:
+                    status_label.setText(f"{file['name']} · 다시 연결됨")
+            row.addWidget(button("원본 다시 연결…", relink))
+        if store is not None and item["state"] == "available":
+            row.addWidget(button("원본 사본 저장…", lambda _, file=item, title=name: _save_source_file(
+                box, store, record["id"], file, title)))
+        opener = button("열기", lambda _, file=item, title=name: open_source_file(box, file, title))
+        opener.setObjectName("source.openFile")
+        opener.setToolTip("Windows 기본 프로그램으로 엽니다." if item["mode"] != "copy"
+                          else "임시 폴더에 꺼내 Windows 기본 프로그램으로 엽니다. 고쳐도 보관한 원본은 바뀌지 않습니다.")
+        row.addWidget(opener)
+        if item["mode"] == "path" and item["locator"]:
+            path_label = QLabel("경로 · " + item["locator"])
+            path_label.setObjectName("source.filePath")
+            path_label.setTextFormat(Qt.PlainText)
+            path_label.setWordWrap(True)
+            path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            layout.addWidget(path_label)
+        layout.addLayout(row)
     for i,(_,data) in enumerate(record["images"],1):
         image = QPixmap()
         if image.loadFromData(data):
@@ -75,6 +85,45 @@ def source_view(record, store=None, *, on_relink=None):
     area.setWidgetResizable(True)
     area.setWidget(box)
     return area
+
+
+def open_with_default_app(path):
+    """Opens a local file with the program Windows associates with it (tests replace this function)."""
+    return QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+
+def _open_folder():
+    return Path(tempfile.gettempdir()) / "ScheduleHelper" / "open"
+
+
+def open_source_file(parent, item, name):
+    """DI-05: a copied original is taken out to a temp folder, a linked one is opened where it is."""
+    from .documents import DOCUMENT_SUFFIXES
+    from .qt_attachment_loader import IMAGE_SUFFIXES
+
+    reasons = {"unavailable": "원본 파일을 찾을 수 없어 열 수 없습니다. 원본 다시 연결…로 파일을 찾으세요.",
+               "changed": "원본 파일이 바뀌어 열 수 없습니다. 원래 파일로 되돌려 다시 연결하세요.",
+               "extracted": "원본 파일은 보관되지 않아 열 수 없습니다."}
+    try:
+        if item["state"] != "available":
+            raise ValueError(reasons[item["state"]])
+        if Path(name).suffix.lower() not in DOCUMENT_SUFFIXES | set(IMAGE_SUFFIXES):
+            raise ValueError("이 형식의 파일은 열지 않습니다. 원본 사본 저장…으로 저장하세요.")
+        if item["mode"] == "path":
+            target = Path(item["locator"])
+            if not target.is_file():
+                raise ValueError(reasons["unavailable"])
+        else:
+            target = export_for_open(item["data"], name, _open_folder())
+    except OSError as error:
+        QMessageBox.information(parent, "원본 열기", f"임시 폴더에 꺼내지 못했습니다. {error}")
+        return
+    except ValueError as error:
+        QMessageBox.information(parent, "원본 열기", str(error))
+        return
+    if not open_with_default_app(target):
+        QMessageBox.information(parent, "원본 열기", "Windows 기본 프로그램으로 열지 못했습니다. "
+                                "원본 사본 저장…으로 저장한 뒤 열어 보세요.")
 
 
 def _save_source_file(parent, store, source_id, item, name):

@@ -40,7 +40,9 @@ class QuickInputDesignTests(unittest.TestCase):
                     clipboard.setText(value)
                     QTest.keyClick(field, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
                     self.assertEqual(field.text(), value)
-                    clipboard.setImage(image)
+                    marked = image.copy()
+                    marked.setPixel(0, 0, 0xff000000 + ord(value[0]))  # the same capture twice is refused (DI-03)
+                    clipboard.setImage(marked)
                     QTest.keyClick(field, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
                     self.assertIsNotNone(dialog.source_id)
                     self.assertEqual(field.text(), value)
@@ -56,6 +58,7 @@ class QuickInputDesignTests(unittest.TestCase):
         from schedule_helper.desktop import apply_theme
         from schedule_helper.desktop_store import DesktopStore
         from schedule_helper.qt_input import QuickInput
+        from PySide6.QtWidgets import QLabel
 
         apply_theme(self.app)
         root = Path(__file__).resolve().parents[1] / "examples" / "registration"
@@ -76,7 +79,7 @@ class QuickInputDesignTests(unittest.TestCase):
                     dialog.reload()
                     self.app.processEvents()
                     self.assertEqual(dialog.memo.text(), memo)
-                    self.assertEqual([dialog.preview.itemAt(i).widget().accessibleName() for i in range(2)],
+                    self.assertEqual([thumb.accessibleName() for thumb in dialog.findChildren(QLabel, "quickThumb")],
                                      ["원본 캡처 1", "원본 캡처 2"])
                     self.assertEqual(dialog.original.isVisible(), preview)
                     self.assertEqual(dialog.content_label.isVisible(), preview)

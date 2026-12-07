@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 import tempfile
@@ -119,6 +120,20 @@ def _images(values: Iterable[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
         if len(results) > MAX_IMAGES:
             raise ValueError("캡처는 자료마다 최대 5장입니다.")
     return results
+
+
+class DuplicateSourceError(ValueError):
+    """The same text or the same file (by content) is already part of the source."""
+
+
+def _same_words(value: str) -> str:
+    return " ".join(value.split())
+
+
+def _text_already_in(original: str, text: str) -> bool:
+    wanted = _same_words(text)
+    return bool(wanted) and (wanted == _same_words(original)
+                             or any(wanted == _same_words(block) for block in re.split(r"\n\s*\n", original)))
 
 
 class DesktopStore(TaskChatStore, WorkspaceMetadata):
@@ -490,6 +505,10 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 return False
             if not text.strip() and not images and not documents:
                 return True
+            if not voice:
+                self._refuse_duplicates(connection, source_id, row[0], text, images, documents, attachment_paths)
+                if text.strip() and _text_already_in(row[0], text):
+                    text = ""
             original = row[0]
             if text.strip():
                 original = (original + "\n\n" if original else "") + text
@@ -510,6 +529,61 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             if voice:
                 voice_transcripts.record_span(connection, source_id, len(original) - len(text), len(original))
             return True
+
+    def _refuse_duplicates(self, connection, source_id, original, text, images, documents, attachment_paths):
+        """DI-02/DI-03: the same words or the same file content is not added a second time."""
+        if text.strip() and not images and not documents and _text_already_in(original, text):
+            raise DuplicateSourceError("같은 글이 이미 있습니다")
+        if not images and not documents:
+            return
+        known = set()
+        if attachments.enabled(connection):
+            for stored, expected in connection.execute(
+                    "SELECT object_sha256,expected_sha256 FROM source_attachment_files WHERE request_id=?", (source_id,)):
+                known.update(value for value in (stored, expected) if value)
+        for table in ("ai_registration_images", "ai_registration_documents"):
+            known.update(hashlib.sha256(data).hexdigest() for (data,) in connection.execute(
+                f"SELECT data FROM {table} WHERE request_id=? AND length(data)>0", (source_id,)))
+        paths = attachment_paths or {}
+        for kind, index, name, data in (
+                *(("image", i, None, data) for i, (_, data) in enumerate(images)),
+                *(("document", i, doc["file_name"], doc["data"]) for i, doc in enumerate(documents))):
+            if hashlib.sha256(data).hexdigest() in known:
+                path = paths.get((kind, index))
+                raise DuplicateSourceError("같은 파일이 이미 있습니다 · " + (name or (Path(path).name if path else "캡처")))
+
+    def remove_source_attachment(self, source_id: int, kind: str, position: int, *,
+                                 expected_revision: int | None = None) -> bool:
+        """DI-01: take one capture or document out of a source that has not been analysed (its stored copy goes too)."""
+        table = {"image": "ai_registration_images", "document": "ai_registration_documents"}.get(kind)
+        if table is None:
+            raise ValueError("뺄 자료의 종류를 확인하세요.")
+        with self._write() as connection:
+            row = connection.execute(
+                """
+                SELECT revision FROM ai_registration_requests r WHERE id=? AND state='pending'
+                    AND NOT EXISTS (SELECT 1 FROM ai_registration_receipts a WHERE a.request_id=r.id AND a.revision=r.revision)
+                """, (source_id,)
+            ).fetchone()
+            if row is None or (expected_revision is not None and row[0] != expected_revision):
+                return False
+            if not connection.execute(f"DELETE FROM {table} WHERE request_id=? AND position=?",
+                                      (source_id, position)).rowcount:
+                return False
+            tables = [(table, "")]
+            if attachments.enabled(connection):
+                connection.execute("DELETE FROM source_attachment_files WHERE request_id=? AND kind=? AND position=?",
+                                   (source_id, kind, position))
+                tables.append(("source_attachment_files", f" AND kind='{kind}'"))
+            for name, extra in tables:
+                # Two steps keep the (request, position) key unique while the later positions close the gap.
+                connection.execute(f"UPDATE {name} SET position=position+1000000 WHERE request_id=? AND position>?{extra}",
+                                   (source_id, position))
+                connection.execute(f"UPDATE {name} SET position=position-1000001 WHERE request_id=? AND position>=1000000{extra}",
+                                   (source_id,))
+            connection.execute("UPDATE ai_registration_requests SET revision=revision+1,failed=0 WHERE id=?", (source_id,))
+        self.collect_attachment_objects()
+        return True
 
     def correct_voice_input(self, source_id: int, ordinal: int, text: str, *, expected_revision: int) -> bool:
         text = _bounded(text, MAX_SOURCE_TEXT, "받아쓰기", nonempty=True)
@@ -630,6 +704,8 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             result["attachment_files"] = (attachments.load(self._connection, self.path, source_id, images, documents)
                                           if attachments.enabled(self._connection) else [])
             result["images"] = [(item["media_type"], item["data"]) for item in images.values() if item["data"]]
+            result["image_positions"] = [position for position, item in images.items() if item["data"]]
+            result["document_positions"] = list(documents)
             result["documents"] = [{key: value for key, value in item.items() if key != "position"}
                                    for item in documents.values()]
             result["proposals"] = self._proposals(self._connection, source_id)

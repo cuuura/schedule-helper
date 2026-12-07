@@ -469,3 +469,73 @@ def collect(store, *, sweep=False):
                     if (digest.startswith(prefix.name) and _SHA.fullmatch(digest) and digest not in tracked
                             and not _reparse(path) and path.is_file() and _digest(_read(path)) == digest):
                         path.unlink()
+
+
+FILE_TODO = {"unavailable": "원본 다시 연결…로 파일을 찾거나, 쓰지 않을 자료면 처리 제외하세요.",
+             "changed": "원래 파일로 되돌려 다시 연결하거나, 처리 제외한 뒤 파일을 다시 추가하세요.",
+             "extracted": "원본 파일은 보관되지 않았습니다. 필요하면 파일을 다시 추가하세요."}
+_READ_STATE = {"extracted": "읽음", "partial": "일부 읽음", "unprocessed": "읽지 못함"}
+_CAPTURE_NAMES = {"image/png": "png", "image/jpeg": "jpg"}
+
+
+def file_label(position, name):
+    """The name shown for a stored file: a capture stored without a file name is "캡처 N.png"."""
+    if name in _CAPTURE_NAMES:
+        return f"캡처 {position + 1}.{_CAPTURE_NAMES[name]}"
+    return name or f"캡처 {position + 1}"
+
+
+def describe_files(record):
+    """DI-04: one entry per capture/document of a source: name, kind, read state and what to do when it is a problem."""
+    files = {(item["kind"], item["position"]): item for item in record.get("attachment_files", ())}
+    image_positions = sorted({*record.get("image_positions", ()), *(p for k, p in files if k == "image")})
+    entries = [("image", position, None) for position in image_positions]
+    entries.extend(("document", position, document) for position, document in zip(
+        record.get("document_positions", range(len(record["documents"]))), record["documents"]))
+    rows = []
+    for kind, position, document in entries:
+        stored = files.get((kind, position))
+        name = file_label(position, stored["name"] if stored else document["file_name"] if document else None)
+        state = stored["state"] if stored else "available"
+        if state in ("changed", "unavailable"):
+            status, hint = ("변경됨" if state == "changed" else "연결 끊김"), FILE_TODO[state]
+        elif document is not None:
+            status = _READ_STATE.get(document["status"], "읽음")
+            hint = ""
+            if document["status"] == "partial":
+                hint = "일부만 읽었습니다. 원본을 확인하세요." + (" " + document["detail"] if document["detail"] else "")
+            elif document["status"] == "unprocessed":
+                hint = (document["detail"] + " " if document["detail"] else "") + \
+                    "내용을 읽지 못했습니다. 필요한 글은 원문에 직접 붙여넣으세요."
+        else:
+            status, hint = "읽음", ""
+        rows.append({"kind": kind, "position": position, "name": name, "state": state,
+                     "kind_label": "캡처" if kind == "image" else "문서", "status": status, "hint": hint,
+                     "mode": stored["mode"] if stored else "copy", "locator": stored["locator"] if stored else None})
+    return rows
+
+
+def export_for_open(data, name, folder):
+    """DI-05: write a copied original to a temp folder (read-only, one folder per content) and return its path."""
+    digest = _digest(data)[:16]
+    safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(name).name).strip(" .") or "원본"
+    folder = Path(folder)
+    cutoff = datetime.now().timestamp() - 24 * 3600
+    if folder.is_dir():
+        for old in folder.iterdir():
+            try:
+                if old.is_dir() and old.stat().st_mtime < cutoff:
+                    for leftover in old.iterdir():
+                        os.chmod(leftover, stat.S_IWRITE)
+                        leftover.unlink()
+                    old.rmdir()
+            except OSError:
+                continue
+    target = folder / digest / safe
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists() or target.read_bytes() != data:
+        if target.exists():
+            os.chmod(target, stat.S_IWRITE)
+        target.write_bytes(data)
+        os.chmod(target, stat.S_IREAD)
+    return target
