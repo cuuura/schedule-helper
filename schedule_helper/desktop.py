@@ -1748,6 +1748,7 @@ def main(argv=None):
             from .single_instance import InstanceServer
 
             window.instance_server = InstanceServer(instance, window.open_dashboard, window)
+            app.aboutToQuit.connect(window.instance_server.close)  # a quitting app must not accept (and swallow) a new launch
             if selected.notice:
                 QTimer.singleShot(0, lambda: QMessageBox.information(window if window.isVisible() else None,
                                                                     "복원 결과", selected.notice))

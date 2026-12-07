@@ -62,6 +62,9 @@ class MaterialsInbox(QWidget):
         actions.addWidget(self.read)
         actions.addWidget(self.process)
         layout.addLayout(actions)
+        self._tab_chosen = False
+        self._programmatic = False
+        self.filters.currentChanged.connect(self._tab_changed)
         self.filters.currentChanged.connect(self.draw)
         self.rows.currentItemChanged.connect(self.sync_actions)
 
@@ -96,7 +99,18 @@ class MaterialsInbox(QWidget):
             self.groups[group].append(row)
         for index, (caption, group) in enumerate(zip(_FILTERS, self.groups)):
             self.filters.setTabText(index, f"{caption} {len(group)}")
+        if not self._tab_chosen and not self.groups[self.filters.currentIndex()]:
+            # Until the user picks a tab, show the first one that has materials (e.g. only a failed draft is waiting).
+            first = next((i for i in range(3) if self.groups[i]), None)
+            if first is not None:
+                self._programmatic = True
+                self.filters.setCurrentIndex(first)
+                self._programmatic = False
         self.draw()
+
+    def _tab_changed(self, *_):
+        if not self._programmatic:
+            self._tab_chosen = True
 
     def draw(self, *_):
         current = self.filters.currentIndex()

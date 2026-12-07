@@ -110,7 +110,8 @@ def _seed(profile):
         _check(all(counts.values()), f"Incomplete reset fixture: {counts}")
         initial = {"counts": counts, "first": first, "shared": shared, "linked": linked, "categories": store.categories(),
                    "work_digest": _work_digest(store._connection),
-                   "files": {str(item.relative_to(profile)): _digest(item) for item in (manual, auto, external)},
+                   "files": {str(item.relative_to(profile)): _digest(item) for item in (manual, external)},
+                   "auto": str(auto.relative_to(profile)),  # the app refreshes today's automatic backup, so it is checked by content
                    "objects": _object_files(path),
                    "source_digests": {"shared": sha256(png).hexdigest(), "linked": _digest(external)}}
         _check(initial["objects"], "The seed did not create a physically copied original")
@@ -136,6 +137,13 @@ def _verify(profile, phase):
         _check(pending_resets == int(phase == "requested"), f"{phase}: unexpected queued reset count {pending_resets}")
         for name, digest in initial["files"].items():
             _check(_digest(profile / name) == digest, f"{phase}: pre-existing file changed: {name}")
+        automatic = profile / initial["auto"]
+        _check(automatic.is_file(), f"{phase}: today's automatic backup is missing")
+        with closing(sqlite3.connect(automatic.as_uri() + "?mode=ro", uri=True)) as db:
+            validate_workspace_snapshot(db, full=True)
+            if before:  # refreshed by the app at start, but still the pre-reset work
+                _check(_counts(db) == initial["counts"] and _work_digest(db) == initial["work_digest"],
+                       f"{phase}: today's automatic backup lost the pre-reset work")
         _check(_object_files(path) == (initial["objects"] if before else []),
                f"{phase}: managed original files differ from the expected scope")
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:

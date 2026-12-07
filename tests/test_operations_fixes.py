@@ -38,7 +38,7 @@ class Base(TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(directory.name).resolve()  # the product resolves paths (8.3 short names expand)
         self.path = self.root / "schedule.db"
         self.store = DesktopStore(self.path, product_profile=True)
         self.addCleanup(self.store.close)
@@ -73,6 +73,30 @@ class SingleInstanceTests(TestCase):
         self.assertEqual(child.returncode, 0)
         pump(0.2)
         self.assertEqual(shown, [1])
+
+
+class SingleInstanceFallbackTests(TestCase):
+    @skipIf(QApplication is None, "Qt requires PySide6")
+    def test_op01_a_running_app_that_does_not_answer_does_not_swallow_the_launch(self):
+        import os
+        import subprocess
+        import sys
+        from PySide6.QtNetwork import QLocalServer
+
+        app()
+        name = "ScheduleHelper-silent-test"
+        QLocalServer.removeServer(name)
+        silent = QLocalServer()
+        self.addCleanup(silent.close)
+        self.assertTrue(silent.listen(name))
+        code = ("import sys;from PySide6.QtWidgets import QApplication;a=QApplication([]);"
+                "from schedule_helper.single_instance import notify_existing;"
+                "sys.exit(0 if notify_existing(sys.argv[1], timeout_ms=300) else 3)")
+        child = subprocess.Popen([sys.executable, "-c", code, name], env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+        end = time.monotonic() + 20
+        while child.poll() is None and time.monotonic() < end:
+            pump(0.05)
+        self.assertEqual(child.returncode, 3)  # no acknowledgement: this launch starts normally
 
 
 class RestoreAdoptionTests(Base):
@@ -504,6 +528,27 @@ class InboxTests(Base):
         self.assertTrue(self.store.delete_dismissed_source(gone))
         self.assertEqual(self.store.source(gone), None)
         self.assertFalse(self.store.delete_dismissed_source(waiting))
+
+
+@skipIf(QApplication is None, "Qt requires PySide6")
+class InboxFirstTabTests(Base):
+    def test_op13_a_lone_failed_draft_is_shown_without_picking_the_retry_tab(self):
+        app()
+        failed = self.store.create_source("실패한 캡처 초안")
+        self.store._connection.execute("UPDATE ai_registration_requests SET failed=1 WHERE id=?", (failed,))
+        window = Workspace(self.store)
+        window.clock.stop()
+        self.addCleanup(window.close)
+        window.navigate("미처리 자료함")
+        window.show()
+        pump()
+        inbox = window.inbox
+        self.assertEqual(inbox.filters.currentIndex(), 2)
+        self.assertTrue(inbox.rows.isVisibleTo(inbox))
+        self.assertEqual(inbox.selected_id(), failed)
+        inbox.filters.setCurrentIndex(0)  # a tab the user picked is not overridden later
+        window.refresh()
+        self.assertEqual(inbox.filters.currentIndex(), 0)
 
 
 @skipIf(QApplication is None, "Qt requires PySide6")

@@ -31,9 +31,10 @@ def notify_existing(name: str, *, timeout_ms: int = 700) -> bool:
         return False
     socket.write(_SHOW)
     socket.waitForBytesWritten(timeout_ms)
-    socket.waitForReadyRead(timeout_ms * 3)  # the running app answers once it has handled the request
+    # The running app answers once it has handled the request. No answer (it is quitting or stuck): start normally.
+    acknowledged = socket.waitForReadyRead(timeout_ms * 3) and bytes(socket.readAll()).startswith(b"ok")
     socket.disconnectFromServer()
-    return True
+    return acknowledged
 
 
 class InstanceServer(QObject):
