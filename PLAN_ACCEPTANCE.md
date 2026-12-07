@@ -18,6 +18,8 @@ Codex·Claude Code 연결 버튼, 진행 표시, 지원용 진단 복사와 공�
 
 전체 회귀는 Linux 독립 Python 3.12.14에서 `QT_QPA_PLATFORM=offscreen python -m windows_python.test_suite`로 실행했다. 총 769건 중 762건 통과, 3건 건너뜀, 4건 실패. 변경 전 기준과 같은 실패로, 설정 창 좁은 너비의 스크롤 1건과 Windows 시작프로그램 레지스트리 관련 3건이다.
 
+RC21 배포 커밋 `1576633`의 Windows 독립 Python 3.12 회귀 769건이 모두 통과했다. 설치판·포터블 기동, 패키지 UI 조작, 서명된 Codex CLI의 무자료 사전 점검도 통과했다. 로그인한 구독의 기간 일정 등록은 여전히 미검증이다. [Windows 실행 기록](https://github.com/cuuura/schedule-helper/actions/runs/47720357131) · [RC21 Windows 빌드](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc21)
+
 ## 설정·탐색 개편 (2026-12-06, 브랜치 claude/settings-nav-redesign)
 
 §7.1 탭 목적지와 설정 범주, §7.2 즉시 실행 취소·키보드·기본값 복원, Q48·Q53·Q54·Q56·Q61, 목업 4·6·7쪽, AT-12·13·14·16·24·25·27·28·30. 설계는 [설정 화면과 상단 탐색 고도화안](docs/ux/settings-nav/README.md), 시나리오와 SN-00~26 결과는 [SETTINGS-NAV-REDESIGN](docs/qa/SETTINGS-NAV-REDESIGN.md), 구현 캡처와 목업 대조는 README 10절이다. DB 구조 변경과 기능 삭제는 없다. **모두 합성 DB·offscreen Qt 시험과 Windows 스냅샷까지이며 실제 125·150% 모니터와 패키지 UI 스모크는 실행하지 못했다(실기 미검증).**
