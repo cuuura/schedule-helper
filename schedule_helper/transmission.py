@@ -62,10 +62,12 @@ def _prepare(mode, payload, images, *, cancel=None):
     redacted, count = _inspect(payload)
     image_hits = 0
     if images:
-        from .capture_ocr import LocalOcrError, examine
+        from .capture_ocr import LocalOcrError, OcrSizeError, examine
 
         try:
             images, image_hits = examine(images, masking=masking, redact=_inspect, cancel=cancel)
+        except OcrSizeError as error:
+            raise TransmissionError(f"{error} 원본을 보내지 않았습니다. 본문을 텍스트로 추가하거나 직접 등록할 수 있습니다.") from error
         except LocalOcrError as error:
             raise TransmissionError(
                 "로컬 OCR에서 캡처 글자를 충분히 확인할 수 없어 원본을 보내지 않았습니다. "
@@ -98,7 +100,7 @@ def _prepare_with_ocr_progress(parent, mode, payload, images):
             result.set_exception(error)
 
     dialog = QDialog(parent)
-    dialog.setWindowTitle("캡처 글자 확인")
+    dialog.setWindowTitle("캡처 글자 읽는 중")
     layout = QVBoxLayout(dialog)
     layout.addWidget(QLabel("이 PC에서 캡처 글자와 민감정보를 확인하고 있습니다."))
     progress = QProgressBar()

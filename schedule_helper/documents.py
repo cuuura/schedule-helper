@@ -15,6 +15,7 @@ from xml.etree import ElementTree as ET
 import zipfile
 
 from ._claude_process import CliProcess, Deadline, ProcessInterrupted
+from .longpath import extended
 
 DOCUMENT_SUFFIXES = frozenset({".docx", ".hwpx", ".xlsx", ".pdf", ".hwp", ".txt", ".tsv", ".xls", ".doc", ".csv", ".md"})
 MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
@@ -458,12 +459,16 @@ def read_document(path):
     ):
         raise ValueError("지원하는 문서와 파일 이름을 확인하세요.")
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(path, flags), "rb") as source:
+    with os.fdopen(os.open(extended(path), flags), "rb") as source:
         info = os.fstat(source.fileno())
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_DOCUMENT_BYTES:
+        if stat.S_ISREG(info.st_mode) and info.st_size == 0:
+            raise ValueError("빈 파일입니다.")
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_DOCUMENT_BYTES:
             raise ValueError("문서는 20 MiB 이하의 일반 파일이어야 합니다.")
         data = source.read(MAX_DOCUMENT_BYTES + 1)
-        if not 0 < len(data) <= MAX_DOCUMENT_BYTES:
+        if not data:
+            raise ValueError("빈 파일입니다.")
+        if len(data) > MAX_DOCUMENT_BYTES:
             raise ValueError("문서는 20 MiB 이하의 일반 파일이어야 합니다.")
 
     detail = "읽을 수 있는 본문을 찾지 못했습니다. 필요한 부분을 캡처해 추가하세요."

@@ -151,7 +151,7 @@ class MaterialsInbox(QWidget):
         dialog.resize(660, 600)
         layout = QVBoxLayout(dialog)
         layout.addWidget(heading(title))
-        layout.addWidget(source_view(record), 1)
+        layout.addWidget(source_view(record, self.store), 1)
         actions = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         actions.button(QDialogButtonBox.StandardButton.Close).setText("닫기")
         actions.rejected.connect(dialog.reject)

@@ -30,13 +30,17 @@ def source_view(record, store=None, *, on_relink=None):
     layout.addWidget(text)
     statuses = {"available": "열람 가능", "unavailable": "연결할 수 없음",
                 "changed": "원본 내용 변경", "extracted": "추출 정보만 보관"}
+    todo = {"unavailable": "원본 다시 연결…로 파일을 찾거나, 쓰지 않을 자료면 처리 제외하세요.",
+            "changed": "원래 파일로 되돌려 다시 연결하거나, 처리 제외한 뒤 파일을 다시 추가하세요.",
+            "extracted": "원본 파일은 보관되지 않았습니다. 필요하면 파일을 다시 추가하세요."}
     for item in record.get("attachment_files", ()):
         if store is not None or item["mode"] != "copy" or item["state"] != "available":
             row = QHBoxLayout()
             name = item["name"]
             if name in ("image/png", "image/jpeg"):
                 name = f"캡처 {item['position'] + 1}." + ("png" if name.endswith("png") else "jpg")
-            status = QLabel(f"{name} · {statuses[item['state']]}")
+            hint = todo.get(item["state"]) or ("원본 사본 저장…으로 사본을 보관할 수 있습니다." if item["mode"] == "path" else "")
+            status = QLabel(" · ".join(part for part in (name, statuses[item["state"]], hint) if part))
             status.setTextFormat(Qt.PlainText)
             status.setWordWrap(True)
             row.addWidget(status, 1)

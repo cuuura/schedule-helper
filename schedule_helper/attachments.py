@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from tempfile import NamedTemporaryFile
 
 from ._desktop_schema import HISTORY_IMPORT_FILES_SCHEMA
+from .longpath import extended
 from .desktop_lock import database_lock
 
 _LIMIT = 20 * 1024 * 1024
@@ -81,16 +82,17 @@ def _relative_to_root(db, digest):
 
 
 def _reparse(path):
-    info = path.lstat()
+    info = os.lstat(extended(path))
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
 
 
 def _read(path):
     for candidate in (path, *path.parents):
         if _reparse(candidate):
-            raise OSError("원본 경로에 링크 또는 재분석 지점이 있습니다.")
+            raise OSError("원본 경로에 링크 또는 재분석 지점이 있습니다. "
+                          "설정 › 백업·복구의 원본 보관을 '복사'로 바꾸면 추가할 수 있습니다.")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
-    with os.fdopen(os.open(path, flags), "rb") as stream:
+    with os.fdopen(os.open(extended(path), flags), "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= _LIMIT:
             raise ValueError("원본 파일의 크기 또는 종류를 확인하세요.")

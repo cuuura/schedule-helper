@@ -32,6 +32,10 @@ class LocalOcrUnavailable(LocalOcrError):
     """No installed OCR engine or profile language can process the capture."""
 
 
+class OcrSizeError(LocalOcrError):
+    """The capture is too small (or too elongated) to read; the text tells the user why."""
+
+
 @dataclass(frozen=True)
 class OcrLine:
     text: str
@@ -178,7 +182,7 @@ def _read_image(mime, data):
     if (mime not in _FORMATS or not isinstance(data, bytes) or len(data) > MAX_IMAGE_BYTES
             or not data.startswith(IMAGE_SIGNATURES[mime])):
         raise LocalOcrError()
-    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
     from PySide6.QtGui import QImage, QImageReader, QPainter
 
     buffer = QBuffer()
@@ -186,12 +190,21 @@ def _read_image(mime, data):
     buffer.open(QIODevice.ReadOnly)
     reader = QImageReader(buffer, _FORMATS[mime])
     size = reader.size()
-    if not (64 <= size.width() <= _MAX_EDGE and 32 <= size.height() <= _MAX_EDGE
-            and size.width() * size.height() <= _MAX_PIXELS):
+    if not size.isValid():
         raise LocalOcrError()
+    if size.width() < 64 or size.height() < 32:
+        raise OcrSizeError("캡처가 너무 작습니다(최소 64×32픽셀).")
+    if max(size.width(), size.height()) > _MAX_EDGE or size.width() * size.height() > _MAX_PIXELS:
+        scale = min(_MAX_EDGE / size.width(), _MAX_EDGE / size.height(), math.sqrt(_MAX_PIXELS / (size.width() * size.height())))
+        size = QSize(int(size.width() * scale), int(size.height() * scale))
+        if size.width() < 64 or size.height() < 32:
+            raise OcrSizeError("캡처가 너무 길어 줄이면 글자를 읽을 수 없습니다.")
+        reader.setScaledSize(size)
     decoded = reader.read()
     if decoded.isNull() or reader.imageCount() > 1:
         raise LocalOcrError()
+    if decoded.size() != size:
+        decoded = decoded.scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
     # Normalize onto white pixels and omit any EXIF, comments, and embedded profiles.
     image = QImage(size, QImage.Format_RGB32)
     if image.isNull():

@@ -60,7 +60,12 @@ def _date(value: str | None) -> str | None:
     return normalized
 
 
-def _bounded(value: str, limit: int, label: str, *, nonempty: bool = False) -> str:
+def _topic(label: str) -> str:
+    last = label[-1:]
+    return label + ("은" if not "가" <= last <= "힣" or (ord(last) - 0xAC00) % 28 else "는")
+
+
+def _bounded(value: str, limit: int, label: str, *, nonempty: bool = False, now: str = "지금") -> str:
     if not isinstance(value, str) or "\0" in value or (nonempty and not value.strip()):
         raise ValueError(f"{label}을 확인하세요.")
     try:
@@ -68,7 +73,7 @@ def _bounded(value: str, limit: int, label: str, *, nonempty: bool = False) -> s
     except UnicodeError as exc:
         raise ValueError(f"{label}에 잘못된 문자가 있습니다.") from exc
     if length > limit:
-        raise ValueError(f"{label}은 {limit:,}자 이내로 입력하세요.")
+        raise ValueError(f"{_topic(label)} {limit:,}자까지 저장됩니다({now} {length:,}자).")
     return value
 
 
@@ -106,8 +111,7 @@ def _images(values: Iterable[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
         if not isinstance(data, (bytes, bytearray)) or not 0 < len(data) <= MAX_IMAGE_BYTES:
             raise ValueError("캡처는 한 장당 최대 5MB입니다.")
         if not ((media == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n"))
-                or (media == "image/jpeg" and data.startswith(b"\xff\xd8\xff")
-                    and data.endswith(b"\xff\xd9"))):
+                or (media == "image/jpeg" and data.startswith(b"\xff\xd8\xff") and b"\xff\xd9" in data)):
             raise ValueError("PNG 또는 JPEG 캡처를 선택하세요.")
         results.append((media, bytes(data)))
         if len(results) > MAX_IMAGES:
@@ -482,7 +486,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             if text.strip():
                 original = (original + "\n\n" if original else "") + text
             try:
-                _bounded(original, MAX_SOURCE_TEXT, "원문")
+                _bounded(original, MAX_SOURCE_TEXT, "원문", now="합치면")
             except ValueError:
                 if voice:
                     return False

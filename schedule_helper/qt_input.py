@@ -20,6 +20,7 @@ from .claude import ClaudeError, build_source_prompt, disable_ai_for_session, se
 from .display_text import current_day, schedule_from_iso
 from .deadline_evidence import requires_date_confirmation
 from .transmission import TransmissionError, authorize
+from .desktop_store import MAX_MEMO, MAX_SOURCE_TEXT, _bounded
 from .ai_selection import CLAUDE, CODEX, SELECTION_CHANGED, codex_diagnostic_notice, engine_label, engine_problem, selection_snapshot
 
 
@@ -100,6 +101,17 @@ def manual_fields(parent, title="", due=""):
         except ValueError:
             error.setText("마감일을 YYYY-MM-DD 형식으로 입력하세요.")
             return
+        if value:
+            today = current_day()
+            if not today.year - 1 <= int(value[:4]) <= today.year + 5:
+                error.setText(f"마감일은 {today.year - 1}년부터 {today.year + 5}년 사이로 입력하세요.")
+                return
+            if date.fromisoformat(value) < today and QMessageBox.question(
+                dialog, "직접 등록", "이미 지난 날짜입니다. 이대로 등록할까요?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) != QMessageBox.Yes:
+                return
+        error.setText("")
         dialog.accept()
     actions.accepted.connect(submit)
     actions.rejected.connect(dialog.reject)
@@ -123,6 +135,7 @@ QScrollArea#quickViewport {border:0;}
 QWidget#quickCanvas {background:#f4f7fb;}
 QWidget#quickFooter {background:#f4f7fb;border-top:1px solid #d6e0eb;}
 QFrame#quickSource {background:white;border:1px solid #d6e0eb;border-radius:12px;}
+QFrame#quickSource[dropping="true"] {background:#eef5fc;border:2px dashed #2f6fb5;}
 QLabel#quickSourceTitle {color:#203b59;font-size:12pt;font-weight:700;}
 QLabel#quickSection {color:#243e59;font-size:11pt;font-weight:700;}
 QLabel#quickSourceMeta, QLabel#quickEvidence {color:#475e76;}
@@ -291,10 +304,12 @@ class QuickInput(QDialog):
 
         source_card = QFrame()
         source_card.setObjectName("quickSource")
+        self._source_card = source_card
         source = self.source_layout = QVBoxLayout(source_card)
         source.setContentsMargins(15, 12, 15, 13)
         source.setSpacing(8)
         toolbar = self.source_toolbar = QHBoxLayout()
+        self.setAcceptDrops(True)
         self.paste_button = button("붙여넣기", self.paste)
         self.attach_button = button("파일 추가", self.attach)
         toolbar.addWidget(self.paste_button)
@@ -313,6 +328,9 @@ class QuickInput(QDialog):
         self.source_metadata = self._source_label(source, "quickSourceMeta")
         self.source_identity = self._source_label(source, "quickSourceMeta")
         self.source_evidence = self._source_label(source, "quickEvidence")
+        self.source_broken = self._source_label(source, "quickDuplicate")
+        self.source_broken.setObjectName("quick.brokenSources")
+        self.source_broken.setStyleSheet("color:#684707;")
         self.work_groups_button = button("업무 묶음 보기…", self.show_work_groups)
         source.addWidget(self.work_groups_button, alignment=Qt.AlignLeft)
 
@@ -333,7 +351,7 @@ class QuickInput(QDialog):
         source.addWidget(self.previews)
         self.typed = _SourceLineEdit()
         self.typed.setObjectName("quick.originalInput")
-        self.typed.setMaxLength(12000)
+        self.typed.setMaxLength(MAX_SOURCE_TEXT)
         self.typed.setPlaceholderText("등록할 일정을 입력한 뒤 Enter")
         self.typed.setAccessibleName("직접 입력할 원문")
         self.typed.installEventFilter(self)
@@ -343,6 +361,7 @@ class QuickInput(QDialog):
         self.memo = _SourceLineEdit()
         self.memo.setPlaceholderText("이 자료에 덧붙일 메모")
         self.memo.setAccessibleName("자료 메모")
+        self.memo.setMaxLength(MAX_MEMO)
         self.memo.installEventFilter(self)
         source.addWidget(self.memo)
         self.voice_controls = voice.controls(self.receive_voice, self.can_capture_voice, self) if voice is not None else None
@@ -369,6 +388,8 @@ class QuickInput(QDialog):
         self.original.setAccessibleName("분석할 원문")
         self.original.setOpenExternalLinks(False)
         self.original.setMinimumHeight(96)
+        for target in (self.original, self.original.viewport(), self.previews, self.previews.viewport()):
+            target.installEventFilter(self)
         layout.addWidget(self.original, 1)
         self.voice_correction = button("받아쓰기 교정…", self.edit_voice)
         layout.addWidget(self.voice_correction, alignment=Qt.AlignLeft)
@@ -705,15 +726,19 @@ class QuickInput(QDialog):
         title = "원본 자료"
         summary = "공문 텍스트나 캡처를 추가하면 이 PC에 먼저 저장됩니다."
         identity = evidence = ""
+        broken = 0
         if record:
             lines = [line.strip() for line in record["input"].splitlines() if line.strip()]
             documents = record["documents"]
             title = next((line for line in lines if not line.startswith(("공문번호:", "발신처:", "시행일:"))),
                          lines[0] if lines else "")[:70]
-            title = title or (documents[0]["file_name"] if documents else "캡처 자료" if record["images"] else "원본 자료")
+            files = record.get("attachment_files", ())
+            shots = max(len(record["images"]), sum(item["kind"] == "image" for item in files))
+            broken = sum(item["state"] in ("changed", "unavailable") for item in files)
+            title = title or (documents[0]["file_name"] if documents else "캡처 자료" if shots else "원본 자료")
             amounts = []
-            if record["images"]:
-                amounts.append(f"캡처 {len(record['images'])}장")
+            if shots:
+                amounts.append(f"캡처 {shots}장")
             if documents:
                 amounts.append(f"문서 {len(documents)}개")
             summary = " · ".join(["원본 보관됨", *amounts])
@@ -735,6 +760,8 @@ class QuickInput(QDialog):
         self.source_identity.setVisible(bool(identity))
         self.source_evidence.setText(evidence)
         self.source_evidence.setVisible(bool(evidence))
+        self.source_broken.setText(f"변경되었거나 연결이 끊긴 원본 {broken}개 · 원본·공문 정보에서 확인")
+        self.source_broken.setVisible(broken > 0)
         self.work_groups_button.setVisible(bool(record and self.store.work_groups_for_source(record["id"])))
 
     def show_work_groups(self):
@@ -851,46 +878,146 @@ class QuickInput(QDialog):
 
     def eventFilter(self, watched, event):
         # A focused QLineEdit takes the standard paste shortcut before QShortcut.
-        # Keep its ordinary text editing, but use the capture path for an image.
-        if event.type() == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Paste):
+        # Keep its ordinary text editing, but use the capture path for files, an image or text that cannot fit.
+        kind = event.type()
+        if kind == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Paste):
             mime = QApplication.clipboard().mimeData()
-            if mime is not None and (mime.hasImage() or (watched is self.typed and self._multiline(mime))):
+            what, value = self._clip(mime) if mime is not None else ("none", None)
+            if what in ("files", "image") or (what == "text" and (
+                    (watched is self.typed and self._multiline(value)) or self._overflow(watched, value))):
                 self.paste()
                 return True
+        elif kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
+            return self._drag_event(event, watched in (self.typed, self.memo))
+        elif kind == QEvent.Type.DragLeave:
+            self._set_dropping(False)
         return super().eventFilter(watched, event)
 
+    def dragEnterEvent(self, event):
+        self._drag_event(event)
+
+    def dragMoveEvent(self, event):
+        self._drag_event(event)
+
+    def dragLeaveEvent(self, event):
+        self._set_dropping(False)
+
+    def dropEvent(self, event):
+        self._drag_event(event)
+
+    def _set_dropping(self, on):
+        if self.property("dropping") != on:
+            self.setProperty("dropping", on)
+            self._source_card.setProperty("dropping", on)
+            self._source_card.style().unpolish(self._source_card)
+            self._source_card.style().polish(self._source_card)
+
+    def _drag_event(self, event, line_edit=False):
+        """Files (and text outside the entry boxes, which take text themselves) dropped on the window follow the paste path."""
+        mime = event.mimeData()
+        files = self._local_files(mime)
+        text = "" if files or line_edit or not mime.hasText() else mime.text()
+        if not files and not text.strip():
+            return False
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        if event.type() == QEvent.Type.Drop:
+            self._set_dropping(False)
+            if files:
+                self._attach_paths(files)
+            else:
+                self.add(text=text)
+        else:
+            self._set_dropping(True)
+        return True
+
     @staticmethod
-    def _multiline(mime):
-        return mime.hasText() and not mime.hasImage() and "\n" in mime.text().replace("\r", "\n").strip()
+    def _local_files(mime):
+        return [Path(url.toLocalFile()) for url in mime.urls() if url.isLocalFile()] if mime.hasUrls() else []
+
+    @classmethod
+    def _clip(cls, mime):
+        """What a paste takes: ("text", str) when real text exists, else ("files", [Path]), ("image", None) or ("none", None)."""
+        text = mime.text() if mime.hasFormat("text/plain") else ""
+        if text.strip():
+            return "text", text
+        files = cls._local_files(mime)
+        if files:
+            return "files", files
+        if mime.hasImage():
+            return "image", None
+        return ("text", mime.text()) if mime.hasText() else ("none", None)
+
+    @staticmethod
+    def _multiline(text):
+        return "\n" in text.replace("\r", "\n").strip()
+
+    def _overflow(self, field, text):
+        """The limit notice when ``text`` pasted into the focused entry box would not fit (otherwise it is cut silently)."""
+        limit, label = (MAX_SOURCE_TEXT, "원문") if field is self.typed else (MAX_MEMO, "메모") if field is self.memo else (0, "")
+        if not limit:
+            return ""
+        try:
+            _bounded(field.text() + text, limit, label)
+        except ValueError as problem:
+            return str(problem)
+        return ""
 
     def paste(self):
         mime = QApplication.clipboard().mimeData()
         if mime is None:
             return
-        if self.typed.hasFocus() and mime.hasText() and not mime.hasImage() and not self._multiline(mime):
-            self.typed.insert(mime.text())
-        elif self.memo.hasFocus() and mime.hasText() and not mime.hasImage():
-            self.memo.insert(mime.text())
-        elif mime.hasImage():
+        what, value = self._clip(mime)
+        field = self.typed if self.typed.hasFocus() and not (what == "text" and self._multiline(value)) else (
+            self.memo if self.memo.hasFocus() else None)
+        if what == "text" and field is not None:
+            if problem := self._overflow(field, value):
+                self.message.setText(problem)
+            else:
+                field.insert(value)
+        elif what == "files":
+            self._attach_paths(value)
+        elif what == "image":
             data = QByteArray()
             buffer = QBuffer(data)
             buffer.open(QIODevice.OpenModeFlag.WriteOnly)
             if QApplication.clipboard().image().save(buffer, "PNG"):
                 self.add(images=[("image/png", bytes(data))])
-        elif mime.hasText():
-            self.add(text=mime.text())
+        elif what == "text":
+            self.add(text=value)
 
     def attach(self):
         from .documents import DOCUMENT_SUFFIXES
-        from .qt_attachment_loader import AttachmentIntake
 
-        if self.cancel or self.attachment_job is not None:
+        if self.cancel:
+            self.message.setText("분석이 끝난 뒤 자료를 추가하세요.")
+            return
+        if self.attachment_job is not None:
             return
         patterns = " ".join(f"*{suffix}" for suffix in sorted(DOCUMENT_SUFFIXES | {".png", ".jpg", ".jpeg"}))
-        paths, _ = QFileDialog.getOpenFileNames(self, "원본 선택", "", f"공문과 캡처 ({patterns})")
-        if not paths:
+        paths, _ = QFileDialog.getOpenFileNames(self, "원본 선택", "", f"지원 형식 ({patterns});;모든 파일 (*.*)")
+        if paths:
+            self._attach_paths(list(map(Path, paths)))
+
+    def _attach_paths(self, paths):
+        from .documents import DOCUMENT_SUFFIXES
+        from .qt_attachment_loader import IMAGE_SUFFIXES, AttachmentIntake
+
+        if self.cancel:
+            self.message.setText("분석이 끝난 뒤 자료를 추가하세요.")
             return
-        job = self.attachment_job = AttachmentIntake(self, tuple(map(Path, paths)))
+        if self.attachment_job is not None:
+            self.message.setText("앞서 고른 파일을 읽는 중입니다. 끝난 뒤 추가하세요.")
+            return
+        supported = DOCUMENT_SUFFIXES | set(IMAGE_SUFFIXES)
+        usable = tuple(path for path in paths if path.suffix.lower() in supported)
+        refused = [f"{path.name} · 지원하지 않는 형식입니다." for path in paths if path.suffix.lower() not in supported]
+        if not usable:
+            self.message.setText("\n".join([*refused, "지원 형식: " + " ".join(sorted(supported))]))
+            return
+        job = self.attachment_job = AttachmentIntake(self, usable)
+        job.notices.extend(refused)
+        job.total = len(paths)
         job.loaded.connect(lambda path, kind, payload, failure: self._attachment_loaded(job, path, kind, payload, failure),
                            Qt.QueuedConnection)
         self.attach_button.setEnabled(False)
@@ -908,14 +1035,15 @@ class QuickInput(QDialog):
                     job.notices.append(f"{path.name} · {payload['detail']}")
             else:
                 error = self.message.text()
-        if not error and job.saved < len(job.paths):
+        if error:
+            job.notices.append(f"{path.name} · {error}")
+        job.index += 1
+        if job.index < len(job.paths):
             job.read_next()
             return
-        if error:
-            job.notices.insert(0, f"{path.name} · {error}")
         summary = f"파일 {job.saved}개 저장"
-        if job.saved < len(job.paths):
-            summary += f" · {len(job.paths) - job.saved}개 미저장"
+        if job.saved < job.total:
+            summary += f" · {job.total - job.saved}개 미저장"
         self.attachment_job = None
         self.attach_button.setEnabled(True)
         self.message.setText("\n".join([summary, *job.notices]))
@@ -1098,7 +1226,8 @@ class QuickInput(QDialog):
         if not record or record["state"] != "pending":
             return
         if any(item["state"] in ("changed", "unavailable") for item in record.get("attachment_files", ())):
-            self.message.setText("원본·공문 정보에서 변경되었거나 연결이 끊긴 파일을 확인하세요.")
+            self.message.setText("원본·공문 정보에서 변경되었거나 연결이 끊긴 파일을 확인하세요. "
+                                 "원래 파일로 되돌리거나, 이 자료를 처리 제외한 뒤 파일을 다시 추가하세요.")
             return
         if session_block_reason():
             self.reload()
@@ -1520,6 +1649,7 @@ class QuickInput(QDialog):
         return None
 
     def manual_task(self):
+        typed = bool(self.typed.text().strip())
         if (self.cancel or self.voice_capture_active() or self._editing_voice
                 or self.attachment_job is not None or not self.commit_typed()):
             return
@@ -1554,6 +1684,8 @@ class QuickInput(QDialog):
                 self.store.add_manual(title, due)
             self.updated.emit()
             self.accept()
+        elif typed and self.source_id:
+            self.message.setText("입력한 글은 미처리 자료함에 저장했습니다.")
 
     def reject(self):
         if self.attachment_job is not None:
@@ -1563,6 +1695,19 @@ class QuickInput(QDialog):
         if self.cancel:
             self.cancel_analysis()
             return
-        if self.commit_typed():
-            self.save_memo()
-            super().reject()
+        saved = self.commit_typed()
+        if saved:
+            try:
+                self.save_memo()
+            except (DatabaseError, ValueError):
+                saved = False
+        if not saved:
+            box = QMessageBox(QMessageBox.Question, "저장하지 못한 글", "저장하지 못한 글이 있습니다. 버리고 닫을까요?",
+                              QMessageBox.Discard | QMessageBox.Cancel, self)
+            box.button(QMessageBox.Discard).setText("버리고 닫기")
+            box.button(QMessageBox.Cancel).setText("취소")
+            box.setDefaultButton(QMessageBox.Cancel)
+            box.exec()
+            if box.clickedButton() is not box.button(QMessageBox.Discard):
+                return
+        super().reject()

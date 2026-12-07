@@ -865,7 +865,7 @@ class PlanningPanel(QWidget):
         layout = QVBoxLayout(dialog)
         from .qt_details import source_view
 
-        layout.addWidget(source_view(source))
+        layout.addWidget(source_view(source, self.store))
         layout.addWidget(_button("닫기", dialog.accept))
         dialog.exec()
 
