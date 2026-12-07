@@ -4,7 +4,7 @@
 
 ## Windows 실행
 
-Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽 위의 **≡**를 누르면 메뉴가 열리며, 첫 항목 **대시보드 열기**로 대시보드를 엽니다. 같은 메뉴의 **패널 위치**에서 패널을 놓을 화면과 모서리를 고르거나 기본 위치로 되돌릴 수 있습니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc23/ScheduleHelper-Python-Setup.exe) · [RC23 배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc23) · [RC18 Windows 실행 화면과 시험 결과](docs/qa/CLAUDE-21309-REGISTRATION.md#rc18-windows-배포-검증) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
+Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽 위의 **≡**를 누르면 메뉴가 열리며, 첫 항목 **대시보드 열기**로 대시보드를 엽니다. 같은 메뉴의 **패널 위치**에서 패널을 놓을 화면과 모서리를 고르거나 기본 위치로 되돌릴 수 있습니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc25/ScheduleHelper-Python-Setup.exe) · [RC25 배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc25) · [RC18 Windows 실행 화면과 시험 결과](docs/qa/CLAUDE-21309-REGISTRATION.md#rc18-windows-배포-검증) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
 
 첫 실행 마법사에서 평소 근무 종료 시각을 직접 입력합니다. 음성 확인과 기존 자료 가져오기는 건너뛸 수 있습니다. 업무 기록은 상단 **업무 기록** 탭에서 열고, 달력은 월간과 주간 보기를 전환할 수 있습니다.
 
@@ -14,7 +14,7 @@ Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `Schedul
 
 **빠른 입력**에서 글을 입력하면 선택한 에이전트로 등록할 수 있습니다. 파일이나 캡처를 첨부한 경우에는 **분석**을 누릅니다. Codex의 전용 로그인이 필요하다고 표시되면 설정의 **Codex 전용 구독 로그인…**에서 공식 CLI로 로그인하세요. 일반 Codex 프로필과 앱 전용 프로필의 로그인 상태는 별도로 확인합니다. 분류 이름과 관련 업무 습관까지 보내려면 해당 자료에서 **분류 이름·관련 업무 습관 함께 보내기**를 선택하세요. 가림·확인 등 사용자가 설정한 전송 정책이 적용됩니다. [에이전트별 검증 범위](docs/qa/AGENT-CAPABILITIES.md) · [Windows 등록 확인 절차](docs/qa/WINDOWS-LIVE-REGISTRATION.md)
 
-RC23의 기본 승인 모드 **중요한 것만 확인**에서 예를 들어 “1학기 예비수강신청 안내 2027년 1월 28일부터 1월 29일까지임 등록해줘”를 입력하고 **Codex로 등록**을 누르거나 Enter를 누릅니다. 원문에서 업무와 날짜가 명확히 일치하고 별도 확인 사항이 없으면 업무 한 건이 저장됩니다. 달력에는 시작일과 종료일이 표시됩니다. “2027년 1월 29일 학과 회의 등록해줘”처럼 날짜 하나를 지정한 일정은 그날 한 번 표시됩니다. 날짜가 불명확하거나 중복 후보가 있으면 등록 전에 확인합니다. [Windows 실구독 인수 절차](docs/qa/WINDOWS-LIVE-REGISTRATION.md)
+RC25의 기본 승인 모드 **중요한 것만 확인**에서 예를 들어 “1학기 예비수강신청 안내 2027년 1월 28일부터 1월 29일까지임 등록해줘”를 입력하고 **Codex로 등록**을 누르거나 Enter를 누릅니다. 원문에서 업무와 날짜가 명확히 일치하고 별도 확인 사항이 없으면 업무 한 건이 저장됩니다. 달력에는 시작일과 종료일이 표시됩니다. “2027년 1월 29일 학과 회의 등록해줘”처럼 날짜 하나를 지정한 일정은 그날 한 번 표시됩니다. 날짜가 불명확하거나 중복 후보가 있으면 등록 전에 확인합니다. [Windows 실구독 인수 절차](docs/qa/WINDOWS-LIVE-REGISTRATION.md)
 
 Claude Code를 선택한 뒤 실제 등록 흐름까지 확인하려면 **문제 해결 및 고급 설정 → 합성 공문 등록 시험…**에서 별도 시험을 실행할 수 있습니다. 이 선택 시험은 합성 공문 1건을 Claude로 보내고 임시 데이터베이스에서 등록 결과를 확인합니다. ‘그대로 전송’ 정책에서 실행하며 구독 사용량이 차감될 수 있습니다.
 
