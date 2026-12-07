@@ -15,25 +15,39 @@ def main(folder):
     folder.mkdir(parents=True, exist_ok=False)
     app = QApplication([])
     app.setStyleSheet(STYLE)
+    from time import monotonic, sleep
+    from schedule_helper.command_store import set_review_mode
+    quote = "성적 입력 점검표를 2027-03-15 17:00까지 제출 · 도착분만 인정"
+    payload = {"tasks":[{"title":"성적 입력 점검표 제출","due_date":"2027-03-15","date_status":"explicit",
+                         "date_evidence":quote, "category":"교무", "category_evidence":"교무처 공문", "due_time":"17:00", "due_time_evidence":quote, "condition":"도착분만 인정"}]}
+
+    def analyze(store):
+        store.set_setting("notification_category:교무", "2")
+        store.set_setting("ai_engine", "claude-code")
+        ui = QuickInput(store)
+        ui.show()
+        QApplication.clipboard().setText("교무처 공문 · "+quote)
+        ui.paste()
+        ui.engine = lambda *a,**kw: json.dumps(payload, ensure_ascii=False)
+        ui.start()
+        cutoff=monotonic()+10
+        while ui.cancel and monotonic()<cutoff:
+            app.processEvents()
+            sleep(.01)
+        return ui
+
     with TemporaryDirectory() as temp:
+        # "중요한 것만 확인": a dated, quoted notice registers by itself and shows the automatic registration.
+        with DesktopStore(Path(temp)/"automatic.sqlite3") as automatic:
+            ui = analyze(automatic)
+            assert ui.message.text()=="자동 등록 1건", ui.message.text()
+            assert len(automatic.tasks())==1 and automatic.tasks()[0]["due"]=="2027-03-15"
+            ui.close()
         db = Path(temp)/"registration.sqlite3"
         with DesktopStore(db) as store:
-            store.set_setting("notification_category:교무", "2")
-            store.set_setting("ai_engine", "claude-code")
-            ui = QuickInput(store)
-            ui.show()
-            quote = "성적 입력 점검표를 2027-03-15 17:00까지 제출 · 도착분만 인정"
-            QApplication.clipboard().setText("교무처 공문 · "+quote)
-            ui.paste()
-            payload = {"tasks":[{"title":"성적 입력 점검표 제출","due_date":"2027-03-15","date_status":"explicit",
-                                 "date_evidence":quote, "category":"교무", "category_evidence":"교무처 공문", "due_time":"17:00", "due_time_evidence":quote, "condition":"도착분만 인정"}]}
-            ui.engine = lambda *a,**kw: json.dumps(payload, ensure_ascii=False)
-            ui.start()
-            from time import monotonic, sleep
-            cutoff=monotonic()+10
-            while ui.cancel and monotonic()<cutoff:
-                app.processEvents()
-                sleep(.01)
+            # The manual approval flow (time, condition and category dialog) is what this check exercises.
+            set_review_mode(store, "confirm")
+            ui = analyze(store)
             assert ui.results.count()==1, ui.message.text()
             ui.results.item(0).setCheckState(Qt.Checked)
             def confirm_time_and_condition():
