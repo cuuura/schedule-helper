@@ -937,9 +937,18 @@ def mode_drag_probe(root: Path, mode: str) -> dict:
                 result["fold_unfold"] = True
                 native.pump(0.3)
                 before = native.rect(header_hwnd)  # Esc restores the tab
+                expanded_before = overlay._edge_rect.getRect()
                 result["esc_drag"] = drag((screen_right - 150, mid_y - 150), "esc", release=False, esc=True)
-                if max(abs(a - b) for a, b in zip(before, native.rect(header_hwnd))) > 1:
-                    raise AssertionError(f"Esc did not restore the tab: {before} -> {native.rect(header_hwnd)}")
+                # The pointer is far from the panel after the cancel, so the folded tab may already have unfolded;
+                # then the header stands at the top of the expanded panel, which must be where it was before the drag.
+                after = native.rect(header_hwnd)
+                if overlay._edge_rect.getRect() != expanded_before:
+                    raise AssertionError(f"Esc did not restore the panel: {expanded_before} -> {overlay._edge_rect}")
+                if overlay.body.isVisible():
+                    if abs(native.rect(body_hwnd)[1] - after[3]) > 1 or abs(after[0] - before[0]) > 1:
+                        raise AssertionError(f"Esc did not restore the unfolded panel: {before} -> {after}")
+                elif max(abs(a - b) for a, b in zip(before, after)) > 1:
+                    raise AssertionError(f"Esc did not restore the tab: {before} -> {after}")
                 result["drag_right"] = drag((screen_right - 150, mid_y - 150), "right")
                 header = native.rect(header_hwnd)
                 if abs(header[2] - native.work_area()[2]) > 1 or overlay._preferences.side != "right":

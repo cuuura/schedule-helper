@@ -133,6 +133,26 @@ class AlwaysVisiblePanelTests(unittest.TestCase):
         self.poll(overlay, expanded.center(), seconds=0.1)
         self.assertEqual(self.shown(overlay), (True, False))
 
+    def test_pv06_cancelling_a_drag_of_a_folded_bottom_tab_puts_tab_and_panel_back(self):
+        overlay = self.open(1, {"overlay_anchor": "bottom-right", "overlay_offset": "0,511"})
+        expanded = self.whole(overlay)
+        self.poll(overlay, expanded.center())
+        tab = overlay.header.geometry()
+        self.assertEqual(self.shown(overlay), (True, False))
+        overlay._begin_drag(tab.center())
+        for step in (QPoint(-100, 300), QPoint(-150, 120)):
+            self.pointer = QPoint(tab.center().x() + step.x(), tab.center().y() + step.y())
+            overlay._drag_to(self.pointer)
+        self.assertNotEqual(overlay.header.geometry(), tab)
+        overlay._end_drag(commit=False)  # Esc: the pointer is far away from the panel now
+        self.assertEqual(overlay.header.geometry(), tab)  # the folded tab is exactly where it was
+        self.assertEqual(overlay._edge_rect, expanded)
+        self.assertFalse(overlay.body.isVisible())
+        # With the pointer away the panel then unfolds, as it would without any drag: the expanded panel is back too.
+        self.poll(overlay, seconds=0.0)
+        self.poll(overlay, seconds=1.0)
+        self.assertEqual(self.whole(overlay), expanded)
+
     def test_pv06_dragging_a_folded_bottom_tab_starts_where_the_tab_is(self):
         overlay = self.open(1, {"overlay_anchor": "bottom-right", "overlay_offset": "0,16"})
         self.poll(overlay, self.whole(overlay).center())
