@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 if find_spec("PySide6") is not None:
     from schedule_helper.qt_overlay import _WindowsEvents
-    from windows_python.placement_smoke import _assert_aligned, _passive_taps, main
+    from windows_python.placement_smoke import _assert_aligned, _passive_taps, _read_int, _replace_retry, main
 
 
 @skipUnless(find_spec("PySide6") is not None, "PySide6 is required to load the native placement probe")
@@ -60,6 +60,29 @@ class NativePlacementProbeTests(TestCase):
             for phase in ("appbar-drag", "edge-drag"):
                 self.assertEqual(json.loads((root / "placement-result.json").read_text(encoding="utf-8"))[phase],
                                  {"foreground_unchanged": True})
+
+    def test_cross_process_file_helpers_tolerate_the_windows_replace_race(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "n.txt").write_text("7", encoding="utf-8")
+            self.assertEqual(_read_int(root / "n.txt"), 7)
+            self.assertEqual(_read_int(root / "missing.txt"), 0)
+            (root / "n.txt").write_text("", encoding="utf-8")
+            self.assertEqual(_read_int(root / "n.txt"), 0)
+            with patch.object(Path, "read_text", side_effect=PermissionError(13, "denied")):
+                self.assertEqual(_read_int(root / "n.txt"), 0)
+            real, calls = Path.replace, []
+
+            def flaky(source, target):
+                calls.append(1)
+                if len(calls) < 3:
+                    raise PermissionError(13, "denied")
+                return real(source, target)
+
+            (root / "a.tmp").write_text("1", encoding="utf-8")
+            with patch.object(Path, "replace", flaky), patch("windows_python.placement_smoke.time.sleep"):
+                _replace_retry(root / "a.tmp", root / "a.txt")
+            self.assertEqual((len(calls), (root / "a.txt").read_text(encoding="utf-8")), (3, "1"))
 
     def test_rectangles_accept_one_pixel_rounding_on_negative_origin_monitor(self):
         monitor = (-1920, -80, 0, 1000)

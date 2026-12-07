@@ -38,6 +38,23 @@ def _passive_taps(bounds) -> tuple[tuple[int, int], ...]:
                  for column, row in ((2, 0), (1, 1), (2, 2), (3, 3), (1, 3)))
 
 
+def _read_int(path: Path) -> int:
+    try:
+        return int(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # missing, or mid-replace on Windows (sharing violation): not yet available
+        return 0
+
+
+def _replace_retry(source: Path, target: Path) -> None:
+    for attempt in range(20):
+        try:
+            return source.replace(target)
+        except PermissionError:  # the reader holds the target open at this instant
+            if attempt == 19:
+                raise
+            time.sleep(0.01)
+
+
 def external(root: Path) -> int:
     app = QApplication([sys.argv[0]])
     screen = QWidget(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
@@ -55,7 +72,7 @@ def external(root: Path) -> int:
         counter += 1
         temporary = root / "external-click.tmp"
         temporary.write_text(str(counter), encoding="utf-8")
-        temporary.replace(root / "external-click.txt")
+        _replace_retry(temporary, root / "external-click.txt")
 
     click.clicked.connect(record)
     screen.resize(680, 570)
@@ -124,16 +141,10 @@ def _probe(root: Path, *, workspace_only: bool = False) -> dict:
         raise AssertionError(label)
 
     def read_hwnd():
-        try:
-            return int((root / "external-hwnd.txt").read_text(encoding="utf-8"))
-        except (FileNotFoundError, ValueError):
-            return 0
+        return _read_int(root / "external-hwnd.txt")
 
     def click_count() -> int:
-        try:
-            return int((root / "external-click.txt").read_text(encoding="utf-8"))
-        except (FileNotFoundError, ValueError):
-            return 0
+        return _read_int(root / "external-click.txt")
 
     def click_at(x, y):
         if not user.SetCursorPos(x, y):
