@@ -567,7 +567,7 @@ class CodexQuickInputTests(TestCase):
             start.assert_not_called()
 
             set_policy(self.store, "mask")
-            self.assertFalse(self.dialog.include_analysis_context.isChecked())
+            self.assertTrue(self.dialog.include_analysis_context.isChecked())  # default on (CH-12)
             self.dialog.include_analysis_context.setChecked(True)
             self._analyze()
             start.assert_called_once()
@@ -581,7 +581,7 @@ class CodexQuickInputTests(TestCase):
         self.assertEqual(self.store.source(source_id)["memo"], f"연락처 {private_phone}")
         self.dialog.reject()
         self.window.open_input(self.source_id)
-        self.assertFalse(self.window.dialog.include_analysis_context.isChecked())
+        self.assertTrue(self.window.dialog.include_analysis_context.isChecked())  # the last choice is remembered (CH-12)
 
     def test_synthetic_codex_uses_the_common_approval_and_recovery_path(self):
         from schedule_helper import claude, codex
@@ -600,6 +600,7 @@ class CodexQuickInputTests(TestCase):
         with (self._synthetic_capability(), patch.object(codex, "open_registration_session", side_effect=verified_session) as open_session,
               patch.object(claude, "analyze_receipt") as claude_call):
             self.assertIn("Codex", self.dialog.analyze_button.text())
+            self.dialog.include_analysis_context.setChecked(False)  # on by default now (CH-12); this checks it off
             self._analyze()
             open_session.assert_called_once()
             claude_call.assert_not_called()

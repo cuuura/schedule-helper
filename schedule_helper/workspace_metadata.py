@@ -387,6 +387,21 @@ def disable_habit_in_transaction(db, habit_id, expected_revision):
     return revision
 
 
+def _refuse_overlap(db, kind, match_text, effect, priority, enabled, habit_id):
+    """The same habit twice, or one that contradicts a habit of the same scope and priority, is never saved silently."""
+    if not enabled:
+        return
+    phrase = _fold(match_text)
+    for row in db.execute("SELECT id,match_text,effect FROM work_habits WHERE kind=? AND enabled=1 AND priority=? "
+                          "AND id IS NOT ?", (kind, priority, habit_id)):
+        other = _fold(row["match_text"])
+        if phrase == other and row["effect"] == effect:
+            raise ValueError("같은 업무 습관을 이미 사용하고 있습니다. 기존 습관을 편집하세요.")
+        if row["effect"] != effect and (phrase in other or other in phrase):
+            raise ValueError(f"‘{row['match_text']}’에 이미 다른 값의 습관이 있습니다. 기존 습관을 편집하거나 중지한 뒤 "
+                             "저장하고, 둘 다 필요하면 우선순위를 다르게 정하세요.")
+
+
 def save_habit_in_transaction(db, kind, match_text, effect, *, priority=None, habit_id=None,
                               expected_revision=None, enabled=None):
     match_text = _name(match_text)
@@ -400,7 +415,10 @@ def save_habit_in_transaction(db, kind, match_text, effect, *, priority=None, ha
             raise ValueError("업무 구분 또는 시작일을 확인하세요.")
         number = int(effect)
         if kind == "category":
-            category_id = _category(db, number)["id"]
+            # Editing a rule whose category was archived since keeps that category; only a new choice must be usable.
+            kept = db.execute("SELECT 1 FROM work_habits WHERE id=? AND category_id=?", (habit_id, number)).fetchone() \
+                if habit_id is not None else None
+            category_id = number if kept else _category(db, number)["id"]
         elif number > 366:
             raise ValueError("알림 시작일은 0–366일 사이로 입력하세요.")
         effect = str(number)
@@ -416,6 +434,7 @@ def save_habit_in_transaction(db, kind, match_text, effect, *, priority=None, ha
     if habit_id is None:
         priority = 0 if priority is None else priority
         enabled = enabled is None or enabled
+        _refuse_overlap(db, kind, match_text, effect, priority, enabled, None)
         habit_id = db.execute("""INSERT INTO work_habits(kind,match_text,effect,priority,enabled,revision,category_id)
             VALUES (?,?,?,?,?,?,?)""", (kind, match_text, effect, priority, int(bool(enabled)), revision, category_id)).lastrowid
     else:
@@ -425,6 +444,7 @@ def save_habit_in_transaction(db, kind, match_text, effect, *, priority=None, ha
         revision = row["revision"] + 1
         priority = row["priority"] if priority is None else priority
         enabled = row["enabled"] if enabled is None else enabled
+        _refuse_overlap(db, kind, match_text, effect, priority, enabled, habit_id)
         db.execute("""UPDATE work_habits SET kind=?,match_text=?,effect=?,priority=?,enabled=?,revision=?,category_id=?
             WHERE id=?""", (kind, match_text, effect, priority, int(bool(enabled)), revision, category_id, habit_id))
     db.execute("INSERT INTO work_habit_history VALUES (?,?,?,?,?,?,?,?)", (
@@ -596,9 +616,22 @@ class WorkspaceMetadata(HabitLearning):
                                              expected_revision=expected_revision, enabled=enabled)
 
     def undo_habit(self, habit_id, expected_revision):
-        row = self._connection.execute("SELECT * FROM work_habit_history WHERE habit_id=? AND revision=?",
-                                       (habit_id, expected_revision - 1)).fetchone()
+        """One step back to the state before the latest change. A habit just created is cancelled (stopped);
+        pressing again right after an undo is refused instead of flipping between the same two states."""
+        def fetch(revision):
+            return self._connection.execute("SELECT * FROM work_habit_history WHERE habit_id=? AND revision=?",
+                                            (habit_id, revision)).fetchone()
+
+        if expected_revision == 1:
+            with self._write() as db:
+                return disable_habit_in_transaction(db, habit_id, expected_revision)
+        row = fetch(expected_revision - 1)
         if not row:
             raise ValueError("돌아갈 이전 습관 기록이 없습니다.")
+        before, current = fetch(expected_revision - 2), fetch(expected_revision)
+        fields = ("kind", "match_text", "effect", "priority", "enabled")
+        if (before and current and all(before[key] == current[key] for key in fields)
+                and any(row[key] != current[key] for key in fields)):
+            raise ValueError("직전 변경을 이미 되돌렸습니다. 더 이전 상태는 습관 편집에서 직접 고치세요.")
         return self.save_habit(row["kind"], row["match_text"], row["effect"], priority=row["priority"],
                                enabled=bool(row["enabled"]), habit_id=habit_id, expected_revision=expected_revision)

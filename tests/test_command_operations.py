@@ -188,8 +188,7 @@ class CommandOperationTests(TestCase):
         self.commands.save(request["id"], response(request,
             dict(id="done", action="SET_STATUS", target="t1", payload={"status": "DONE"})))
         self.assertEqual(self.store.tasks()[0]["status"], "할 일")
-        with self.assertRaises(ValueError):
-            self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"])
+        self.assertIsNone(self.commands.review(request["id"]))  # nothing verified, so nothing to approve (CH-02)
         request = self.commands.begin("안전표 제출 완료", [task])
         result = self.commands.save(request["id"], response(request,
             dict(id="done", action="SET_STATUS", target="t1", payload={"status": "DONE"})))
@@ -207,8 +206,7 @@ class CommandOperationTests(TestCase):
                 result = self.commands.save(request["id"], response(request,
                     dict(id="done", action="SET_STATUS", target="t1", payload={"status": "DONE"})))
                 self.assertEqual(result["applied"], 0)
-                with self.assertRaises(ValueError):
-                    self.commands.apply(request["id"], self.commands.review(request["id"])["fingerprint"])
+                self.assertIsNone(self.commands.review(request["id"]))  # nothing verified, so nothing to approve (CH-02)
                 self.assertEqual(self.store.tasks()[0]["status"], "할 일")
 
     def test_annual_cancellation_enters_recheck_and_can_undo_before_answer(self):

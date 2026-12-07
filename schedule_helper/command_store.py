@@ -14,7 +14,7 @@ from . import recurrence_commands as repetition
 from .ai_selection import CLAUDE, SELECTION_CHANGED, selection_snapshot
 from .command_contract import READ_ACTIONS, RESET_WORKSPACE, TIMELINE_STATUS, parse_operations
 from .command_intent import direct_user_input, explicit_user_text, explicitly_completed, workspace_reset_requested
-from .task_chat import requested_deadlines
+from .task_chat import requested_days, requested_deadlines
 from . import task_deletion
 from .task_semantics import save_deadline
 from .waiting import close_waiting, recheck_moment, set_recheck_clock
@@ -34,7 +34,7 @@ _READ_STATUS = re.compile(r"(?<!\w)(미완료(?:한|된)?|완료(?:한|된)?|끝
                           r"대기\s*(?:중(?:인)?)?|기다리는\s*중(?:인)?|취소된|보관된|(?:해야\s*)?할\s*일)(?!\w)")
 _DATE_FIELD = re.compile(r"(?<!\w)(?:실제\s*)?(마감(?:일|인)?|기한|완료일|등록일|등록한|접수일|접수된|재확인)(?!\w)")
 _WRITE_IN_READ = re.compile(r"(?:완료|취소|삭제|초기화|등록|추가|변경|수정|연기|재개|중단|해제|지정)\s*"
-                            r"(?:해|하[고며면]|한\s*(?:후|뒤)|처리|시키)|바꿔|지워|(?:팝업|알림)(?:을|은)?\s*(?:꺼|끄|켜)")
+                            r"(?:해|하[고며면]|한\s*(?:후|뒤)|처리|시키)|바꿔|지워|미뤄|미루|옮겨|앞당겨|늦춰|대기(?:로|\s*처리)|(?:팝업|알림)(?:을|은)?\s*(?:꺼|끄|켜)")
 _WRITE_ENDINGS = ("완료", "취소", "삭제", "초기화", "등록", "추가", "변경", "수정", "연기", "재개", "중단", "해제", "지정")
 _CHANGE = re.compile(r"완료|취소|연기|변경|수정|바꿔|대기|알림\s*(?:설정|꺼|끄|켜)|재개|습관.*(?:중단|해제|추가|등록|저장|삭제|제거|보관)|(?:구분|분류|카테고리).*(?:추가|만들|지정)")
 _NEW_TASK = re.compile(r"(?:새\s*업무|업무명|업무\s*제목).*(?:추가|만들|등록)|"
@@ -376,13 +376,13 @@ def _read_result(store, action, payload):
     if action == "QUERY_HISTORY":
         from .planning import PlanningStore
         rows = [row for row in PlanningStore(store).history(query) if _in_period(row["at_utc"], period)]
-        return "\n".join(f"{row['title']} · {row['event']}" for row in rows[:10]) or "찾은 기록이 없습니다."
+        return _listing([f"{row['title']} · {row['event']}" for row in rows], "찾은 기록이 없습니다.")
     if action == "QUERY_SOURCES":
         from .planning import PlanningStore
         first, last = (value.isoformat() for value in period) if period else (None, None)
         rows = [row for row in PlanningStore(store).search(query, first=first, last=last, date_field="received")
                 if row["kind"] == "원본"]
-        return "\n".join(f"{row['title']} · {row['detail']}" for row in rows[:10]) or "찾은 원본이 없습니다."
+        return _listing([f"{row['title']} · {row['detail']}" for row in rows], "찾은 원본이 없습니다.")
     requested = payload.get("status")
     status = TIMELINE_STATUS.get(requested, requested)
     tasks = store.tasks()
@@ -396,7 +396,22 @@ def _read_result(store, action, payload):
             and _in_period(task.get(field), period)]
     if action == "GET_BRIEFING":
         rows = sorted((task for task in rows if task["status"] != "끝남"), key=lambda row: (row["due"] or "9999", row["id"]))
-    return "\n".join(f"{row['title']} · {row['status']} · {row['due'] or '기한 없음'}" for row in rows[:10]) or "찾은 업무가 없습니다."
+    return _listing([f"{row['title']} · {row['status']} · {row['due'] or '기한 없음'}" for row in rows], "찾은 업무가 없습니다.")
+
+
+def _listing(lines, empty):
+    """The first ten lines; a longer result says how many there are so it is never silently cut."""
+    if not lines:
+        return empty
+    shown = "\n".join(lines[:10])
+    return shown if len(lines) <= 10 else f"{len(lines)}건 중 10건만 표시했습니다. 검색어를 좁혀 보세요.\n{shown}"
+
+
+def _clock_named(clock, question):
+    """The time is written as 09:00 or spoken as 9시 / 오후 3시 (working-day rule of ``relative_dates``)."""
+    from .relative_dates import clock_from_quote
+
+    return clock in question or clock_from_quote(question) == clock
 
 
 def _explicit(question, item, target, options, requested_on=None):
@@ -417,14 +432,14 @@ def _explicit(question, item, target, options, requested_on=None):
         if data["date"] is None:
             return bool(re.search(r"(?:마감|기한).*?(?:없|삭제|지워|제거)", question))
         return (bool(re.search(r"변경|수정|조정|연기|앞당|미뤄|바꿔|바꾸|설정|옮겨", question))
-                and data["date"] in requested_deadlines(question, _deadline(target)[0])
-                and ("time" not in data or (data["time"] in question if data["time"] else "시각" in question)))
+                and data["date"] in requested_days(question, _deadline(target)[0], requested_on)
+                and ("time" not in data or (_clock_named(data["time"], question) if data["time"] else "시각" in question)))
     if action in ("SET_WAITING", "SET_REMINDER"):
         word = r"대기|재확인|기다" if action == "SET_WAITING" else "알림"
         if action == "SET_REMINDER" and data["date"] is None:
             return bool(re.search(r"알림(?:을|은)?\s*(?:꺼\s*(?:줘|주세요)|끄기|해제\s*(?:해\s*(?:줘|주세요))?)\s*[.!。]*$", question))
-        return (bool(re.search(word, question)) and data["date"] in requested_deadlines(question, None)
-                and (not data.get("time") or data["time"] in question))
+        return (bool(re.search(word, question)) and data["date"] in requested_days(question, None, requested_on)
+                and (not data.get("time") or _clock_named(data["time"], question)))
     if action == "UPDATE_TASK":
         return bool(re.search(r"이름|제목|업무명", question)) and _plain(data["title"]) in _plain(question)
     if action == "CREATE_TASK":
@@ -497,7 +512,11 @@ class CommandService:
 
     def candidates(self, question):
         needle = _plain(question)
-        return [row for row in self.store.tasks() if _plain(row["title"]) and _plain(row["title"]) in needle][:20]
+        named = [row for row in self.store.tasks() if _plain(row["title"]) and _plain(row["title"]) in needle]
+        # "회의록 작성" also contains "회의": the longer title the user wrote is the one meant.
+        longest = [_plain(row["title"]) for row in named]
+        return [row for row in named if not any(_plain(row["title"]) != other and _plain(row["title"]) in other
+                                                for other in longest)][:20]
 
     def local_read(self, question):
         request = _local_read_request(question)
@@ -783,6 +802,7 @@ class CommandService:
             guarded = {item["target"] for item in operations if item["target"] and item["target"] not in new_tasks and (
                 item["action"] in _REVIEWED or item["payload"].get("status") == "CANCELLED"
                 or _status(targets[item["target"]]["snapshot"]) == "끝남")}
+            unnamed = self._unnamed_targets(targets, direct)
             for ordinal, item in enumerate(operations):
                 action, token = item["action"], item["target"]
                 snapshot = new_tasks[token] if token in new_tasks else targets[token]["snapshot"] if token else None
@@ -807,14 +827,19 @@ class CommandService:
                     state = "ready"
                     # 자동 처리(§4.4): explicit commands apply at once, including reschedule, multi-target batches,
                     # reopening, repetition and habit commands. Annual-converted cancellation (Q64) is still approved.
+                    note = ""
+                    if token in unnamed:
+                        note = "\n요청 문장에 이 업무의 이름이 없어 확인이 필요합니다."
+                    elif action == "CREATE_TASK" and self._same_title_exists(db, item["payload"]):
+                        note = "\n같은 제목의 업무가 이미 있습니다. 중복이면 제외하세요."
                     if mode == "auto":
                         candidate_auto = not parsed["clarifications"] and not _annual_cancellation(db, item, token, targets)
                     else:
                         candidate_auto = (mode != "confirm" and not parsed["clarifications"]
                                           and len(by_target) <= 1 and action not in _REVIEWED
                                           and token not in guarded and not item["depends_on"] and not held)
-                    (auto if candidate_auto else held).append(item)
-                    summaries.append(_summary(item, snapshot, options))
+                    (auto if candidate_auto and not note else held).append(item)
+                    summaries.append(_summary(item, snapshot, options) + note)
                 db.execute("INSERT INTO command_items VALUES (?,?,?,?,?)",
                            (identifier, item["id"], ordinal, _json(item), state))
             details = [*reads, *summaries, *parsed["clarifications"]]
@@ -822,6 +847,8 @@ class CommandService:
                 details.insert(0, parsed["message"])
             if blocked:
                 details.append(f"확인할 수 없는 명령 {len(blocked)}건을 보류했습니다.")
+                if not summaries:
+                    details.append("날짜는 ‘2026-12-18’·‘12월 18일’·‘내일’처럼, 대상은 업무 이름을 넣어 다시 요청해 주세요.")
             summary = "\n\n".join(details) or "변경할 내용을 확인해 주세요."
             fingerprint = sha256(_json(dict(request=batch["request_key"], targets=targets, commands=operations)).encode()).hexdigest()
             # All or nothing: a held command, or in 자동 처리 a blocked one, holds the whole batch for review.
@@ -830,10 +857,36 @@ class CommandService:
                 held = [item for item in operations if item["id"] in held_ids]
                 auto = []
             applied = self._run(db, identifier, targets, auto, "auto") if auto else 0
-            state = "review" if held else "applied" if not blocked or applied else "review"
+            # Nothing to approve (everything was blocked): no inbox item, only the reason in the conversation.
+            state = "review" if held else "applied" if not blocked or applied or parsed["clarifications"] else "failed"
             db.execute("UPDATE command_batches SET state=?,fingerprint=?,summary=?,clarifications=? WHERE id=?",
                        (state, fingerprint, summary, _json(parsed["clarifications"]), identifier))
             return dict(applied=applied, pending=len(held), summary=summary)
+
+    @staticmethod
+    def _unnamed_targets(targets, direct):
+        """With several selected tasks, a task whose own title the user did not write is never changed without approval.
+
+        "회의" is not named by "회의록 작성 완료했어" because the longer title that contains it is the one written.
+        """
+        tokens = {token: _plain(value["snapshot"]["state"]["tasks"]["title"]) for token, value in targets.items()
+                  if isinstance(value, dict) and "task_id" in value}
+        if len(tokens) < 2:
+            return set()
+        said = _plain(direct)
+        return {token for token, title in tokens.items()
+                if not (title and title in said and not any(title != other and title in other and other in said
+                                                           for other in tokens.values()))}
+
+    @staticmethod
+    def _same_title_exists(db, payload):
+        from .operations import _identity_value
+
+        title, day = _identity_value(payload["title"]), payload.get("date")
+        return any(_identity_value(row[0]) == title and (not day or not row[1] or row[1][:10] == day)
+                   for row in db.execute(
+                       "SELECT t.title,d.due_date FROM tasks t LEFT JOIN task_deadlines d ON d.task_id=t.id "
+                       "WHERE t.completed_at IS NULL AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)"))
 
     def _offer_deletion(self, db, batch, targets, direct, operations, clarifications):
         reason = "영구 삭제는 업무 한 건을 지정해 별도로 요청하세요."
@@ -1314,6 +1367,8 @@ def _restore_entity(db, kind, key, before, after):
             db.execute("DELETE FROM task_archive WHERE task_id=?", (key,))
             db.execute("DELETE FROM task_deadlines WHERE task_id=?", (key,))
             db.execute("DELETE FROM tasks WHERE id=?", (key,))
+            # Undoing a registration means the task was never registered: no record of it stays (AR-08).
+            db.execute("DELETE FROM task_history WHERE task_id=?", (key,))
         else:
             original, current = before["state"].copy(), after["state"].copy()
             old = original.pop("notification_override", None)

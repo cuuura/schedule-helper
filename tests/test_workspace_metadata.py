@@ -100,7 +100,13 @@ class WorkspaceMetadataTests(unittest.TestCase):
         self.store.save_habit("category", "회의록", str(category), habit_id=first, expected_revision=revision)
         with self.assertRaises(ValueError):
             self.store.save_habit("category", "회의록", str(category), habit_id=first, expected_revision=revision)
-        self.store.save_habit("category", "회의록", str(self.store.categories()[1]["id"]), priority=1)
+        other = str(self.store.categories()[1]["id"])
+        # CH-11: saving a contradicting rule is refused now; a database that already holds one (older versions) is still read.
+        with self.assertRaisesRegex(ValueError, "다른 값"):
+            self.store.save_habit("category", "회의록", other, priority=1)
+        with self.store._write() as db:
+            db.execute("INSERT INTO work_habits(kind,match_text,effect,priority,enabled,revision,category_id) "
+                       "VALUES ('category','회의록',?,1,1,1,?)", (other, int(other)))
         selected = self.store.habits_for("회의록 등록")
         self.assertEqual(selected["effects"], {})
         self.assertEqual(selected["conflicts"], ("category",))

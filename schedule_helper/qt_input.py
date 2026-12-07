@@ -261,6 +261,7 @@ class QuickInput(QDialog):
         self.source_id = source_id
         self._context_source_id = source_id
         self._context_selection = None
+        self._restoring_context = False
         self.engine = analyze
         self.voice = voice
         self._editing_voice = False
@@ -430,6 +431,8 @@ class QuickInput(QDialog):
         self.message.setWordWrap(True)
         footer_layout.addWidget(self.message)
         self.include_analysis_context = QCheckBox("분류 이름·관련 업무 습관 함께 보내기")
+        self.include_analysis_context.setChecked(self.store.get_setting("analysis_context", "1") != "0")
+        self.include_analysis_context.toggled.connect(self._remember_analysis_context)
         self.include_analysis_context.toggled.connect(self.refresh_analysis_engine)
         footer_layout.addWidget(self.include_analysis_context, alignment=Qt.AlignmentFlag.AlignLeft)
         actions = QHBoxLayout()
@@ -485,6 +488,18 @@ class QuickInput(QDialog):
         self.analyze_button.setEnabled(not self.cancel and session_block_reason() is None
                                        and engine_ready and bool(self.source_id or typed))
 
+    def _remember_analysis_context(self, checked):
+        """The last choice of 분류 이름·관련 업무 습관 함께 보내기 is kept (default on); the transmission prompt still asks."""
+        if not self._restoring_context:
+            self.store.set_setting("analysis_context", "1" if checked else "0")
+
+    def _restore_analysis_context(self):
+        self._restoring_context = True
+        try:
+            self.include_analysis_context.setChecked(self.store.get_setting("analysis_context", "1") != "0")
+        finally:
+            self._restoring_context = False
+
     def refresh_analysis_engine(self):
         pending = not self.analyze_button.isHidden()
         if not pending or self.cancel:
@@ -493,7 +508,7 @@ class QuickInput(QDialog):
         engine = selection[0]
         if selection != self._context_selection:
             self._context_selection = selection
-            self.include_analysis_context.setChecked(False)
+            self._restore_analysis_context()
         problem = engine_problem(engine, source_registration=True)
         self.typed_changed()
         blocked = problem or session_block_reason()
@@ -596,7 +611,7 @@ class QuickInput(QDialog):
         self.connection_button.hide()
         if self.source_id != self._context_source_id:
             self._context_source_id = self.source_id
-            self.include_analysis_context.setChecked(False)
+            self._restore_analysis_context()
         record = self.store.source(self.source_id) if self.source_id else None
         ready = bool(record and record["state"] == "ready")
         pending = not record or record["state"] == "pending"

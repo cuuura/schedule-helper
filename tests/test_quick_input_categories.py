@@ -77,7 +77,7 @@ class CategoryReviewTests(unittest.TestCase):
                     dialog = QuickInput(store, source_id=source, analyze=engine)
                     dialog.show()
                     self.app.processEvents()
-                    self.assertFalse(dialog.include_analysis_context.isChecked())
+                    self.assertTrue(dialog.include_analysis_context.isChecked())  # default on and remembered (CH-12)
                     dialog.include_analysis_context.setChecked(True)
                     self.assertIn("기존 분류 이름", dialog.message.text())
                     QTest.mouseClick(dialog.analyze_button, Qt.MouseButton.LeftButton)

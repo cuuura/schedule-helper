@@ -1,6 +1,6 @@
 """A selected task and a user confirmation are authoritative for chat updates."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import re
 from uuid import uuid4
 
@@ -40,6 +40,43 @@ def requested_deadlines(question, existing_due):
         return (date.fromisoformat(existing_due).replace(day=int(match[1])).isoformat(),)
     except ValueError:
         return ()
+
+
+_SHIFT = re.compile(r"(?P<n>[0-9]{1,3}|하루|이틀|사흘|나흘|일주일)\s*(?:일\s*)?(?:만\s*)?"
+                    r"(?P<way>미뤄|미루|연기|뒤로|늦춰|늦추|앞당겨|당겨|앞으로)")
+_SHIFT_WORDS = {"하루": 1, "이틀": 2, "사흘": 3, "나흘": 4, "일주일": 7}
+
+
+def requested_days(question, existing_due, reference=None):
+    """Every day the user's sentence names: full dates, 12월 18일, 12/18, 내일, 다음 주 수요일 and N일 미뤄/앞당겨.
+
+    Relative and year-less dates are computed by the application from the reference day (``relative_dates``), so a
+    model's date is only ever compared with them, never trusted. Shifts count from the task's current deadline.
+    """
+    from .planning import today
+    from .relative_dates import mentions
+
+    reference = reference or today()
+    days = list(requested_deadlines(question, existing_due))
+    for _, day in mentions(question, reference):
+        if day is not None:
+            days.append(day.isoformat())
+            if day < reference:  # 1월 5일 said in December means next January
+                try:
+                    days.append(day.replace(year=day.year + 1).isoformat())
+                except ValueError:
+                    pass
+    base = None
+    if existing_due:
+        try:
+            base = date.fromisoformat(existing_due)
+        except ValueError:
+            pass
+    for match in _SHIFT.finditer(question) if base else ():
+        count = _SHIFT_WORDS.get(match["n"]) or int(match["n"])
+        sign = -1 if match["way"] in ("앞당겨", "당겨", "앞으로") else 1
+        days.append((base + timedelta(days=sign * count)).isoformat())
+    return tuple(dict.fromkeys(days))
 
 
 def _target(connection, task_id):

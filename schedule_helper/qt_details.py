@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import QIODevice, QSaveFile, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QScrollArea, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+    QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 from .operations import FieldError, check_details, reminder_value, save_details, task_plan
 from .qt_input import button, heading
 from .waiting import WAIT_MODES, auto_return_enabled
@@ -198,6 +198,20 @@ def show_task(parent,store,task):
         habit_split.addItem(text, value)
     habit_split.setCurrentIndex(max(0, habit_split.findData(task.get("habit_split"))))
     habit_form.addRow("유사 자료의 업무 분리 기준", habit_split)
+    habit_note = QLabel("이 업무에만 적용됩니다. 제목이 같은 업무를 세 건 이상 같게 고치면 설정에서 습관으로 제안합니다.")
+    habit_note.setWordWrap(True)
+    habit_note.setTextFormat(Qt.TextFormat.PlainText)
+    habit_form.addRow(habit_note)
+    all_habits = QPushButton("모든 습관 보기…")
+    all_habits.setObjectName("task.detail.allHabits")
+
+    def view_habits():
+        from .qt_workspace_metadata import show_all_habits
+
+        show_all_habits(dialog, store)
+
+    all_habits.clicked.connect(view_habits)
+    habit_form.addRow(all_habits)
     tabs.addTab(habits, "습관 교정")
     reminder=entry("알림 (한국 시각)",None,"YYYY-MM-DD HH:MM","reminder")
     kst=timezone(timedelta(hours=9))

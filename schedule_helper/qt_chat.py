@@ -266,6 +266,8 @@ class TaskChat(QWidget):
                 answer += " · 적용됨"
             elif row["state"] == "review":
                 answer += " · 변경 확인 대기"
+            elif row["state"] == "dismissed" and command and row["title"] not in ("로컬 조회", "대화"):
+                answer += " · 제외함"
             elif row["state"] == "undone":
                 answer += " · 사용자 변경 취소"
             for author, content, background in (("나", row["question"][:4000], "#e9f1fc"),
@@ -588,8 +590,8 @@ class TaskChat(QWidget):
             error = error.message
         self.job = None
         if job.command:
-            if not same_target:
-                error = error or "대화 대상이 변경되었습니다."
+            # The conversation is shared and each command is bound to its own target snapshot, so a different
+            # selection while waiting does not discard the answer.
             self._receive_operations(job, proposal, error, cancelled=cancelled)
             return
         message = ""

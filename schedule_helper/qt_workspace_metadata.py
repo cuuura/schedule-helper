@@ -121,6 +121,11 @@ def _habit_editor(parent, store, row):
     kind = _choice(((label, value) for value, label in HABIT_LABELS.items()))
     kind.setCurrentIndex(max(0, kind.findData(row.get("kind"))))
     category = _choice((item["name"], str(item["id"])) for item in store.categories())
+    if row.get("kind") == "category" and category.findData(row.get("effect")) < 0:
+        # The rule's category was archived: show it instead of silently selecting the first category.
+        archived = next((item["name"] for item in store.categories(include_archived=True)
+                         if str(item["id"]) == row.get("effect")), "보관한 구분")
+        category.addItem(archived + " · 보관", row.get("effect"))
     days = QSpinBox()
     days.setRange(0, 366)
     days.setSuffix("일 전")
@@ -158,6 +163,42 @@ def _habit_editor(parent, store, row):
                          habit_id=row.get("id"), expected_revision=row.get("revision"))
 
     return _save_dialog(dialog, root, save)
+
+
+def habit_sentence(row, names):
+    """One habit as the sentence the settings list and 모든 습관 보기 show."""
+    value = row["effect"]
+    if row["kind"] == "category":
+        description = f"‘{names.get(value, '보관한 구분')}’ 구분을 제안합니다."
+    elif row["kind"] == "reminder_start":
+        description = f"마감 {value}일 전부터 알립니다."
+    elif row["kind"] == "split":
+        description = ("기한과 목적이 같은 항목을 한 업무로 묶습니다." if value == "combine"
+                       else "독립 결과물마다 업무를 나눕니다.")
+    else:
+        description = f"기본 알림 시각을 {value}으로 사용합니다."
+    state = " · 중지" if not row["enabled"] else ""
+    return f"‘{row['match_text']}’ 자료에서 {description}{state}"
+
+
+def show_all_habits(parent, store):
+    """Read-only list of every saved habit (업무 상세 › 습관 교정 › 모든 습관 보기)."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("모든 습관")
+    dialog.resize(520, 340)
+    layout = QVBoxLayout(dialog)
+    names = {str(row["id"]): row["name"] for row in store.categories(include_archived=True)}
+    habits = store.work_habits()
+    layout.addWidget(_label("저장한 AI 업무 습관입니다. 추가·편집·중지는 설정 › AI 업무 습관에서 합니다."))
+    listing = QListWidget()
+    listing.setAccessibleName("모든 업무 습관")
+    for row in habits:
+        listing.addItem(habit_sentence(row, names))
+    if not habits:
+        listing.addItem("저장한 습관이 없습니다.")
+    layout.addWidget(listing, 1)
+    layout.addWidget(_button("닫기", dialog.accept), alignment=Qt.AlignRight)
+    dialog.exec()
 
 
 class _Section(QWidget):
@@ -265,18 +306,7 @@ class WorkspaceMetadataPanel(QWidget):
             state = " · 보관" if row["archived"] else ""
             self._row(self.category_rows, row["name"] + state, row).setToolTip(f"표시 순서 {row['sort_order']} · {row['color']}")
         for row in self.store.work_habits():
-            value = row["effect"]
-            if row["kind"] == "category":
-                description = f"‘{names.get(value, '보관한 구분')}’ 구분을 제안합니다."
-            elif row["kind"] == "reminder_start":
-                description = f"마감 {value}일 전부터 알립니다."
-            elif row["kind"] == "split":
-                description = ("기한과 목적이 같은 항목을 한 업무로 묶습니다." if value == "combine"
-                               else "독립 결과물마다 업무를 나눕니다.")
-            else:
-                description = f"기본 알림 시각을 {value}으로 사용합니다."
-            state = " · 중지" if not row["enabled"] else ""
-            self._row(self.habit_rows, f"‘{row['match_text']}’ 자료에서 {description}{state}", row)
+            self._row(self.habit_rows, habit_sentence(row, names), row)
         suggestions = self.store.habit_suggestions(include_resolved=True)
         if suggestions or self.store.get_setting("rule_auto_learning", "0") == "1" or not self.suggestion_rows.isHidden():
             self._load_suggestions(suggestions)
