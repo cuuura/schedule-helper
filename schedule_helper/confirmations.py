@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime
 
 from .display_text import current_day, schedule_from_iso, schedule_with_relative
-from .planning import KST, PlanningStore
+from .planning import KST, PlanningStore, annual_open
 from .waiting import recheck_text
 
 
@@ -58,7 +58,7 @@ def entries(store, *, current: date | datetime | None = None):
         annual_day = local.date()
     period_year, basis = planning.current_annual_selection(annual_day)
     for item in planning.annual_period_candidates(period_year, basis):
-        if item["state"] == "확인 대기":
+        if annual_open(item, annual_day):
             rows.append(dict(kind="annual", target=None, position=None, title=item["title"], category=item["category"],
                              caption=f"연간 업무 · {_shown(item['preparation'], shown_day, True)}", year=item["year"],
                              period_year=period_year, basis=basis))

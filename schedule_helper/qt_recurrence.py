@@ -113,7 +113,7 @@ class RepeatRuleDialog(QDialog):
         scope = _options((("future", "이후 회차"), ("whole", "전체 규칙의 패턴")), "future")
         if initial is not None:
             form.addRow("적용 범위", scope)
-            preserved = QLabel("이미 생성된 업무는 유지됩니다. 전체 규칙을 바꾸면 시작일부터 미생성 회차도 다시 계산합니다.")
+            preserved = QLabel("이미 생성된 업무와 지난 회차는 그대로 두고, 지난 회차는 새로 만들지 않습니다. 전체 규칙을 바꾸면 오늘 이후 모든 회차가 새 패턴을 따릅니다.")
             preserved.setWordWrap(True)
             form.addRow(preserved)
         help_text = QLabel("없는 날짜는 월말로 맞춥니다. 선택한 N번째 요일이 없으면 해당 회차를 건너뜁니다.")

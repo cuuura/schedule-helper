@@ -42,6 +42,7 @@ class HistoricalDraftDialog(QDialog):
                 known = None
         self.editor = QPlainTextEdit(known if known is not None else "\t".join(HEADER) + "\n")
         self.editor.setAccessibleName("검토할 탭 구분 업무일지 초안")
+        self._saved_text = self.editor.toPlainText()
         source_column = QVBoxLayout()
         source_column.addWidget(QLabel("추출한 원문"))
         source_column.addWidget(original, 1)
@@ -181,8 +182,15 @@ class HistoricalDraftDialog(QDialog):
             self.notice.setText(str(problem))
             return
         self.editor.setPlainText(text)
-        self.notice.setText(f"제안 {count}행을 저장했습니다. 원문과 대조하고 검토한 행만 가져오세요." if count else
-                            "날짜가 명시된 관측 업무를 찾지 못했습니다. 필요한 행을 직접 작성할 수 있습니다.")
+        self._saved_text = self.editor.toPlainText()
+        message = (f"제안 {count}행을 저장했습니다. 원문과 대조하고 검토한 행만 가져오세요." if count else
+                   "날짜가 명시된 관측 업무를 찾지 못했습니다. 필요한 행을 직접 작성할 수 있습니다.")
+        skipped = tuple(getattr(text, "skipped", ()))
+        if skipped:
+            shown = " / ".join(skipped[:3]) + (f" 외 {len(skipped) - 3}행" if len(skipped) > 3 else "")
+            message += f" {len(skipped)}행을 확인할 수 없어 제외했습니다 · {shown}"
+            self.notice.setToolTip("\n".join(skipped))
+        self.notice.setText(message)
 
     @Slot()
     def save_draft(self):
@@ -192,6 +200,7 @@ class HistoricalDraftDialog(QDialog):
         except (ValueError, OSError, DatabaseError) as problem:
             self.notice.setText(str(problem))
             return
+        self._saved_text = self.editor.toPlainText()
         self.result_message = "업무일지 초안을 저장했습니다."
         self.accept()
 
@@ -246,6 +255,25 @@ class HistoricalDraftDialog(QDialog):
         self.result_message = f"검토한 업무일지 {count}건을 가져왔습니다."
         self.accept()
 
+    def _unsaved_rows(self):
+        text = self.editor.toPlainText()
+        return text != self._saved_text and text.strip() != "\t".join(HEADER)
+
     def reject(self):
+        if self.attempt is None and self._unsaved_rows():
+            box = QMessageBox(QMessageBox.Icon.Question, "저장하지 않은 행", "저장하지 않은 행이 있습니다. 초안으로 저장할까요?",
+                              parent=self)
+            save = box.addButton("초안으로 저장", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("저장 안 함", QMessageBox.ButtonRole.DestructiveRole)
+            cancel = box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(save)
+            box.setEscapeButton(cancel)
+            box.exec()
+            chosen = box.clickedButton()
+            if chosen is cancel or chosen is None:
+                return
+            if chosen is save:
+                self.save_draft()
+                return  # saved and closed, or the notice explains why it stayed open
         self.cancel_draft()
         super().reject()

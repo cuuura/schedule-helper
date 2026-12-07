@@ -19,6 +19,7 @@ class PlanningTests(unittest.TestCase):
         self.store = DesktopStore(self.path)
         self.addCleanup(self.store.close)
         self.planner = PlanningStore(self.store)
+        self.store.set_setting("completion_learning", "1")  # PL-10: the suggestion switch is off by default
 
     def test_annual_two_imports_forecast_idempotent_conversion_and_cancellation(self):
         self.assertEqual(parse_annual_tsv(

@@ -24,6 +24,7 @@ from .annual_preparation import has_annual_preparations, save_annual_preparation
 from .desktop_store import DesktopStore, _date, _documents, _title, _utc_now
 from .desktop_timing import read_workday_calendar
 from . import recurrence_schedule as repeats
+from .workspace_settings import settings_table, write_setting
 from .waiting import recheck_clock, recheck_moment, recheck_text, set_recheck_clock, sync_auto_return, waiting_join
 from .working_database import validate_workspace_snapshot
 
@@ -39,6 +40,28 @@ def today() -> date:
 
 def _day(value: str) -> date:
     return date.fromisoformat(_date(value))
+
+
+_MOVED_PREFIX = "academic_moved:"
+_LATER_PREFIX = "annual_later:"
+_LATER_LEAD = timedelta(days=14)
+
+
+def _later_key(title: str, category: str, year: int) -> str:
+    return f"{_LATER_PREFIX}{year}:{title}\x1f{category}"
+
+
+def _resurface(decided: date, preparation: date) -> date:
+    """A deferred forecast returns two weeks before its expected date, or in a week if that is already past."""
+    early = preparation - _LATER_LEAD
+    return early if early > decided else decided + timedelta(days=7)
+
+
+def annual_open(item: dict, day: date) -> bool:
+    """Whether a forecast should be asked about on `day`: waiting for an answer, or deferred until now."""
+    if item["state"] == "확인 대기":
+        return True
+    return item["state"] == "아직 모름" and item.get("later_until") is not None and item["later_until"] <= day.isoformat()
 
 
 def _anniversary(day: date, year: int) -> date:
@@ -95,13 +118,17 @@ def parse_annual_tsv(text: str, academic: bool = False, *, delimiter="\t") -> li
 class PlanningStore:
     def __init__(self, store: DesktopStore):
         self.store = store
+        self.import_notes: list[str] = []
 
     def rows(self, sql, values=()):
         return [dict(row) for row in self.store._connection.execute(sql, values)]
 
     def import_annual(self, text: str, academic: bool = False, *, delimiter="\t") -> int:
         rows = parse_annual_tsv(text, academic, delimiter=delimiter)
+        self.import_notes = []
         with self.store._write() as db:
+            if academic:
+                rows = self._academic_import_rows(db, rows)
             statement = (
                 "INSERT OR IGNORE INTO academic_events(name,day) VALUES (?,?)" if academic
                 else "INSERT OR REPLACE INTO annual_observations(title,observed,category,anchor) VALUES (?,?,?,?)"
@@ -110,6 +137,33 @@ class PlanningStore:
             if academic and repeats.has_schema(db):
                 db.execute("INSERT OR IGNORE INTO academic_event_ids(name,day) SELECT name,day FROM academic_events")
         return len(rows)
+
+    def _academic_import_rows(self, db, rows):
+        """Drop dates the user already moved away from; report a known name arriving with another date."""
+        table = settings_table(db)
+        moved = {key[len(_MOVED_PREFIX):]: value for key, value in db.execute(
+            f"SELECT key,value FROM {table} WHERE key GLOB 'academic_moved:*'")}
+        known = defaultdict(set)
+        for name, day in db.execute("SELECT name,day FROM academic_events"):
+            known[name, day[:4]].add(day)
+        incoming = defaultdict(set)
+        for name, day in rows:
+            incoming[name, day[:4]].add(day)
+        kept = []
+        for name, day in rows:
+            if (name, day) in {(n, d) for (n, y), days in known.items() for d in days}:
+                kept.append((name, day))
+                continue
+            if f"{name}\x1f{day}" in moved:
+                self.import_notes.append(f"{name} {day}은(는) {moved[f'{name}\x1f{day}']}로 이미 변경한 일정이라 건너뛰었습니다.")
+                continue
+            existing = known.get((name, day[:4]), set())
+            if existing and not existing & incoming[name, day[:4]]:
+                self.import_notes.append(
+                    f"{name}: 기존 {', '.join(sorted(existing))} → 파일 {day}. 같은 이름의 일정이 이미 있어 변경인지 확인하세요."
+                )
+            kept.append((name, day))
+        return kept
 
     def start_history_draft(self, original: str, *, document=None, origin_path=None) -> int:
         if not original.strip() or "\0" in original or len(original.encode("utf-16-le")) // 2 > 8_000:
@@ -198,6 +252,8 @@ class PlanningStore:
             f"SELECT d.*,{accepted} AS accepted_preparation FROM annual_decisions d {preparation_join} "
             "WHERE d.year IN (?,?)", (year - 1, year)
         )}
+        decided_later = {key[len(_LATER_PREFIX):]: value for key, value in self.store._connection.execute(
+            f"SELECT key,value FROM {settings_table(self.store._connection)} WHERE key GLOB 'annual_later:*'")}
         grouped = defaultdict(list)
         for row in self.rows(
             "SELECT * FROM annual_observations WHERE observed<? ORDER BY observed DESC", (f"{year:04d}-01-01",)
@@ -227,9 +283,18 @@ class PlanningStore:
             decision = decisions.get((*key, year), {})
             prior_state = decisions.get((*key, year - 1), {}).get("state")
             prior_evidence = prior_state if prior_state in ("올해 해당 없음", "다시 올 수 있음") else None
+            shown_preparation = decision.get("accepted_preparation") or preparation.isoformat()
+            later_until = None
+            if decision.get("state") == "아직 모름":
+                recorded = decided_later.get(f"{year}:{key[0]}\x1f{key[1]}")
+                try:
+                    decided = date.fromisoformat(recorded) if recorded else date.min
+                    later_until = _resurface(decided, date.fromisoformat(shown_preparation)).isoformat()
+                except (ValueError, OverflowError):
+                    later_until = None
             result.append({"title": key[0], "category": key[1], "year": year, "observed": observed.isoformat(),
                            "anchor": anchor, "observed_anchor": observed_anchor, "target_anchor": target_anchor,
-                           "anchor_offset": anchor_offset, "preparation": decision.get("accepted_preparation") or preparation.isoformat(),
+                           "anchor_offset": anchor_offset, "preparation": shown_preparation, "later_until": later_until,
                            "prior_decision": prior_evidence,
                            "evidence_years": len({_day(item["observed"]).year for item in observations}),
                            "state": decision.get("state", "확인 대기"), "task_id": decision.get("task_id")})
@@ -300,6 +365,7 @@ class PlanningStore:
                 "INSERT OR REPLACE INTO annual_decisions(title,category,year,state,task_id) VALUES (?,?,?,?,?)",
                 (*key, choice, task_id),
             )
+            write_setting(db, _later_key(key[0], key[1], key[2]), today().isoformat() if choice == "아직 모름" else None)
             return task_id
 
     def archive_task(self, task_id: int, *, cancel: bool = False) -> bool:
@@ -528,6 +594,9 @@ class PlanningStore:
                 return False
             if scheduled == expected:
                 return True
+            if db.execute("SELECT 1 FROM academic_events WHERE name=? AND day=?",
+                          (current["name"], scheduled.isoformat())).fetchone():
+                raise ValueError(f"‘{current['name']}’ 일정이 {scheduled.isoformat()}에 이미 있습니다. 다른 날짜를 고르세요.")
             repeats.freeze_academic_preparations(db, event_id, expected, read_workday_calendar(self.store))
             changed = db.execute("""
                 UPDATE academic_events SET day=? WHERE day=? AND (name,day)=(
@@ -538,6 +607,8 @@ class PlanningStore:
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reference_reminders'").fetchone():
                     db.execute("UPDATE OR REPLACE reference_reminders SET day=? WHERE kind='학사' AND title=? AND day=?",
                                (scheduled.isoformat(), current["name"], expected.isoformat()))
+                write_setting(db, f"{_MOVED_PREFIX}{current['name']}\x1f{expected.isoformat()}", scheduled.isoformat())
+                write_setting(db, f"{_MOVED_PREFIX}{current['name']}\x1f{scheduled.isoformat()}", None)
                 queue(db, event_id, current["name"], expected, scheduled)
             return changed
 
@@ -575,8 +646,9 @@ class PlanningStore:
                        (rule_id, revision, current[1], previous, current[5]))
             db.execute("UPDATE recurrence_rules SET title=?,first_date=? WHERE id=?",
                        (_title(title), rule.first.isoformat(), rule_id))
-            boundary = (max(rule.first, effective + timedelta(days=1)) if effective < date.max else date.max
-                        ) if scope == "future" else rule.first
+            # Either scope applies the pattern to every occurrence that has not been created yet. A past occurrence
+            # under a changed pattern (e.g. last Monday after Mon→Tue) is never created retroactively.
+            boundary = max(rule.first, effective + timedelta(days=1)) if effective < date.max else date.max
             db.execute("""
                 INSERT INTO recurrence_schedules(rule_id,schedule,effective_date,revision) VALUES (?,?,?,?)
                 ON CONFLICT(rule_id) DO UPDATE SET schedule=excluded.schedule,effective_date=excluded.effective_date,
@@ -675,7 +747,12 @@ class PlanningStore:
         with self.store._write() as db:
             return self._learn_habits(db)
 
+    def completion_learning_enabled(self) -> bool:
+        return self.store.get_setting("completion_learning", "0") == "1"
+
     def _learn_habits(self, db) -> int:
+        if not self.completion_learning_enabled():
+            return 0  # opt-in, off by default: existing suggestions stay, no new one is made
         grouped = defaultdict(dict)
         db.execute(
             "DELETE FROM habit_evidence WHERE proposal_id IN (SELECT h.id FROM habit_proposals h WHERE h.state='pending' "

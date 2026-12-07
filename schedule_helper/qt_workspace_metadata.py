@@ -214,6 +214,12 @@ class WorkspaceMetadataPanel(QWidget):
         auto.setChecked(store.get_setting("rule_auto_learning", "0") == "1")
         auto.toggled.connect(self._toggle_learning)
         habits.addWidget(auto)
+        completion = QCheckBox("완료 기록에서 준비 알림 제안")
+        completion.setObjectName("meta.completionLearning")
+        completion.setToolTip("같은 업무를 매일·매주 세 번 이어 끝내면 준비 알림을 제안합니다. 기본은 꺼짐이며, 승인 전에는 알림이 만들어지지 않습니다.")
+        completion.setChecked(store.get_setting("completion_learning", "0") == "1")
+        completion.toggled.connect(self._toggle_completion_learning)
+        habits.addWidget(completion)
         habits.addWidget(self.notice)
         self.suggestion_rows = QListWidget()
         self.suggestion_rows.setMaximumHeight(120)
@@ -401,6 +407,14 @@ class WorkspaceMetadataPanel(QWidget):
     def _scan_suggestions(self):
         self.suggestion_rows.show()
         self._run(self.store.refresh_habit_suggestions)
+
+    def _toggle_completion_learning(self, enabled):
+        def save():
+            self.store.set_setting("completion_learning", str(int(enabled)))
+            if enabled:
+                from .planning import PlanningStore
+                PlanningStore(self.store).refresh_habits()
+        self._run(save)
 
     def _toggle_learning(self, enabled):
         def save():

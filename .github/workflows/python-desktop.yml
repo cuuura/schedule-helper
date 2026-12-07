@@ -78,7 +78,8 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\schedule-placement\placement-result.json"
       - name: Bundle the desktop executable with replaceable Qt libraries
         run: |
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name ScheduleHelper --icon schedule_helper/assets/calendar.ico --add-data "schedule_helper/assets/calendar.ico:schedule_helper/assets" --add-data "poc1_korean_notices.json:." --add-data "poc2_fixtures:poc2_fixtures" --collect-data pypdf --copy-metadata PySide6-Essentials --copy-metadata shiboken6 schedule_helper_app.py
+          $qtTranslations = python -c "from PySide6.QtCore import QLibraryInfo; print(QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath))"
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name ScheduleHelper --icon schedule_helper/assets/calendar.ico --add-data "schedule_helper/assets/calendar.ico:schedule_helper/assets" --add-data "${qtTranslations}/qtbase_ko.qm:PySide6/translations" --add-data "poc1_korean_notices.json:." --add-data "poc2_fixtures:poc2_fixtures" --collect-data pypdf --copy-metadata PySide6-Essentials --copy-metadata shiboken6 schedule_helper_app.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force release | Out-Null
           $licenses = 'dist/ScheduleHelper/licenses'

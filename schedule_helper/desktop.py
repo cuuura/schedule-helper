@@ -90,6 +90,9 @@ QFrame#rail QPushButton[chatToggle="true"]:hover,QFrame#rail QPushButton[chatTog
 
 def apply_theme(app):
     """Keep the application's light surfaces paired with matching Qt colors."""
+    from .qt_locale import install_korean_ui
+
+    install_korean_ui(app)
     app.styleHints().setColorScheme(Qt.ColorScheme.Light)
     app.setStyle("Fusion")
     role = QPalette.ColorRole
@@ -1173,7 +1176,7 @@ class Workspace(QMainWindow):
             self.open_input(ident)
 
     def open_academic_impact(self, identifier):
-        from .academic_impact import acknowledge, review
+        from .academic_impact import acknowledge, apply_proposal, review
 
         item = review(self.store, identifier)
         if item is None:
@@ -1184,14 +1187,21 @@ class Workspace(QMainWindow):
         message.setTextFormat(Qt.PlainText)
         message.setText(f"{item['title']}\n{item['event']} · {schedule_date(item['old_day'], today())} → {schedule_date(item['new_day'], today())}")
         due = schedule_with_relative(item["due"], today(), item["due_time"]) if item["due"] else "미정"
-        message.setInformativeText(f"{item['reason']}\n현재 실제 마감 {due}\n업무 일정 조정이 필요한지 확인하세요.")
+        proposal = (f"\n새 일정 기준 제안 마감 {schedule_date(item['proposed_due'], today())}"
+                    if item.get("proposed_due") else "")
+        message.setInformativeText(f"{item['reason']}\n현재 실제 마감 {due}{proposal}\n업무 일정 조정이 필요한지 확인하세요.")
         open_task = message.addButton("업무 상세…", QMessageBox.ActionRole)
+        move = (message.addButton(f"마감을 {schedule_date(item['proposed_due'], today())}로 옮기기", QMessageBox.ActionRole)
+                if item.get("proposed_due") else None)
         reviewed = message.addButton("검토 완료", QMessageBox.AcceptRole)
         cancel = message.addButton("닫기", QMessageBox.RejectRole)
         message.setDefaultButton(cancel)
         message.exec()
         if message.clickedButton() is open_task:
             self.detail(item["task_id"])
+        elif move is not None and message.clickedButton() is move:
+            apply_proposal(self.store, identifier)
+            self.refresh()
         elif message.clickedButton() is reviewed:
             acknowledge(self.store, identifier)
             self.refresh()

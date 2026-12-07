@@ -569,6 +569,7 @@ def calendar_entries(store, planning, year, tasks, current_day, *, preview_month
     """
     from collections import defaultdict
     from calendar import monthrange
+    from .planning import annual_open
     from .desktop_timing import habit_preparation_day, read_workday_calendar
     from .task_recommendations import finish_day, preparation_day
     from .recurrence_schedule import has_schema as has_repeat_schema
@@ -647,7 +648,7 @@ def calendar_entries(store, planning, year, tasks, current_day, *, preview_month
     years = range(span[0].year, span[1].year + 1) if span else (year,)
     for candidate_year in years:
         for item in planning.annual_candidates(candidate_year):
-            if item["state"] == "확인 대기":
+            if annual_open(item, current_day):
                 add(calendar.preparation_day(date.fromisoformat(item["preparation"])), item["title"], "예상")
     if span:
         beginning, end = span

@@ -33,6 +33,7 @@ class ReviewActionTests(unittest.TestCase):
         self.path = Path(directory.name) / "review.db"
         self.store = DesktopStore(self.path)
         self.planner = PlanningStore(self.store)
+        self.store.set_setting("completion_learning", "1")  # PL-10: the suggestion switch is off by default
         self.window = None
 
     def tearDown(self):

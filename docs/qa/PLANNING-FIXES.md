@@ -22,3 +22,22 @@
 | PL-10 | 30-1 | 설정 › AI 업무 습관에 "완료 기록에서 준비 알림 제안" 스위치(기본 꺼짐)가 있고, 꺼져 있으면 새 제안을 만들지 않는다 | 단위 + Qt |
 | PL-11 | 공통 | 대화상자의 표준 버튼이 한국어("확인/취소/저장")로 보인다. 대기 대화상자·반복 규칙 대화상자 캡처로 확인 | Qt + 캡처 |
 | PL-12 | 회귀 | 전체 회귀, `windows_python.smoke`, 패키지 스모크 문구 시험 유지(문구가 바뀌면 두 파일을 함께 고친다) | 회귀 |
+
+## 실행 기록 (2026-12-07)
+
+합격 기준(위 표)은 바꾸지 않았다. 시험: `tests/test_planning_fixes.py`(31건: 단위 17, Qt 14). "변경 전"은 구현 전에 같은 시험을 현재 코드에 먼저 실행한 결과다(31건 중 실패 17, 오류 11, 통과 3 — 통과 3건은 이미 맞는 동작 확인; 출력 `inspect-25-30\before.txt`)와 점검 탐침(`probe_[a-i].py`)이다. 구현: `planning`(`annual_open`, `later_until`, `_resurface`, `_academic_import_rows`, `import_notes`, `move_academic_event` 검사·이동 기록, `update_repeat` 경계, `completion_learning_enabled`), `academic_impact`(`queue`·`review`·`apply_proposal`), `historical_log`(`DraftText`), `qt_log_import`, `planning_ui`, `qt_workspace_metadata`, `qt_recurrence`, `confirmations`·`operations`(나중에 항목 재노출), `desktop`(영향 확인 상자 버튼, `apply_theme`), 새 `qt_locale`, `.github/workflows/python-desktop.yml`(번역 파일 포함).
+
+| ID | 변경 전 | 변경 후 |
+|---|---|---|
+| PL-01 | **실패.** 저장된 기준이 없음·달력·학사·회계 어느 것이든 콤보 "회계 연도", 시작월 3월, 기간 2026-03-01–2027-02-28(`probe_g.py`) | 통과. 루프 변수를 `key`로 바꿔 저장된 기준(기본 달력 연도, 기간 2026-01-01–2026-12-31)으로 열고 표가 `annual_period_candidates`와 같은 목록을 보인다. 캡처 `after_annual_panel.png` |
+| PL-02 | **실패.** 아직 모름 → 확인함·달력에서 영구 사라짐. 버튼 이름 "아직 모름"(`probe_e.py`) | 통과. 결정 날짜를 `annual_later:<연도>:<제목>` 설정에 저장하고, 예상 시기 2주 전(이미 지났으면 7일 뒤, 예: 12-07 결정 → 12-14)에 확인함·달력에 다시 나온다. 올해도 진행·해당 없음은 다시 나오지 않는다. 버튼 "나중에"(설명 툴팁), 표 상태 "나중에 · 12/14 다시 알림". 저장값 "아직 모름"은 유지(이관 없음) |
+| PL-03 | **실패.** 매주 월→화 "전체"로 바꾸면 과거 화요일 3건이 새로 생겨 업무 7건(`probe_b.py` 1b) | 통과. "전체"도 오늘 이후 회차에만 적용한다. 완료·건너뛴·개별 수정 회차 보존(27-8) 유지, 월·연 규칙도 동일. 대화상자 안내문이 "지난 회차는 새로 만들지 않습니다"로 바뀜 |
+| PL-04 | **실패.** 이미 만든 학사 기준 회차가 일정 이동 뒤 마감 2/27 그대로, 영향 검토 0건(`probe_i.py`) | 통과. 검토 대상에 올라오고 제안 마감(새 일정 − offset, 휴일 보정)이 `proposed_due`로 나온다. 영향 확인 상자에 "마감을 …로 옮기기"가 생겨 누르면 마감·준비일·알림이 옮겨지고 이력에 남으며 같은 일정의 두 번째 회차는 만들지 않는다. 완료한 회차는 제외 |
+| PL-05 | **실패.** 3월·9월 "학기 시작" 중 9월을 옮기면 마감 2/26 업무가 검토 대상(`probe_d.py`) | 통과. 같은 이름 일정이 여럿이면 업무 마감에 가장 가까운 일정을 옮겼을 때만 올라온다(마감이 없는 업무는 제외) |
+| PL-06 | **실패.** 3/2→3/9 이동 뒤 같은 파일을 다시 가져오면 3/2·3/9 둘(`probe_d.py`) | 통과. 옮긴 날짜(`academic_moved:` 기록)는 건너뛰고 "이미 변경한 일정" 안내. 같은 이름·같은 해의 다른 날짜는 "기존 … → 파일 …" 변경 안내(`import_notes`)를 가져오기 결과 아래에 보인다 |
+| PL-07 | **실패.** 같은 이름이 있는 날로 옮기면 `UNIQUE constraint failed: academic_events.name, academic_events.day` | 통과. "‘방학’ 일정이 2027-12-20에 이미 있습니다. 다른 날짜를 고르세요."로 막고 저장하지 않는다(패널 안내 확인) |
+| PL-08 | **실패.** 편집기에 입력한 행이 닫기에서 말없이 사라짐(저장 초안 `None`) | 통과. "저장하지 않은 행이 있습니다. 초안으로 저장할까요?"(초안으로 저장 / 저장 안 함 / 취소). 저장하면 초안에 남고, 취소하면 열어 둔다. 바꾼 것이 없으면 묻지 않는다. 캡처 `after_close_question.png` |
+| PL-09 | **실패.** 한 행만 틀려도 초안 전체가 거부되고 `session_block_reason()`이 AI 중단을 안내(`probe_d.py`) | 통과. 틀린 행만 빼고 "N행을 확인할 수 없어 제외했습니다 · 이유"(툴팁에 전체)로 알린다. 모양이 틀린 응답(추가 키, 객체가 아닌 행, 최상위 추가 키)은 이전처럼 거부하고 AI를 중단한다. `tests/test_historical_log.py`의 기대를 맞게 고침 |
+| PL-10 | **실패.** 설정 없이 완료 기록이 학습 제안 3건을 만들고 확인함에 올림(`probe_e.py`) | 통과. 설정 › AI 업무 습관에 "완료 기록에서 준비 알림 제안"(`meta.completionLearning`, 기본 꺼짐). 꺼져 있으면 새 제안을 만들지 않고 기존 제안은 둔다. [완료 기록 다시 확인]은 꺼져 있으면 켜는 위치를 안내. 켜면 즉시 한 번 확인. 기존 시험(`test_planning`, `test_review_actions`)은 설정을 켜고 실행 |
+| PL-11 | 확인 버튼이 영어 "Save"·"Cancel"(`repeat_dialog.png`; 번역 적재 없음) | 통과. `qt_locale.install_korean_ui`가 `apply_theme`에서 Qt의 `qtbase_ko.qm`을 적재한다(PySide6 번역 폴더, 묶음 `_MEIPASS`). 번역 파일이 없으면 표준 버튼이 보일 때 한국어로 바꾸는 대체 경로. 설치판 빌드에 `qtbase_ko.qm`을 포함(`python-desktop.yml`). 패키지 스모크(`packaged_ui_smoke.ps1`)와 문구 시험(`test_packaged_smoke_strings.py`)은 영어 버튼 이름을 쓰지 않아 변경 없음. 캡처 `after_repeat_dialog.png`(저장·취소), `after_wait_dialog.png`(확인·취소) |
+| PL-12 | 기준선 21ffb62: 1052건 | 통과. `windows_python.test_suite` 합계 1083건(기준선 1052 + 새 시험 31), 실패 0. `windows_python.smoke` PASS. 첫 실행에서 학습 제안 설정 기본 꺼짐 때문에 `test_planning`·`test_review_actions`의 7건이 실패해 두 시험의 준비에서 설정을 켜도록 고쳤다 |

@@ -43,10 +43,13 @@ class HistoricalLogTests(unittest.TestCase):
             self.assertEqual(store.tasks(), [])
 
     def test_reject_invented_date_evidence_and_actions(self):
-        for unsafe in (dict(ROW, observed="2024-05-13"), dict(ROW, evidence="없는 본문"),
-                       dict(ROW, action="COMPLETE"), dict(ROW, observed=None)):
-            with self.subTest(unsafe=unsafe), self.assertRaises(ClaudeError):
-                draft_to_tsv(ORIGINAL, json.dumps({"observations": [unsafe]}))
+        for unsafe in (dict(ROW, observed="2024-05-13"), dict(ROW, evidence="없는 본문"), dict(ROW, observed=None)):
+            with self.subTest(unsafe=unsafe):  # PL-09: the row is left out and reported, not the whole draft
+                text = draft_to_tsv(ORIGINAL, json.dumps({"observations": [unsafe]}))
+                self.assertEqual(parse_annual_tsv(text), [])
+                self.assertEqual(len(text.skipped), 1)
+        with self.assertRaises(ClaudeError):  # a reply of the wrong shape is still refused
+            draft_to_tsv(ORIGINAL, json.dumps({"observations": [dict(ROW, action="COMPLETE")]}))
         self.assertEqual(parse_annual_tsv(draft_to_tsv(ORIGINAL, '{"observations":[]}')), [])
 
     @unittest.skipIf(QApplication is None, "Qt requires PySide6")

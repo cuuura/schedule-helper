@@ -250,8 +250,8 @@ class PlanningPanel(QWidget):
         self.year.valueChanged.connect(self.refresh)
         self.year_basis = QComboBox()
         self.year_basis.setAccessibleName("연도 기준")
-        for label, basis in (("달력 연도", "calendar"), ("학사 연도", "academic"), ("회계 연도", "fiscal")):
-            self.year_basis.addItem(label, basis)
+        for label, key in (("달력 연도", "calendar"), ("학사 연도", "academic"), ("회계 연도", "fiscal")):
+            self.year_basis.addItem(label, key)
         self.year_basis.setCurrentIndex(self.year_basis.findData(basis))
         self.year_start = QSpinBox()
         self.year_start.setRange(1, 12)
@@ -281,9 +281,15 @@ class PlanningPanel(QWidget):
         self.annual_evidence.hide()
         self.annual.itemSelectionChanged.connect(self._show_annual_evidence)
         layout.addWidget(self.annual_evidence)
-        layout.addLayout(_row(*(_button(choice, lambda _, action=choice: self._annual_decision(action))
-                               for choice in ("올해도 진행", "아직 모름", "올해 해당 없음")),
-                              _button("전환한 업무 취소…", self._cancel_annual)))
+        decisions = []
+        for caption, choice, hint in (
+                ("올해도 진행", "올해도 진행", "실제 업무로 전환합니다. 마감일은 공문이 오면 정해집니다."),
+                ("나중에", "아직 모름", "지금은 정하지 않습니다. 예상 시기 2주 전(이미 지났으면 7일 뒤)에 확인함에 다시 나옵니다."),
+                ("올해 해당 없음", "올해 해당 없음", "올해는 하지 않습니다. 다시 알리지 않고, 내년 예상 근거로만 씁니다.")):
+            button = _button(caption, lambda _, action=choice: self._annual_decision(action))
+            button.setToolTip(hint)
+            decisions.append(button)
+        layout.addLayout(_row(*decisions, _button("전환한 업무 취소…", self._cancel_annual)))
         self.cancellations = _table(["취소한 업무", "계획 연도", "확인 요청 시각 (한국 시각)"], "연간 업무 취소 확인")
         layout.addWidget(self.cancellations, 1)
         layout.addLayout(_row(_button("올해는 더 없음", lambda: self._answer_cancel(False)),
@@ -305,8 +311,7 @@ class PlanningPanel(QWidget):
         layout.addLayout(_row(QLabel("사용 중인 준비 알림"), link))
         self.habits = _table(["업무", "완료 근거", "반복", "첫 알림 (한국 시각)"], "사용 중인 준비 알림")
         layout.addWidget(self.habits, 1)
-        layout.addLayout(_row(_button("완료 기록 다시 확인", lambda: self._run(self.planning.refresh_habits),
-                                      "plan.repeat.refreshHabits"),
+        layout.addLayout(_row(_button("완료 기록 다시 확인", self._refresh_habits, "plan.repeat.refreshHabits"),
                               _button("알림 중단", self._stop_habit, "plan.repeat.stopHabit")))
 
     def _records_page(self):
@@ -378,7 +383,7 @@ class PlanningPanel(QWidget):
                 self.year_period.setText(f"{day_label(start, current_day())} – {day_label(end - timedelta(days=1), current_day())}")
                 annual = self.planning.annual_period_candidates(self.year.value(), basis)
                 _fill(self.annual, annual, ("title", "category", lambda r: f"{r['observed']} · {r['evidence_years']}년",
-                                           self._projected_date, "state"))
+                                           self._projected_date, self._annual_state))
                 if selected:
                     self._select_annual(selected)
                 _fill(self.cancellations, self.planning.annual_cancellations(), ("title", "year", lambda row: kst_minutes(row.get("requested_utc"))))
@@ -437,7 +442,10 @@ class PlanningPanel(QWidget):
             buttons.rejected.connect(dialog.reject)
             layout.addWidget(buttons)
             if dialog.exec():
-                self._run(lambda: self.planning.import_annual(text, academic, delimiter=delimiter), f"{len(rows)}개 행을 가져왔습니다.")
+                self._run(lambda: self.planning.import_annual(text, academic, delimiter=delimiter),
+                          f"{len(rows)}개 행을 가져왔습니다.")
+                if self.planning.import_notes:
+                    self.feedback.setText(self.feedback.text() + "\n" + "\n".join(self.planning.import_notes))
         except (ValueError, OSError) as exc:
             self.feedback.setText(str(exc))
             if path.suffix.lower() == ".csv":
@@ -528,6 +536,13 @@ class PlanningPanel(QWidget):
             if dialog.imported:
                 self.refresh()
                 self.changed()
+
+    @staticmethod
+    def _annual_state(item):
+        if item["state"] == "아직 모름":
+            later = item.get("later_until")
+            return f"나중에 · {later[5:7].lstrip('0')}/{later[8:].lstrip('0')} 다시 알림" if later else "나중에"
+        return item["state"]
 
     @staticmethod
     def _projected_date(item):
@@ -695,6 +710,12 @@ class PlanningPanel(QWidget):
         item = _selected(self.repeats)
         if item and self._confirm("반복 규칙 중단", f"{item['title']}의 다음 회차 생성을 중단할까요?"):
             self._run(lambda: self.planning.stop_recurrence(item["id"]))
+
+    def _refresh_habits(self):
+        if not self.planning.completion_learning_enabled():
+            self.feedback.setText("완료 기록에서 준비 알림 제안이 꺼져 있습니다. 설정 › AI 업무 습관에서 켜 주세요.")
+            return
+        self._run(self.planning.refresh_habits)
 
     def _stop_habit(self):
         item = _selected(self.habits)
