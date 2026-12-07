@@ -13,6 +13,7 @@ from .claude import (
 )
 from . import codex
 from .codex import ISOLATION_MESSAGE
+from .codex_capabilities import _workspace_routing_plan
 
 _MESSAGES = {
     'isolation': ISOLATION_MESSAGE,
@@ -294,6 +295,7 @@ class _JsonLines:
     def __init__(self, pipe, deadline):
         self.pipe = pipe
         self.deadline = deadline
+        self.subscription_plan = getattr(pipe, 'verified_subscription_plan', None)
         self.events = 0
         self.size = 0
 
@@ -339,7 +341,10 @@ class _JsonLines:
             params = frame.get('params')
             if not isinstance(params, dict):
                 raise CodexRegistrationError('invalid_response')
-            if method in _ITEM_EVENTS:
+            if method == 'account/updated':
+                if self.subscription_plan is None or _workspace_routing_plan(params) != self.subscription_plan:
+                    raise CodexRegistrationError('isolation', isolation_check='protocol_account')
+            elif method in _ITEM_EVENTS:
                 _passive_item(params.get('item'))
             elif method == 'turn/completed':
                 turn = params.get('turn')

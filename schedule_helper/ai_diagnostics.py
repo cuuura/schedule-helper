@@ -14,7 +14,9 @@ _OPERATIONS = {"connection": "연결 확인", "analysis": "자료 분석", "regi
 _STATUSES = {
     **MESSAGES,
     "verified": "확인됨",
+    "login_verified": "구독 로그인 확인",
     "complete": "완료",
+    "review_pending": "응답 검증 완료 · 확인 대기",
     "partial": "일부 확인",
     "failed": "실패",
     "unknown": "상태 확인 불가",
@@ -54,7 +56,7 @@ _PHASES = {
     "connection": "연결 확인", "preparation": "준비", "preflight": "자료 전송 전 점검",
     "response": "응답 수신", "validation": "응답 검증", "storage": "저장 확인", "complete": "완료",
 }
-_METADATA = {"restricted": "등록 사전 점검 확인", "unsupported": "조회 미지원", "unverified": "격리 미검증", "policy": "설정 또는 정책 제한",
+_METADATA = {"restricted": "등록 사전 점검 확인", "dry_restricted": "무자료 실행 제한 확인", "unsupported": "조회 미지원", "unverified": "격리 미검증", "policy": "설정 또는 정책 제한",
              "failed": "조회 실패", "cancelled": "취소"}
 _MISMATCHES = {"task_count": "업무 수", "task_identity": "업무 내용", "deadline": "마감일",
                "deadline_evidence": "마감 근거", "unexpected_time": "시각", "unexpected_condition": "조건"}
@@ -62,7 +64,7 @@ _NUMBER = r"(?:0|[1-9][0-9]{0,3})"
 _VERSION = re.compile(rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:-(?:alpha|beta|rc)(?:\.{_NUMBER})?)?")
 _TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z")
 _UNOBSERVED = "미관찰"
-_NON_FAILURE = {"verified", "complete", "partial", "cancelled", "login_closed", "unknown"}
+_NON_FAILURE = {"verified", "login_verified", "complete", "review_pending", "partial", "cancelled", "login_closed", "unknown"}
 
 
 def _key(engine, operation):
@@ -104,6 +106,9 @@ def _safe_fields(engine, operation, values):
         fields["source_attempted"] = bool(attempted)
     if type(values.get("receipt_received")) is bool:
         fields["receipt_received"] = values["receipt_received"]
+    registered_count = values.get("registered_count")
+    if operation == "analysis" and type(registered_count) is int and 0 <= registered_count <= 20:
+        fields["registered_count"] = registered_count
     if operation == "connection" and engine == CLAUDE and type(values.get("custom_config_ignored")) is bool:
         fields["custom_config_ignored"] = values["custom_config_ignored"]
     metadata = _member(values.get("metadata_status"), _METADATA)
@@ -120,7 +125,7 @@ def _safe_fields(engine, operation, values):
 
 def record(store, engine, operation, *, status, phase=None, cli_version=None, isolation_check=None,
            source_attempted=None, receipt_received=None, metadata_status=None, custom_config_ignored=None,
-           mismatch_fields=None):
+           mismatch_fields=None, registered_count=None):
     """Keep the latest observation and, after a recheck, its last failure."""
     if not _member(engine, _ENGINES) or not _member(operation, _OPERATIONS):
         return False
@@ -128,7 +133,7 @@ def record(store, engine, operation, *, status, phase=None, cli_version=None, is
         "status": status, "phase": phase, "cli_version": cli_version, "isolation_check": isolation_check,
         "source_attempted": source_attempted, "receipt_received": receipt_received,
         "metadata_status": metadata_status, "custom_config_ignored": custom_config_ignored,
-        "mismatch_fields": mismatch_fields,
+        "mismatch_fields": mismatch_fields, "registered_count": registered_count,
     })
     if fields["status"] in _NON_FAILURE or (operation == "connection" and "cli_version" not in fields):
         previous = _read(store, engine, operation) or {}
@@ -229,6 +234,8 @@ def _describe(provider, label, record, connection_version):
         lines.append(f"  불일치 항목 · {codes}")
     lines.extend((f"  CLI 자료 전송 시도 · {_yes_no(record.get('source_attempted'))}",
                   f"  응답 수신 · {_yes_no(record.get('receipt_received'))}"))
+    if "registered_count" in record:
+        lines.append(f"  등록한 업무 · {record['registered_count']}건")
     return lines
 
 

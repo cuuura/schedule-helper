@@ -104,6 +104,17 @@ class LiveRegistrationAcceptanceTests(unittest.TestCase):
                          ("blocked", "isolation", 0, 0))
         self.assertNotIn("private text", json.dumps(report))
 
+    def test_codex_preflight_protocol_stage_is_reported_before_any_source_attempt(self):
+        connection = codex.CodexStatus(True, True, codex.SUPPORTED_VERSION, "verified", analysis_available=True)
+        failure = codex_registration.CodexRegistrationError("isolation_unverified", isolation_check="protocol_account")
+        with (patch.object(qa, "_is_windows", return_value=True),
+              patch.object(codex, "check_subscription", return_value=connection),
+              patch.object(codex, "registration_transport_available", return_value=True),
+              patch.object(codex_registration, "analyze_receipt", side_effect=failure)):
+            code, report = qa.run("codex", suite="period", allow_synthetic_transmission=True)
+        self.assertEqual((code, report["cause"], report["source_attempted"]), (2, "isolation_unverified", 0))
+        self.assertEqual(report["cases"][0]["isolation_check"], "protocol_account")
+
     def test_period_suite_for_enabled_codex_preserves_both_calendar_endpoints(self):
         connection = codex.CodexStatus(True, True, codex.SUPPORTED_VERSION, "private text", analysis_available=True)
         receipt = {"tasks": [dict(title="1학기 예비수강신청", due_date=None, date_status="none", date_evidence=None,

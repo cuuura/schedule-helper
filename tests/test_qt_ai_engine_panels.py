@@ -359,9 +359,36 @@ class AiEnginePanelTests(unittest.TestCase):
                 workspace.dialog.refresh_analysis_engine()
                 self.assertTrue(workspace.dialog.analyze_button.isEnabled())
                 self.assertIn("사전 점검 확인", panel.analysis_engine.text())
+                self.assertIn("사전 점검 확인", panel.status_summary())
+                self.assertIn("실제 등록 미시험", panel.codex_runtime.text())
                 self.assertNotIn("보류", panel.status_summary())
+                from schedule_helper.ai_diagnostics import format_report
+
+                report_text = format_report(self.store, "codex")
+                self.assertIn("[preflight]", report_text)
+                self.assertIn("CLI 자료 전송 시도 · 없음", report_text)
+                self.assertIn("응답 수신 · 없음", report_text)
+                self.assertIn("자료 분석 · 미관찰", report_text)
                 check.assert_called_once()
                 analyze.assert_not_called()
+
+    def test_codex_basic_login_with_dry_checks_does_not_claim_registration_preflight(self):
+        from schedule_helper import codex
+        from schedule_helper.ai_diagnostics import format_report
+
+        panel = self.make_panel("codex")
+        report = codex.CodexStatus(True, True, "0.174.0", "fixture", metadata_status="restricted")
+        with patch.object(codex, "check_subscription", return_value=report):
+            panel.codex_check.click()
+            self.wait(panel.codex_check.isEnabled)
+        self.assertIn("로그인 확인", panel.status_summary())
+        self.assertIn("자료 전송 없음", panel.codex_status.text())
+        self.assertNotIn("사전 점검 확인", panel.analysis_engine.text())
+        saved = format_report(self.store, "codex")
+        self.assertIn("[login_verified]", saved)
+        self.assertIn("[dry_restricted]", saved)
+        self.assertNotIn("[preflight]", saved)
+        self.assertIn("자료 분석 · 미관찰", saved)
 
     def test_codex_unsupported_runtime_does_not_look_like_a_login_failure(self):
         from schedule_helper import codex
@@ -426,3 +453,20 @@ class AiEnginePanelTests(unittest.TestCase):
         self.assertIn("[unsigned_cli]", copied)
         self.assertIn("2.1.309", copied)
         self.assertNotIn("other-private-raw-data", copied)
+
+    def test_codex_preflight_protocol_stage_is_visible_in_the_copied_diagnostics(self):
+        from schedule_helper import codex
+        from schedule_helper.codex_capabilities import CAPABILITY_CHECKS
+
+        panel = self.make_panel("codex")
+        reason = CAPABILITY_CHECKS["protocol_account"]
+        result = codex.CodexStatus(True, False, codex.SUPPORTED_VERSION, reason,
+                                   metadata_status="policy", status_code="isolation", isolation_check="protocol_account")
+        with patch.object(codex, "check_subscription", return_value=result):
+            panel.codex_check.click()
+            self.wait(panel.codex_check.isEnabled)
+        self.assertIn(reason, panel.codex_status.text())
+        panel.copy_diagnostics.click()
+        copied = QApplication.clipboard().text()
+        self.assertIn(f"{reason} [protocol_account]", copied)
+        self.assertIn("CLI 자료 전송 시도 · 없음", copied)

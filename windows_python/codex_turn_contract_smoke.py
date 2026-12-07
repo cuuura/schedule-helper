@@ -108,7 +108,7 @@ def _thread(process, project, config):
     metadata.request("thread/settings/update", {"threadId": thread, "environments": [], "summary": "detailed"})
     snapshot = next((event for event in metadata.notifications if event["method"] == "thread/settings/updated"), None)
     if snapshot is None:
-        snapshot = metadata.read()
+        snapshot = metadata.read(check="protocol_snapshot")
     assert snapshot["method"] == "thread/settings/updated" and snapshot["params"]["threadId"] == thread
     assert snapshot["params"]["threadSettings"]["environments"] == []
     return thread, metadata.serial + 1

@@ -23,6 +23,18 @@ _PAID_PLANS = {"go", "plus", "pro", "prolite", "promax", "team", "business", "en
 _NOTIFICATIONS = {
     "remoteControl/status/changed", "thread/started", "thread/settings/updated",
 }
+_PROTOCOL_CHECK_BY_METHOD = {
+    "initialize": "protocol_initialize",
+    "account/read": "protocol_account",
+    "configRequirements/read": "protocol_requirements",
+    "config/read": "protocol_config",
+    "experimentalFeature/list": "protocol_features",
+    "thread/start": "protocol_thread",
+    "mcpServerStatus/list": "protocol_mcp",
+    "hooks/list": "protocol_hooks",
+    "plugin/installed": "protocol_plugins",
+    "thread/settings/update": "protocol_snapshot",
+}
 CAPABILITY_CHECKS = {
     "profile": "앱 전용 Codex 프로필을 격리하지 못했습니다.",
     "config": "관리 설정 또는 다른 프로필의 설정이 분석 세션에 영향을 주는지 확인하지 못했습니다.",
@@ -32,6 +44,17 @@ CAPABILITY_CHECKS = {
     "hooks": "사용자 훅이 비활성화됐는지 확인하지 못했습니다.",
     "plugins": "외부 플러그인이 비활성화됐는지 확인하지 못했습니다.",
     "protocol": "CLI의 세션 검사 응답이 예상 형식과 다릅니다.",
+    "protocol_initialize": "Codex 세션 초기화 응답이 예상 형식과 다릅니다.",
+    "protocol_account": "Codex 계정 상태 조회 응답이 예상 형식과 다릅니다.",
+    "protocol_requirements": "Codex 관리 설정 요건 조회 응답이 예상 형식과 다릅니다.",
+    "protocol_config": "Codex 실효 설정 조회 응답이 예상 형식과 다릅니다.",
+    "protocol_features": "Codex 기능 설정 목록 응답이 예상 형식과 다릅니다.",
+    "protocol_thread": "Codex 분석 스레드 생성 응답이 예상 형식과 다릅니다.",
+    "protocol_mcp": "Codex MCP 서버 상태 조회 응답이 예상 형식과 다릅니다.",
+    "protocol_hooks": "Codex 사용자 훅 목록 응답이 예상 형식과 다릅니다.",
+    "protocol_plugins": "Codex 설치 플러그인 조회 응답이 예상 형식과 다릅니다.",
+    "protocol_snapshot": "Codex 분석 스레드의 실효 설정 확인 응답이 예상 형식과 다릅니다.",
+    "protocol_shutdown": "Codex 진단 세션을 닫는 동안 예상과 다른 응답이 도착했습니다.",
     "version": "검증된 공식 Codex CLI 버전이 필요합니다.",
 }
 
@@ -154,60 +177,85 @@ def _environment(work, profile):
     return env
 
 
+def _workspace_routing_plan(params):
+    if (not isinstance(params, dict) or params.keys() != {"authMode", "planType", "reason"}
+            or params["reason"] != "workspaceRoutingReady" or params["authMode"] != "chatgpt"):
+        return None
+    plan = params["planType"]
+    return plan if isinstance(plan, str) and plan in _PAID_PLANS else None
+
+
 class _Metadata:
-    def __init__(self, pipe):
+    def __init__(self, pipe, *, allow_workspace_routing=False):
         self.pipe = pipe
         self.serial = 0
         self.notifications = []
+        self.allow_workspace_routing = allow_workspace_routing
+        self.routing_plan = None
+        self.subscription_plan = None
 
     def send(self, message):
         self.pipe.send((json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8"))
 
     def notification(self, response):
         method = response.get("method")
-        return "id" not in response and isinstance(method, str) and method in _NOTIFICATIONS
+        if "id" in response or not isinstance(method, str):
+            return False
+        if method != "account/updated":
+            return method in _NOTIFICATIONS
+        # The pinned server can finish routing discovery before or after account/read.
+        # A generic account update can indicate a different authentication owner.
+        plan = _workspace_routing_plan(response.get("params"))
+        if (not self.allow_workspace_routing or plan is None
+                or self.routing_plan not in (None, plan) or self.subscription_plan not in (None, plan)):
+            return False
+        self.routing_plan = plan
+        return True
 
-    def read(self):
+    def read(self, *, check):
         line = self.pipe.read()
         if line is None:
             return None
         try:
             return _read_object(line)
         except ClaudeError:
-            raise CodexCapabilityError("protocol") from None
+            raise CodexCapabilityError(check) from None
 
     def request(self, method, params=None):
+        check = _PROTOCOL_CHECK_BY_METHOD.get(method)
+        _require(check is not None)
         self.serial += 1
         message = {"id": self.serial, "method": method}
         if params is not None:
             message["params"] = params
         self.send(message)
         for _ in range(32):
-            response = self.read()
+            response = self.read(check=check)
             _require(response is not None, "cli_error")
             if self.notification(response):
                 self.notifications.append(response)
                 continue
             _require(type(response.get("id")) is int and response["id"] == self.serial
-                     and "error" not in response and isinstance(response.get("result"), dict))
+                     and "error" not in response and isinstance(response.get("result"), dict), check=check)
             return response["result"]
-        raise CodexCapabilityError("protocol")
+        raise CodexCapabilityError(check)
 
     def finish(self):
+        check = "protocol_shutdown"
         self.pipe.send(None)
         for _ in range(32):
-            response = self.read()
+            response = self.read(check=check)
             if response is None:
                 _require(self.pipe.wait() == 0, "cli_error")
                 return
-            _require(self.notification(response))
-        raise CodexCapabilityError("protocol")
+            _require(self.notification(response), check=check)
+        raise CodexCapabilityError(check)
 
 
 def _verify_thread(response, project):
     thread = response.get("thread")
     _require(isinstance(thread, dict) and isinstance(thread.get("id"), str) and thread["id"]
-             and thread.get("ephemeral") is True and thread.get("turns") == [])
+             and thread.get("ephemeral") is True and thread.get("turns") == [], check="protocol_thread")
     _require(response.get("approvalPolicy") == "never" and _same_path(response.get("cwd"), project)
              and response.get("modelProvider") == "openai" and response.get("runtimeWorkspaceRoots") == []
              and response.get("instructionSources") == [] and response.get("disabledPluginIds") == []
@@ -219,7 +267,7 @@ def _verify_thread(response, project):
 def _verify_environment_snapshot(metadata, thread_id, project):
     metadata.notifications.clear()
     response = metadata.request("thread/settings/update", {"threadId": thread_id, "environments": [], "summary": "detailed"})
-    _require(response == {})
+    _require(response == {}, check="protocol_snapshot")
     # A change to the non-executing reasoning summary emits an effective snapshot.
     # No turn starts here and no approval or permission policy changes.
     def matches(event):
@@ -237,9 +285,9 @@ def _verify_environment_snapshot(metadata, thread_id, project):
     if any(matches(event) for event in metadata.notifications):
         return
     for _ in range(32):
-        event = metadata.read()
+        event = metadata.read(check="protocol_snapshot")
         _require(event is not None, check="filesystem")
-        _require(metadata.notification(event))
+        _require(metadata.notification(event), check="protocol_snapshot")
         if matches(event):
             return
     raise CodexCapabilityError("filesystem")
@@ -250,7 +298,7 @@ def _check_thread_capabilities(rpc, profile, project, base_instructions):
     _verify_config(rpc.request("config/read", {"cwd": str(project), "includeLayers": True}), profile)
     features = rpc.request("experimentalFeature/list", {})
     observed = features.get("data")
-    _require(isinstance(observed, list) and features.get("nextCursor", False) is None)
+    _require(isinstance(observed, list) and features.get("nextCursor", False) is None, check="protocol_features")
     disabled = {entry.get("name") for entry in observed if isinstance(entry, dict)
                 and isinstance(entry.get("name"), str) and entry.get("enabled") is False}
     _require(set(_DISABLED_FEATURES) <= disabled, check="features")
@@ -283,18 +331,22 @@ def restricted_session(binary, profile, work, deadline, *, require_subscription,
     command = [str(binary), "app-server", "--listen", "stdio://", "--strict-config", *_cli_overrides(_requested_config())]
     options = {} if max_line is None else {"max_line": max_line}
     with CliProcess(command, str(binary), str(project), env, deadline, **options) as pipe:
-        rpc = _Metadata(pipe)
+        rpc = _Metadata(pipe, allow_workspace_routing=require_subscription)
         start = rpc.request("initialize", {"clientInfo": {"name": "schedule-helper", "version": "1.0.0"},
                                            "capabilities": {"experimentalApi": True}})
         _require(_same_path(start.get("codexHome"), profile), check="profile")
         rpc.send({"method": "initialized"})
         account_reply = rpc.request("account/read", {"refreshToken": False})
-        account = account_reply.get("account", False)
+        _require("account" in account_reply and account_reply.get("requiresOpenaiAuth") is True,
+                 check="protocol_account")
+        account = account_reply["account"]
         if require_subscription:
             _require(isinstance(account, dict) and account.get("type") == "chatgpt"
                      and isinstance(account.get("planType"), str) and account["planType"] in _PAID_PLANS, "auth")
+            rpc.subscription_plan = account["planType"]
+            _require(rpc.routing_plan in (None, rpc.subscription_plan), check="protocol_account")
         else:
-            _require(account is None)
+            _require(account is None, check="protocol_account")
         try:
             thread_id = _check_thread_capabilities(rpc, profile, project, base_instructions)
             if not handoff:
@@ -303,6 +355,7 @@ def restricted_session(binary, profile, work, deadline, *, require_subscription,
             error.subscription_verified = require_subscription
             raise
         if handoff:
+            pipe.verified_subscription_plan = rpc.subscription_plan
             yield pipe, thread_id, rpc.serial + 1
         else:
             yield None

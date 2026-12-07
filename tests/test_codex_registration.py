@@ -169,6 +169,36 @@ class CodexRegistrationTests(unittest.TestCase):
                 self.assertNotIn('private-trace', str(error.exception))
                 self.assertEqual(sum(f['method'] == 'turn/start' for f in pipe.sent), 1)
 
+    def test_active_turn_only_accepts_routing_notice_matching_its_verified_subscription(self):
+        from schedule_helper import codex, codex_registration as adapter
+
+        routing = dict(authMode='chatgpt', planType='plus', reason='workspaceRoutingReady')
+        for params, accepted in ((routing, True), (dict(routing, planType='pro'), False),
+                                 (dict(routing, authMode=None, planType=None, reason=None), False),
+                                 (dict(routing, reason=None), False)):
+            with self.subTest(params=params):
+                pipe = ScriptedPipe(notice('account/updated', **params), item(), complete(), thread_already_open=True)
+                pipe.verified_subscription_plan = 'plus'
+
+                @contextmanager
+                def verified(*_args, **_kwargs):
+                    yield pipe, THREAD, 3
+
+                attempted = Event()
+                with patch.object(codex, 'open_registration_session', verified):
+                    if accepted:
+                        raw = adapter.analyze_receipt(TEXT, transmission_guard=lambda: None,
+                                                      on_source_attempt=attempted.set)
+                        self.assertEqual(raw, adapter._fixture_wire_receipt(RECEIPT))
+                    else:
+                        with self.assertRaises(adapter.CodexRegistrationError) as failure:
+                            adapter.analyze_receipt(TEXT, transmission_guard=lambda: None,
+                                                    on_source_attempt=attempted.set)
+                        self.assertEqual((failure.exception.code, failure.exception.isolation_check),
+                                         ('isolation', 'protocol_account'))
+                self.assertTrue(attempted.is_set())
+                self.assertEqual([frame['method'] for frame in pipe.sent], ['turn/start'])
+
     def test_official_reconnect_notice_can_complete_without_a_second_turn_start(self):
         from schedule_helper import codex_registration as adapter
 

@@ -8,7 +8,7 @@ from html import escape
 from pathlib import Path
 from sqlite3 import DatabaseError
 
-from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QSize, QTimer, Qt, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QSize, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut, QPixmap, QTextDocument, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
@@ -237,6 +237,7 @@ class _SourceLineEdit(QLineEdit):
 
 class QuickInput(QDialog):
     finished_analysis = Signal(object, object, object)
+    source_attempt_started = Signal(object)
     updated = Signal()
     analysis_changed = Signal()
     connection_requested = Signal()
@@ -428,6 +429,7 @@ class QuickInput(QDialog):
         footer_layout.addLayout(recovery_actions)
         self.confirmed = {}
         self.finished_analysis.connect(self.receive)
+        self.source_attempt_started.connect(self._show_source_attempt, Qt.ConnectionType.QueuedConnection)
         for paste_scope in (content, footer):
             paste_key = QShortcut(QKeySequence.StandardKey.Paste, paste_scope)
             paste_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -482,7 +484,7 @@ class QuickInput(QDialog):
         QApplication.clipboard().setText(format_report(self.store))
         self.copy_diagnostics.setText("진단 정보 복사됨")
 
-    def _report_analysis(self, attempt, status, *, received=False, error=None):
+    def _report_analysis(self, attempt, status, *, received=False, error=None, registered_count=None):
         from .ai_diagnostics import record
 
         observed = self.engine is None and attempt.selection[0] in (CLAUDE, CODEX)
@@ -490,13 +492,16 @@ class QuickInput(QDialog):
         phase = None
         if status == "storage_failed":
             phase = "storage"
+        elif status == "complete":
+            phase = "complete"
         elif received:
             phase = "validation"
         elif observed:
             phase = "response" if sent else "preflight"
         record(self.store, attempt.selection[0], "analysis", status=status, phase=phase,
                source_attempted=sent, receipt_received=received,
-               isolation_check=getattr(error, "isolation_check", None))
+               cli_version=getattr(error, "cli_version", None), isolation_check=getattr(error, "isolation_check", None),
+               registered_count=registered_count)
 
     def commit_typed(self):
         text = self.typed.text().strip()
@@ -1153,6 +1158,13 @@ class QuickInput(QDialog):
         self.memo.setReadOnly(True)
         self.message.setText("등록 중 · 원본을 저장했습니다. 구독과 실행 권한을 확인한 뒤 분석합니다.")
 
+        def started():
+            attempt.source_attempt.set()
+            try:
+                self.source_attempt_started.emit(attempt)
+            except RuntimeError:
+                pass
+
         def run():
             try:
                 if self.engine is None:
@@ -1164,7 +1176,7 @@ class QuickInput(QDialog):
                     else:
                         raise ValueError("자료를 분석할 AI를 다시 선택하세요.")
                     raw = analyze_receipt(body, safe_images, cancel=attempt.cancel, transmission_guard=guard,
-                                          on_source_attempt=attempt.source_attempt.set)
+                                          on_source_attempt=started)
                 else:
                     guard()
                     raw = self.engine(body, list(safe_images), cancel=attempt.cancel)
@@ -1181,6 +1193,12 @@ class QuickInput(QDialog):
         threading.Thread(target=run, daemon=True).start()
         self.analysis_changed.emit()
 
+    @Slot(object)
+    def _show_source_attempt(self, attempt):
+        if (self.attempt is attempt and not attempt.cancel.is_set() and not self.store.closed
+                and selection_snapshot(self.store) == attempt.selection):
+            self.message.setText("등록 중 · 자료 전송 시도 · 모델 응답을 기다리고 있습니다.")
+
     def cancel_analysis(self):
         if self.cancel is not None:
             self.cancel.set()
@@ -1194,6 +1212,7 @@ class QuickInput(QDialog):
         self.cancel = None
         try:
             if attempt.cancel.is_set():
+                self._report_analysis(attempt, "cancelled", received=raw is not None)
                 self.reload()
                 self.message.setText("분석을 취소했습니다. 원본은 미처리 자료함에 남아 있습니다.")
                 return
@@ -1231,6 +1250,8 @@ class QuickInput(QDialog):
             from .operations import apply_auto
             added = apply_auto(self.store, source)
             self.reload()
+            status = "review_pending" if self.results.count() else "complete"
+            self._report_analysis(attempt, status, received=True, registered_count=added)
             self._show_auto_registered(added)
             self.updated.emit()
         except (ValueError, RuntimeError, DatabaseError) as exc:

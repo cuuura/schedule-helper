@@ -154,6 +154,11 @@ class CodexQuickInputTests(TestCase):
                 observed.append((self.dialog.attempt is not None, self.dialog.typed.isReadOnly(), self.dialog.message.text()))
                 self.dialog.analyze_button.click()
                 QTest.keyClick(self.dialog.typed, Qt.Key.Key_Return)
+                for _ in range(100):
+                    if "전송 시도" in self.dialog.message.text():
+                        break
+                    QTest.qWait(10)
+                observed.append(self.dialog.message.text())
             finally:
                 ready_to_reply.set()
 
@@ -165,6 +170,7 @@ class CodexQuickInputTests(TestCase):
             started, readonly, message = observed[0]
             self.assertTrue(started and readonly)
             self.assertIn("등록 중", message)
+            self.assertIn("전송 시도", observed[1])
             provider.assert_called_once()
             claude_call.assert_not_called()
             approve.assert_not_called()
@@ -173,6 +179,10 @@ class CodexQuickInputTests(TestCase):
         self.assertEqual([frame["method"] for frame in pipe.sent], ["turn/start"])
         self.assertEqual(json.loads(pipe.sent[0]["params"]["input"][0]["text"])["materials"], [TYPED_PERIOD])
         self.assertEqual(self.dialog.message.text(), "자동 등록 1건")
+        diagnostic = json.loads(self.store.get_setting("ai_diagnostics:v1:codex:analysis"))
+        self.assertEqual(tuple(diagnostic[key] for key in ("status", "phase", "source_attempted", "receipt_received")),
+                         ("complete", "complete", True, True))
+        self.assertEqual(diagnostic["registered_count"], 1)
         self.assertTrue(self.dialog.undo_button.isVisible())
         source = self.dialog.source_id
         self._close_window()
@@ -230,6 +240,30 @@ class CodexQuickInputTests(TestCase):
         self.assertEqual((stored["input"], stored["state"], stored["failed"]), (TYPED_PERIOD, "pending", True))
         self.assertIn("구독 로그인", self.dialog.message.text())
         self.assertTrue(self.dialog.manual.isEnabled())
+        self.assertFalse(self.store.tasks())
+
+    def test_typed_registration_protocol_failure_copies_the_preflight_step(self):
+        from schedule_helper import codex
+        from schedule_helper.codex_capabilities import CAPABILITY_CHECKS, CodexCapabilityError
+
+        self._open_typed_period()
+        failure = CodexCapabilityError("protocol_account")
+        with (self._synthetic_capability(),
+              patch.object(codex, "open_registration_session", side_effect=failure) as provider):
+            self._analyze(self.dialog.analyze_button.click)
+            provider.assert_called_once()
+        reason = CAPABILITY_CHECKS["protocol_account"]
+        self.assertIn(reason, self.dialog.message.text())
+        self.assertTrue(self.dialog.copy_diagnostics.isVisible())
+        clipboard = QApplication.clipboard()
+        self.addCleanup(clipboard.setText, clipboard.text())
+        self.dialog.copy_diagnostics.click()
+        copied = clipboard.text()
+        self.assertIn(f"{reason} [protocol_account]", copied)
+        self.assertIn("[preflight]", copied)
+        self.assertIn("CLI 자료 전송 시도 · 없음", copied)
+        self.assertNotIn(TYPED_PERIOD, copied)
+        self.assertEqual(self.store.source(self.dialog.source_id)["input"], TYPED_PERIOD)
         self.assertFalse(self.store.tasks())
 
     def _check_codex_from(self, control):

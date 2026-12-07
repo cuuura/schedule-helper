@@ -376,7 +376,8 @@ class AiSettings(QGroupBox):
         name = "Codex" if engine == CODEX else "Claude Code"
         outcome = self._outcomes.get(engine)
         if outcome == "verified":
-            state = "로그인 확인" if engine == CODEX and not self._codex_preflight_confirmed else "연결 확인됨"
+            state = ("로그인 확인" if engine == CODEX and not self._codex_preflight_confirmed
+                     else "사전 점검 확인 · 자료 전송 없음")
         elif outcome == "login_verified":
             state = "로그인 확인"
         elif (engine == CLAUDE and self._claude_subscription_verified) or (engine == CODEX and self._codex_profile_signed_in):
@@ -551,7 +552,8 @@ class AiSettings(QGroupBox):
         codex = provider in {"codex", "codex-login"}
         engine = CODEX if codex else CLAUDE
         status = self.codex_status if codex else self.claude_status
-        status.setText(f"{datetime.now():%H:%M} · {message}")
+        no_data = " · 자료 전송 없음" if outcome == "verified" else ""
+        status.setText(f"{datetime.now():%H:%M} · {message}{no_data}")
         self._enable_diagnostic(provider, True)
         if outcome != "cancelled":
             self._outcomes[engine] = "login_verified" if provider == "login" and outcome == "verified" else outcome or "failed"
@@ -563,17 +565,25 @@ class AiSettings(QGroupBox):
             self.status_changed.emit()
         from .ai_diagnostics import record
 
-        phase = "preflight" if details.get("subscription_verified") is True else "connection"
+        if codex:
+            preflight = self._codex_preflight_confirmed or (self._codex_profile_signed_in and outcome != "verified")
+        else:
+            preflight = provider == "claude" and (outcome == "verified" or details.get("subscription_verified") is True)
+        phase = "preflight" if preflight and outcome != "cancelled" else "connection"
+        stored_outcome = "login_verified" if outcome == "verified" and not preflight else outcome or "failed"
+        metadata = details.get("metadata_status")
+        if metadata == "restricted" and not preflight:
+            metadata = "dry_restricted"
         record(self.store, engine, "connection", phase=phase,
-               status=outcome or "failed", cli_version=details.get("version"),
-               metadata_status=details.get("metadata_status"), isolation_check=details.get("isolation_check"),
-               custom_config_ignored=details.get("custom_config_ignored"), source_attempted=False)
+               status=stored_outcome, cli_version=details.get("version"),
+               metadata_status=metadata, isolation_check=details.get("isolation_check"),
+               custom_config_ignored=details.get("custom_config_ignored"), source_attempted=False, receipt_received=False)
         if codex:
             if outcome != "cancelled":
                 self.codex_setup.setVisible(outcome not in {"verified", "unsupported_platform"})
                 specific = CAPABILITY_CHECKS.get(details.get("isolation_check"))
                 if self._codex_preflight_confirmed:
-                    reason = "자료 전송 전 실행 환경을 확인했습니다. 실제 공문 등록 결과는 빠른 입력에서 확인할 수 있습니다."
+                    reason = "자료 전송 전 실행 환경 확인 · 실제 등록 미시험. 빠른 입력에서 원문으로 등록할 수 있습니다."
                 elif self._codex_profile_signed_in and outcome == "verified":
                     reason = "전용 프로필 로그인 확인 · 공문 분석에 필요한 권한은 요청마다 확인합니다."
                 elif self._codex_profile_signed_in:
