@@ -34,7 +34,7 @@ from .overlay_placement import (ANCHOR_LABELS, PLACEMENT_EFFECTS, DEFAULT_HOTKEY
                                 POSITION_KEYS, SCREEN_RULE_LABELS, SCREEN_RULES, SIZE_KEYS, WIDTH_LABELS, WIDTH_STEPS,
                                 MonitorRef, OverlaySettings, ScreenInfo, anchor_values, find_monitor, hotkey_text,
                                 panel_size, parse_hotkey, place_panel, position_text, resolve_screen, screen_label,
-                                screen_values, size_text)
+                                screen_values, size_text, custom_size_values)
 from .qt_monitor_map import MonitorMap
 from .qt_settings_nav import confirm_reset
 from .settings_changes import SettingsChangeLog
@@ -1043,7 +1043,7 @@ class PreferencesPanel(QWidget):
         screen = live.target_screen() if live is not None and hasattr(live, "target_screen") else None
         if screen is None:
             screen = resolve_screen(infos, settings.screen_rule, settings.monitor)
-        width, header, body = panel_size(screen.available, settings)
+        width, header, body = panel_size(screen.available, settings, screen.name)
         x, y = place_panel(screen.available, (width, header + body), settings.anchor, settings.offset)
         index = next((i for i, info in enumerate(infos) if info.name == screen.name and info.geometry == screen.geometry), None)
         return index, (x, y, width, header + body)
@@ -1135,10 +1135,30 @@ class PreferencesPanel(QWidget):
         self._bind("monitorMap", lambda: (OverlaySettings.read(store).position_key, self.screen_list(),
                                           self._overlay().target_screen() if self._overlay and self._overlay() is not None
                                           and hasattr(self._overlay(), "target_screen") else None), show_picture)
-        self._bind("heightStep", lambda: OverlaySettings.read(store).height_step,
-                   lambda value: height.setCurrentIndex(height.findData(value)))
-        self._bind("widthStep", lambda: OverlaySettings.read(store).width_step,
-                   lambda value: width.setCurrentIndex(width.findData(value)))
+        def panel_screen_name():
+            live = self._overlay() if self._overlay else None
+            screen = live.target_screen() if live is not None and hasattr(live, "target_screen") else None
+            if screen is None:
+                infos = self.screen_list()
+                settings = OverlaySettings.read(store)
+                screen = resolve_screen(infos, settings.screen_rule, settings.monitor) if infos else None
+            return screen.name if screen is not None else None
+
+        def shown_step(field):
+            """The step, or "custom" while a size dragged on the panel's monitor replaces the steps."""
+            settings = OverlaySettings.read(store)
+            return "custom" if settings.custom_size(panel_screen_name()) is not None else getattr(settings, field)
+
+        def show_step(combo, value):
+            custom = combo.findData("custom")
+            if value == "custom" and custom < 0:
+                combo.addItem("직접 지정", "custom")  # only while it is true; picking it by hand does nothing
+            elif value != "custom" and custom >= 0:
+                combo.removeItem(custom)
+            combo.setCurrentIndex(combo.findData(value))
+
+        self._bind("heightStep", lambda: shown_step("height_step"), lambda value: show_step(height, value))
+        self._bind("widthStep", lambda: shown_step("width_step"), lambda value: show_step(width, value))
 
         def toggle():
             live = self._overlay() if self._overlay else None
@@ -1170,8 +1190,19 @@ class PreferencesPanel(QWidget):
         def commit_size(field, label, key, combo, default):
             def commit(_index):
                 value = combo.currentData()
-                if not self._syncing and value != getattr(OverlaySettings.read(store), field):
-                    self._commit(key, label, {_SIZE_STORAGE[key]: None if value == default else value})
+                if self._syncing or value == "custom" or value is None:
+                    return
+                settings = OverlaySettings.read(store)
+                name = panel_screen_name()
+                custom = settings.custom_size(name) is not None
+                if value != getattr(settings, field) or custom:
+                    values = {_SIZE_STORAGE[key]: None if value == default else value}
+                    if custom:  # picking a step gives the step's size back on this monitor
+                        values.update(custom_size_values(settings, name, None))
+                    self._commit(key, label, values)
+                    if custom:
+                        self._bindings["heightStep"](True)
+                        self._bindings["widthStep"](True)
             return commit
 
         def commit_picture(index, corner):

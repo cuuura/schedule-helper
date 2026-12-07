@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import re
 from collections.abc import Sequence
 from ctypes import wintypes
@@ -79,7 +80,47 @@ HEIGHT_BODY_PX = {"auto": PANEL_BODY_HEIGHT, "small": 300, "normal": 520, "large
 WIDTH_STEPS = ("default", "wide")
 WIDTH_LABELS = {"default": "기본", "wide": "넓게"}
 WIDTH_PX = {"default": PANEL_WIDTH, "wide": 480}
-SIZE_KEYS = ("overlay_height", "overlay_width")
+SIZE_KEYS = ("overlay_height", "overlay_width", "overlay_custom_size")
+# Sizes set by dragging an edge (PANEL-RESIZE.md): per monitor, stored as JSON {monitor name: [width, body height]}.
+MIN_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_BODY_HEIGHT = 280, 640, 200
+CUSTOM_SIZE_KEY = "overlay_custom_size"
+
+
+def decode_custom_sizes(raw: str | None) -> tuple[tuple[str, int, int], ...]:
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        return ()
+    if not isinstance(data, dict):
+        return ()
+    found = []
+    for name, value in sorted(data.items()):
+        if (isinstance(name, str) and isinstance(value, list) and len(value) == 2
+                and all(isinstance(item, int) and not isinstance(item, bool) and 0 < item <= 20000 for item in value)):
+            found.append((name, value[0], value[1]))
+    return tuple(found)
+
+
+def encode_custom_sizes(sizes: Sequence[tuple[str, int, int]]) -> str | None:
+    return json.dumps({name: [width, height] for name, width, height in sorted(sizes)}, ensure_ascii=False,
+                      separators=(",", ":")) if sizes else None
+
+
+def custom_size_values(settings: "OverlaySettings", name: str, size: tuple[int, int] | None) -> dict[str, str | None]:
+    """Settings rows that set (or, with ``size`` None, drop) one monitor's dragged size."""
+    others = [item for item in settings.custom_sizes if item[0] != name]
+    if size is not None:
+        others.append((name, size[0], size[1]))
+    return {CUSTOM_SIZE_KEY: encode_custom_sizes(others)}
+
+
+def clamp_size(area: Rect, width: int, body_height: int) -> tuple[int, int]:
+    """(width, body height) kept inside the limits and the work area."""
+    header_height = min(PANEL_HEADER_HEIGHT, max(1, area[3] // 4))
+    most_width = max(1, min(MAX_PANEL_WIDTH, area[2]))
+    most_body = max(1, area[3] - header_height - 24)
+    return (max(min(MIN_PANEL_WIDTH, most_width), min(width, most_width)),
+            max(min(MIN_BODY_HEIGHT, most_body), min(body_height, most_body)))
 
 
 @dataclass(frozen=True)
@@ -157,6 +198,10 @@ class OverlaySettings:
     return_original: bool = True
     height_step: str = "auto"
     width_step: str = "default"
+    custom_sizes: tuple[tuple[str, int, int], ...] = ()  # (monitor name, width, body height) set by dragging an edge
+
+    def custom_size(self, name: str | None) -> tuple[int, int] | None:
+        return next(((width, height) for item, width, height in self.custom_sizes if item == name), None)
 
     def __post_init__(self):
         side = self.side if self.side in ("left", "right") else "right"
@@ -200,13 +245,14 @@ class OverlaySettings:
                    monitor=MonitorRef.decode(store.get_setting("overlay_monitor")),
                    return_original=store.get_setting("overlay_return_original", "1") != "0",
                    height_step=store.get_setting("overlay_height", "auto"),
-                   width_step=store.get_setting("overlay_width", "default"))
+                   width_step=store.get_setting("overlay_width", "default"),
+                   custom_sizes=decode_custom_sizes(store.get_setting(CUSTOM_SIZE_KEY)))
 
     @property
     def position_key(self) -> tuple:
         """Everything that decides where the panel goes."""
         return (self.placement, self.anchor, self.offset, self.screen_rule, self.monitor, self.return_original,
-                self.height_step, self.width_step)
+                self.height_step, self.width_step, self.custom_sizes)
 
 
 def anchor_values(anchor: str) -> dict[str, str]:
@@ -233,18 +279,28 @@ def position_text(settings: OverlaySettings) -> str:
         text += f" · 높이 {HEIGHT_LABELS[settings.height_step]}"
     if settings.width_step != "default":
         text += f" · 너비 {WIDTH_LABELS[settings.width_step]}"
+    if settings.custom_sizes:
+        text += " · 크기 직접 지정"
     return text
 
 
 def size_text(settings: OverlaySettings) -> str:
-    return f"높이 {HEIGHT_LABELS[settings.height_step]} · 너비 {WIDTH_LABELS[settings.width_step]}"
+    text = f"높이 {HEIGHT_LABELS[settings.height_step]} · 너비 {WIDTH_LABELS[settings.width_step]}"
+    return text + " · 직접 지정 있음" if settings.custom_sizes else text
 
 
-def panel_size(area: Rect, settings: OverlaySettings | None = None) -> tuple[int, int, int]:
-    """(width, header height, body height) in logical pixels for a work area; never larger than the area."""
+def panel_size(area: Rect, settings: OverlaySettings | None = None, screen_name: str | None = None) -> tuple[int, int, int]:
+    """(width, header height, body height) in logical pixels for a work area; never larger than the area.
+
+    ``screen_name`` selects that monitor's dragged size, which replaces the size steps there.
+    """
     settings = settings or OverlaySettings()
-    width = min(WIDTH_PX[settings.width_step], area[2])
     header_height = min(PANEL_HEADER_HEIGHT, max(1, area[3] // 4))
+    custom = settings.custom_size(screen_name)
+    if custom is not None:
+        width, body = clamp_size(area, *custom)
+        return width, header_height, body
+    width = min(WIDTH_PX[settings.width_step], area[2])
     return width, header_height, min(HEIGHT_BODY_PX[settings.height_step], max(1, area[3] - header_height - 24))
 
 

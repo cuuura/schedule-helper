@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QPoint, QRect, QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QActionGroup, QCursor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .overlay_placement import (ANCHORS, ANCHOR_LABELS, DEFAULT_HOTKEY, DEFAULT_OFFSET, PANEL_BODY_HEIGHT,
+from .overlay_placement import (ANCHORS, ANCHOR_LABELS, DEFAULT_HOTKEY, DEFAULT_OFFSET, PANEL_BODY_HEIGHT, clamp_size, custom_size_values,
                                 PANEL_HEADER_HEIGHT, PANEL_WIDTH, POSITION_KEYS, WIDTH_PX, MonitorRef, OverlaySettings,
                                 ScreenInfo, WindowsAppBar, anchor_values, find_monitor, hotkey_native, hotkey_text,
                                 panel_size, place_panel, placement_summary, resolve_screen, screen_at, screen_label,
@@ -155,7 +155,7 @@ class _AdjustKeys(QWidget):
         self._handler = handler
         self.setObjectName("overlayAdjustKeys")
         self.setAccessibleName("패널 위치 직접 조정")
-        self.setAccessibleDescription("방향키 10px, Shift+방향키 1px, Ctrl+방향키 가장자리, PgUp·PgDn 다른 화면, Enter 확정, Esc 취소")
+        self.setAccessibleDescription("방향키 10px, Shift+방향키 1px, Ctrl+방향키 가장자리, Shift+Alt+방향키 크기, PgUp·PgDn 다른 화면, Enter 확정, Esc 취소")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setGeometry(0, 0, 1, 1)
 
@@ -167,6 +167,57 @@ class _AdjustKeys(QWidget):
             event.accept()
         else:
             super().keyPressEvent(event)
+
+
+class _ResizeHandle(QWidget):
+    """An edge or corner strip that resizes the panel while 조작 모드 is on (PANEL-RESIZE.md RS-01, RS-02).
+
+    ``dx`` and ``dy`` say which way the panel grows when the pointer moves right or down: -1 for a left or top edge.
+    The press is grabbed by Qt, so the move events keep coming while the pointer is outside the strip.
+    """
+
+    THICKNESS, CORNER = 7, 14
+
+    def __init__(self, parent: QWidget, controller: Any, name: str) -> None:
+        super().__init__(parent)
+        self._controller = controller
+        self._press: QPoint | None = None
+        self.dx = self.dy = 0
+        self.setObjectName("overlayResizeHandle")
+        self.setAccessibleName(name)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, False)
+        self.hide()
+
+    def aim(self, dx: int, dy: int, rect: QRect) -> None:
+        self.dx, self.dy = dx, dy
+        self.setCursor(Qt.CursorShape.SizeHorCursor if not dy else Qt.CursorShape.SizeVerCursor if not dx else
+                       Qt.CursorShape.SizeFDiagCursor if dx * dy > 0 else Qt.CursorShape.SizeBDiagCursor)
+        self.setGeometry(rect)
+        self.raise_()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        corner = bool(self.dx and self.dy)
+        painter.fillRect(self.rect(), QColor(37, 99, 235, 150 if corner else 90))
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._controller._resize_begin(self.dx, self.dy):
+            self._press = event.globalPosition().toPoint()
+            event.accept()
+        else:
+            event.ignore()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._press is not None:
+            self._controller._resize_to(event.globalPosition().toPoint() - self._press)
+            event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._press is not None and event.button() == Qt.MouseButton.LeftButton:
+            delta, self._press = event.globalPosition().toPoint() - self._press, None
+            self._controller._resize_to(delta)
+            self._controller._resize_end(commit=True)
+            event.accept()
 
 
 class _WindowsInput:
@@ -353,6 +404,8 @@ class OverlayController(QObject):
         self._edge_folded = False  # 가장자리로 비키기: only the tab is left while the pointer is over the panel
         self._edge_rect = QRect()  # the expanded panel, remembered while folded
         self._edge_left_at: float | None = None
+        self._live_size: tuple[int, int] | None = None  # (width, body height) while a resize is in progress
+        self._resize: dict[str, Any] | None = None  # pointer resize in progress
         self._showing_from = 0
         self._previous = (0, None)
         self.today_source: Callable[[], date] = lambda: current_day()
@@ -455,6 +508,10 @@ class OverlayController(QObject):
         layout.addWidget(footer)
         self._adjust_keys = _AdjustKeys(self.body, self._adjust_key)
         self.body.installEventFilter(self)
+        self._handles = {
+            key: _ResizeHandle(parent, self, f"패널 {label} 크기 조절")
+            for key, parent, label in (("hw", self.header, "너비"), ("hh", self.header, "높이"), ("hc", self.header, "너비·높이"),
+                                       ("bw", self.body, "너비"), ("bh", self.body, "높이"), ("bc", self.body, "너비·높이"))}
 
         escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.body)
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -525,6 +582,8 @@ class OverlayController(QObject):
         return ()
 
     def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize and self._editing and (watched is self.header or watched is self.body):
+            self._layout_handles()
         if (watched is self.header or watched is self._heading) and self._header_mouse(watched, event):
             return True
         if self._adjust is not None and watched is self.body:
@@ -754,6 +813,7 @@ class OverlayController(QObject):
             return self._apply_placement()
         finally:
             self._placing = False
+            self._layout_handles()
 
     # -- screens ---------------------------------------------------------------------------------------------
     def _qt_screens(self) -> list[ScreenInfo]:
@@ -815,9 +875,9 @@ class OverlayController(QObject):
         """``committer(label, values, logged=True)`` applies setting values like the settings page does."""
         self._committer = committer
 
-    def _commit_placement(self, values: dict[str, str | None], *, logged: bool = True) -> bool:
+    def _commit_placement(self, values: dict[str, str | None], *, logged: bool = True, label: str = "패널 위치") -> bool:
         if self._committer is not None:
-            return self._committer("패널 위치", values, logged=logged)
+            return self._committer(label, values, logged=logged)
         store = self._settings_store  # standalone panel: same order as the settings page (live first, then store)
         before = self._preferences
 
@@ -952,7 +1012,7 @@ class OverlayController(QObject):
             self._reserved_for = reserved_for
             scale = self._target.ratio
             reserved = self._appbar.reserve(self._hotkey_window, self._preferences.side,
-                                            round(WIDTH_PX[self._preferences.width_step] * scale))
+                                            round(self._strip_width(self._target) * scale))
             if reserved:
                 x, y, width, height = reserved
                 head = min(round(_HEADER_HEIGHT * scale), max(1, height - 1))
@@ -971,9 +1031,23 @@ class OverlayController(QObject):
         self._place_floating(self._actual_placement)
         return requested != 2
 
-    def _panel_size(self, area: tuple[int, int, int, int]) -> tuple[int, int, int]:
-        """(width, header height, body height) in logical pixels for a screen's work area and the size steps."""
-        return panel_size(area, self._preferences)
+    def _panel_size(self, area: tuple[int, int, int, int], screen: ScreenInfo | None = None) -> tuple[int, int, int]:
+        """(width, header height, body height) in logical pixels for a screen's work area, the size steps and the
+        size dragged on that monitor (``screen`` defaults to the panel's own)."""
+        screen = screen or self._target
+        sizes = panel_size(area, self._preferences, screen.name if screen is not None else None)
+        if self._live_size is not None:  # a resize in progress (pointer or keyboard)
+            width, body = clamp_size(area, *self._live_size)
+            return width, sizes[1], body
+        return sizes
+
+    def _strip_width(self, screen: ScreenInfo, live: int | None = None) -> int:
+        """Logical width of the reserved strip (자리 확보). The work area shrinks by it, so the whole monitor limits it."""
+        custom = self._preferences.custom_size(screen.name)
+        if live is None and custom is None:
+            return WIDTH_PX[self._preferences.width_step]
+        width = live if live is not None else custom[0]
+        return clamp_size((0, 0, screen.geometry[2], screen.geometry[3]), width, 0)[0]
 
     def _place_floating(self, mode: int) -> None:
         area = self._target.available
@@ -1031,6 +1105,7 @@ class OverlayController(QObject):
                 self.body.show()
         self._quick_button.setEnabled(editing)
         self._recovery_button.setEnabled(editing)
+        self._layout_handles()
 
     def _poll_pointer(self) -> None:
         if not self._visible or self._drag is not None:
@@ -1091,6 +1166,73 @@ class OverlayController(QObject):
             self._edge_left_at = now
         if now - self._edge_left_at >= _EDGE_UNFOLD_DELAY:
             self._set_edge_fold(False)
+
+    # -- resizing by dragging an edge (조작 모드 only) --------------------------------------------------------
+    def _layout_handles(self) -> None:
+        """Put the strips on the edges that face the screen's inside; they exist only in 조작 모드."""
+        handles = getattr(self, "_handles", None)
+        if handles is None:
+            return
+        if not self._editing or self._actual_placement not in (0, 1, 2):
+            for handle in handles.values():
+                handle.hide()
+            return
+        thick, corner = _ResizeHandle.THICKNESS, _ResizeHandle.CORNER
+        right_side = self._preferences.side == "right"
+        dx = -1 if right_side else 1  # the inner vertical edge: the pointer moving that way grows the panel
+        top = self._preferences.anchor.startswith("top")
+        dy = 1 if top else -1
+        width_only = self._actual_placement == 2  # 자리 확보: the strip height is the work area's
+        for window, prefix in ((self.header, "h"), (self.body, "b")):
+            w, h = window.width(), window.height()
+            edge_x = 0 if right_side else max(0, w - thick)
+            handles[prefix + "w"].aim(dx, 0, QRect(edge_x, 0, thick, h))
+            handles[prefix + "w"].show()
+            owner = (prefix == "b") == top and not width_only  # the outer horizontal edge sits on one of the windows
+            if owner:
+                edge_y = max(0, h - thick) if top else 0
+                handles[prefix + "h"].aim(0, dy, QRect(0, edge_y, w, thick))
+                corner_x = 0 if right_side else max(0, w - corner)
+                handles[prefix + "c"].aim(dx, dy, QRect(corner_x, max(0, h - corner) if top else 0, corner, corner))
+            for suffix in ("h", "c"):
+                handles[prefix + suffix].setVisible(owner)
+
+    def _resize_begin(self, dx: int, dy: int) -> bool:
+        if not self._editing or self._resize is not None or self._drag is not None or self._target is None:
+            return False
+        screen = self._target
+        width, _head, body = self._panel_size(screen.available, screen)
+        self._resize = {"dx": dx, "dy": dy, "start": (width, body), "screen": screen, "size": None}
+        return True
+
+    def _resize_to(self, delta: QPoint) -> None:
+        resize = self._resize
+        if resize is None:
+            return
+        screen, (width, body) = resize["screen"], resize["start"]
+        width, body = width + resize["dx"] * delta.x(), body + resize["dy"] * delta.y()
+        if self._actual_placement == 2:
+            # The strip's own work area is what the AppBar already took away: limit by the whole monitor.
+            size = (self._strip_width(screen, width), resize["start"][1])
+            resize["size"] = size
+            self._show_ghost(screen, self._preferences.side, size[0])
+            return
+        resize["size"] = size = clamp_size(screen.available, width, body)
+        self._live_size = size
+        self._place_floating(self._actual_placement)
+
+    def _resize_end(self, *, commit: bool) -> None:
+        resize, self._resize = self._resize, None
+        if resize is None:
+            return
+        self._live_size = None
+        self._hide_ghost()
+        size = resize["size"]
+        if commit and size is not None and size != resize["start"]:
+            if self._commit_placement(custom_size_values(self._preferences, resize["screen"].name, size),
+                                      label="패널 크기"):
+                return
+        self._place()  # unchanged, refused or cancelled: the stored size
 
     # -- dragging the header ---------------------------------------------------------------------------------
     def _drag_allowed(self) -> bool:
@@ -1194,7 +1336,7 @@ class OverlayController(QObject):
         if drag is None or not infos:
             return
         screen = self._screen_for(infos, point)
-        sizes = self._panel_size(screen.available)
+        sizes = self._panel_size(screen.available, screen)
         width, header_height, body_height = sizes
         if drag["mode"] == 1:
             sizes, body_height = (width, header_height, 0), 0  # the tab alone: what is seen is what is placed
@@ -1229,7 +1371,7 @@ class OverlayController(QObject):
             self._heading.setText(text)
         self._move_panel(x, y, sizes, screen, resized and previous is not None and previous[2:] != sizes)
 
-    def _show_ghost(self, screen: ScreenInfo, side: str) -> None:
+    def _show_ghost(self, screen: ScreenInfo, side: str, live_width: int | None = None) -> None:
         """Outline of the strip a drop would reserve. It never takes input or the foreground."""
         if self._ghost is None:
             ghost = QWidget(None, _TOOL_FLAGS | Qt.WindowType.WindowDoesNotAcceptFocus
@@ -1242,7 +1384,7 @@ class OverlayController(QObject):
                                 "border: 2px solid rgba(37, 99, 235, 220); }")
             self._ghost = ghost
         left, top, width, height = screen.available
-        strip = min(WIDTH_PX[self._preferences.width_step], width)
+        strip = min(live_width or self._strip_width(screen), width)
         self._ghost.setGeometry(left if side == "left" else left + width - strip, top, strip, height)
         if not self._ghost.isVisible():
             self._ghost.show()
@@ -1383,13 +1525,13 @@ class OverlayController(QObject):
     def _describe_adjust(self) -> None:
         adjust = self._adjust
         infos = tuple(self._screens_source())
-        width, header_height, body_height = self._panel_size(adjust["screen"].available)
+        width, header_height, body_height = self._panel_size(adjust["screen"].available, adjust["screen"])
         anchor, _ = self._drop_anchor(adjust["screen"].available, adjust["pos"], (width, header_height + body_height))
         self._heading.setAccessibleDescription(
             f"패널 위치 직접 조정 중. 지금 {placement_summary(infos, adjust['screen'], anchor)}. {_ADJUST_HINT}")
 
     def _adjust_to(self, screen: ScreenInfo, x: int, y: int) -> None:
-        sizes = self._panel_size(screen.available)
+        sizes = self._panel_size(screen.available, screen)
         width, header_height, body_height = sizes
         left, top, area_width, area_height = screen.available
         x = max(left, min(x, left + area_width - width))
@@ -1409,12 +1551,17 @@ class OverlayController(QObject):
             self._leave_edit(True)
         elif key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
             self._adjust_screen(-1 if key == Qt.Key.Key_PageUp else 1)
+        elif (key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down)
+              and modifiers & Qt.KeyboardModifier.ShiftModifier and modifiers & Qt.KeyboardModifier.AltModifier):
+            # Shift+Alt+arrows resize: →← wider and narrower, ↓↑ taller and shorter
+            self._adjust_resize({Qt.Key.Key_Left: -1, Qt.Key.Key_Right: 1}.get(key, 0) * _ADJUST_STEP,
+                                {Qt.Key.Key_Up: -1, Qt.Key.Key_Down: 1}.get(key, 0) * _ADJUST_STEP)
         elif key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
             dx = {Qt.Key.Key_Left: -1, Qt.Key.Key_Right: 1}.get(key, 0)
             dy = {Qt.Key.Key_Up: -1, Qt.Key.Key_Down: 1}.get(key, 0)
             screen, (x, y) = adjust["screen"], adjust["pos"]
             left, top, area_width, area_height = screen.available
-            width, header_height, body_height = self._panel_size(screen.available)
+            width, header_height, body_height = self._panel_size(screen.available, screen)
             if modifiers & Qt.KeyboardModifier.ControlModifier:  # to that edge, with the margin snapping uses
                 if dx:
                     x = left + _ADJUST_EDGE_MARGIN if dx < 0 else left + area_width - width - _ADJUST_EDGE_MARGIN
@@ -1429,6 +1576,13 @@ class OverlayController(QObject):
             return False
         return True
 
+    def _adjust_resize(self, delta_width: int, delta_height: int) -> None:
+        adjust = self._adjust
+        screen = adjust["screen"]
+        width, _head, body = self._panel_size(screen.available, screen)
+        self._live_size = clamp_size(screen.available, width + delta_width, body + delta_height)
+        self._adjust_to(screen, *adjust["pos"])
+
     def _adjust_screen(self, step: int) -> None:
         """Previous or next screen, at the same corner and gaps."""
         adjust = self._adjust
@@ -1437,10 +1591,10 @@ class OverlayController(QObject):
         index = next((i for i, info in enumerate(infos) if info.name == current.name and info.geometry == current.geometry), None)
         if index is None or len(infos) < 2:
             return
-        width, header_height, body_height = self._panel_size(current.available)
+        width, header_height, body_height = self._panel_size(current.available, current)
         anchor, offset = self._drop_anchor(current.available, adjust["pos"], (width, header_height + body_height))
         screen = infos[(index + step) % len(infos)]
-        new_width, new_header, new_body = self._panel_size(screen.available)
+        new_width, new_header, new_body = self._panel_size(screen.available, screen)
         x, y = place_panel(screen.available, (new_width, new_header + new_body), anchor, offset)
         self._adjust_to(screen, x, y)
 
@@ -1451,9 +1605,12 @@ class OverlayController(QObject):
         screen, (x, y) = adjust["screen"], adjust["pos"]
         values = None
         if any(info.name == screen.name and info.geometry == screen.geometry for info in self._screens_source()):
-            width, header_height, body_height = self._panel_size(screen.available)
+            width, header_height, body_height = self._panel_size(screen.available, screen)
             anchor, offset = self._drop_anchor(screen.available, (x, y), (width, header_height + body_height))
             values = self._drop_values(screen, anchor, offset)
+            if self._live_size is not None:
+                values.update(custom_size_values(self._preferences, screen.name, self._live_size))
+        self._live_size = None
         self._adjust = None  # _place may run again: the commit below puts the panel at the new spot
         if values is not None:
             self._commit_placement(values)  # one settings entry; a refusal leaves the settings as they were
@@ -1464,6 +1621,8 @@ class OverlayController(QObject):
         if not self._editing:
             return
         adjusting, self._adjust = self._adjust is not None, None
+        self._resize_end(commit=False)
+        self._live_size = None
         was_foreground = bool(self._windows and self._windows.foreground() == int(self.body.winId()))
         self._editing = False
         self._heading.setText("업무 비서")

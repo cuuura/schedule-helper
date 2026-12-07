@@ -983,6 +983,196 @@ def mode_drag_probe(root: Path, mode: str) -> dict:
             print(f"WARNING work area not restored: {baseline} -> {native.work_area()}", flush=True)
 
 
+def resize_probe(root: Path, mode: str) -> dict:
+    """Phases "resize-floating", "resize-appbar" and "resize-edge" (PANEL-RESIZE.md RS-01, RS-02, RS-06, RS-08).
+
+    A text window made by this phase has the keyboard. The panel is entered into 조작 모드 with a real click on its
+    header, its inner vertical edge (and, floating and edge, the outer horizontal edge) is dragged with real pointer
+    input, and Esc leaves the mode. Checked: the size follows the pointer natively, the corner point stays, the
+    size is stored per monitor, in 자리 확보 the work area (SPI_GETWORKAREA) follows the new width and is given
+    back at the end, and afterwards the text window has the foreground and its text field the keyboard again. While
+    the panel is in 조작 모드 it holds the foreground, as always; no other window may receive it. Single monitor only.
+    """
+    if sys.platform != "win32":
+        raise RuntimeError("The resize phases need Windows.")
+    placement = {"floating": "0", "appbar": "2", "edge": "1"}[mode]
+    root.mkdir(parents=True, exist_ok=True)
+    app = QApplication([sys.argv[0]])
+    app.setQuitOnLastWindowClosed(False)
+    if app.platformName() != "windows":
+        raise RuntimeError("The resize phases need the Qt Windows platform.")
+    native = _Native(app)
+    user = native.user
+    losses, escapes = [], []
+    editor = QWidget(None, Qt.WindowType.Window)
+    editor.setWindowTitle("ScheduleHelper resize test text window")
+    line = QLineEdit()
+    line.setText("한글 입력 중")
+    QVBoxLayout(editor).addWidget(line)
+    recorder = _Recorder(losses, escapes)
+    editor.installEventFilter(recorder)
+    line.installEventFilter(recorder)
+    from schedule_helper.desktop_store import DesktopStore
+    store = DesktopStore(Path(tempfile.mkdtemp(prefix="schedule-resize-")) / "resize.db")  # a throwaway database
+    store.set_setting("overlay_placement", placement)
+    store.set_setting("overlay_anchor", "top-right")
+    overlay = OverlayController(lambda: None, lambda: None, lambda _: None, settings=store)
+    original_foreground = int(user.GetForegroundWindow() or 0)
+    original_identity = overlay._windows.identity(original_foreground) if original_foreground else None
+    original_pointer = wintypes.POINT()
+    user.GetCursorPos(ctypes.byref(original_pointer))
+    baseline = native.work_area()
+    result: dict = {"baseline_work_area": list(baseline)}
+    try:
+        work = app.primaryScreen().availableGeometry()
+        editor.setGeometry(work.x() + 60, work.y() + 300, 420, 120)
+        editor.show()
+        native.pump(0.3)
+        box = native.rect(int(editor.winId()))
+        native.move_to((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+        native.pump(0.1)
+        native.send(native.mouse(0x0002), native.mouse(0x0004))
+        editor_hwnd = int(editor.winId())
+        native.until(lambda: native.foreground() == editor_hwnd and line.hasFocus(), "text window did not get focus")
+        overlay.update([{"id": 1, "title": "크기 조절 테스트", "due": "2030-01-01", "status": "할 일"}])
+        overlay.show()
+        native.until(overlay.header.isVisible, "panel did not appear")
+        header_hwnd, body_hwnd = overlay._hotkey_window, overlay._body_hwnd
+        events: list[int] = []
+        callback_type = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG,
+                                          wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
+        user.SetWinEventHook.argtypes = (wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, callback_type,
+                                        wintypes.DWORD, wintypes.DWORD, wintypes.DWORD)
+        user.SetWinEventHook.restype = wintypes.HANDLE
+        user.UnhookWinEvent.argtypes = (wintypes.HANDLE,)
+
+        @callback_type
+        def record(_hook, _event, hwnd, _object, _child, _thread, _when):
+            events.append(int(hwnd or 0))
+
+        hook = user.SetWinEventHook(3, 3, None, record, 0, 0, 0)  # EVENT_SYSTEM_FOREGROUND
+        try:
+            native.pump(0.5)
+            if native.foreground() != editor_hwnd:
+                raise AssertionError("showing the panel took the foreground")
+            if mode == "edge":
+                native.until(lambda: overlay.body.isVisible(), "the edge panel did not start expanded")
+            if mode == "appbar":
+                native.until(lambda: native.work_area() != baseline, "the AppBar did not reserve the right strip")
+            reserved = native.work_area()
+            ratio = app.primaryScreen().devicePixelRatio()
+            screen_left, screen_top = app.primaryScreen().geometry().x(), app.primaryScreen().geometry().y()
+
+            def physical(point):
+                return (screen_left + round((point.x() - screen_left) * ratio), screen_top + round((point.y() - screen_top) * ratio))
+
+            def heading_point():
+                header = native.rect(header_hwnd)
+                local = overlay._heading.mapTo(overlay.header, overlay._heading.rect().center())
+                return (header[0] + round(local.x() * (header[2] - header[0]) / overlay.header.width()),
+                        header[1] + round(local.y() * (header[3] - header[1]) / overlay.header.height()))
+
+            # Enter 조작 모드 with a real click on the header (in the edge mode the panel folds under the pointer first).
+            x, y = heading_point()
+            native.move_to(x, y)
+            native.pump(0.3)
+            if mode == "edge":
+                native.until(lambda: not overlay.body.isVisible(), "the edge panel did not fold under the pointer")
+                x, y = heading_point()
+                native.move_to(x, y)
+                native.pump(0.2)
+            native.send(native.mouse(0x0002), native.mouse(0x0004))
+            native.until(lambda: overlay._editing, "the click did not start 조작 모드")
+            native.until(lambda: overlay.body.isVisible() and overlay._handles["bw"].isVisible(),
+                         "the handles did not appear in 조작 모드")
+            native.until(lambda: native.foreground() == body_hwnd, "the panel did not take the keyboard in 조작 모드")
+            handles = {key: handle for key, handle in overlay._handles.items() if handle.isVisible()}
+            result["handles"] = sorted(handles)
+            if mode == "appbar" and any(key in handles for key in ("bh", "bc", "hh", "hc")):
+                raise AssertionError(f"자리 확보 offers a height handle: {sorted(handles)}")
+            if mode != "appbar" and "bh" not in handles:
+                raise AssertionError(f"no height handle: {sorted(handles)}")
+
+            def grab(handle, dx, dy, label):
+                """Press on the handle's middle, move by (dx, dy) physical px in steps and release."""
+                start = physical(handle.mapToGlobal(handle.rect().center()))
+                native.move_to(*start)
+                native.pump(0.15)
+                native.send(native.mouse(0x0002))
+                steps = max(6, max(abs(dx), abs(dy)) // 20)
+                for step in range(1, steps + 1):
+                    native.move_to(start[0] + dx * step // steps, start[1] + dy * step // steps)
+                    native.pump(0.03)
+                    if step == 2 and overlay._resize is None:
+                        raise AssertionError(f"{label}: the resize did not start")
+                native.send(native.mouse(0x0004))
+                native.until(lambda: overlay._resize is None, f"{label}: the resize did not end")
+                native.pump(0.4)
+
+            before_header, before_body = native.rect(header_hwnd), native.rect(body_hwnd)
+            grab(overlay._handles["bw"], -120, 0, "width")
+            header, body = native.rect(header_hwnd), native.rect(body_hwnd)
+            grown = (body[2] - body[0]) - (before_body[2] - before_body[0])
+            if abs(grown - 120) > 4 or abs(body[2] - before_body[2]) > 1 or header[0] != body[0]:
+                raise AssertionError(f"the width did not follow the pointer: {before_body} -> {body}")
+            result["width_growth_px"] = grown
+            if mode == "appbar":
+                area = native.work_area()
+                if abs((reserved[2] - area[2]) - 120) > 6 or area[1] != reserved[1]:
+                    raise AssertionError(f"the work area did not follow the width: {reserved} -> {area}")
+                result["work_area_follows"] = [list(reserved), list(area)]
+            else:
+                grab(overlay._handles["bh"], 0, 90, "height")
+                header, body = native.rect(header_hwnd), native.rect(body_hwnd)
+                taller = (body[3] - body[1]) - (before_body[3] - before_body[1])
+                if abs(taller - 90) > 4 or header[1] != before_header[1]:
+                    raise AssertionError(f"the height did not follow the pointer: {before_body} -> {body}")
+                result["height_growth_px"] = taller
+                if native.work_area() != baseline:
+                    raise AssertionError("resizing a floating panel changed the work area")
+            stored = overlay._preferences.custom_sizes
+            if len(stored) != 1:
+                raise AssertionError(f"the dragged size is not stored for the monitor: {stored}")
+            result["stored"] = [list(item) for item in stored]
+            if store.get_setting("overlay_custom_size") is None:
+                raise AssertionError("the dragged size was not written to the settings")
+            if any(handle not in (editor_hwnd, body_hwnd, header_hwnd) for handle in events):
+                raise AssertionError(f"foreground activation reached other windows: {events}")
+            # Esc ends 조작 모드; the text window gets the keyboard back.
+            native.send(native.key(0x1B))
+            native.pump(0.12)
+            native.send(native.key(0x1B, up=True))
+            native.until(lambda: not overlay._editing, "Esc did not leave 조작 모드")
+            native.until(lambda: native.foreground() == editor_hwnd and line.hasFocus(),
+                         "the text window did not get the keyboard back", 6)
+            if any(overlay._handles[key].isVisible() for key in overlay._handles):
+                raise AssertionError("handles stay after 조작 모드")
+            kept = native.rect(body_hwnd)
+            native.pump(0.3)
+            if native.rect(body_hwnd) != kept or (kept[2] - kept[0]) - (before_body[2] - before_body[0]) < 110:
+                raise AssertionError(f"the new size was not kept after leaving: {before_body} -> {kept}")
+            result["after_leaving"] = list(kept)
+            if mode == "appbar":
+                overlay.close()
+                native.until(lambda: native.work_area() == baseline, "closing did not restore the work area", 6)
+                result["after_close_work_area"] = list(native.work_area())
+        finally:
+            user.UnhookWinEvent(hook)
+        result.update({"foreground_unchanged_at_end": True, "foreground_events": len(events),
+                       "escape_reached_text_window": bool(escapes),
+                       "not_run": ["multi-monitor sizes", "mixed DPI", "IME composition (focus only)"]})
+        print(f"PASS Windows {mode} mode resize by pointer keeps the anchor, stores the size and returns the keyboard", flush=True)
+        return result
+    finally:
+        overlay.close()
+        editor.close()
+        store.close()
+        user.SetCursorPos(original_pointer.x, original_pointer.y)
+        overlay._windows.restore(original_foreground, original_identity)
+        if native.work_area() != baseline:
+            print(f"WARNING work area not restored: {baseline} -> {native.work_area()}", flush=True)
+
+
 def main(root: Path) -> None:
     evidence = _probe(root)
     # A dashboard owns additional top-level Qt windows. Its destruction must
@@ -1008,6 +1198,12 @@ def main(root: Path) -> None:
             evidence[phase] = json.loads((path / f"{phase}-result.json").read_text(encoding="utf-8"))
             for image in path.glob("*-drag-*.png"):
                 (root / image.name).write_bytes(image.read_bytes())
+    for phase in ("resize-floating", "resize-appbar", "resize-edge"):
+        with tempfile.TemporaryDirectory(prefix=f"schedule-placement-{phase}-") as isolated:
+            path = Path(isolated).resolve()
+            subprocess.run([sys.executable, "-m", "windows_python.placement_smoke", f"--{phase}", str(path)],
+                           check=True, timeout=120)
+            evidence[phase] = json.loads((path / f"{phase}-result.json").read_text(encoding="utf-8"))
     (root / "placement-result.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
 
 
@@ -1030,6 +1226,12 @@ if __name__ == "__main__":
         root = Path(sys.argv[2]).resolve()
         phase = sys.argv[1][2:]
         result = mode_drag_probe(root, phase.split("-")[0])
+        (root / f"{phase}-result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        sys.exit(0)
+    if len(sys.argv) == 3 and sys.argv[1] in ("--resize-floating", "--resize-appbar", "--resize-edge"):
+        root = Path(sys.argv[2]).resolve()
+        phase = sys.argv[1][2:]
+        result = resize_probe(root, phase.split("-")[1])
         (root / f"{phase}-result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         sys.exit(0)
     if len(sys.argv) == 2:
