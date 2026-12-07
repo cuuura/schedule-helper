@@ -191,6 +191,7 @@ class AiSettings(QGroupBox):
         self.claude_steps.setObjectName("ai.claudeSteps")
         self.codex_steps.setObjectName("ai.codexSteps")
         self._next_actions = {}
+        self._engine_titles = {}
         for title, status, check, use, steps, following in (
             ("Claude Code", self.claude_status, self.claude_check, self.use_claude_button, self.claude_steps, self.claude_next),
             ("Codex", self.codex_status, self.codex_check, self.use_codex_button, self.codex_steps, self.codex_next),
@@ -200,6 +201,7 @@ class AiSettings(QGroupBox):
             row.addWidget(check)
             row.addWidget(use)
             form.addRow(title, row)
+            self._engine_titles[CLAUDE if title == "Claude Code" else CODEX] = form.labelForField(row)
             steps_row = QHBoxLayout()
             steps_row.addWidget(steps, 1)
             steps_row.addWidget(following)
@@ -428,10 +430,28 @@ class AiSettings(QGroupBox):
             self._next_actions[engine] = action
             following.setText(text)
             following.setAccessibleName(f"{engine_label(engine)} 다음 단계 · {text}")
-            for target in (following,):
-                target.setProperty("primary", step != "done")
+            check, use = ((self.claude_check, self.use_claude_button) if engine == CLAUDE
+                          else (self.codex_check, self.use_codex_button))
+            # Each action appears once: when the next step is one of the row's own buttons, that button is
+            # highlighted and the separate next-step button is hidden.
+            duplicate = {"check": True, "use": True,
+                         "guide": (self.claude_setup if engine == CLAUDE else self.codex_setup).isVisibleTo(self),
+                         "login": (self.claude_login if engine == CLAUDE else self.codex_login).isVisibleTo(self)}.get(action, False)
+            following.setVisible(not duplicate)
+            setup, login = ((self.claude_setup, self.claude_login) if engine == CLAUDE else (self.codex_setup, self.codex_login))
+            for target, primary in ((following, step != "done"), (check, action == "check" and step != "done"),
+                                    (use, action == "use"), (setup, action == "guide"), (login, action == "login")):
+                target.setProperty("primary", primary)
                 target.style().unpolish(target)
                 target.style().polish(target)
+            label = self._engine_titles.get(engine)
+            if label is not None:
+                label.setText(f"{'Claude Code' if engine == CLAUDE else 'Codex'}" + (" · 사용 중" if engine == selected else ""))
+                font = label.font()
+                font.setBold(engine == selected)
+                label.setFont(font)
+            use.setText("사용 중" if engine == selected else f"{engine_label(engine)} 사용")
+            use.setAccessibleName(f"{engine_label(engine)} 사용 중" if engine == selected else f"{engine_label(engine)} 사용")
 
     def _run_next(self, engine):
         action = self._next_actions.get(engine, "check")
@@ -672,7 +692,6 @@ class AiSettings(QGroupBox):
                status=stored_outcome, cli_version=details.get("version"),
                metadata_status=metadata, isolation_check=details.get("isolation_check"),
                custom_config_ignored=details.get("custom_config_ignored"), source_attempted=False, receipt_received=False)
-        self._refresh_steps()
         if codex:
             if outcome != "cancelled":
                 self.codex_setup.setVisible(outcome not in {"verified", "unsupported_platform"})
@@ -695,9 +714,11 @@ class AiSettings(QGroupBox):
                 self.codex_runtime.setText("빠른 입력 등록 보류 · " + reason if self._codex_title() == _CODEX_BLOCKED else reason)
                 if selected_engine(self.store) == CODEX:
                     self._show_codex_analysis_status()
+            self._refresh_steps()
             if outcome == "verified":
                 self._record_success("codex_login_verified_utc")
             return
+        self._refresh_steps()
         self._highlight_next_action(outcome)
         if outcome != "cancelled" and self._claude_subscription_verified:
             self._record_success("claude_login_verified_utc")

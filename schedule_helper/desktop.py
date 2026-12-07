@@ -436,6 +436,7 @@ class Workspace(QMainWindow):
         from .qt_backup_settings import BackupSettings
         self.backup_settings = BackupSettings(store, self.backup_guard, self.refresh, adopt_restored=adopt_restored,
                                               log=self.settings_log)
+        self.backup_settings.status_changed.connect(self._refresh_settings_status)
         add_page("backup", scrolled(self.backup_settings), lambda: self.backup_settings.reset_defaults())
         # 문제 해결: 진단 · 다시 시작 · 위험 영역. AiSettings owns the engine-dependent diagnostic
         # controls and keeps deciding their visibility (refresh_engine), whichever page they sit on.
@@ -1530,6 +1531,7 @@ class Workspace(QMainWindow):
                 self.backup_extra_retry_at = None
                 if not extra_only:
                     self.backup_day, self.backup_at = local_day, moment
+            self.backup_settings.refresh_backups()
             if not self.store.collect_attachment_objects(sweep=True) and not self.backup_failure:
                 self.backup_failure = "원본 저장소 확인 필요 · 정리하지 못한 파일을 다시 확인합니다."
             self.refresh()

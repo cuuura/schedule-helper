@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget,
@@ -61,6 +61,8 @@ def _note(text, name=None):
 
 
 class BackupSettings(QWidget):
+    status_changed = Signal()  # the category status (latest backup time) needs redrawing
+
     def __init__(self, store, guard: BackupGuard, changed, parent=None, *, adopt_restored=None,
                  log: SettingsChangeLog | None = None):
         super().__init__(parent)
@@ -260,6 +262,7 @@ class BackupSettings(QWidget):
             kind = " · 초기화 직전 복구 사본" if row["reset"] else ""
             lines.append(f"{row['moment']:%Y-%m-%d %H:%M}  ·  {size:.1f} MB{kind}")
         self.recent_label.setText("\n".join(lines) if lines else "아직 자동 백업 파일이 없습니다.")
+        self.status_changed.emit()
 
     def _open_folder(self):
         folder = self.planning.backup_directory

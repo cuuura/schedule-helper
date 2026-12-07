@@ -186,6 +186,75 @@ class EngineStepTests(Base):
         self.assertIsNone(selected_engine(self.store))
 
 
+@skipIf(QApplication is None, "Qt requires PySide6")
+class EngineRowTests(Base):
+    def visible_texts(self, settings, *names):
+        return [getattr(settings, name).text() for name in names if getattr(settings, name).isVisibleTo(settings)]
+
+    def test_op04_each_action_is_shown_once_and_the_selected_engine_reads_as_in_use(self):
+        from schedule_helper.qt_ai_settings import AiSettings
+
+        app()
+        settings = AiSettings(self.store, lambda: None, log=SettingsChangeLog())
+        settings.show()
+        pump()
+        # Nothing checked yet: "연결 확인" is the next step, so it is the row's own button (highlighted), not a second one.
+        self.assertFalse(settings.claude_next.isVisibleTo(settings))
+        self.assertFalse(settings.codex_next.isVisibleTo(settings))
+        self.assertTrue(settings.codex_check.property("primary"))
+        self.assertEqual(self.visible_texts(settings, "use_claude_button", "claude_next").count("Claude Code 사용"), 1)
+        settings.choose_engine("claude-code")
+        pump()
+        self.assertEqual(settings.use_claude_button.text(), "사용 중")
+        self.assertFalse(settings.use_claude_button.isEnabled())
+        self.assertIn("사용 중", settings._engine_titles["claude-code"].text())
+        self.assertNotIn("사용 중", settings._engine_titles["codex"].text())
+        self.assertEqual(settings.use_codex_button.text(), "Codex 사용")
+        settings.choose_engine("codex")
+        pump()
+        self.assertEqual(settings.use_codex_button.text(), "사용 중")
+        self.assertEqual(settings.use_claude_button.text(), "Claude Code 사용")
+        # A next step that has no button of its own in the row stays as the single highlighted button.
+        settings._outcomes["codex"] = "unsupported_cli"
+        settings.codex_setup.show()
+        settings._refresh_steps()
+        self.assertFalse(settings.codex_next.isVisibleTo(settings))
+        self.assertTrue(settings.codex_setup.property("primary"))
+        settings.codex_setup.hide()
+        settings._refresh_steps()
+        self.assertTrue(settings.codex_next.isVisibleTo(settings))
+        self.assertEqual(settings.codex_next.text(), "설치 안내…")
+
+
+@skipIf(QApplication is None, "Qt requires PySide6")
+class BackupStatusTests(Base):
+    def test_op05_category_status_follows_the_backup_files(self):
+        import re
+
+        app()
+        window = Workspace(self.store)
+        window.clock.stop()
+        self.addCleanup(window.close)
+        button = window.settings_bar.buttons["backup"]
+        self.assertEqual(button.status_label.text(), "백업 없음")
+        self.planner.daily_backup()
+        window.backup_settings.refresh_backups()  # what every backup job calls when it finishes
+        self.assertRegex(button.status_label.text(), r"^오늘 \d\d:\d\d$")
+        self.assertIn("MB", window.backup_settings.recent_label.text())
+        # The button on the page itself: the job ends with the list and the status redrawn.
+        for file in self.planner.backup_directory.glob("automatic-*.sqlite3"):
+            file.unlink()
+        window.backup_settings.refresh_backups()
+        self.assertEqual(button.status_label.text(), "백업 없음")
+        page = window.backup_settings
+        page._backup_job(lambda planning: planning.daily_backup(), "", success=page._today_backup_done)
+        end = time.monotonic() + 10
+        while page.guard.busy and time.monotonic() < end:
+            pump(0.05)
+        pump(0.3)
+        self.assertRegex(button.status_label.text(), r"^오늘 \d\d:\d\d$")
+
+
 class BackupTests(Base):
     def test_op05_same_day_backup_is_refreshed_atomically(self):
         day = date(2030, 1, 1)
