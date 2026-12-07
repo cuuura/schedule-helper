@@ -4,7 +4,7 @@
 
 ## Windows 실행
 
-Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽 위의 **≡**를 누르면 메뉴가 열리며, 첫 항목 **대시보드 열기**로 대시보드를 엽니다. 같은 메뉴의 **패널 위치**에서 패널을 놓을 화면과 모서리를 고르거나 기본 위치로 되돌릴 수 있습니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc39/ScheduleHelper-Python-Setup.exe) · [RC39 배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc39) · [RC18 Windows 실행 화면과 시험 결과](docs/qa/CLAUDE-21309-REGISTRATION.md#rc18-windows-배포-검증) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
+Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽 위의 **≡**를 누르면 메뉴가 열리며, 첫 항목 **대시보드 열기**로 대시보드를 엽니다. 같은 메뉴의 **패널 위치**에서 패널을 놓을 화면과 모서리를 고르거나 기본 위치로 되돌릴 수 있습니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc40/ScheduleHelper-Python-Setup.exe) · [RC40 배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc40) · [RC18 Windows 실행 화면과 시험 결과](docs/qa/CLAUDE-21309-REGISTRATION.md#rc18-windows-배포-검증) · [기존 정식 배포본 0.8.5](https://github.com/cuuura/schedule-helper/releases/tag/python-v0.8.5)
 
 첫 실행 마법사에서 평소 근무 종료 시각을 직접 입력합니다. 음성 확인과 기존 자료 가져오기는 건너뛸 수 있습니다. 업무 기록은 상단 **업무 기록** 탭에서 열고, 달력은 월간과 주간 보기를 전환할 수 있습니다.
 
