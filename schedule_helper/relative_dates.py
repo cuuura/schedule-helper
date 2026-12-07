@@ -226,3 +226,23 @@ def explicit_grounded(title, due, evidence, originals):
     if hit is None:
         return False
     return deadlines == {due} or hit[0]
+
+
+def clause_date(title, quote, originals, reference):
+    """The due date of a proposal that quotes its deadline clause but sends no date (condition="12/20 성적입력 마감").
+
+    The quotation must be an exact clause of the source with a deadline cue, name this task, hold no full date and
+    exactly one date the app can compute, and that date must not lie before the reference day.
+    """
+    from .deadline_evidence import _REVOKED, _UNSPECIFIED
+
+    quote = _flat(quote or "")
+    if (reference is None or not quote or not _CUE.search(quote) or _DATE.search(quote)
+            or _REVOKED.search(quote) or _UNSPECIFIED.search(quote) or not _has_terms(title, quote, majority=True)):
+        return None
+    if not any(quote in _flat(line) for original in originals for line in original.splitlines()):
+        return None
+    found = mentions(quote, reference)
+    if len(found) != 1 or found[0][1] is None or found[0][1] < reference:
+        return None
+    return found[0][1].isoformat(), quote

@@ -24,7 +24,9 @@ from .workspace_metadata import (
     has_workspace_metadata, save_habit_request, store_group_proposals, store_habit_defaults,
 )
 from .habit_learning import has_habit_learning
-from .task_recommendations import adopt_schedule, normalize_schedule, read_proposal_schedules, store_proposal_schedules
+from .task_recommendations import (
+    adopt_schedule, normalize_schedule, read_proposal_schedules, source_reference_day, store_proposal_schedules,
+)
 from .waiting import close_waiting, waiting_join
 from . import voice_transcripts
 
@@ -878,7 +880,30 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 return name, match[0]
         return None
 
+    @staticmethod
+    def _clause_dates(connection, source_id, proposals):
+        """A dateless proposal whose condition quotes its own deadline clause gets the date the app computes from it."""
+        none, inferred = _DATE_STATUS.index("none"), _DATE_STATUS.index("inferred")
+        if not any(row[1] is None and row[2] == none and row[4] and row[4]["condition"] and not row[7] for row in proposals):
+            return proposals
+        from .relative_dates import clause_date
+
+        originals, _ = DesktopStore._source_evidence(connection, source_id)
+        created = connection.execute("SELECT created_utc FROM ai_registration_requests WHERE id=?", (source_id,)).fetchone()
+        reference = source_reference_day(created[0] if created else None)
+        result = []
+        for row in proposals:
+            title, due, status, evidence, details, category, section, schedule = row
+            if due is None and status == none and details and details["condition"] and not schedule:
+                if found := clause_date(title, details["condition"], originals, reference):
+                    kept = dict(details, condition=None)
+                    row = (title, found[0], inferred, found[1], kept if kept["due_time"] else None,
+                           category, section, schedule)
+            result.append(row)
+        return result
+
     def _persist_response(self, connection, source_id, proposals, suggestion, reason, review_mode, *, dropped=None):
+        proposals = self._clause_dates(connection, source_id, proposals)
         if dropped:
             connection.execute(DROPPED_NOTICE_SCHEMA)
             connection.execute("INSERT OR REPLACE INTO ai_registration_notices(request_id,notice) VALUES (?,?)",

@@ -488,6 +488,41 @@ class EvidenceOnlyDates(Harness):
             with self.subTest(quote):
                 self.assertEqual(resolve_relative_period(quote, today), (expected, expected))
 
+    def test_ar15_a_date_only_in_the_condition_quote_is_computed_by_the_app(self):
+        from schedule_helper.task_semantics import deadline_note
+        source, status, added = self.live("multi-relative-v3")
+        self.assertEqual((status, added), ("applied", 2))
+        self.assertEqual(self.titles(), {"교무처에 강의계획서 제출": "2026-12-08", "성적 입력": "2026-12-20"})
+        row = [item for item in self.store.tasks() if item["title"] == "성적 입력"][0]
+        note = deadline_note(row)
+        self.assertIn("추론한 날짜(근거: 12/20 성적입력 마감)", note)
+        self.assertEqual(task_plan(self.store, row["id"])["condition"], "")
+        self.assertEqual(self.pending(source), ["학과회의"])
+
+    def test_ar15_the_computed_date_is_shown_in_review_when_not_auto_registered(self):
+        source, _, added = self.live("multi-relative-v3", mode=0)
+        self.assertEqual(added, 0)
+        proposal = [p for p in self.store.source(source)["proposals"] if p["title"] == "성적 입력"][0]
+        self.assertEqual((proposal["due_date"], proposal["date_status"], proposal["date_evidence"]),
+                         ("2026-12-20", "inferred", "12/20 성적입력 마감"))
+
+    def test_ar15_unsafe_condition_quotes_keep_the_condition_and_no_date(self):
+        cases = (("12/20 성적입력 마감", "12/20 성적 입력 마감 취소", "성적 입력"),   # not an exact clause of the source
+                 ("12/20 성적입력", "12/20 성적입력 마감", "성적 입력"),                  # no deadline cue in the quote
+                 ("12/20 12/22 성적입력 마감", "12/20 12/22 성적입력 마감", "성적 입력"),   # two dates
+                 ("12/20 회의 마감", "12/20 회의 마감", "성적 입력"),                       # another task
+                 ("12/01 성적입력 마감", "12/01 성적입력 마감", "성적 입력"))               # before the reference day
+        for text, quote, title in cases:
+            with self.subTest(quote):
+                folder = TemporaryDirectory()
+                self.addCleanup(folder.cleanup)
+                self.store = DesktopStore(Path(folder.name) / "q.sqlite3")
+                self.addCleanup(self.store.close)
+                raw = dict(tasks=[dict(title=title, due_date=None, date_status="none", date_evidence=None, condition=quote)])
+                source, _, added = self.run_raw(text, raw)
+                proposal = self.store.source(source)["proposals"][0]
+                self.assertEqual((added, proposal["due_date"], proposal["date_status"]), (0, None, "none"))
+
     def test_ar14_a_quotation_that_is_not_in_the_source_gets_no_dates(self):
         raw = dict(tasks=[task("학과회의", None, schedule=dict(period_evidence="담주 목요일"))])
         source, _, _ = self.run_raw("담주 수요일 3시 학과회의", raw)
