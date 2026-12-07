@@ -124,16 +124,19 @@ def _verified_period(schedule, title, originals, created, calendar):
         return None
 
 
-def auto_period_grounded(proposal, originals, *, memo=''):
+def auto_period_grounded(proposal, originals, *, memo='', reference=None):
     """Allow only a single literal period, without a competing temporal claim."""
     schedule = proposal.get('schedule') or {}
     if proposal['date_status'] != 'none' or set(schedule) != set(_PERIOD):
         return False
     quote = schedule['period_evidence']
-    if _RELATIVE_WEEK.search(quote) or _verified_period(schedule, proposal['title'], originals, None, None) is None:
+    if _RELATIVE_WEEK.search(quote) or _verified_period(schedule, proposal['title'], originals, reference, None) is None:
         return False
     dates = list(_DATE.finditer(quote))
-    if len(dates) == 2:
+    if not dates and reference is not None and relative_dates.resolve_period(quote, reference):
+        # A year-less range or day (12.21~12.23, 12.28 하루만): the whole quotation is the one temporal mention.
+        dates, end, quote = [re.match(r'', quote)], len(quote), quote
+    elif len(dates) == 2:
         separator = _AUTO_SEPARATOR.fullmatch(quote[dates[0].end():dates[1].start()])
         end = dates[1].end()
         if not separator or (separator[0].strip() == '부터' and not quote[end:].lstrip().startswith('까지')):

@@ -434,6 +434,66 @@ class Masking(unittest.TestCase):
         self.assertEqual(payload["materials"][0], text)
 
 
+class EvidenceOnlyDates(Harness):
+    """AR-14: the real model sends date expressions only as quotations; the app computes the dates."""
+
+    def test_ar14_each_grounded_sibling_registers_on_its_own(self):
+        from schedule_helper.task_semantics import deadline_note
+        source, status, added = self.live("multi-relative-v2")
+        self.assertEqual((status, added), ("applied", 2))
+        self.assertEqual(self.titles(), {"교무처에 강의계획서 올리기": "2026-12-08", "성적 입력": "2026-12-20"})
+        self.assertEqual(self.pending(source), ["학과회의"])
+        for row in self.store.tasks():
+            self.assertIn("추론한 날짜", deadline_note(row))
+
+    def test_ar14_the_meeting_becomes_a_dated_one_day_schedule_at_15(self):
+        source, _, _ = self.live("multi-relative-v2")
+        meeting = [p for p in self.store.source(source)["proposals"] if p["title"] == "학과회의"][0]["schedule"]
+        self.assertEqual((meeting["period_start"], meeting["period_end"], meeting["start_time"]),
+                         ("2026-12-16", "2026-12-16", "15:00"))
+
+    def test_ar14_period_quotes_become_periods(self):
+        source, status, added = self.live("period-v2")
+        self.assertEqual((status, added), ("applied", 0))
+        first, second = self.store.source(source)["proposals"]
+        self.assertEqual((first["schedule"]["period_start"], first["schedule"]["period_end"]), ("2026-12-21", "2026-12-23"))
+        self.assertEqual((second["schedule"]["period_start"], second["schedule"]["period_end"]), ("2026-12-28", "2026-12-28"))
+
+    def test_ar14_a_single_grounded_period_registers_by_itself(self):
+        raw = dict(tasks=[task("동계 계절학기 수강신청", None, schedule=dict(period_evidence="12.21~12.23"))])
+        _, status, added = self.run_raw("동계 계절학기 수강신청 12.21~12.23", raw)
+        self.assertEqual((status, added), ("applied", 1))
+        row = self.store.tasks()[0]
+        self.assertEqual((row["period_start"], row["period_end"]), ("2026-12-21", "2026-12-23"))
+
+    def test_ar14_a_single_day_and_slash_range(self):
+        for text, title, quote, expected in (("추가 접수 12.28 하루만", "추가 접수", "12.28 하루만", ("2026-12-28", "2026-12-28")),
+                                             ("특강 12/21~12/23", "특강", "12/21~12/23", ("2026-12-21", "2026-12-23"))):
+            with self.subTest(quote):
+                folder = TemporaryDirectory()
+                self.addCleanup(folder.cleanup)
+                self.store = DesktopStore(Path(folder.name) / "one.sqlite3")
+                self.addCleanup(self.store.close)
+                self.run_raw(text, dict(tasks=[task(title, None, schedule=dict(period_evidence=quote))]))
+                row = self.store.tasks()[0]
+                self.assertEqual((row["period_start"], row["period_end"]), expected)
+
+    def test_ar14_relative_weekday_phrases(self):
+        from schedule_helper.relative_dates import resolve_relative_period
+        today = date(2026, 12, 7)  # Monday
+        for quote, expected in (("내일", date(2026, 12, 8)), ("모레", date(2026, 12, 9)),
+                                ("이번 주 금요일", date(2026, 12, 11)), ("금주 금요일", date(2026, 12, 11)),
+                                ("다음 주 수요일", date(2026, 12, 16)), ("담주 수요일", date(2026, 12, 16)),
+                                ("차주 수요일", date(2026, 12, 16))):
+            with self.subTest(quote):
+                self.assertEqual(resolve_relative_period(quote, today), (expected, expected))
+
+    def test_ar14_a_quotation_that_is_not_in_the_source_gets_no_dates(self):
+        raw = dict(tasks=[task("학과회의", None, schedule=dict(period_evidence="담주 목요일"))])
+        source, _, _ = self.run_raw("담주 수요일 3시 학과회의", raw)
+        self.assertNotIn("period_start", self.store.source(source)["proposals"][0].get("schedule") or {})
+
+
 @unittest.skipIf(QApplication is None, "Qt requires PySide6")
 class QuickInputFlows(Harness):
     @classmethod

@@ -10,7 +10,7 @@ from .deadline_evidence import _ACTIONS, _CLOCK_QUOTE, _DATE, _flat
 
 _WEEKDAYS = "월화수목금토일"
 _RELATIVE = re.compile(
-    r"(?P<word>오늘|내일|모레)|(?P<week>이번|다음|담)\s*주\s*(?P<day>[" + _WEEKDAYS + r"])요일"
+    r"(?P<word>오늘|내일|모레)|(?P<week>이번|금|다음|담|차)\s*주\s*(?P<day>[" + _WEEKDAYS + r"])요일"
 )
 _YEARLESS = re.compile(r"(?<![\d.])(\d{1,2})\s*(?:[./]\s*|월\s*)(\d{1,2})(?:\s*일)?(?![\d])")
 _SPLIT = re.compile(r"하고|그리고|이고|하며|[,;，；]")
@@ -39,7 +39,7 @@ def relative_dates(text, reference):
             day = reference + timedelta(days=offset)
         else:
             monday = reference - timedelta(days=reference.weekday())
-            if match["week"] != "이번":
+            if match["week"] not in ("이번", "금"):
                 monday += timedelta(days=7)
             day = monday + timedelta(days=_WEEKDAYS.index(match["day"]))
         found.append((match.span(), day))
@@ -117,11 +117,16 @@ def _terms(title):
     return [word for word in words if word not in _ACTIONS]
 
 
-def _has_terms(title, text):
-    """Every title word (or its stem without a trailing particle) occurs in ``text``."""
+def _has_terms(title, text, *, majority=False):
+    """Every title word (or its stem without a trailing particle) occurs in ``text``.
+
+    A model rewrites verbs and spacing (올려야 → 올리기, 성적입력 → 성적 입력), so a clause that already holds the only
+    date of one sentence may link to its title by most words instead of all of them.
+    """
     terms = _terms(title)
     squeezed = "".join(_flat(text).casefold().split())
-    return bool(terms) and all(term in squeezed or (len(term) > 2 and term[:-1] in squeezed) for term in terms)
+    hits = sum(term in squeezed or (len(term) > 2 and term[:-1] in squeezed) for term in terms)
+    return bool(terms) and (hits * 2 >= len(terms) if majority else hits == len(terms))
 
 
 def inferred_grounded(title, due, originals, reference):
@@ -137,7 +142,7 @@ def inferred_grounded(title, due, originals, reference):
     for original in originals:
         for line in original.splitlines():
             for clause in _SPLIT.split(_flat(line)):
-                if not _CUE.search(clause) or not _has_terms(title, clause) or _DATE.search(clause):
+                if not _CUE.search(clause) or not _has_terms(title, clause, majority=True) or _DATE.search(clause):
                     continue
                 spans = mentions(clause, reference)
                 if len(spans) == 1 and spans[0][1] == wanted:

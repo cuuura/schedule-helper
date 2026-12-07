@@ -1,6 +1,6 @@
 {
  "reference_day_kst": "2026-12-07",
- "note": "Codex 실측 응답(합성 문장). raw는 앱 응답 형식(JSON 문자열).",
+ "note": "Codex 실측 응답(합성 문장). raw는 앱 응답 형식(JSON 문자열). '-v2'는 수정 뒤 실제 모델이 보낸 근거만 있는 날짜 표현(AR-14)이다.",
  "cases": [
   {
    "case": "multi-relative",
@@ -36,6 +36,26 @@
    "case": "no-task",
    "input": "오늘 점심 뭐 먹지",
    "raw": "{\"tasks\": [], \"document\": null, \"no_action_required\": null}"
+  },
+  {
+   "case": "multi-relative-v2",
+   "input": "내일까지 교무처에 강의계획서 올려야 하고 담주 수요일 3시 학과회의 있음 그리고 12/20 성적입력 마감이래",
+   "raw": "{\"tasks\": [{\"title\": \"교무처에 강의계획서 올리기\", \"due_date\": \"2026-12-08\", \"date_status\": \"inferred\", \"date_evidence\": \"기준일 2026-12-07의 내일\", \"due_time\": null, \"due_time_evidence\": null, \"condition\": null, \"category\": \"학사/학생/교무\", \"category_evidence\": \"교무처에 강의계획서\", \"group_label\": null, \"group_evidence\": null, \"schedule\": null}, {\"title\": \"학과회의\", \"due_date\": null, \"date_status\": \"none\", \"date_evidence\": null, \"due_time\": null, \"due_time_evidence\": null, \"condition\": null, \"category\": null, \"category_evidence\": null, \"group_label\": null, \"group_evidence\": null, \"schedule\": {\"period_start\": null, \"period_end\": null, \"period_evidence\": \"담주 수요일\", \"recommended_start\": null, \"recommended_finish\": null, \"start_time\": \"15:00\", \"start_time_evidence\": \"3시\"}}, {\"title\": \"성적 입력\", \"due_date\": \"2026-12-20\", \"date_status\": \"explicit\", \"date_evidence\": \"12/20 성적입력 마감\", \"due_time\": null, \"due_time_evidence\": null, \"condition\": null, \"category\": \"학사/학생/교무\", \"category_evidence\": \"성적입력 마감\", \"group_label\": null, \"group_evidence\": null, \"schedule\": null}], \"document\": null, \"no_action_required\": null}"
+  },
+  {
+   "case": "gongmun-noise-v2",
+   "input": "[공문] 2027학년도 1학기 교과목 개설 신청 안내\n수신: 각 학과장\n1. 관련: 학사운영규정 제12조\n2. 2027학년도 1학기 교과목 개설 신청을 아래와 같이 받으니 기한 내 제출하여 주시기 바랍니다.\n  가. 제출기한: 2026. 12. 18.(금) 17:00까지\n  나. 제출방법: 학사시스템 입력 후 공문 회신\n  다. 문의: 학사지원팀(☎ 1234)\n붙임 1. 개설신청서 양식 1부. 끝.",
+   "raw": "{\"tasks\": [{\"title\": \"2027학년도 1학기 교과목 개설 신청을 학사시스템에 입력하고 공문 회신\", \"due_date\": \"2026-12-18\", \"date_status\": \"explicit\", \"date_evidence\": \"제출기한: 2026. 12. 18.(금) 17:00까지\", \"due_time\": \"17:00\", \"due_time_evidence\": \"제출기한: 2026. 12. 18.(금) 17:00까지\", \"condition\": \"학사시스템 입력 후 공문 회신\", \"category\": \"학사/학생/교무\", \"category_evidence\": \"2027학년도 1학기 교과목 개설 신청을 아래와 같이 받으니\", \"group_label\": null, \"group_evidence\": null, \"schedule\": null}], \"document\": null, \"no_action_required\": null}"
+  },
+  {
+   "case": "chat-style-v2",
+   "input": "아 맞다 연구비 정산 영수증 이번주 금요일까지 내야됨 ㅠㅠ 까먹지말자",
+   "raw": "{\"tasks\": [{\"title\": \"연구비 정산 영수증 제출\", \"due_date\": \"2026-12-11\", \"date_status\": \"inferred\", \"date_evidence\": \"2026-12-07 기준 이번주 금요일\", \"due_time\": null, \"due_time_evidence\": null, \"condition\": \"이번주 금요일까지\", \"category\": \"사업/예산\", \"category_evidence\": \"연구비 정산 영수증\", \"group_label\": null, \"group_evidence\": null, \"schedule\": null}], \"document\": null, \"no_action_required\": null}"
+  },
+  {
+   "case": "period-v2",
+   "input": "동계 계절학기 수강신청 12.21~12.23, 정정은 12.28 하루만",
+   "raw": "{\"tasks\": [{\"title\": \"동계 계절학기 수강신청\", \"due_date\": null, \"date_status\": \"none\", \"date_evidence\": null, \"due_time\": null, \"due_time_evidence\": null, \"condition\": null, \"category\": \"학사/학생/교무\", \"category_evidence\": \"동계 계절학기 수강신청\", \"group_label\": null, \"group_evidence\": null, \"schedule\": {\"period_start\": null, \"period_end\": null, \"period_evidence\": \"12.21~12.23\", \"recommended_start\": null, \"recommended_finish\": null, \"start_time\": null, \"start_time_evidence\": null}}, {\"title\": \"동계 계절학기 수강신청 정정\", \"due_date\": null, \"date_status\": \"none\", \"date_evidence\": null, \"due_time\": null, \"due_time_evidence\": null, \"condition\": null, \"category\": \"학사/학생/교무\", \"category_evidence\": \"동계 계절학기 수강신청 12.21~12.23, 정정\", \"group_label\": null, \"group_evidence\": null, \"schedule\": {\"period_start\": null, \"period_end\": null, \"period_evidence\": \"12.28 하루만\", \"recommended_start\": null, \"recommended_finish\": null, \"start_time\": null, \"start_time_evidence\": null}}], \"document\": null, \"no_action_required\": null}"
   }
  ]
 }

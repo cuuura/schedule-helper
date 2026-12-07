@@ -359,7 +359,7 @@ def apply_auto(store,source):
                 originals, has_images = store._source_evidence(db, source)
                 incomplete = db.execute("SELECT 1 FROM ai_registration_documents WHERE request_id=? AND status<>'extracted'",
                                         (source,)).fetchone()
-                if incomplete or has_images or not auto_period_grounded(p, originals, memo=row["memo"]):
+                if incomplete or has_images or not auto_period_grounded(p, originals, memo=row["memo"], reference=reference):
                     continue
                 title = _identity_value(p["title"])
                 active_titles = db.execute("SELECT t.title FROM tasks t WHERE NOT EXISTS "
@@ -368,10 +368,13 @@ def apply_auto(store,source):
                     continue
             else:
                 status = p["date_status"]
-                if status == "inferred":
-                    # Only a date the app itself computes from the reference day (내일, 이번 주 금요일, 12/20).
+                computed = status == "inferred" or (status == "explicit" and not DATE_TOKEN.search(p["date_evidence"] or ""))
+                if computed:
+                    # Only a date the app itself computes from the reference day (내일, 이번 주 금요일, 12/20),
+                    # judged for this proposal alone, whatever its sibling proposals are.
                     if not inferred_grounded(p["title"], p["due_date"], originals, reference):
                         continue
+                    p = dict(p, date_status="inferred")
                 elif status == "explicit" and (requires_date_confirmation(p) or not grounded(text, p, mode)):
                     if not explicit_grounded(p["title"], p["due_date"], p["date_evidence"], originals):
                         continue
