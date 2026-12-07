@@ -70,7 +70,7 @@ class DeadlineAndRecoveryTests(TestCase):
         self.assertNotIn("마감 초과", captions[today_task])
         self.assertIn("마감 초과 · 6/15(월) · 1일 지남", captions[prior_task])
         prior_day = days[self.now.date() - timedelta(days=1)].accessibleDescription()
-        self.assertIn("마감 초과 · 휴무일 · 휴무일 업무", prior_day)
+        self.assertIn("마감 초과 · 휴무일 마감 · 휴무일 업무", prior_day)
         self.assertNotIn("마감 초과 · 오늘 업무", days[self.now.date()].accessibleDescription())
         old_cell = days[self.now.date()]
 

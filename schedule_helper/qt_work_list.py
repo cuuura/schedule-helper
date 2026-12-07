@@ -4,13 +4,27 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate
 
 
+HEADING_ROLE = Qt.ItemDataRole.UserRole + 7  # a group heading row (not a task)
+
+
 class WorkListDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
+        if index.data(HEADING_ROLE):
+            return QSize(160, option.fontMetrics.height() + 12)
         return QSize(160, max(56, option.fontMetrics.height() * 2 + 16))
 
     def paint(self, painter, option, index):
         painter.save()
         rect = option.rect
+        if index.data(HEADING_ROLE):
+            painter.fillRect(rect, QColor("#EEF2F7"))
+            heading = QFont(option.font)
+            heading.setBold(True)
+            painter.setFont(heading)
+            painter.setPen(QColor("#334A63"))
+            painter.drawText(rect.adjusted(14, 0, -14, 0), Qt.AlignLeft | Qt.AlignVCenter, index.data())
+            painter.restore()
+            return
         selected = bool(option.state & QStyle.State_Selected)
         focused = bool(option.state & QStyle.State_HasFocus)
         painter.fillRect(rect, QColor("#e6effa" if selected else "#ffffff"))

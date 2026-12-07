@@ -535,6 +535,9 @@ class PlanningStore:
                 )
                 """, (scheduled.isoformat(), expected.isoformat(), event_id)).rowcount == 1
             if changed:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reference_reminders'").fetchone():
+                    db.execute("UPDATE OR REPLACE reference_reminders SET day=? WHERE kind='학사' AND title=? AND day=?",
+                               (scheduled.isoformat(), current["name"], expected.isoformat()))
                 queue(db, event_id, current["name"], expected, scheduled)
             return changed
 

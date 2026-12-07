@@ -43,15 +43,43 @@ def claim_notices(store, now):
     local = now.astimezone(KST)
     if not _exists(store._connection) or NotificationPreferences(store).quiet_at(local):
         return []
+    from .desktop_timing import read_workday_calendar
+
     day, clock = local.date().isoformat(), local.strftime("%H:%M")
+    briefing = "" if read_workday_calendar(store).working(local.date()) else "kind<>'브리핑' AND "  # the briefing is for workdays
     with store._write() as db:
-        rows = db.execute("""SELECT kind,title,day FROM reference_reminders r WHERE clock<=?
+        rows = db.execute(f"""SELECT kind,title,day FROM reference_reminders r WHERE {briefing}clock<=?
             AND (last_day IS NULL OR last_day<>?) AND (kind='브리핑' OR
             (day=? AND EXISTS(SELECT 1 FROM academic_events e WHERE e.name=r.title AND e.day=r.day)))
             ORDER BY kind,title""", (clock,day,day)).fetchall()
         db.executemany("UPDATE reference_reminders SET last_day=? WHERE kind=? AND title=? AND day=?",
                        [(day,*row) for row in rows])
     return [tuple(row) for row in rows]
+
+
+def academic_choices(rows, today):
+    """(label, name, day) choices for the academic reminder list: upcoming first by date, past events last."""
+    ordered = sorted(((name, day) for name, day in rows), key=lambda row: (row[1], row[0]))
+    upcoming = [row for row in ordered if row[1] >= today.isoformat()]
+    past = [row for row in ordered if row[1] < today.isoformat()]
+    return ([(f"{day} · {name}", name, day) for name, day in upcoming]
+            + [(f"지난 일정 · {day} · {name}", name, day) for name, day in reversed(past)])
+
+
+def toast_text(notices, today, counts=None):
+    """Tray message for claimed notices: the briefing with its counts, a reference event with its day."""
+    from .display_text import day_label
+
+    parts = []
+    for kind, name, day in notices:
+        if kind == "브리핑" or not name:
+            counts = counts or {}
+            extra = [f"{label} {counts[key]}" for key, label in (("overdue", "마감 초과"), ("today", "오늘 마감")) if counts.get(key)]
+            parts.append(" · ".join(["오늘 브리핑", *extra]))
+        else:
+            when = "오늘" if day == today.isoformat() else day_label(day, today)
+            parts.append(f"{when} · {name}")
+    return " · ".join(parts)
 
 
 def edit_notices(window):
@@ -63,8 +91,11 @@ def edit_notices(window):
     form = QFormLayout(dialog)
     subject = QComboBox()
     subject.addItem("매일 브리핑 확인", ("브리핑", "", ""))
-    for title, day in window.store._connection.execute("SELECT name,day FROM academic_events ORDER BY day,name"):
-        subject.addItem(f"{day} · {title}", ("학사",title,day))
+    from .desktop import today
+
+    rows = window.store._connection.execute("SELECT name,day FROM academic_events").fetchall()
+    for label, title, day in academic_choices([tuple(row) for row in rows], today()):
+        subject.addItem(label, ("학사",title,day))
     enabled = QCheckBox("선택한 항목 알림 사용")
     clock = QTimeEdit()
     clock.setDisplayFormat("HH:mm")

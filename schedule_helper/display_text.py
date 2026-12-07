@@ -11,8 +11,9 @@ KST = timezone(timedelta(hours=9))
 WEEKDAYS = "월화수목금토일"
 OVERDUE = "마감 초과"
 REASON_WORK_END = "근무 종료 지남"
-REASON_HOLIDAY = "휴무일"
-REASON_NO_WORK_END = "근무 종료 미설정"
+REASON_HOLIDAY = "휴무일 마감"
+REASON_NO_WORK_END = ""  # no work end set: nothing to explain, so nothing is shown
+FAR_DAYS = 60  # beyond this many days a date is shown instead of "N일 남음/지남"
 RECORD_TIME_HEADER = "한국 시각"
 
 
@@ -71,12 +72,30 @@ def schedule_date(day: date | datetime | str, today: date, clock: time | str | N
     return f"{base} {time_text}" if time_text else base
 
 
+def day_label(day: date | datetime | str, today: date) -> str:
+    """The one read-only day format: `12/8(화)`, or `2027-01-05(화)` in another year."""
+    parsed = _day(day)
+    if parsed is None:
+        return str(day)
+    weekday = WEEKDAYS[parsed.weekday()]
+    if parsed.year != today.year:
+        return f"{parsed:%Y-%m-%d}({weekday})"
+    return f"{parsed.month}/{parsed.day}({weekday})"
+
+
+def is_far(day: date | datetime | str, today: date) -> bool:
+    parsed = _day(day)
+    return parsed is not None and abs((parsed - today).days) > FAR_DAYS
+
+
 def relative_day(day: date | datetime | str, today: date) -> str:
-    """Calendar-day distance in Korean time: 오늘, 내일, N일 남음, N일 지남."""
+    """Calendar-day distance in Korean time: 오늘, 내일, N일 남음, N일 지남; the date itself beyond 60 days."""
     parsed = _day(day)
     if parsed is None:
         return ""
     difference = (parsed - today).days
+    if abs(difference) > FAR_DAYS:
+        return day_label(parsed, today)
     if difference == 0:
         return "오늘"
     if difference == 1:
@@ -86,10 +105,12 @@ def relative_day(day: date | datetime | str, today: date) -> str:
 
 
 def schedule_with_relative(day: date | datetime | str, today: date, clock: time | str | None = None) -> str:
-    """`12/8(화) 18:00 · 내일`."""
+    """`12/8(화) 18:00 · 내일`; a far date stands alone because the date already says when."""
     parsed = _day(day)
     if parsed is None:
         return str(day)
+    if is_far(parsed, today):
+        return schedule_date(parsed, today, clock)
     return f"{schedule_date(parsed, today, clock)} · {relative_day(parsed, today)}"
 
 
@@ -119,6 +140,18 @@ def overdue_reason(*, exact_time: bool, work_end_known: bool, working_day: bool)
     if not working_day:
         return REASON_HOLIDAY
     return REASON_WORK_END if work_end_known else REASON_NO_WORK_END
+
+
+def unit_wrap(text: str) -> str:
+    """Make a ` · ` separated line wrap only after a separator: spaces inside a unit and before `·` do not break."""
+    nbsp = " "
+    return (nbsp + "· ").join(unit.replace(" ", nbsp) for unit in (text or "").split(" · "))
+
+
+def check_time_text(moment: datetime | None = None) -> str:
+    """A check time in Korean time, named as such (the PC clock may use another zone)."""
+    moment = moment or datetime.now(KST)
+    return f"{moment.astimezone(KST):%H:%M} ({RECORD_TIME_HEADER})"
 
 
 def overdue_label(reason: str = "") -> str:

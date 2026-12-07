@@ -18,7 +18,7 @@ from .desktop_timing import KST
 from .planning import PlanningStore, parse_annual_tsv, today
 from .qt_recurrence import RepeatOccurrenceDialog, RepeatRuleDialog
 from .recurrence_schedule import FREQUENCIES, RecurrenceRule
-from .display_text import format_change_summary, localize_dates, record_time, schedule_date, schedule_from_iso, schedule_with_relative
+from .display_text import current_day, day_label, format_change_summary, localize_dates, record_time, schedule_date, schedule_from_iso, schedule_with_relative
 from .waiting import recheck_text
 
 
@@ -375,7 +375,7 @@ class PlanningPanel(QWidget):
                 selected = _selected(self.annual)
                 basis = self.year_basis.currentData()
                 start, end = self.planning.annual_period(self.year.value(), basis)
-                self.year_period.setText(f"{start:%Y-%m-%d} – {end - timedelta(days=1):%Y-%m-%d}")
+                self.year_period.setText(f"{day_label(start, current_day())} – {day_label(end - timedelta(days=1), current_day())}")
                 annual = self.planning.annual_period_candidates(self.year.value(), basis)
                 _fill(self.annual, annual, ("title", "category", lambda r: f"{r['observed']} · {r['evidence_years']}년",
                                            self._projected_date, "state"))

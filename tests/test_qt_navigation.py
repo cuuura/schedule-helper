@@ -83,11 +83,15 @@ class NavigationTests(unittest.TestCase):
         self.assertIn("#c8362e", self.app.styleSheet().lower())
 
     def test_summary_only_on_dashboard_but_notices_stay_everywhere(self):
-        self.assertRegex(self.window.summary.text(), r"미완료 \d+건")
+        self.assertRegex(self.window.summary.text(), r"미완료 \d+")
         for name in VIEW[1:] + PLAN + RIGHT:
             self.window.navigate(name)
             self.assertEqual(self.window.summary.text(), "", name)
-            self.assertEqual(self.window.title.text(), name)
+            # The day list opens on today (VW-04), so its title is the date.
+            if name == "일자별 업무":
+                self.assertTrue(self.window.title.text().endswith(" 업무"))
+            else:
+                self.assertEqual(self.window.title.text(), name)
         self.window.backup_failure = "자동 백업을 완료하지 못했습니다."
         for name in ("달력", "설정", "통합 현황"):
             self.window.navigate(name)

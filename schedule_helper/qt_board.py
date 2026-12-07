@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from .display_text import (
-    OVERDUE_FILL, OVERDUE_INK, SOON_FILL, SOON_INK, deadline_tone, relative_day, schedule_date,
+    OVERDUE_FILL, OVERDUE_INK, SOON_FILL, SOON_INK, deadline_tone, is_far, relative_day, schedule_date,
     schedule_from_iso, schedule_with_relative, split_overdue,
 )
 
@@ -23,7 +23,7 @@ _WEEKDAYS = "월화수목금토일"
 _EVENT_STYLES = {
     "마감": ("#E5EDFB", "#244D82", "마감"),
     "내부 취합": ("#E5F1F7", "#205972", "취합"),
-    "재확인": ("#F8EFDB", "#694C1B", "재확인"),
+    "재확인": ("#DCE6F1", "#2F4A66", "◎ 재확인"),  # blue-grey: orange stays for imminent, red for overdue
     "권장 착수": ("#E3F3EA", "#1B6248", "착수"),
     "권장 완료": ("#E3F3EA", "#1B6248", "처리"),
     "습관 착수": ("#E3F3EA", "#1B6248", "습관"),
@@ -33,9 +33,10 @@ _EVENT_STYLES = {
     "일정": ("#F2EFFB", "#544273", "일정"),
     "기간 시작": ("#F2EFFB", "#544273", "기간 시작"),
     "기간 끝": ("#F2EFFB", "#544273", "기간 끝"),
+    "기간 중": ("#F7F5FC", "#6B5D86", "기간"),
     "반복 예정": ("#F1EBFC", "#543376", "반복"),
 }
-_LANE_COLORS = ("#91623A", "#237861", "#94701C", "#677B72")
+_LANE_COLORS = ("#91623A", "#237861", "#486C8F", "#677B72")
 _CARD_DATA_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
@@ -71,7 +72,8 @@ def _tooltip(lines):
 class CalendarDay(QPushButton):
     """Native button with full event text available to assistive technology."""
 
-    def __init__(self, day, events, *, current, selected, outside, overdue, today=None, closed=frozenset(), parent=None):
+    def __init__(self, day, events, *, current, selected, outside, overdue, today=None, closed=frozenset(), holiday="",
+                 parent=None):
         super().__init__(str(day.day), parent)
         self.day = day
         self.events = tuple(events)
@@ -81,7 +83,11 @@ class CalendarDay(QPushButton):
         self.overdue = overdue
         self.today = today or (day if current else None)
         self.closed = closed
+        self.holiday = holiday
         self.neighbors = {}
+        self.group = {}  # every cell of the grid: one of them is the Tab stop (roving focus)
+        self.request = None  # callback(action, day, amount) for moves that leave the grid
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setObjectName("calendarDay")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.setMinimumHeight(43)
@@ -89,16 +95,62 @@ class CalendarDay(QPushButton):
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         weekday = _WEEKDAYS[day.weekday()]
         self.setAccessibleName(f"{day.year}년 {day.month}월 {day.day}일 {weekday}요일")
-        states = [name for shown, name in ((current, "오늘"), (selected, "선택됨"), (outside, "다른 달")) if shown]
+        states = [name for shown, name in ((current, "오늘"), (selected, "선택됨"), (outside, "다른 달"), (bool(holiday), holiday)) if shown]
         details = [f"{self._kind_text(kind, ident)} · {title}" for kind, title, ident in self.events]
         self.setAccessibleDescription(". ".join([*states, *(details or ["일정 없음"]), "일자별 업무 열기"]))
-        self.setToolTip(_tooltip([self.accessibleName(), *states, *details]))
+        self._tooltip_lines = [self.accessibleName(), *states, *details]
+        self._update_tooltip()
+
+    def _layout(self):
+        """(chip step, chip height, visible chips) for the current size; paint and tooltip share it."""
+        height = self.height() - 6
+        step = 16 if height < 57 else 19
+        return step, step - 2, min(len(self.events), max(0, (height - 17) // step), 3)
+
+    def _update_tooltip(self):
+        lines = list(self._tooltip_lines)
+        hidden = self.events[self._layout()[2]:]
+        if hidden:
+            kinds = {}
+            for kind, _title, _ident in hidden:
+                kinds[kind] = kinds.get(kind, 0) + 1
+            lines.insert(0, f"숨은 일정 {len(hidden)}건: " + " · ".join(f"{kind} {count}" for kind, count in kinds.items()))
+        self.setToolTip(_tooltip(lines))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_tooltip()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._update_tooltip()
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        for cell in self.group.values():  # roving focus: the focused cell is the only Tab stop
+            cell.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def chip(self, kind, title, ident, width):
+        """(fill, ink, caption, icon) of one chip. Narrow chips keep the title and mark the state by colour and a dot."""
+        fill, ink, prefix = _EVENT_STYLES.get(kind, ("#EDF0F3", _MUTED, kind))
+        deadline = kind == "마감"
+        marked = kind == "재확인"  # states that keep a colour dot when the prefix is dropped
+        if deadline and ident in self.closed:
+            fill, ink, prefix, marked = "#EEF1F4", "#66737F", "끝남", True
+        elif deadline and ident in self.overdue:
+            fill, ink, prefix, marked = OVERDUE_FILL, OVERDUE_INK, "초과", True
+        elif deadline and self.today is not None and deadline_tone(self.day, self.today) == "soon":
+            fill, ink, prefix, marked = SOON_FILL, SOON_INK, relative_day(self.day, self.today), True
+        wide = width >= 112
+        caption = f"{prefix} · {title}" if prefix and wide else title
+        return fill, ink, caption, marked and not wide
 
     def _kind_text(self, kind, ident):
         if kind != "마감":
             return kind
         if ident in self.closed:
-            return kind
+            return "끝남"
         if ident in self.overdue:
             return self.overdue[ident]
         if self.today is not None and deadline_tone(self.day, self.today) == "soon":
@@ -115,17 +167,29 @@ class CalendarDay(QPushButton):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.click()
             return
-        target = self.neighbors.get(event.key())
+        key = event.key()
+        target = self.neighbors.get(key)
         if target is not None:
             target.setFocus(Qt.FocusReason.TabFocusReason)
             return
+        if self.request is not None:
+            step = {Qt.Key.Key_Left: -1, Qt.Key.Key_Right: 1, Qt.Key.Key_Up: -7, Qt.Key.Key_Down: 7}.get(key)
+            if step is not None:
+                self.request("go", self.day + timedelta(days=step), 0)
+                return
+            if key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+                self.request("month", self.day, -1 if key == Qt.Key.Key_PageUp else 1)
+                return
+            if key == Qt.Key.Key_Home:
+                self.request("today", self.day, 0)
+                return
         super().keyPressEvent(event)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         weekend = self.day.weekday() >= 5
-        base = "#F0F3F6" if self.outside else "#F7F9FC" if weekend else "#FFFFFF"
+        base = "#F0F3F6" if self.outside else "#FCF1F0" if self.holiday else "#F7F9FC" if weekend else "#FFFFFF"
         if self.current:
             base = "#EAF5F0"
         if self.underMouse() or self.isDown():
@@ -134,7 +198,7 @@ class CalendarDay(QPushButton):
         painter.fillRect(QRect(self.width() - 1, 0, 1, self.height()), QColor("#DBE3EB"))
         painter.fillRect(QRect(0, self.height() - 1, self.width(), 1), QColor("#DBE3EB"))
         content = self.rect().adjusted(5, 3, -5, -3)
-        number_color = "#60716A" if self.outside else "#8A4A4A" if self.day.weekday() == 6 else _TEXT
+        number_color = "#60716A" if self.outside else "#A63A32" if self.holiday else "#8A4A4A" if self.day.weekday() == 6 else _TEXT
         date_font = _font(self.font(), 13, True)
         date_line = QRect(content.x(), content.y(), content.width(), 17)
         _draw_text(painter, date_line, str(self.day.day), number_color, date_font)
@@ -146,10 +210,9 @@ class CalendarDay(QPushButton):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(_ACCENT))
             painter.drawEllipse(content.x() + 20, content.y() + 7, 5, 5)
-        step = 16 if content.height() < 57 else 19
-        chip_height = step - 2
-        visible = min(len(self.events), max(0, (content.height() - 17) // step), 3)
+        step, chip_height, visible = self._layout()
         hidden = len(self.events) - visible
+        count_width = 0
         if hidden:
             count = f"+{hidden}"
             count_font = _font(self.font(), 10, True)
@@ -157,27 +220,33 @@ class CalendarDay(QPushButton):
             overflow = QRect(content.right() - count_width + 1, date_line.y() + 1, count_width, 15)
             _rounded(painter, overflow, "#E7EDF2", radius=5)
             _draw_text(painter, overflow, count, _MUTED, count_font, Qt.AlignmentFlag.AlignHCenter)
+        if self.holiday and content.width() >= 60:
+            left = content.x() + (54 if self.current and content.width() >= 52 else 24)
+            name = QRect(left, date_line.y() + 1, content.right() - left - count_width, 15)
+            _draw_text(painter, name, self.holiday, "#A63A32", _font(self.font(), 10, True))
         for index, (kind, title, ident) in enumerate(self.events[:visible]):
-            fill, ink, prefix = _EVENT_STYLES.get(kind, ("#EDF0F3", _MUTED, kind))
-            late = kind == "마감" and ident in self.overdue and ident not in self.closed
-            soon = kind == "마감" and not late and ident not in self.closed and self.today is not None and deadline_tone(self.day, self.today) == "soon"
-            if late:
-                fill, ink, prefix = OVERDUE_FILL, OVERDUE_INK, "초과"
-            elif soon:
-                fill, ink, prefix = SOON_FILL, SOON_INK, relative_day(self.day, self.today)
-            caption = f"{prefix} · {title}" if late or soon or (prefix and content.width() >= 112) else title
+            fill, ink, caption, icon = self.chip(kind, title, ident, content.width())
             y = content.y() + 18 + index * step
             chip = QRect(content.x(), y, content.width(), chip_height)
             if chip.width() > 10:
                 _rounded(painter, chip, fill, "#8092A6" if kind == "예상" else None, dashed=kind == "예상", radius=3)
-                _draw_text(painter, chip.adjusted(4, 0, -4, 0), caption, ink, _font(self.font(), 11))
+                text = chip.adjusted(4, 0, -4, 0)
+                if icon:
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(QColor(ink))
+                    painter.drawEllipse(text.x(), chip.y() + chip.height() // 2 - 2, 5, 5)
+                    text = text.adjusted(9, 0, 0, 0)
+                font = _font(self.font(), 11)
+                font.setStrikeOut(kind == "마감" and ident in self.closed)
+                _draw_text(painter, text, caption, ink, font)
         if self.selected or self.hasFocus():
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(_ACCENT), 2, Qt.PenStyle.DotLine if self.hasFocus() else Qt.PenStyle.SolidLine))
             painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 4, 4)
 
 
-def fill_calendar(grid, month, current, selected, events, overdue, activate, *, week_anchor=None, closed=frozenset()):
+def fill_calendar(grid, month, current, selected, events, overdue, activate, *, week_anchor=None, closed=frozenset(),
+                  holidays=None, request=None, stop=None):
     cells = {}
     for column, text in enumerate(_WEEKDAYS):
         head = QLabel(text)
@@ -200,10 +269,16 @@ def fill_calendar(grid, month, current, selected, events, overdue, activate, *, 
         for column, day in enumerate(week):
             entries = sorted(events.get(day.isoformat(), ()), key=lambda entry: priority.get(entry[0], len(priority)))
             cell = CalendarDay(day, entries, current=day == current, selected=day == selected,
-                               outside=week_anchor is None and day.month != month.month, overdue=overdue, today=current, closed=closed)
+                               outside=week_anchor is None and day.month != month.month, overdue=overdue, today=current, closed=closed,
+                               holiday=(holidays or {}).get(day.isoformat(), ""))
+            cell.group = cells
+            cell.request = request
             cell.clicked.connect(lambda _checked, value=day: activate(value))
             grid.addWidget(cell, row, column)
             cells[day] = cell
+    tab_stop = next((cells[day] for day in (stop, selected, current) if day in cells), None)
+    tab_stop = tab_stop or next(cell for cell in cells.values() if not cell.outside)
+    tab_stop.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     for day, cell in cells.items():
         for key, delta in ((Qt.Key.Key_Left, -1), (Qt.Key.Key_Right, 1), (Qt.Key.Key_Up, -7), (Qt.Key.Key_Down, 7)):
             target = cells.get(day + timedelta(days=delta))
@@ -271,7 +346,7 @@ def _task_caption(task, state, current, zone, overdue):
         if overdue:
             head, reason = split_overdue(overdue)
             deadline = " · ".join(filter(None, (
-                head, schedule_date(due, current, explicit_time), relative_day(due, current), reason)))
+                head, schedule_date(due, current, explicit_time), "" if is_far(due, current) else relative_day(due, current), reason)))
             accent, ink = OVERDUE_INK, OVERDUE_INK
         else:
             deadline = "마감 " + schedule_with_relative(due, current, explicit_time)
@@ -348,7 +423,7 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
         item.setData(_CARD_DATA_ROLE, (task["title"], subtitle, accent, state, ink))
         item.setData(Qt.ItemDataRole.AccessibleTextRole, task["title"])
         item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"{state}. {subtitle}. 업무 상세 열기.")
-        item.setToolTip(_tooltip([task["title"], state, subtitle,
+        item.setToolTip(_tooltip([task["title"], state, *subtitle.split(" · "),
                                   *([task["group_title"]] if task.get("group_title") else []),
                                   *([schedule_from_iso(task["due"], current)] if task["due"] else [])]))
         rows.addItem(item)

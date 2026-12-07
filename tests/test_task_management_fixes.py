@@ -1,5 +1,6 @@
 """TM-01..TM-15 of docs/qa/TASK-MANAGEMENT-FIXES.md: task status, detail, waiting, group, category and history fixes."""
 import os
+import re
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -546,11 +547,11 @@ class PanelTests(QtCase):
         window = self.window()
         window.navigate("통합 현황")
         self.app.processEvents()
-        self.assertEqual(window.summary.text(), "미완료 4건  ·  확인할 항목 0건")
+        self.assertEqual(re.sub("<[^>]+>", "", window.summary.text()), "미완료 4  ·  마감 초과 0  ·  오늘 마감 0")
         self.store.save_category("사업/예산", show_board=False, category_id=categories["사업/예산"])
         window.refresh()
         self.app.processEvents()
-        self.assertIn("미완료 4건", window.summary.text())
+        self.assertIn("미완료 4", window.summary.text())
         self.assertIn("진행판에서 숨긴 구분 2건", window.summary.text())
         self.assertEqual(sum(rows.count() for rows in window._dashboard_board_rows.values()), 2)
 

@@ -89,6 +89,21 @@ def read_workday_calendar(store: Any) -> WorkdayCalendar:
     return WorkdayCalendar(_time(store.get_setting("work_end")), {key.split(":", 1)[1]: value for key, value in rows})
 
 
+def holiday_labels(calendar: WorkdayCalendar, start: date, end: date) -> dict[str, str]:
+    """`{ISO day: name}` of public holidays and the user's own days off between `start` and `end`."""
+    labels = {}
+    day = start
+    while day <= end:
+        key = day.isoformat()
+        setting = calendar.overrides.get(key, "")
+        if setting == "holiday":
+            labels[key] = KOREAN_HOLIDAYS.get(key, "휴무일")
+        elif not setting and key in KOREAN_HOLIDAYS:
+            labels[key] = KOREAN_HOLIDAYS[key]
+        day += timedelta(days=1)
+    return labels
+
+
 DEFAULT_AGGRESSIVE_MINUTES = (180, 60, 10)
 
 

@@ -65,8 +65,8 @@ class OverlayNotificationTests(unittest.TestCase):
         overlay.update([dict(id=7, title="회신 자료", estimated_due="2030-04-03", importance=3, status="할 일",
                              recommended_finish="2030-04-02", period_start="2030-04-01", period_end="2030-04-03")])
         labels = [label.text() for label in overlay.body.findChildren(QLabel)]
-        self.assertIn("추정 기한 · 2030/4/3(수) · 1214일 남음", labels)
-        self.assertIn("권장 완료 · 2030/4/2(화) · 1213일 남음", labels)
+        self.assertIn("추정 기한 · 2030/4/3(수)", labels)
+        self.assertIn("권장 완료 · 2030/4/2(화)", labels)
         self.assertIn("기간 · 2030/4/1(월) ~ 2030/4/3(수)", labels)
         self.assertIn("낮음", labels)
         self.assertNotIn("마감 2030-04-03", labels)
@@ -111,7 +111,7 @@ class OverlayNotificationTests(unittest.TestCase):
         self.assertEqual(overlay._count.text(), "미완료 1 · 임박 1")
         meta = overlay.body.findChild(QLabel, "taskMeta")
         prep = overlay.body.findChild(QLabel, "recommendedStart")
-        self.assertEqual(meta.text(), "마감 12/9(수) 18:00 · 3일 남음")
+        self.assertEqual(meta.text().replace(chr(160), " "), "마감 12/9(수) 18:00 · 3일 남음")
         self.assertEqual(prep.text(), "권장 착수 · 12/7(월) · 내일")
 
         task["urgent_alert"] = False

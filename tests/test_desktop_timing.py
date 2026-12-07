@@ -360,7 +360,7 @@ class DesktopTimingTests(TestCase):
         self.store._connection.execute("UPDATE tasks SET created_at=?", (_stamp(self.now - timedelta(days=2)),))
         initial = {task["id"]: task for task in self.tick()}
         self.assertTrue(initial[old]["deadline_overdue"])
-        self.assertEqual(initial[old]["status"], "마감 초과 · 근무 종료 미설정")
+        self.assertEqual(initial[old]["status"], "마감 초과")
         self.assertFalse(initial[current]["deadline_overdue"])
         self.store.set_setting("work_end", "18:00")
         self.store.set_setting("workday_override:2026-06-16", "holiday")

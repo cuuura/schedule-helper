@@ -107,18 +107,44 @@ def inferred_label(task):
     return None
 
 
-def deadline_note(task, today=None):
-    """Read-only deadline line; with `today` dates use the shared 7.2 format, otherwise ISO."""
-    from .display_text import schedule_with_relative
+def deadline_note(task, today=None, overdue=""):
+    """Read-only deadline line; with `today` dates use the shared 7.2 format, otherwise ISO.
+
+    `overdue` is the shared label (`마감 초과 · 근무 종료 지남`); the line then reads like the board card.
+    """
+    from .display_text import is_far, relative_day, schedule_date, schedule_with_relative, split_overdue
 
     day, clock = task.get("due", task.get("due_date")), task.get("due_time")
     if day:
         label = inferred_label(task) or DEADLINE_LABELS.get(task.get("deadline_source"))
-        shown = schedule_with_relative(day[:10], today, clock or (day[11:16] if len(day) > 10 else None)) if today else (
-            f"{day} {clock}" if clock else day)
+        clock = clock or (day[11:16] if len(day) > 10 else None)
+        if overdue and today:
+            head, reason = split_overdue(overdue)
+            relative = "" if is_far(day[:10], today) else relative_day(day[:10], today)
+            shown = " · ".join(filter(None, (head, schedule_date(day[:10], today, clock), relative, reason)))
+        else:
+            shown = schedule_with_relative(day[:10], today, clock) if today else (f"{day} {clock}" if clock else day)
         return " · ".join(part for part in (shown, label) if part)
+    if task.get("period_start") and today:
+        return "기간 " + period_text(task["period_start"], task.get("period_end") or task["period_start"], today)
     if task.get("estimated_due"):
         return f"추정 {schedule_with_relative(task['estimated_due'], today) if today else task['estimated_due']}"
     if task.get("estimate_status") == "unreadable":
         return "기한 판독 불가"
     return "기한 미정"
+
+
+def period_text(start, end, today):
+    from .display_text import schedule_date
+
+    first = schedule_date(start, today)
+    return first if end == start else f"{first} ~ {schedule_date(end, today)}"
+
+
+def board_order(tasks, overdue_ids, today):
+    """Urgency order for a board lane: overdue, then by deadline (today, tomorrow, later), then no deadline."""
+    def key(task):
+        due = task.get("due")
+        late = task["id"] in overdue_ids
+        return (0 if late else 1 if due else 2, due or "", task.get("due_time") or "23:59", task["id"])
+    return sorted(tasks, key=key)

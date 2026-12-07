@@ -561,8 +561,12 @@ def undo_auto(store, source):
         return len(rows)
 
 
-def calendar_entries(store, planning, year, tasks, current_day, *, preview_month=None):
-    """Keep actual deadlines distinct from local planning dates and forecasts."""
+def calendar_entries(store, planning, year, tasks, current_day, *, preview_month=None, span=None):
+    """Keep actual deadlines distinct from local planning dates and forecasts.
+
+    `span` is the (first, last) day the calendar draws; recurrence previews and forecasts cover all of it,
+    so a day shown in two months or weeks carries the same chips in both.
+    """
     from collections import defaultdict
     from calendar import monthrange
     from .desktop_timing import habit_preparation_day, read_workday_calendar
@@ -589,6 +593,11 @@ def calendar_entries(store, planning, year, tasks, current_day, *, preview_month
                 caption, task["id"])
             if task["period_end"] != task["period_start"]:
                 add(task["period_end"], task["title"], "기간 끝", task["id"])
+                first, last = date.fromisoformat(task["period_start"]), date.fromisoformat(task["period_end"])
+                if span:
+                    first, last = max(first, span[0] - timedelta(days=1)), min(last, span[1] + timedelta(days=1))
+                for offset in range(1, min((last - first).days, 400)):
+                    add(first + timedelta(days=offset), task["title"], "기간 중", task["id"])
         planned = preparation_day(task, calendar)
         add(planned, task["title"], "권장 착수", task["id"])
         add(finish_day(task), task["title"], "권장 완료", task["id"])
@@ -635,12 +644,17 @@ def calendar_entries(store, planning, year, tasks, current_day, *, preview_month
             except OverflowError:
                 continue
             add(start, task["title"], "권장 착수", ident)
-    for item in planning.annual_candidates(year):
-        if item["state"] == "확인 대기":
-            add(calendar.preparation_day(date.fromisoformat(item["preparation"])), item["title"], "예상")
-    beginning = date(year, preview_month or 1, 1)
-    final_month = preview_month or 12
-    end = date(year, final_month, monthrange(year, final_month)[1])
+    years = range(span[0].year, span[1].year + 1) if span else (year,)
+    for candidate_year in years:
+        for item in planning.annual_candidates(candidate_year):
+            if item["state"] == "확인 대기":
+                add(calendar.preparation_day(date.fromisoformat(item["preparation"])), item["title"], "예상")
+    if span:
+        beginning, end = span
+    else:
+        beginning = date(year, preview_month or 1, 1)
+        final_month = preview_month or 12
+        end = date(year, final_month, monthrange(year, final_month)[1])
     if max(beginning, current_day) <= end:
         for occurrence in planning.preview_recurrences(max(beginning, current_day), end):
             add(occurrence.due, occurrence.title, "반복 예정")

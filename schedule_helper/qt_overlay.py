@@ -35,7 +35,7 @@ from .overlay_placement import (ANCHORS, ANCHOR_LABELS, DEFAULT_HOTKEY, DEFAULT_
                                 ScreenInfo, WindowsAppBar, anchor_values, find_monitor, hotkey_native, hotkey_text,
                                 panel_size, place_panel, placement_summary, resolve_screen, screen_at, screen_label,
                                 screen_number, screen_values, select_tasks)
-from .display_text import current_day, is_overdue_label, schedule_date, schedule_from_iso, split_overdue
+from .display_text import current_day, is_overdue_label, schedule_date, schedule_from_iso, split_overdue, unit_wrap
 from .waiting import recheck_text
 
 _PANEL_WIDTH = PANEL_WIDTH
@@ -1755,21 +1755,16 @@ class OverlayController(QObject):
         labels.addLayout(headline)
         day = self._drawn_day or self.today_source()
         overdue = is_overdue_label(status)
-        meta_row = QHBoxLayout()
-        meta_row.setSpacing(7)
+        # The date line takes the whole row and breaks only after " · "; the reason sits on its own line below.
         if due:
-            meta = _text(("마감 초과 · " if overdue else "마감 ") + schedule_from_iso(due, day), "taskMeta", wrap=True)
+            meta = _text(unit_wrap(("마감 초과 · " if overdue else "마감 ") + schedule_from_iso(due, day)), "taskMeta", wrap=True)
             meta.setProperty("tone", tone)
-            meta_row.addWidget(meta)
+            labels.addWidget(meta)
         reason = split_overdue(status)[1] if overdue else ""
         if reason:
-            meta_row.addWidget(_text(reason, "workflowStatus", wrap=True))
+            labels.addWidget(_text(reason, "workflowStatus", wrap=True))
         elif status and status not in _DATE_LINE_STATUSES and not overdue:
-            extra = status.removeprefix("오늘 마감 · ")
-            meta_row.addWidget(_text(extra, "workflowStatus", wrap=True))
-        if meta_row.count():
-            meta_row.addStretch()
-            labels.addLayout(meta_row)
+            labels.addWidget(_text(status.removeprefix("오늘 마감 · "), "workflowStatus", wrap=True))
         if estimate:
             labels.addWidget(_text(f"추정 기한 · {schedule_from_iso(estimate, day)}", "estimatedDeadline", wrap=True))
         if period:

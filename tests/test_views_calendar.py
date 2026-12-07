@@ -1,0 +1,164 @@
+"""VW-03/04/05/06/13/14/17: calendar (docs/qa/VIEWS-FIXES.md)."""
+from views_support import *  # noqa: F401,F403
+
+
+
+class CalendarTests(QtBase):
+    def test_vw03_recurrence_is_the_same_in_every_view(self):
+        self.plan.add_recurrence("주간 점검", date(2026, 12, 7), 7)
+        window = self.workspace()
+        window.navigate("달력")
+
+        def chips(day):
+            return [(k, t) for k, t, _ in self.cells(window)[day].events]
+        december = chips(date(2026, 12, 28))
+        self.assertIn(("반복 예정", "주간 점검"), december)
+        window.view_month = date(2027, 1, 1)
+        window.refresh()
+        self.assertEqual(chips(date(2026, 12, 28)), december)
+        self.assertIn(("반복 예정", "주간 점검"), chips(date(2027, 1, 4)) if date(2027, 1, 4) in self.cells(window) else december)
+        window.calendar_period.setCurrentIndex(1)
+        window.week_anchor = date(2027, 1, 1)
+        window.refresh()
+        self.assertEqual(chips(date(2026, 12, 28)), december)
+        self.assertEqual([k for k, _ in chips(date(2027, 1, 1))].count("반복 예정"), 0)
+
+    def test_vw03_entries_span(self):
+        self.plan.add_recurrence("주간 점검", date(2026, 12, 7), 7)
+        entries = operations.calendar_entries(self.store, self.plan, 2027, self.store.tasks(), date(2026, 12, 7),
+                                              span=(date(2026, 12, 28), date(2027, 2, 7)))
+        self.assertIn(("반복 예정", "주간 점검", None), entries["2026-12-28"])
+        self.assertIn(("반복 예정", "주간 점검", None), entries["2027-02-01"])
+
+    def test_vw04_finished_work_is_marked_finished(self):
+        open_id = self.add("진행 업무", "2026-12-09")
+        done_id = self.add("끝낸 업무", "2026-12-09")
+        self.store.set_status(done_id, "완료")
+        window = self.workspace()
+        window.navigate("달력")
+        cell = self.cells(window)[date(2026, 12, 9)]
+        self.assertEqual(cell._kind_text("마감", done_id), "끝남")
+        self.assertNotEqual(cell._kind_text("마감", open_id), "끝남")
+        self.assertIn("끝남 · 끝낸 업무", cell.accessibleDescription())
+        window.day(date(2026, 12, 9))
+        texts = {item.data(Qt.UserRole): self.row_text(item) for item in self.rows(window)}
+        self.assertIn("끝남", texts[done_id])
+        self.assertNotIn("끝남", texts[open_id])
+
+    def test_vw04_default_day_list_hides_past_wording_for_finished_work(self):
+        done_id = self.add("끝낸 업무", "2026-12-05")
+        self.store.set_status(done_id, "완료")
+        self.add("오늘 업무", "2026-12-07")
+        window = self.workspace()
+        window.navigate("일자별 업무")
+        self.assertEqual(window.title.text(), "12/7(월) 업무")
+        text = " ".join(self.row_text(i) for i in self.rows(window))
+        self.assertNotRegex(text, r"일\s지남")
+        self.assertNotIn("끝낸 업무", text)
+
+    def test_vw05_holidays_show_name_and_colour(self):
+        self.store.set_setting("workday_override:2026-12-10", "holiday")
+        window = self.workspace()
+        window.navigate("달력")
+        cells = self.cells(window)
+        self.assertEqual(cells[date(2026, 12, 25)].holiday, "기독탄신일")
+        self.assertIn("기독탄신일", cells[date(2026, 12, 25)].accessibleDescription())
+        self.assertIn("기독탄신일", cells[date(2026, 12, 25)].toolTip())
+        self.assertEqual(cells[date(2026, 12, 10)].holiday, "휴무일")
+        self.assertEqual(cells[date(2026, 12, 11)].holiday, "")
+        self.assertEqual(cells[date(2026, 12, 8)].holiday, "")
+
+    def test_vw06_roving_focus_and_edges(self):
+        window = self.workspace()
+        window.navigate("달력")
+        window.activateWindow()
+        cells = self.cells(window)
+        stops = [c for c in cells.values() if c.focusPolicy() & Qt.FocusPolicy.TabFocus]
+        self.assertEqual(len(stops), 1)
+        first = cells[date(2026, 11, 30)]
+        first.setFocus()
+        self.app.processEvents()
+        QTest.keyClick(first, Qt.Key.Key_Left)
+        self.app.processEvents()
+        self.assertEqual(window.view_month, date(2026, 11, 1))
+        focused = window.focusWidget()
+        self.assertIsInstance(focused, CalendarDay)
+        self.assertEqual(focused.day, date(2026, 11, 29))
+        stops = [c for c in self.cells(window).values() if c.focusPolicy() & Qt.FocusPolicy.TabFocus]
+        self.assertEqual([c.day for c in stops], [date(2026, 11, 29)])
+        QTest.keyClick(focused, Qt.Key.Key_PageDown)
+        self.app.processEvents()
+        self.assertEqual(window.view_month, date(2026, 12, 1))
+        QTest.keyClick(window.focusWidget(), Qt.Key.Key_PageUp)
+        self.assertEqual(window.view_month, date(2026, 11, 1))
+        QTest.keyClick(window.focusWidget(), Qt.Key.Key_Home)
+        self.app.processEvents()
+        self.assertEqual(window.view_month, date(2026, 12, 1))
+        self.assertEqual(window.focusWidget().day, date(2026, 12, 7))
+        # Down off the last row continues into the next month.
+        last = self.cells(window)[date(2027, 1, 3)]
+        last.setFocus()
+        QTest.keyClick(last, Qt.Key.Key_Down)
+        self.app.processEvents()
+        self.assertEqual(window.view_month, date(2027, 1, 1))
+        self.assertEqual(window.focusWidget().day, date(2027, 1, 10))
+
+    def test_vw13_recheck_colour_differs_from_imminent(self):
+        from schedule_helper.qt_board import _EVENT_STYLES
+        fill, ink, prefix = _EVENT_STYLES["재확인"]
+        self.assertGreaterEqual(delta_e(fill, display_text.SOON_FILL), 20)
+        self.assertGreaterEqual(delta_e(ink, display_text.SOON_INK), 20)
+        self.assertTrue(prefix.startswith("◎"), prefix)
+        window = self.workspace()
+        window.navigate("업무 진행판")
+        from schedule_helper import qt_board
+        self.assertGreaterEqual(delta_e(qt_board._LANE_COLORS[2], "#B87122"), 20)
+
+    def test_vw14_narrow_cells_keep_the_title(self):
+        task = {"7": "마감 초과 · 근무 종료 지남"}
+        cell = CalendarDay(date(2026, 12, 4), [("마감", "보고서 제출", 7)], current=False, selected=False, outside=False,
+                           overdue={7: "마감 초과"}, today=date(2026, 12, 7))
+        del task
+        cell.resize(80, 60)
+        fill, ink, caption, icon = cell.chip("마감", "보고서 제출", 7, 70)
+        self.assertEqual(caption, "보고서 제출")
+        self.assertTrue(icon)
+        wide = cell.chip("마감", "보고서 제출", 7, 150)
+        self.assertTrue(wide[2].startswith("초과 · "))
+
+    def test_vw14_overflow_tooltip_names_hidden_kinds(self):
+        events = [("마감", f"업무 {i}", i) for i in range(5)] + [("학사", "종강", None), ("재확인", "회신", 9)]
+        cell = CalendarDay(date(2026, 12, 9), events, current=False, selected=False, outside=False,
+                           overdue={}, today=date(2026, 12, 7))
+        cell.resize(90, 55)
+        cell.show()
+        self.app.processEvents()
+        self.addCleanup(cell.close)
+        tooltip = cell.toolTip()
+        self.assertIn("숨은 일정", tooltip)
+        self.assertRegex(tooltip, r"숨은 일정 \d+건")
+        self.assertIn("마감", tooltip.split("숨은 일정")[1])
+
+    def test_vw14_period_fills_the_days_between(self):
+        from schedule_helper.task_recommendations import adopt_schedule
+        ident = self.add("기간 업무", None)
+        with self.store._write() as db:
+            adopt_schedule(db, ident, None, {"schedule": {"period_start": "2026-12-29", "period_end": "2027-01-05",
+                                                           "period_evidence": "x"}}, None)
+        window = self.workspace()
+        window.navigate("달력")
+        cells = self.cells(window)
+        for day in (date(2026, 12, 30), date(2026, 12, 31), date(2027, 1, 1), date(2027, 1, 2)):
+            self.assertIn("기간 중", [k for k, _, _ in cells[day].events], day)
+        window.day(date(2026, 12, 31))
+        self.assertTrue(any("기간 업무" in self.row_text(i) for i in self.rows(window)))
+
+
+class WeekTitleTests(QtBase):
+    def test_vw17_week_title_uses_the_shared_day_format(self):
+        window = self.workspace()
+        window.navigate("달력")
+        window.calendar_period.setCurrentIndex(1)
+        window.week_anchor = date(2026, 12, 30)
+        window.refresh()
+        self.assertEqual(window.month_title.text(), "12/28(월) – 2027-01-03(일)")

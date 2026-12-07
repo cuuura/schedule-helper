@@ -11,7 +11,7 @@ from pathlib import Path
 from sqlite3 import DatabaseError
 
 from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPalette, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
@@ -21,8 +21,8 @@ from PySide6.QtWidgets import (
 
 from .working_database import validate_existing_workspace, working_database
 from .desktop_store import DesktopStore
-from .display_text import schedule_date, schedule_with_relative
-from .desktop_timing import decorate_tasks, read_workday_calendar
+from .display_text import day_label, schedule_date, schedule_with_relative
+from .desktop_timing import decorate_tasks, holiday_labels, read_workday_calendar
 from .qt_input import QuickInput, button, fit_window_to_screen, heading
 from .qt_navigation import NAVIGATION_STYLE, NavigationBar
 from .qt_settings_nav import SETTINGS_NAV_STYLE, SettingsArea, SettingsCategoryBar, SettingsFooter
@@ -170,6 +170,8 @@ class Workspace(QMainWindow):
         self.view_month = today().replace(day=1)
         self.section = "통합 현황"
         self.selected_day = None
+        self._day_auto = False  # the day list opened on today by itself (it follows midnight)
+        self._focus_day = None  # calendar cell to focus after the next redraw
         self.week_anchor = today()
         self.dialog = self.overlay = self.tray = None
         self.setWindowTitle("업무 비서 · ScheduleHelper")
@@ -249,6 +251,7 @@ class Workspace(QMainWindow):
         self.title = heading(self.section)
         bar.addWidget(self.title)
         self.summary = label("", "muted")
+        self.summary.setTextFormat(Qt.TextFormat.RichText)
         self.summary.setWordWrap(True)
         summary_size = self.summary.sizePolicy()
         summary_size.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
@@ -313,9 +316,17 @@ class Workspace(QMainWindow):
         from .qt_work_list import WorkListDelegate
         self.entries = QListWidget()
         self.entries.setItemDelegate(WorkListDelegate(self.entries))
-        self.entries.setUniformItemSizes(True)
+        self.entries.setUniformItemSizes(False)
         self.entries.itemActivated.connect(self.open_row)
         layout.addWidget(self.entries,1)
+        self.empty_note = label("", "muted")
+        self.empty_note.setObjectName("entries.empty")
+        self.empty_note.hide()
+        layout.addWidget(self.empty_note)
+        for sequence, step in (("Alt+Left", -1), ("Alt+Right", 1)):
+            QShortcut(QKeySequence(sequence), self, activated=lambda step=step: self._step_day(step))
+        self._day_escape = QShortcut(QKeySequence("Esc"), self, activated=lambda: self.navigate("달력"))
+        self._day_escape.setEnabled(False)
         from .qt_review_actions import ReviewActions
         self.review_actions = ReviewActions(store)
         self.review_actions.finished.connect(self._review_action_done)
@@ -744,7 +755,39 @@ class Workspace(QMainWindow):
         if screen and not self.isMaximized() and not self.isFullScreen():
             fit_window_to_screen(self, screen)
 
+    def _step_day(self, amount):
+        if self.section == "일자별 업무":
+            self.selected_day = (self.selected_day or today()) + timedelta(days=amount)
+            self._day_auto = False
+            self.refresh()
+
+    def calendar_request(self, action, day, amount=0):
+        """A calendar key that leaves the drawn cells: go to another day/month and keep the focus there."""
+        if action == "month":
+            month = day.year * 12 + day.month - 1 + amount
+            year, number = divmod(month, 12)
+            from calendar import monthrange
+            target = date(year, number + 1, min(day.day, monthrange(year, number + 1)[1]))
+        else:
+            target = today() if action == "today" else day
+        self._focus_day = target
+        self.view_month = target.replace(day=1)
+        self.week_anchor = target
+        self.refresh()
+
+    def _visible_span(self):
+        """First and last day the calendar draws (month view includes the grey days of the neighbours)."""
+        if self.section == "달력" and self.calendar_period.currentIndex() == 1:
+            monday = self.week_anchor - timedelta(days=self.week_anchor.weekday())
+            return monday, monday + timedelta(days=6)
+        from calendar import Calendar
+        weeks = Calendar().monthdatescalendar(self.view_month.year, self.view_month.month)
+        return weeks[0][0], weeks[-1][-1]
+
     def navigate_period(self, amount):
+        if self.section == "일자별 업무":
+            self._step_day(amount)
+            return
         if self.section == "달력" and self.calendar_period.currentIndex() == 1:
             self.week_anchor += timedelta(weeks=amount)
             self.view_month = self.week_anchor.replace(day=1)
@@ -776,6 +819,7 @@ class Workspace(QMainWindow):
         self.week_anchor = today()
         self.view_month = today().replace(day=1)
         self.selected_day = today()
+        self._day_auto = False
         self.refresh()
 
     def refresh(self, *_):
@@ -811,8 +855,8 @@ class Workspace(QMainWindow):
                        decorate_tasks(tasks, read_workday_calendar(self.store), now))
         overdue = {task["id"]: task["deadline_status"] for task in panel_tasks if task["deadline_overdue"]}
         from .operations import calendar_entries
-        dates = calendar_entries(self.store, self.planning, self.view_month.year, tasks, today(),
-                                 preview_month=self.view_month.month)
+        span = self._visible_span()
+        dates = calendar_entries(self.store, self.planning, self.view_month.year, tasks, today(), span=span)
         visible_ids = {task["id"] for task in visible}
         self.dates = {day: [entry for entry in entries if entry[2] is None or entry[2] in visible_ids]
                       for day, entries in dates.items()}
@@ -831,9 +875,20 @@ class Workspace(QMainWindow):
         self.navbar.set_current(self.section)
         self.stamp.setText(f"{now.month}월 {now.day}일({'월화수목금토일'[now.weekday()]}) {now:%H:%M}")
         self.title.setText(self.section)
-        summary = f"미완료 {len(active)}건  ·  확인할 항목 {review_count}건" if self.section == "통합 현황" else ""
-        if summary and (hidden_on_board := sum(not t.get("category_board", True) for t in active)):
-            summary += f"  ·  진행판에서 숨긴 구분 {hidden_on_board}건"
+        late_count = sum(task["id"] in overdue for task in active)
+        today_count = sum(task["due"] == today().isoformat() and task["id"] not in overdue for task in active)
+        summary = ""
+        if self.section == "통합 현황":
+            pieces = [f"미완료 {len(active)}", f"마감 초과 {late_count}", f"오늘 마감 {today_count}"]
+            counts = (len(active), late_count, today_count)
+            if hidden_on_board := sum(not t.get("category_board", True) for t in active):
+                pieces.append(f"진행판에서 숨긴 구분 {hidden_on_board}건")
+                counts += (hidden_on_board,)
+            plain_pieces = list(pieces)
+            summary = "  ·  ".join(f'<span style="color:#8795A5">{text}</span>' if not count else text
+                                   for text, count in zip(pieces, counts))
+        else:
+            plain_pieces = []
         from .workspace_reset import cleanup_pending
 
         reset_cleanup_waiting = cleanup_pending(self.store)
@@ -841,11 +896,15 @@ class Workspace(QMainWindow):
         if self.preferences_panel.reset_cleanup_hint is not None:
             self.preferences_panel.reset_cleanup_hint.setVisible(reset_cleanup_waiting)
         self._refresh_settings_status(reset_cleanup_waiting)
+        from html import escape
         if reset_cleanup_waiting:
             summary = "    ·    ".join(filter(None, (summary, "원본 사본 정리 대기 · 설정의 문제 해결에서 다시 시도")))
+            plain_pieces.append("원본 사본 정리 대기 · 설정의 문제 해결에서 다시 시도")
         if self.backup_failure:
-            summary = "    ·    ".join(filter(None, (summary, self.backup_failure)))
+            summary = "    ·    ".join(filter(None, (summary, escape(self.backup_failure, quote=False))))
+            plain_pieces.append(self.backup_failure)
         self.summary.setText(summary)
+        self.summary.setAccessibleName("  ·  ".join(plain_pieces))
         self.reference_settings.setVisible(self.section in ("브리핑","달력"))
         self._sync_chat_toggle()
         if self.runtime and self.tray:
@@ -854,17 +913,21 @@ class Workspace(QMainWindow):
             if notices:
                 self.reference_queue.extend(notices)
                 self.update_reference_button()
-                message = " · ".join(name or "오늘 브리핑" for _,name,_ in notices)
+                from .reference_notices import toast_text
+                message = toast_text(notices, today(), {"overdue": late_count, "today": today_count})
                 self.tray.showMessage("업무 비서", message)
         self.month_title.setText(f"{self.view_month.year}년 {self.view_month.month}월")
         show_cal = self.section in ("달력","통합 현황")
         weekly = self.section == "달력" and self.calendar_period.currentIndex() == 1
         self.calendar_period.setVisible(self.section == "달력")
-        self.prev.setAccessibleName("이전 주" if weekly else "이전 달")
-        self.nxt.setAccessibleName("다음 주" if weekly else "다음 달")
+        daily = self.section == "일자별 업무"
+        for control, name in ((self.prev, "이전 날" if daily else "이전 주" if weekly else "이전 달"),
+                              (self.nxt, "다음 날" if daily else "다음 주" if weekly else "다음 달")):
+            control.setAccessibleName(name)
+            control.setToolTip(name)
         if weekly:
             monday = self.week_anchor - timedelta(days=self.week_anchor.weekday())
-            self.month_title.setText(f"{monday:%Y.%m.%d} – {monday + timedelta(days=6):%m.%d}")
+            self.month_title.setText(f"{day_label(monday, today())} – {day_label(monday + timedelta(days=6), today())}")
         show_board = self.section in ("업무 진행판","통합 현황")
         self.cal.setVisible(show_cal)
         self.board.setVisible(show_board)
@@ -880,8 +943,10 @@ class Workspace(QMainWindow):
         self.inbox.setVisible(show_inbox)
         if show_inbox:
             self.refresh_inbox(sources)
-        for w in (self.prev,self.month_title,self.nxt,self.current):
-            w.setVisible(show_cal)
+        for w in (self.prev,self.nxt,self.current):
+            w.setVisible(show_cal or daily)
+        self.month_title.setVisible(show_cal)
+        self._day_escape.setEnabled(daily)
         if show_cal:
             self.draw_calendar(overdue)
         if show_board:
@@ -893,21 +958,33 @@ class Workspace(QMainWindow):
             if self.section == "일자별 업무":
                 from .task_semantics import deadline_note
 
-                if self.selected_day:
-                    self.title.setText(f"{schedule_date(self.selected_day, today())} 업무")
-                if self.selected_day:
-                    for kind, caption, ident in self.dates.get(self.selected_day.isoformat(), ()):
-                        action = "tab/repeat" if kind == "반복 예정" else "tab/annual"
-                        self.add_row(self.entries, caption+"\n"+kind, ident if ident is not None else action)
-                else:
-                    for task in visible:
-                        self.add_row(self.entries,task["title"]+"\n"+deadline_note(task, today()),task["id"])
+                if self.selected_day is None or (self._day_auto and self.selected_day != today()):
+                    self.selected_day, self._day_auto = today(), True
+                self.title.setText(f"{schedule_date(self.selected_day, today())} 업무")
+                by_id = {task["id"]: task for task in tasks}
+                for kind, caption, ident in self.dates.get(self.selected_day.isoformat(), ()):
+                    action = "tab/repeat" if kind == "반복 예정" else "tab/annual"
+                    task = by_id.get(ident)
+                    note = kind
+                    if kind == "마감" and task:
+                        if task["completed_utc"] or task["status"] in ("완료", "끝남"):
+                            note = "끝남 · 마감 " + schedule_date(task["due"], today(), task.get("due_time"))
+                        else:
+                            note = deadline_note(task, today(), overdue.get(ident, ""))
+                            note = note if note.startswith("마감 초과") else "마감 " + note
+                    self.add_row(self.entries, caption+"\n"+note, ident if ident is not None else action)
+                self.empty_note.setText("이 날 할 일이 없습니다")
             elif self.section == "브리핑":
-                from .task_semantics import deadline_note
+                from .briefing import briefing_groups
 
-                for task in sorted(active, key=lambda t: (t["due"] or "9999", t["id"])):
-                    if term in task["title"].casefold():
-                        self.add_row(self.entries,task["title"]+"\n"+deadline_note(task, today())+"  ·  "+task["status"],task["id"])
+                academic_today = [row[0] for row in self.store._connection.execute(
+                    "SELECT name FROM academic_events WHERE day=? ORDER BY name", (today().isoformat(),))]
+                for heading, rows in briefing_groups(active, {k: v for k, v in overdue.items() if k in {t["id"] for t in active}},
+                                                     today(), academic_today, term=term):
+                    self.add_heading(self.entries, f"{heading} {len(rows)}건")
+                    for ident, title, note in rows:
+                        self.add_row(self.entries, title+"\n"+note, ident)
+                self.empty_note.setText("오늘 확인할 일이 없습니다")
             else:
                 if self.section == "확인함":
                     for idx, row in enumerate(self.review_items):
@@ -916,6 +993,7 @@ class Workspace(QMainWindow):
                         self.add_row(self.entries, title + "\n" + caption, f"review/{idx}")
             self.entries.blockSignals(False)
             self._restore_review_selection(kept)
+        self.empty_note.setVisible(self.section in ("일자별 업무", "브리핑") and not self.entries.count())
         if self.section != "확인함":
             self.review_actions.show_item(None)
         if self.overlay:
@@ -964,6 +1042,15 @@ class Workspace(QMainWindow):
         self.review_actions.set_status(message)
 
     @staticmethod
+    def add_heading(widget, text):
+        from .qt_work_list import HEADING_ROLE
+
+        item = QListWidgetItem(text)
+        item.setData(HEADING_ROLE, True)
+        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        widget.addItem(item)
+
+    @staticmethod
     def add_row(widget, title, identifier):
         item = QListWidgetItem(title)
         item.setToolTip(title)
@@ -974,7 +1061,8 @@ class Workspace(QMainWindow):
         from .qt_board import CalendarDay, fill_calendar
 
         focused = QApplication.focusWidget()
-        focused_day = focused.day if isinstance(focused, CalendarDay) and focused.parent() is self.cal else None
+        focused_day = self._focus_day or (focused.day if isinstance(focused, CalendarDay) and focused.parent() is self.cal else None)
+        self._focus_day = None
         reset(self.grid)
         hidden = {task["id"] for task in self.store.tasks() if not task.get("category_calendar", True)}
         closed = frozenset(task["id"] for task in self.store.tasks()
@@ -982,7 +1070,8 @@ class Workspace(QMainWindow):
         calendar_dates = {day: [entry for entry in entries if entry[2] not in hidden] for day, entries in self.dates.items()}
         cells = fill_calendar(self.grid, self.view_month, today(), self.selected_day, calendar_dates, overdue, self.day,
                               week_anchor=self.week_anchor if self.section == "달력" and self.calendar_period.currentIndex() == 1 else None,
-                              closed=closed)
+                              closed=closed, request=self.calendar_request, stop=focused_day,
+                              holidays=holiday_labels(read_workday_calendar(self.store), *self._visible_span()))
         if focused_day in cells:
             cell = cells[focused_day]
             cell.show()
@@ -1005,11 +1094,16 @@ class Workspace(QMainWindow):
         archived = self.store.work_group_archived()
         tasks = [dict(task, group_progress=progress.get(task.get("group_id")), group_archived=archived.get(task.get("group_id"), 0))
                  for task in tasks if task.get("category_board", True)]
+        from .task_semantics import board_order
+
         for state in STATES:
             group = [task for task in tasks if ("끝남" if task["status"] == "완료" else task["status"]) == state]
             if state == "끝남":
                 group = [task for task in group if task["completed_utc"] and
                          datetime.fromisoformat(task["completed_utc"]).astimezone(KST).date() >= earliest]
+                group.sort(key=lambda task: task["completed_utc"], reverse=True)
+            else:
+                group = board_order(group, set(overdue), current)
             pane, rows = make_lane(state, group, current, KST, self.task_selection, self.select_task, self.detail, overdue=overdue,
                                    wait=self.wait_task)
             self._dashboard_board_rows[state] = rows
@@ -1025,6 +1119,8 @@ class Workspace(QMainWindow):
 
     def open_row(self,item):
         ident = item.data(Qt.UserRole)
+        if ident is None:
+            return
         if isinstance(ident,str) and ident.startswith("review/"):
             review = self.review_items[int(ident.split("/")[1])]
             kind = review["kind"]

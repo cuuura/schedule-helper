@@ -49,17 +49,17 @@ class OverlayAndBoardTests(_Clock):
             dict(id=3, title="내일 제출", due="2026-12-07T15:00:00", status="24시간 이내", importance=0),
             dict(id=4, title="미리 챙길 보고", due="2026-12-20", status="할 일", importance=0),
         ])
-        labels = [label.text() for label in overlay.body.findChildren(QLabel)]
-        self.assertIn("마감 초과 · 12/4(금) · 2일 지남", labels)
-        self.assertIn("마감 초과 · 12/5(토) · 1일 지남", labels)
+        labels = [label.text().replace(chr(160), " ") for label in overlay.body.findChildren(QLabel)]
+        self.assertIn("마감 초과 · 12/4(금) · 2일 지남", labels)
+        self.assertIn("마감 초과 · 12/5(토) · 1일 지남", labels)
         self.assertIn("근무 종료 지남", labels)
         self.assertIn("휴무일", labels)
         self.assertIn("마감 12/7(월) 15:00 · 내일", labels)
-        self.assertIn("마감 12/20(일) · 14일 남음", labels)
-        tones = {label.text(): label.property("tone") for label in overlay.body.findChildren(QLabel, "taskMeta")}
-        self.assertEqual(tones["마감 초과 · 12/4(금) · 2일 지남"], "late")
+        self.assertIn("마감 12/20(일) · 14일 남음", labels)
+        tones = {label.text().replace(chr(160), " "): label.property("tone") for label in overlay.body.findChildren(QLabel, "taskMeta")}
+        self.assertEqual(tones["마감 초과 · 12/4(금) · 2일 지남"], "late")
         self.assertEqual(tones["마감 12/7(월) 15:00 · 내일"], "soon")
-        self.assertEqual(tones["마감 12/20(일) · 14일 남음"], "normal")
+        self.assertEqual(tones["마감 12/20(일) · 14일 남음"], "normal")
         self.assertFalse([text for text in labels if "기한 날짜 지남" in text or "날짜 경과" in text])
 
     def test_panel_does_not_repeat_the_relative_day_as_a_status_label(self):
@@ -69,7 +69,7 @@ class OverlayAndBoardTests(_Clock):
             dict(id=1, title="내일 것", due="2026-12-07", status="내일 마감", importance=0),
             dict(id=2, title="오늘 것", due="2026-12-06", status="오늘 마감 · 시각 미명시", importance=0),
         ])
-        labels = [label.text() for label in overlay.body.findChildren(QLabel)]
+        labels = [label.text().replace(chr(160), " ") for label in overlay.body.findChildren(QLabel)]
         self.assertIn("마감 12/7(월) · 내일", labels)
         self.assertIn("마감 12/6(일) · 오늘", labels)
         self.assertNotIn("내일 마감", labels)
@@ -91,8 +91,8 @@ class OverlayAndBoardTests(_Clock):
             return {image.pixelColor(x, y).name().upper() for x in range(0, 160, 2) for y in range(0, 90, 2)}
 
         due_today, due_yesterday = cell(TODAY, 2), cell(TODAY - timedelta(days=1), 1)
-        self.assertIn("마감 · 끝난 일", due_today.accessibleDescription())
-        self.assertIn("마감 · 끝난 일", due_yesterday.accessibleDescription())
+        self.assertIn("끝남 · 끝난 일", due_today.accessibleDescription())
+        self.assertIn("끝남 · 끝난 일", due_yesterday.accessibleDescription())
         for widget in (due_today, due_yesterday):
             found = colours(widget)
             self.assertNotIn(dt.SOON_FILL, found)
@@ -214,6 +214,6 @@ class ReviewCardTests(_Clock):
                 self.app.processEvents()
                 self.assertEqual(dialog.results.count(), 1)
                 days = (date(2030, 12, 31) - TODAY).days
-                self.assertIn(f"마감 2030/12/31(화) · {days}일 남음 · 원문 명시", dialog.results.item(0).text())
+                self.assertIn(f"마감 2030/12/31(화) · 원문 명시", dialog.results.item(0).text())
             finally:
                 dialog.close()

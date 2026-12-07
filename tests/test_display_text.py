@@ -56,8 +56,8 @@ class ScheduleDateTests(TestCase):
         self.assertEqual(dt.overdue_label(), "마감 초과")
         self.assertEqual(dt.overdue_reason(exact_time=True, work_end_known=True, working_day=True), "")
         self.assertEqual(dt.overdue_reason(exact_time=False, work_end_known=True, working_day=True), "근무 종료 지남")
-        self.assertEqual(dt.overdue_reason(exact_time=False, work_end_known=False, working_day=True), "근무 종료 미설정")
-        self.assertEqual(dt.overdue_reason(exact_time=False, work_end_known=True, working_day=False), "휴무일")
+        self.assertEqual(dt.overdue_reason(exact_time=False, work_end_known=False, working_day=True), "")
+        self.assertEqual(dt.overdue_reason(exact_time=False, work_end_known=True, working_day=False), "휴무일 마감")
         self.assertEqual(dt.split_overdue("마감 초과 · 휴무일"), ("마감 초과", "휴무일"))
         self.assertTrue(dt.is_overdue_label("마감 초과 · 근무 종료 지남"))
         self.assertFalse(dt.is_overdue_label("24시간 이내"))
@@ -75,7 +75,7 @@ class ScheduleDateTests(TestCase):
         self.assertEqual(dt.localize_dates("편집", TODAY), "편집")
 
     def test_relative_part_cannot_wrap_between_number_and_word(self):
-        for day in ("2026-12-01", "2026-12-09", "2027-03-01"):
+        for day in ("2026-12-01", "2026-12-09", "2027-01-20"):
             text = dt.relative_day(day, TODAY)
             self.assertNotIn(" ", text)
             self.assertRegex(text, r"^\d+일 (남음|지남)$")

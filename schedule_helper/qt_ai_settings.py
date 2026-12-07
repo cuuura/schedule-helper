@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from .ai_selection import CLAUDE, CODEX, CODEX_REGISTRATION_ONLY, engine_label, engine_problem, select_engine, selected_engine
 from . import codex
-from .display_text import record_time, to_kst
+from .display_text import check_time_text, record_time, to_kst
 from .capture_ocr import installed_languages
 from .claude import CUSTOM_CONFIG_GUIDANCE, ISOLATION_CHECKS, MESSAGES, ClaudeError
 from .codex import ISOLATION_MESSAGE
@@ -553,7 +553,7 @@ class AiSettings(QGroupBox):
         engine = CODEX if codex else CLAUDE
         status = self.codex_status if codex else self.claude_status
         no_data = " · 자료 전송 없음" if outcome == "verified" else ""
-        status.setText(f"{datetime.now():%H:%M} · {message}{no_data}")
+        status.setText(f"{check_time_text()} · {message}{no_data}")
         self._enable_diagnostic(provider, True)
         if outcome != "cancelled":
             self._outcomes[engine] = "login_verified" if provider == "login" and outcome == "verified" else outcome or "failed"
@@ -730,7 +730,7 @@ class AiSettings(QGroupBox):
         version = report.get("cli_version")
         cli = f"Claude Code {version}" if version else "공식 Claude Code"
         if auth == "verified":
-            self.claude_status.setText(f"{datetime.now():%H:%M} · {cli} · 설치·개인 구독 로그인 확인")
+            self.claude_status.setText(f"{check_time_text()} · {cli} · 설치·개인 구독 로그인 확인")
             self._outcomes[CLAUDE] = "login_verified"
             self._claude_subscription_verified = True
             self.status_changed.emit()
@@ -740,7 +740,7 @@ class AiSettings(QGroupBox):
             reason = _CONNECTION_GUIDANCE.get(auth) or MESSAGES.get(auth, "구독 로그인을 확인하지 못했습니다.")
             if auth == "auth" and report.get("custom_config_ignored"):
                 reason += " " + CUSTOM_CONFIG_GUIDANCE
-            self.claude_status.setText(f"{datetime.now():%H:%M} · {cli} · {reason}")
+            self.claude_status.setText(f"{check_time_text()} · {cli} · {reason}")
             self._outcomes[CLAUDE] = auth
             self._claude_subscription_verified = False
             self.status_changed.emit()
@@ -754,6 +754,6 @@ class AiSettings(QGroupBox):
             reason = MESSAGES.get(registration.get("status"))
             if reason:
                 status += " · " + reason
-        self.claude_registration.setText(f"{datetime.now():%H:%M} · {status}")
+        self.claude_registration.setText(f"{check_time_text()} · {status}")
         if verified:
             self._record_success("claude_test_verified_utc")
