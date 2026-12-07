@@ -850,7 +850,7 @@ try {
     Confirm-Capture $quick -Mixed
     Save-Window $quick '09-capture-reopened-after-restart'
     $script:stage = 'open capture chat through its explicit button'
-    Press-Control $quick '업무 대화' $button
+    Press-ControlById $quick 'quick.chat' $button '^AI 대화$'
     [void](Wait-For 'Only an explicit click docks the chat input' { $quick.FindFirst($descendants, $chatInputName) })
     Save-Window $quick '11-capture-chat-opened-explicitly'
     Write-Host 'Packaged GUI smoke passed: first setup, local lookup, settings, direct registration, two-page capture and draft recovery.'

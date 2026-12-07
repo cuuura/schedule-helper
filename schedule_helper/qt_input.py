@@ -284,7 +284,9 @@ class QuickInput(QDialog):
         self.title_label = heading("빠른 입력")
         header.addWidget(self.title_label, 1)
         if open_chat is not None:
-            header.addWidget(button("업무 대화", open_chat))
+            chat_button = button("AI 대화", open_chat)
+            chat_button.setObjectName("quick.chat")
+            header.addWidget(chat_button)
         layout.addLayout(header)
 
         source_card = QFrame()
@@ -436,6 +438,9 @@ class QuickInput(QDialog):
             paste_key.activated.connect(self.paste)
         self.memo.editingFinished.connect(self.save_memo)
         self.reload()
+        needed = canvas.sizeHint().height() + footer.sizeHint().height() + 4  # an empty window opens without a scrollbar
+        if needed > self.height():
+            self.resize(self.width(), needed)
 
     @staticmethod
     def _source_label(layout, name):
@@ -518,8 +523,15 @@ class QuickInput(QDialog):
         else:
             self.commit_typed()
 
+    def has_work(self):
+        """Typed text, a memo, an attachment, a running analysis or any saved source: closing this window would hide work."""
+        return bool(self.source_id is not None or self.attempt is not None or self.cancel or self._starting
+                    or self.attachment_job is not None or self.typed.text().strip() or self.memo.text().strip())
+
     def showEvent(self, event):
         super().showEvent(event)
+        if self.typed.isVisible() and self.workspace.count() == 1:
+            self.typed.setFocus()
         if not self._track_screen and self.windowHandle() is not None:
             self.windowHandle().screenChanged.connect(self._fit_to_screen)
             self._track_screen = True
@@ -842,16 +854,20 @@ class QuickInput(QDialog):
         # Keep its ordinary text editing, but use the capture path for an image.
         if event.type() == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Paste):
             mime = QApplication.clipboard().mimeData()
-            if mime is not None and mime.hasImage():
+            if mime is not None and (mime.hasImage() or (watched is self.typed and self._multiline(mime))):
                 self.paste()
                 return True
         return super().eventFilter(watched, event)
+
+    @staticmethod
+    def _multiline(mime):
+        return mime.hasText() and not mime.hasImage() and "\n" in mime.text().replace("\r", "\n").strip()
 
     def paste(self):
         mime = QApplication.clipboard().mimeData()
         if mime is None:
             return
-        if self.typed.hasFocus() and mime.hasText() and not mime.hasImage():
+        if self.typed.hasFocus() and mime.hasText() and not mime.hasImage() and not self._multiline(mime):
             self.typed.insert(mime.text())
         elif self.memo.hasFocus() and mime.hasText() and not mime.hasImage():
             self.memo.insert(mime.text())

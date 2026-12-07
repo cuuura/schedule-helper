@@ -299,6 +299,7 @@ class OverlayController(QObject):
     """Own two top-level windows. complete_task receives the original task ID."""
 
     recovery_available_changed = Signal(bool)
+    quick_hotkey_changed = Signal()
 
     def __init__(self, open_dashboard: Callable[[], Any], open_quick: Callable[[], Any],
                  complete_task: Callable[[Any], Any], *, settings: Any = None,
@@ -333,6 +334,8 @@ class OverlayController(QObject):
         self._shape: tuple = ()
         self._shape_since = 0.0
         self._hide_fallback = None
+        self._quick_fallback = None
+        self._quick_global = True  # False once the quick-input key could not be registered system-wide
         self._events = _WindowsEvents(self) if self._windows else None
         self._installed = False
         self._hotkey_window = 0
@@ -573,6 +576,7 @@ class OverlayController(QObject):
             shortcut.deleteLater()
         self._fallbacks.clear()
         self._hide_fallback = None
+        self._quick_fallback = None
         if self._installed and self._events is not None:
             self._app.removeNativeEventFilter(self._events)
         self._installed = False
@@ -589,18 +593,57 @@ class OverlayController(QObject):
             self._hotkey_window = int(self.header.winId())
             self._body_hwnd = int(self.body.winId())
             self._app.installNativeEventFilter(self._events)
-        if self._windows and self._windows.win.RegisterHotKey(self._hotkey_window, 0x245, 0x4002, 0x20):
-            self._hotkeys[0x245] = self._visit_quick
-        else:
-            shortcut = QShortcut(QKeySequence("Ctrl+Space"), self.header)
-            shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
-            shortcut.activated.connect(self._visit_quick)
-            self._fallbacks.append(shortcut)
+        self._restore_quick(self._preferences.quick_hotkey)
         if not self._register_hide(self._preferences.hotkey):
             if not self._register_hide(DEFAULT_HOTKEY):
                 self._make_hide_fallback(self._preferences.hotkey)
             self._heading.setAccessibleDescription("지정한 전역 숨김 단축키를 등록하지 못했습니다.")
         self._installed = True
+
+    @property
+    def quick_hotkey_text(self) -> str:
+        return hotkey_text(self._preferences.quick_hotkey)
+
+    @property
+    def quick_hotkey_failed(self) -> bool:
+        return not self._quick_global
+
+    def _make_quick_fallback(self, encoded: int) -> None:
+        sequence = hotkey_text(encoded)
+        if sequence:
+            shortcut = QShortcut(QKeySequence(sequence), self.header)
+            shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            shortcut.activated.connect(self._visit_quick)
+            self._fallbacks.append(shortcut)
+            self._quick_fallback = shortcut
+
+    def _remove_quick_shortcut(self) -> None:
+        if 0x245 in self._hotkeys:
+            self._windows.win.UnregisterHotKey(self._hotkey_window, 0x245)
+            self._hotkeys.pop(0x245)
+        if self._quick_fallback is not None:
+            self._quick_fallback.setEnabled(False)
+            self._fallbacks.remove(self._quick_fallback)
+            self._quick_fallback.deleteLater()
+            self._quick_fallback = None
+
+    def _register_quick(self, encoded: int) -> bool:
+        """System-wide when Windows allows it; the key keeps working inside the app when it does not."""
+        ok = True
+        if self._windows:
+            modifiers, key = hotkey_native(encoded)
+            ok = bool(self._windows.win.RegisterHotKey(self._hotkey_window, 0x245, modifiers, key))
+            if ok:
+                self._hotkeys[0x245] = self._visit_quick
+        if not ok or not self._windows:
+            self._make_quick_fallback(encoded)
+        self._quick_global = ok
+        return ok
+
+    def _restore_quick(self, encoded: int) -> None:
+        self._remove_quick_shortcut()
+        self._register_quick(encoded)
+        self.quick_hotkey_changed.emit()
 
     def _make_hide_fallback(self, encoded: int) -> None:
         sequence = hotkey_text(encoded)
@@ -633,23 +676,41 @@ class OverlayController(QObject):
 
     def configure(self, requested: OverlaySettings) -> None:
         before = self._preferences
+        if requested.hotkey == requested.quick_hotkey:
+            raise ValueError("두 단축키는 서로 다른 키여야 합니다.")
         hotkey_changed = before.hotkey != requested.hotkey and self._installed
+        quick_changed = before.quick_hotkey != requested.quick_hotkey and self._installed
+
+        def restore_keys() -> None:
+            if hotkey_changed:
+                self._remove_hide_shortcut()
+                if not self._register_hide(before.hotkey):
+                    self._make_hide_fallback(before.hotkey)
+            if quick_changed:
+                self._restore_quick(before.quick_hotkey)
+
+        if quick_changed:
+            self._remove_quick_shortcut()
+            if not self._register_quick(requested.quick_hotkey):
+                self._restore_quick(before.quick_hotkey)
+                raise ValueError("다른 프로그램이 사용 중인 단축키입니다.")
         if hotkey_changed:
             self._remove_hide_shortcut()
             if not self._register_hide(requested.hotkey):
                 if not self._register_hide(before.hotkey):
                     self._make_hide_fallback(before.hotkey)
+                if quick_changed:
+                    self._restore_quick(before.quick_hotkey)
                 raise ValueError("다른 프로그램이 사용 중인 단축키입니다.")
         self._preferences = requested
+        if quick_changed:
+            self.quick_hotkey_changed.emit()
         if self._visible and before.position_key != requested.position_key:
             previous_target = self._target
             if not self._place():
                 self._preferences = before
                 self._target = previous_target  # nothing remembered: the old screen, not the one that was refused
-                if hotkey_changed:
-                    self._remove_hide_shortcut()
-                    if not self._register_hide(before.hotkey):
-                        self._make_hide_fallback(before.hotkey)
+                restore_keys()
                 self._place()
                 raise ValueError("Windows 작업 영역을 확보하지 못했습니다.")
             self._poll_pointer()

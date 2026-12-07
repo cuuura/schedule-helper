@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -78,6 +79,7 @@ QFrame#quickSplit QPushButton {background:transparent;color:#ffffff;border:1px s
 QFrame#quickSplit QPushButton:hover {background:#2c689f;}
 QFrame#quickSplit QPushButton:focus {border:1px solid #ffffff;}
 QFrame#quickSplit QLabel#quickHint {background:transparent;border:0;color:#cfe0f3;font-size:8pt;padding:0 8px 0 2px;}
+QFrame#quickSplit QLabel#quickHint[failed="true"] {color:#8fa9c6;font-style:italic;}
 QFrame#quickSplit QToolButton {background:transparent;color:#ffffff;border:0;border-left:1px solid #5a86b6;border-radius:0;padding:6px 8px;}
 QFrame#quickSplit QToolButton:hover,QFrame#quickSplit QToolButton:focus {background:#184a80;}
 QFrame#quickSplit QToolButton::menu-indicator {image:none;width:0;}
@@ -151,6 +153,10 @@ class Workspace(QMainWindow):
         install(store)
         self.runtime = self.chat = None
         self._chat_return_state = None
+        self._input_source = None
+        self._input_return_pending = False
+        self.tray_quick_action = None
+        self._tray_opened_at = -1e9
         self._workspace_reset_active = False
         self.habit_signature = None
         self.backup_day = None
@@ -196,10 +202,11 @@ class Workspace(QMainWindow):
         quick = button("＋  빠른 입력", lambda: self.open_input())
         quick.setObjectName("masthead.quickInput")
         quick.setAccessibleName("＋  빠른 입력")
-        quick.setToolTip("빠른 입력 (Ctrl+Space)")
         split_layout.addWidget(quick)
         hint = label("Ctrl+Space", "quickHint")
         hint.setAccessibleName("")
+        self.quick_button, self.quick_hint = quick, hint
+        self._refresh_quick_hint()
         split_layout.addWidget(hint)
         arrow = QToolButton()
         arrow.setObjectName("masthead.quickMenu")
@@ -693,6 +700,7 @@ class Workspace(QMainWindow):
             self.chat.deleteLater()
             self.chat = None
         self._input_source = self._chat_return_state = None
+        self._input_return_pending = False
         self.reference_queue.clear()
         self.review_items.clear()
         self.entries.clear()
@@ -1104,12 +1112,34 @@ class Workspace(QMainWindow):
         if show_task(self,self.store,task):
             self.refresh()
 
+    def _refresh_quick_hint(self):
+        """The masthead hint, its tooltip and the tray item show the quick-input key and whether Windows gave it to us."""
+        overlay = self.overlay
+        key = overlay.quick_hotkey_text if overlay is not None else "Ctrl+Space"
+        failed = bool(overlay is not None and overlay.quick_hotkey_failed)
+        tip = f"빠른 입력 ({key})"
+        if failed:
+            tip += "\n다른 프로그램이 사용 중이라 업무 비서 창 안에서만 동작합니다."
+        self.quick_hint.setText(key)
+        self.quick_hint.setProperty("failed", failed)
+        self.quick_hint.style().unpolish(self.quick_hint)
+        self.quick_hint.style().polish(self.quick_hint)
+        self.quick_button.setToolTip(tip)
+        self.quick_hint.setToolTip(tip if failed else "")
+        if self.tray_quick_action is not None:
+            self.tray_quick_action.setText(f"빠른 입력\t{key}")
+            self.tray_quick_action.setToolTip(tip if failed else "")
+        panel = getattr(self, "preferences_panel", None)
+        if panel is not None:
+            panel.refresh_saved_settings()
+
     def _configure_input(self):
         if (not self.dialog or not self.dialog.isVisible() or self.dialog.attempt is not None
                 or not self.dialog.commit_typed()):
             return
         self.dialog.save_memo()
         self._input_source = self.dialog.source_id
+        self._input_return_pending = True
         self.dialog.reject()
         self.input_return.show()
         self._show_ai_settings(check_codex=True)
@@ -1125,8 +1155,13 @@ class Workspace(QMainWindow):
             self.ai_settings.diagnose(CODEX)
 
     def _resume_input(self):
+        if self._show_input(self._input_source):
+            self._clear_input_return()
+
+    def _clear_input_return(self):
+        self._input_return_pending = False
+        self._input_source = None
         self.input_return.hide()
-        self.open_input(self._input_source)
 
     def refresh_input_engine(self):
         if self.dialog and self.dialog.isVisible():
@@ -1137,13 +1172,31 @@ class Workspace(QMainWindow):
     def open_input(self, ident=None):
         if self._workspace_reset_active:
             return
+        if isinstance(ident, bool):  # a signal's checked flag, not a source
+            ident = None
         if self._chat_return_state is not None and self._chat_return_state[2] is not None:
             self._resume_chat()
             return
-        if self.dialog and self.dialog.isVisible():
-            self.dialog.raise_()
-            self.dialog.activateWindow()
+        if ident is None and self._input_return_pending:
+            self._resume_input()
             return
+        self._show_input(ident)
+
+    def _show_input(self, ident=None):
+        """Show Quick Input on ``ident`` (a new blank one when None). False: open work kept the window and ``ident`` is not shown."""
+        if self.dialog and self.dialog.isVisible():
+            if ident is not None and self.dialog.source_id != ident:
+                if self.dialog.has_work():
+                    self.dialog.raise_()
+                    self.dialog.activateWindow()
+                    return False
+                self.dialog.reject()
+                if self.dialog.isVisible():
+                    return False
+            else:
+                self.dialog.raise_()
+                self.dialog.activateWindow()
+                return True
         self.dialog = QuickInput(self.store,self,ident,voice=getattr(self,"voice",None),open_chat=self._chat_in_quick_input)
         owner = self.dialog
         owner.finished.connect(lambda _: self._restore_chat_from_input(owner))
@@ -1153,6 +1206,7 @@ class Workspace(QMainWindow):
         self.dialog.analysis_changed.connect(self.refresh_inbox)
         self.dialog.show()
         self.dialog.activateWindow()
+        return True
 
     def refresh_inbox(self, records=None):
         if self.section != "미처리 자료함":
@@ -1310,12 +1364,26 @@ class Workspace(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def tray_activated(self, reason):
+        """One click opens the dashboard; the double click that follows it must not open it a second time."""
+        now = time.monotonic()
+        if reason == QSystemTrayIcon.Trigger:
+            self._tray_opened_at = now
+        elif reason == QSystemTrayIcon.DoubleClick:
+            if self.isVisible() and not self.isMinimized() and now - self._tray_opened_at < 2 * QApplication.doubleClickInterval() / 1000:
+                return
+        else:
+            return
+        self.open_dashboard()
+
     def open_queue(self, section):
         self.navigate(section)
         self.open_dashboard()
 
     def attach_overlay(self, overlay):
         self.overlay = overlay
+        overlay.quick_hotkey_changed.connect(self._refresh_quick_hint)
+        self._refresh_quick_hint()
         overlay.set_workspace(self)
         overlay.set_placement_committer(self.preferences_panel.commit_placement)
         overlay.recovery_available_changed.connect(self.recovery_button.setVisible)
@@ -1373,6 +1441,29 @@ def _open_workspace_database(explicit, snapshot):
         yield selected, store
 
 
+def install_tray(window, app):
+    tray = QSystemTrayIcon(app.windowIcon(),window)
+    menu = QMenu()
+    menu.addAction("대시보드",window.open_dashboard)
+    window.tray_quick_action = menu.addAction("빠른 입력", lambda: window.open_input())  # not the checked flag as ident
+    window._refresh_quick_hint()
+    menu.addAction("상시 패널 표시 / 숨김",window.overlay._toggle_visible)
+    window.overlay.add_tray_position_menu(menu)
+    recovery_action = menu.addAction("복구 요약…", window.open_reminder_recovery)
+    recovery_action.setVisible(window.overlay.recovery_available)
+    window.overlay.recovery_available_changed.connect(recovery_action.setVisible)
+    def quit_app():
+        if QMessageBox.question(window,"업무 비서 종료","종료하면 업무 알림이 멈춥니다. 종료할까요?")==QMessageBox.Yes:
+            app.quit()
+    menu.addAction("종료",quit_app)
+    window.tray = tray
+    tray.messageClicked.connect(window.open_reference_notice)
+    tray.setContextMenu(menu)
+    tray.activated.connect(window.tray_activated)
+    tray.show()
+    return tray
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path)
@@ -1407,24 +1498,7 @@ def main(argv=None):
         window.overlay.set_resume_callback(window.runtime.resume)
         window.refresh()
         window.overlay.show()
-        tray = QSystemTrayIcon(app.windowIcon(),window)
-        menu = QMenu()
-        menu.addAction("대시보드",window.open_dashboard)
-        menu.addAction("빠른 입력",window.open_input)
-        menu.addAction("상시 패널 표시 / 숨김",window.overlay._toggle_visible)
-        window.overlay.add_tray_position_menu(menu)
-        recovery_action = menu.addAction("복구 요약…", window.open_reminder_recovery)
-        recovery_action.setVisible(window.overlay.recovery_available)
-        window.overlay.recovery_available_changed.connect(recovery_action.setVisible)
-        def quit_app():
-            if QMessageBox.question(window,"업무 비서 종료","종료하면 업무 알림이 멈춥니다. 종료할까요?")==QMessageBox.Yes:
-                app.quit()
-        menu.addAction("종료",quit_app)
-        window.tray = tray
-        tray.messageClicked.connect(window.open_reference_notice)
-        tray.setContextMenu(menu)
-        tray.activated.connect(lambda reason: window.open_dashboard() if reason==QSystemTrayIcon.DoubleClick else None)
-        tray.show()
+        tray = install_tray(window, app)
         app.setQuitOnLastWindowClosed(False)
         if args.dashboard or not tray.isSystemTrayAvailable():
             window.show()

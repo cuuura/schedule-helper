@@ -30,7 +30,7 @@ from .desktop_timing import (
     DEFAULT_AGGRESSIVE_MINUTES, DEFAULT_DATE_ONLY_ALERT_TIME, KST, MODE_LABELS, NotificationPreferences, reminder_stages,
 )
 from .korean_holidays import KOREAN_HOLIDAYS
-from .overlay_placement import (ANCHOR_LABELS, DEFAULT_HOTKEY, FILTERS, HEIGHT_LABELS, HEIGHT_STEPS, PLACEMENTS,
+from .overlay_placement import (ANCHOR_LABELS, DEFAULT_HOTKEY, DEFAULT_QUICK_HOTKEY, FILTERS, HEIGHT_LABELS, HEIGHT_STEPS, PLACEMENTS,
                                 POSITION_KEYS, SCREEN_RULE_LABELS, SCREEN_RULES, SIZE_KEYS, WIDTH_LABELS, WIDTH_STEPS,
                                 MonitorRef, OverlaySettings, ScreenInfo, anchor_values, find_monitor, hotkey_text,
                                 panel_size, parse_hotkey, place_panel, position_text, resolve_screen, screen_label,
@@ -64,7 +64,7 @@ _WORK_END_HINT = ("비워 두면 ‘설정 안 함’입니다. 날짜만 있는
 _LOGIN = "startup.login"
 _REVIEW = "command_review_mode"
 _OVERLAY_FIELDS = {"placement": "overlay_placement", "content": "overlay_content",
-                   "hotkey": "overlay_hotkey", "hover_transparency": "overlay_hover_transparency",
+                   "hotkey": "overlay_hotkey", "quick_hotkey": "overlay_quick_hotkey", "hover_transparency": "overlay_hover_transparency",
                    "preparation_limit": "overlay_preparation_limit"}
 _SIZE_STORAGE = {"heightStep": "overlay_height", "widthStep": "overlay_width"}
 _STYLE = """
@@ -233,6 +233,10 @@ class PreferencesPanel(QWidget):
         self._shortcut.setObjectName("prefs.hotkey")
         self._shortcut.setMaximumSequenceLength(1)
         self._shortcut.setAccessibleName("패널 숨김 단축키")
+        self._quick_shortcut = QKeySequenceEdit()
+        self._quick_shortcut.setObjectName("prefs.quickHotkey")
+        self._quick_shortcut.setMaximumSequenceLength(1)
+        self._quick_shortcut.setAccessibleName("빠른 입력 단축키")
         self._summaries = {}
         self._general_settings(root)
         self._operating_settings(root, ordinary_workspace)
@@ -583,6 +587,8 @@ class PreferencesPanel(QWidget):
             ("overlay_preparation_limit", "일반 준비 업무 최대 건수", None, f"{current_overlay.preparation_limit}건",
              f"{default_overlay.preparation_limit}건"),
             ("overlay_hotkey", "패널 숨김 단축키", None, hotkey_text(current_overlay.hotkey), hotkey_text(DEFAULT_HOTKEY)),
+            ("overlay_quick_hotkey", "빠른 입력 단축키", None, hotkey_text(current_overlay.quick_hotkey),
+             hotkey_text(DEFAULT_QUICK_HOTKEY)),
         ]
         prefix = "notification_category:"
         connection = store._connection
@@ -880,13 +886,33 @@ class PreferencesPanel(QWidget):
         self._bind("hotkey", lambda: OverlaySettings.read(store).hotkey,
                    lambda value: self._shortcut.setKeySequence(QKeySequence(hotkey_text(value))))
         self._shortcut.editingFinished.connect(self._commit_hotkey)
+        quick_row = self._with_error("quickHotkey", _line(self._quick_shortcut), self._quick_shortcut)
+        self._quick_warning = QLabel("다른 프로그램이 사용 중이라 업무 비서 창 안에서만 동작합니다. 다른 키로 바꿔 보세요.")
+        self._quick_warning.setObjectName("prefs.warn.quickHotkey")
+        self._quick_warning.setProperty("fieldError", True)
+        self._quick_warning.setWordWrap(True)
+        self._quick_warning.setTextFormat(Qt.TextFormat.PlainText)
+        self._quick_warning.setAccessibleName("단축키 경고")
+        self._quick_warning.hide()
+        quick_row.layout().addWidget(self._quick_warning)
+        system_form.addRow("빠른 입력 단축키", quick_row)
+        self._bind("quickHotkey", lambda: OverlaySettings.read(store).quick_hotkey,
+                   lambda value: self._quick_shortcut.setKeySequence(QKeySequence(hotkey_text(value))))
+        self._bind("quickHotkeyWarning", lambda: self._quick_hotkey_failed(),
+                   lambda failed: self._quick_warning.setVisible(bool(failed)))
+        self._quick_shortcut.editingFinished.connect(self._commit_quick_hotkey)
         layout.addWidget(system)
+
+    def _quick_hotkey_failed(self) -> bool:
+        live = self._overlay() if self._overlay else None
+        return bool(getattr(live, "quick_hotkey_failed", False))
 
     def _commit_hotkey(self) -> None:
         if self._syncing:
             return
         try:
-            hotkey = parse_hotkey(self._shortcut.keySequence().toString(QKeySequence.SequenceFormat.PortableText))
+            hotkey = parse_hotkey(self._shortcut.keySequence().toString(QKeySequence.SequenceFormat.PortableText),
+                                  OverlaySettings.read(self.store).quick_hotkey, "빠른 입력 단축키")
         except ValueError as exc:
             self._fail("hotkey", str(exc))
             return
@@ -894,6 +920,20 @@ class PreferencesPanel(QWidget):
             self._clear_error("hotkey")
             return
         self._commit("hotkey", "패널 숨김 단축키", {_OVERLAY_FIELDS["hotkey"]: str(hotkey)})
+
+    def _commit_quick_hotkey(self) -> None:
+        if self._syncing:
+            return
+        try:
+            hotkey = parse_hotkey(self._quick_shortcut.keySequence().toString(QKeySequence.SequenceFormat.PortableText),
+                                  OverlaySettings.read(self.store).hotkey, "패널 숨김 단축키")
+        except ValueError as exc:
+            self._fail("quickHotkey", str(exc))
+            return
+        if hotkey == OverlaySettings.read(self.store).quick_hotkey:
+            self._clear_error("quickHotkey")
+            return
+        self._commit("quickHotkey", "빠른 입력 단축키", {_OVERLAY_FIELDS["quick_hotkey"]: str(hotkey)})
 
     def refresh_saved_settings(self):
         for load in self._loaders:
@@ -1163,6 +1203,8 @@ class PreferencesPanel(QWidget):
         def restore_default_hotkey():
             self._shortcut.setKeySequence(QKeySequence(hotkey_text(DEFAULT_HOTKEY)))
             self._commit_hotkey()
+            self._quick_shortcut.setKeySequence(QKeySequence(hotkey_text(DEFAULT_QUICK_HOTKEY)))
+            self._commit_quick_hotkey()
 
         form.addRow("표시할 화면", self._with_error("screenRule", rule_row, rule_buttons["last"]))
         form.addRow("고정할 모니터", self._with_error("screenMonitor", monitor, monitor))

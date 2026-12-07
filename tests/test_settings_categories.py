@@ -161,8 +161,9 @@ class SettingsCategoryTests(unittest.TestCase):
                         "prefs.screenRule.fixed", "prefs.screenMonitor", "prefs.returnOriginal", "prefs.monitorMap",
                         "prefs.heightStep", "prefs.widthStep", "prefs.transparency", "prefs.workdayKind",
                         "prefs.error.workEnd", "prefs.error.hotkey", "prefs.error.stages", "prefs.error.quiet",
+                        "prefs.quickHotkey", "prefs.error.quickHotkey", "prefs.warn.quickHotkey",
                         "settings.resetDefaults.general"],
-                "names": ["근무 종료 시각", "패널 숨김 단축키",
+                "names": ["근무 종료 시각", "패널 숨김 단축키", "빠른 입력 단축키",
                           "시각 미명시 마감 알림 기준", "여러 업무 알림을 묶는 시간", "적극적 알림 마감 전 분",
                           "조용한 시간 시작", "조용한 시간 종료", "분류별 알림 대상", "분류별 알림 강도",
                           "업무별 알림 대상", "업무별 알림 강도", "근무 예외 날짜", "단축 근무 종료 시각",
@@ -191,8 +192,9 @@ class SettingsCategoryTests(unittest.TestCase):
                 found = [w for w in window.settings_page.findChildren(QWidget) if w.accessibleName() == name]
                 self.assertGreaterEqual(len(found), 1, name)
                 self.assertTrue(all(self.in_page(window, w, key) for w in found), f"{name} belongs to {key}")
-        # The hotkey editor exists exactly once (the old duplicate display is gone).
-        self.assertEqual(len(window.findChildren(QKeySequenceEdit)), 1)
+        # Each hotkey editor (panel hide, quick input) exists exactly once (the old duplicate display is gone).
+        self.assertEqual(sorted(w.objectName() for w in window.findChildren(QKeySequenceEdit)),
+                         ["prefs.hotkey", "prefs.quickHotkey"])
         # Four presets with their effect text are the first card of 일반.
         presets = {radio.property("presetKey") for radio in window.findChildren(QAbstractButton, "preferenceOption")}
         self.assertEqual(presets, {"notificationMode", "panelPlacement", "panelContent", "reviewMode"})

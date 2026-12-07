@@ -50,9 +50,19 @@ class OverlayPlacementTests(unittest.TestCase):
         self.assertEqual(parse_hotkey(text), DEFAULT_HOTKEY)
         self.assertEqual(hotkey_text(DEFAULT_HOTKEY), text)
         self.assertEqual(hotkey_native(parse_hotkey("Ctrl+Shift+F12")), (0x4006, 0x7B))
-        for invalid in ("H", "Ctrl+Space", "Ctrl+Ctrl+Z", "Meta+X", "Ctrl+A, Ctrl+B"):
+        for invalid in ("H", "Ctrl+Ctrl+Z", "Meta+X", "Ctrl+A, Ctrl+B"):
             with self.assertRaises(ValueError):
                 parse_hotkey(invalid)
+
+    def test_quick_input_key_is_a_second_configurable_key_that_must_differ_from_the_hide_key(self):
+        from schedule_helper.overlay_placement import DEFAULT_QUICK_HOTKEY
+        self.assertEqual(DEFAULT_QUICK_HOTKEY, 0x20020)
+        self.assertEqual(parse_hotkey("Ctrl+Space"), DEFAULT_QUICK_HOTKEY)
+        self.assertEqual(hotkey_native(DEFAULT_QUICK_HOTKEY), (0x4002, 0x20))
+        self.assertEqual(hotkey_native(parse_hotkey("Ctrl+Alt+Space")), (0x4003, 0x20))
+        with self.assertRaisesRegex(ValueError, r"빠른 입력 단축키\(Ctrl\+Space\)"):
+            parse_hotkey("Ctrl+Space", DEFAULT_QUICK_HOTKEY, "빠른 입력 단축키")
+        self.assertEqual(parse_hotkey("Ctrl+Alt+Space", DEFAULT_QUICK_HOTKEY, "빠른 입력 단축키"), 0x60020)
 
     def test_filters_keep_imminent_items_even_with_low_priority(self):
         tasks = tuple((idx, "일반", "", "할 일", 0) for idx in range(1, 9)) + (

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 DEFAULT_HOTKEY = 0x00060048  # Windows Forms Ctrl+Alt+H.
+DEFAULT_QUICK_HOTKEY = 0x00020020  # Windows Forms Ctrl+Space.
 PLACEMENTS = ("화면 위에 띄우기", "가장자리 접힘", "자리 확보")
 FILTERS = ("마감만", "전체", "우선순위", "혼합")
 
@@ -22,8 +23,8 @@ _KEYS = {**{chr(key): key for key in (*range(48, 58), *range(65, 91))},
          "Backspace": 0x08, "Pause": 0x13, "Print": 0x2C}
 
 
-def parse_hotkey(sequence: str) -> int:
-    """Translate a single Qt PortableText shortcut into the v7 Keys integer."""
+def parse_hotkey(sequence: str, other: int | None = None, other_name: str = "") -> int:
+    """Translate a single Qt PortableText shortcut into the v7 Keys integer; ``other`` is the key it must differ from."""
     sequence = sequence.strip()
     modifier = 0
     while "+" in sequence:
@@ -36,8 +37,8 @@ def parse_hotkey(sequence: str) -> int:
     key = next((code for name, code in _KEYS.items() if sequence.casefold() == name.casefold()), None)
     if modifier == 0 or key is None:
         raise ValueError("Ctrl, Alt, Shift 중 하나와 문자, 숫자 또는 기능 키를 입력하세요.")
-    if modifier | key == 0x20020:
-        raise ValueError("Ctrl+Space는 빠른 입력에서 사용합니다.")
+    if other is not None and modifier | key == other:
+        raise ValueError(f"{other_name}({hotkey_text(other)})와 같은 키입니다. 다른 키를 입력하세요.")
     return modifier | key
 
 
@@ -127,6 +128,14 @@ def _decode_offset(raw: str | None) -> tuple[int, int]:
     return DEFAULT_OFFSET
 
 
+def _stored_hotkey(raw, default: int) -> int:
+    try:
+        value = int(raw)
+    except (ValueError, TypeError):
+        return default
+    return default if value & ~0x7FFFF or not value & 0x70000 or not 0 < value & 0xFFFF <= 0xFE else value
+
+
 @dataclass(frozen=True)
 class OverlaySettings:
     """``side`` is kept for older readers and is always the left/right half of ``anchor``."""
@@ -135,6 +144,7 @@ class OverlaySettings:
     content: int = 3
     side: str = "right"
     hotkey: int = DEFAULT_HOTKEY
+    quick_hotkey: int = DEFAULT_QUICK_HOTKEY
     hover_transparency: int = 85
     preparation_limit: int = 5
     anchor: str = ""
@@ -162,13 +172,11 @@ class OverlaySettings:
         placement = store.get_setting("overlay_placement", "0")
         content = store.get_setting("overlay_content", "3")
         side = store.get_setting("overlay_side", "right")
-        raw = store.get_setting("overlay_hotkey", str(DEFAULT_HOTKEY))
-        try:
-            hotkey = int(raw)
-            if hotkey & ~0x7FFFF or not hotkey & 0x70000 or not 0 < hotkey & 0xFFFF <= 0xFE or hotkey == 0x20020:
-                hotkey = DEFAULT_HOTKEY
-        except (ValueError, TypeError):
-            hotkey = DEFAULT_HOTKEY
+        hotkey = _stored_hotkey(store.get_setting("overlay_hotkey", str(DEFAULT_HOTKEY)), DEFAULT_HOTKEY)
+        quick_hotkey = _stored_hotkey(store.get_setting("overlay_quick_hotkey", str(DEFAULT_QUICK_HOTKEY)),
+                                      DEFAULT_QUICK_HOTKEY)
+        if hotkey == quick_hotkey:  # two actions on one key cannot both be registered: the defaults win
+            hotkey, quick_hotkey = DEFAULT_HOTKEY, DEFAULT_QUICK_HOTKEY
         raw_transparency = store.get_setting("overlay_hover_transparency", "85")
         try:
             transparency = int(raw_transparency)
@@ -181,7 +189,7 @@ class OverlaySettings:
         rule = store.get_setting("overlay_screen_rule", "last")
         return cls(placement=int(placement) if placement in ("0", "1", "2") else 0,
                    content=int(content) if content in ("0", "1", "2", "3") else 3,
-                   side=side if side in ("left", "right") else "right", hotkey=hotkey,
+                   side=side if side in ("left", "right") else "right", hotkey=hotkey, quick_hotkey=quick_hotkey,
                    hover_transparency=transparency if 0 <= transparency <= 100 else 85, preparation_limit=limit,
                    anchor=anchor if anchor in ANCHORS else "",
                    offset=_decode_offset(store.get_setting("overlay_offset")),

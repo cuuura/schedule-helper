@@ -95,6 +95,7 @@ class UiIdentifierTests(unittest.TestCase):
         for name in ("prefs.sectionToggle.notify", "prefs.sectionToggle.panel", "prefs.sectionToggle.workday",
                      "prefs.hotkey", "prefs.workspaceReset", "prefs.resetCleanupRetry", "prefs.workEnd", "prefs.login",
                      "prefs.error.workEnd", "prefs.error.hotkey", "prefs.error.stages", "prefs.error.quiet",
+                     "prefs.quickHotkey", "prefs.error.quickHotkey", "prefs.warn.quickHotkey",
                      "prefs.error.login", "prefs.error.screenRule", "prefs.error.heightStep", "prefs.error.widthStep",
                      "prefs.monitorMap", "prefs.screenMonitor", "prefs.returnOriginal", "prefs.error.transmissionPolicy",
                      "settings.resetDefaults.general",
