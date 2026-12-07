@@ -41,7 +41,7 @@ _CODEX_STATUSES = {
     "unavailable": "Codex CLI를 실행하지 못함",
     "unsigned_cli": "공식 OpenAI 게시자 서명 확인 실패",
     "native_required": "Windows 네이티브 Codex CLI 필요",
-    "unsupported_cli": "Codex CLI 버전 불일치 (정확히 0.174.0 필요)",
+    "unsupported_cli": "Codex CLI 버전이 낮거나 읽을 수 없음 (0.174.0 이상 필요)",
     "isolation": "Codex 실행 격리 확인 실패",
     "login_closed": "Codex 구독 로그인 미완료",
     "timeout": "Codex CLI 응답 제한 시간 초과",
@@ -229,7 +229,16 @@ def _describe(provider, operation, label, record, connection_version):
     if (check := record.get("isolation_check")):
         label = "응답 차단 사유" if response_blocked else "격리 확인"
         lines.append(f"  {label} · {_isolation_checks(provider)[check]} [{check}]")
-    if (metadata := record.get("metadata_status")):
+    if provider == CODEX:
+        from .codex import SUPPORTED_VERSION, parse_version, version_problem
+
+        if status == "unsupported_cli":
+            lines.append(f"  버전 안내 · {version_problem(version) or '0.174.0 이상 필요'}")
+        elif (version and record.get("isolation_check") and (key := parse_version(version))
+              and key > parse_version(SUPPORTED_VERSION)):
+            lines.append(f"  버전 안내 · 설치된 Codex {version}은 앱이 검증하지 않은 버전입니다 "
+                         f"(검증 {SUPPORTED_VERSION}) · {SUPPORTED_VERSION}으로 맞추면 확인할 수 있습니다")
+    if (metadata := record.get("metadata_status")) and not (provider == CODEX and status == "unsupported_cli"):
         lines.append(f"  Codex 연결 진단 · {_METADATA[metadata]} [{metadata}]")
     if "custom_config_ignored" in record:
         lines.append(f"  사용자 설정 경로 지정 감지 · {_yes_no(record['custom_config_ignored'])}")

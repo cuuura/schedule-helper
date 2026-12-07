@@ -695,7 +695,9 @@ class AiSettings(QGroupBox):
         if codex:
             if outcome != "cancelled":
                 self.codex_setup.setVisible(outcome not in {"verified", "unsupported_platform"})
-                specific = CAPABILITY_CHECKS.get(details.get("isolation_check"))
+                from .codex import check_message
+
+                specific = check_message(details.get("version"), details.get("isolation_check")) or None
                 if outcome == "unsupported_cli":
                     reason = (details.get("version_problem") or message) + " ‘Codex 설치·로그인 안내…’를 확인하세요."
                 elif self._codex_preflight_confirmed:

@@ -67,7 +67,7 @@ CAPABILITY_CHECKS = {
     "response_mcp": "응답 중 외부 도구 호출 또는 입력 요청을 나타내는 이벤트가 도착했습니다.",
     "response_account": "응답 중 이 분석에서 허용하지 않은 Codex 계정 상태 이벤트가 도착했습니다.",
     "response_moderation": "공급자가 응답의 표시를 제한해 등록을 중단했습니다.",
-    "version": "검증된 공식 Codex CLI 버전이 필요합니다.",
+    "version": "검증된 버전(0.174.0) 이상의 공식 Codex CLI가 필요합니다.",
 }
 
 

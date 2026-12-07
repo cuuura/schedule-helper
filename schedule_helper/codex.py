@@ -23,25 +23,53 @@ _METADATA_MESSAGES = {
 }
 
 
-def _newer(version, reference):
-    def parts(text):
-        return tuple(int(piece) for piece in re.findall(r"[0-9]+", text.split("-")[0])[:3])
+_PARSED = re.compile(r"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?")
 
-    try:
-        return parts(version) > parts(reference)
-    except ValueError:
-        return False
+
+def parse_version(text):
+    """A sortable key for a Codex CLI version, or None when the text is not a readable x.y.z[-tag].
+
+    A pre-release tag sorts below the same number's release; unreadable text never compares as supported.
+    """
+    match = _PARSED.fullmatch(text) if isinstance(text, str) else None
+    if match is None:
+        return None
+    numbers = tuple(int(piece) for piece in match.groups()[:3])
+    if match[4] is None:
+        return numbers, (1,)
+    return numbers, (0, *((0, int(tag), "") if tag.isdigit() else (1, 0, tag) for tag in match[4].split(".")))
+
+
+def version_supported(version):
+    key = parse_version(version)
+    return key is not None and key >= parse_version(SUPPORTED_VERSION)
 
 
 def version_problem(version):
-    """Why an installed Codex CLI cannot be used: only the exact tested release works. None when it matches."""
-    if version == SUPPORTED_VERSION:
+    """Why an installed Codex CLI cannot be used: it must be the verified release or newer. None when it can."""
+    if version_supported(version):
         return None
-    installed = f"설치됨 {version}" if version else "설치된 버전을 읽지 못함"
-    advice = f"{SUPPORTED_VERSION}으로 맞춰 다시 설치하세요."
-    if version and _newer(version, SUPPORTED_VERSION):
-        advice = f"더 높은 버전은 아직 검증하지 않았습니다. {SUPPORTED_VERSION}으로 낮추고 자동 업데이트를 끄세요."
-    return f"{installed} · 필요 {SUPPORTED_VERSION}(정확히 일치) · {advice}"
+    if not version:
+        return f"설치된 버전을 읽지 못함 · {SUPPORTED_VERSION} 이상 필요 · Codex를 업데이트한 뒤 다시 확인하세요."
+    if parse_version(version) is None:
+        return (f"설치된 버전 형식을 해석하지 못함({str(version)[:40]}) · {SUPPORTED_VERSION} 이상 필요 · "
+                "Codex를 업데이트한 뒤 다시 확인하세요.")
+    return (f"설치됨 {version} · {SUPPORTED_VERSION} 이상 필요 · Codex를 업데이트하세요"
+            "(예: npm install -g @openai/codex@latest, 또는 공식 안내의 설치 방법).")
+
+
+def unverified_version_note(version, check):
+    """Extra explanation when a check fails on a release newer than the one this app was verified with."""
+    key = parse_version(version)
+    if key is None or key <= parse_version(SUPPORTED_VERSION) or not check:
+        return ""
+    return (f"설치된 Codex {version}은 아직 앱이 검증하지 않은 방식으로 응답했습니다. 검증된 {SUPPORTED_VERSION}으로 맞추려면 "
+            f"Codex를 {SUPPORTED_VERSION}으로 다시 설치하고 자동 업데이트를 끄세요. 실패한 검사 · {check}")
+
+
+def check_message(version, check):
+    """The failed check's description, followed by the unverified-version note when it applies."""
+    return " ".join(filter(None, (CAPABILITY_CHECKS.get(check), unverified_version_note(version, check))))
 
 
 @dataclass(frozen=True)
@@ -74,8 +102,10 @@ def open_registration_session(deadline, *, max_line, base_instructions, required
         work = Path(location)
         with _signed_installation(work, deadline) as path:
             version = _installed_version(path, work, _environment(str(work)), deadline)
-            if version != SUPPORTED_VERSION:
-                raise CodexCapabilityError("version")
+            if version_problem(version):
+                failure = CodexCapabilityError("version")
+                failure.cli_version = version
+                raise failure
             if required_version is not None and version != required_version:
                 raise ProcessInterrupted("version_changed")
             try:
@@ -84,10 +114,15 @@ def open_registration_session(deadline, *, max_line, base_instructions, required
                 raise CodexCapabilityError("profile") from None
             if profile is None or not profile.is_dir():
                 raise ProcessInterrupted("auth")
-            with restricted_session(path, profile, work, deadline, require_subscription=True, handoff=True,
-                                    base_instructions=base_instructions, max_line=max_line) as (pipe, thread, next_id):
-                pipe.verified_cli_version = version
-                yield pipe, thread, next_id
+            try:
+                with restricted_session(path, profile, work, deadline, require_subscription=True, handoff=True,
+                                        base_instructions=base_instructions, max_line=max_line) as (pipe, thread, next_id):
+                    pipe.verified_cli_version = version
+                    yield pipe, thread, next_id
+            except ProcessInterrupted as failure:
+                if getattr(failure, "cli_version", None) is None:
+                    failure.cli_version = version
+                raise
 
 
 def _candidates():
@@ -173,15 +208,19 @@ def _integration_status(path, work, profile, deadline):
     version = None
     try:
         version = _installed_version(path, str(work), _environment(str(work)), deadline)
-        if version != SUPPORTED_VERSION:
+        if version_problem(version):
             raise CodexCapabilityError("version")
         inspect_restricted_session(path, profile, work, deadline, require_subscription=True)
     except (OSError, ProcessInterrupted) as error:
         check = getattr(error, "isolation_check", None)
         code = error.code if isinstance(error, ProcessInterrupted) else "cli_error"
         subscription = getattr(error, "subscription_verified", False) is True
-        message = ("ScheduleHelper 전용 Codex 프로필에서 ChatGPT 구독 로그인이 필요합니다." if code == "auth"
-                   else CAPABILITY_CHECKS.get(check, "ScheduleHelper 전용 Codex 세션의 검증을 완료하지 못했습니다."))
+        if code == "auth":
+            message = "ScheduleHelper 전용 Codex 프로필에서 ChatGPT 구독 로그인이 필요합니다."
+        elif check == "version":
+            message = version_problem(version)
+        else:
+            message = check_message(version, check) or "ScheduleHelper 전용 Codex 세션의 검증을 완료하지 못했습니다."
         if subscription:
             message = f"ScheduleHelper 전용 프로필 로그인 확인 · {message}"
         metadata = "cancelled" if code == "cancelled" else "policy" if check else "failed"
@@ -209,8 +248,8 @@ def _read_status(path, work, deadline):
         login = "기본 Codex CLI는 로그아웃 상태입니다."
     else:
         login = "기본 Codex CLI의 ChatGPT 로그인 상태를 확인하지 못했습니다."
-    if version != SUPPORTED_VERSION:
-        return CodexStatus(True, signed_in, version, f"{login} 지원되는 공식 Codex {SUPPORTED_VERSION} 설치가 필요합니다.",
+    if problem := version_problem(version):
+        return CodexStatus(True, signed_in, version, f"{login} {problem}",
                            metadata_status="unverified", status_code="unsupported_cli", isolation_check="version")
 
     profile = Path(work) / "empty-auth-profile"
@@ -221,7 +260,7 @@ def _read_status(path, work, deadline):
         check = getattr(error, "isolation_check", None)
         code = error.code if isinstance(error, ProcessInterrupted) else "cli_error"
         result = "cancelled" if code == "cancelled" else "policy" if code == "isolation" else "failed"
-        return CodexStatus(True, signed_in, version, f"{login} {CAPABILITY_CHECKS.get(check, _METADATA_MESSAGES[result])}",
+        return CodexStatus(True, signed_in, version, f"{login} {check_message(version, check) or _METADATA_MESSAGES[result]}",
                            metadata_status=result, status_code=code, isolation_check=check)
     return CodexStatus(True, signed_in, version,
                        f"{login} 이 앱에서 분석하려면 ScheduleHelper 전용 Codex 프로필에 로그인하세요.",

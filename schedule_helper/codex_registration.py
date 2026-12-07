@@ -84,17 +84,29 @@ _REGISTRATION_INSTRUCTIONS = INSTRUCTIONS + (
 class CodexRegistrationError(ValueError):
     """A fixed product message that does not disclose a provider payload or response."""
 
-    def __init__(self, code, *, isolation_check=None):
+    def __init__(self, code, *, isolation_check=None, cli_version=None):
         self.code = code if code in _MESSAGES else 'cli_error'
         self.isolation_check = None
+        self.cli_version = None
         message = _MESSAGES[self.code]
         if self.code in ('isolation', 'isolation_unverified') and isinstance(isolation_check, str):
             from .codex_capabilities import CAPABILITY_CHECKS
 
             if detail := CAPABILITY_CHECKS.get(isolation_check):
                 self.isolation_check = isolation_check
-                message += ' ' + detail
+                problem = codex.version_problem(cli_version) if isolation_check == 'version' else None
+                message = f'Codex 분석을 시작하지 못했습니다. {problem}' if problem else f'{message} {detail}'
         super().__init__(message)
+        self.add_version(cli_version)
+
+    def add_version(self, version):
+        """Remember the CLI release of the process that failed; a release newer than the verified one is explained."""
+        if version is None or self.cli_version is not None:
+            return
+        self.cli_version = version
+        if self.isolation_check not in (None, 'version'):
+            if note := codex.unverified_version_note(version, self.isolation_check):
+                self.args = (f'{self.args[0]} {note}',)
 
 
 def analyze_receipt(text, images=(), *, timeout=150.0, cancel=None, transmission_guard=None,
@@ -116,11 +128,12 @@ def analyze_receipt(text, images=(), *, timeout=150.0, cancel=None, transmission
             return _read_source_receipt(_JsonLines(pipe, deadline), _identifier(thread_id), next_request_id,
                                         _input_parts(text, images), transmission_guard, on_source_attempt)
     except CodexRegistrationError as failure:
-        failure.cli_version = observed_version
+        failure.add_version(observed_version)
         raise
     except ProcessInterrupted as failure:
         code = 'isolation_unverified' if failure.code == 'isolation' else failure.code
-        raise CodexRegistrationError(code, isolation_check=getattr(failure, 'isolation_check', None)) from None
+        raise CodexRegistrationError(code, isolation_check=getattr(failure, 'isolation_check', None),
+                                     cli_version=getattr(failure, 'cli_version', None)) from None
     except OSError:
         raise CodexRegistrationError('cli_error') from None
 

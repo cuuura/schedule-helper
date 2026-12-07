@@ -155,8 +155,9 @@ class CodexVersionTests(Base):
         self.assertIsNone(version_problem("0.174.0"))
         older = version_problem("0.165.0")
         self.assertIn("설치됨 0.165.0", older)
-        self.assertIn("필요 0.174.0(정확히 일치)", older)
-        self.assertIn("낮추고", version_problem("0.180.1"))
+        self.assertIn("0.174.0 이상 필요", older)
+        self.assertIn("업데이트", older)
+        self.assertIsNone(version_problem("0.180.1"))  # CV-01: newer releases pass the version check
 
     @skipIf(QApplication is None, "Qt requires PySide6")
     def test_op03_unsupported_version_is_a_failure_with_the_install_guide_first(self):
@@ -175,7 +176,7 @@ class CodexVersionTests(Base):
             while settings._connection_mask is not None and time.monotonic() < end:
                 pump(0.05)
         text = settings.codex_status.text()
-        self.assertIn("필요 0.174.0(정확히 일치)", text)
+        self.assertIn("0.174.0 이상 필요", text)
         self.assertNotIn("자료 전송 없음", text)
         self.assertTrue(settings.codex_setup.isVisibleTo(settings))
         self.assertIsNone(self.store.get_setting("codex_login_verified_utc"))

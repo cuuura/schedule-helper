@@ -116,12 +116,12 @@ class CodexStatusTests(unittest.TestCase):
                 self.assertEqual(status.isolation_check, "filesystem" if error is denied else None)
 
     def test_app_profile_reports_unsupported_installed_version_before_starting_app_server(self):
-        with (TemporaryDirectory() as folder, patch.object(codex, "_installed_version", return_value="0.176.0-alpha.25"),
+        with (TemporaryDirectory() as folder, patch.object(codex, "_installed_version", return_value="0.165.0"),
               patch.object(codex, "inspect_restricted_session") as inspect):
             profile = Path(folder)
             result = codex._integration_status(Path("codex.exe"), profile, profile, Deadline(2, None))
         inspect.assert_not_called()
-        self.assertEqual((result.version, result.isolation_check), ("0.176.0-alpha.25", "version"))
+        self.assertEqual((result.version, result.isolation_check), ("0.165.0", "version"))
         self.assertFalse(result.analysis_available)
 
     def test_windows_npm_global_install_discovers_the_native_binary(self):

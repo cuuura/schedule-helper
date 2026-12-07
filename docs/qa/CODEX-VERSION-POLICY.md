@@ -19,3 +19,26 @@
 | CV-07 | 회귀 | 전체 회귀, `windows_python.smoke`, `verify_codex_period_ui.py`·`live_registration_acceptance.py`의 버전 가정, 패키지 스모크 문구 시험 유지 | 회귀 |
 
 **실기로 남길 것:** 0.174.0보다 높은 실제 Codex CLI에서 격리 검사가 통과하는지(통과하지 않으면 그 검사를 새 버전에 맞게 보완하는 후속 작업이 필요하다).
+
+
+## 실행 기록 (Sol, 2026-12-08)
+
+- 변경 전: `tests/test_codex_version_policy.py`(20건)와 `test_qt_codex_registration.py`의 CV-06 시험을 먼저 만들어 0e69caf 코드에서 실행했다 → 20건 중 18건 실패·오류(기존 정확 일치 규칙·문구). 변경 후 같은 시험 전부 통과.
+- 사용자 보고 사례(RC20, Codex 0.163.0, 전용 프로필 없음): 설정은 `unsupported_cli`(OP-03)로 "확인됨"을 보이지 않았다. 다만 문구가 "필요 0.174.0(정확히 일치)"였고 진단 복사는 "버전 불일치 (정확히 0.174.0 필요)" + "격리 미검증"만 보였다. 이제 둘 다 "설치됨 0.163.0 · 0.174.0 이상 필요 · Codex를 업데이트하세요(…)"를 보이고, 진단 복사의 "격리 미검증" 줄은 버전 미달에서 뺐다.
+- 구현: `codex.py`(`parse_version`·`version_supported`·`version_problem`·`unverified_version_note`·`check_message`; 전용 프로필·기본 프로필·등록 세션의 `!=` 비교 제거), `codex_registration.py`(`CodexRegistrationError.cli_version`·`add_version`), `claude.py`·`qt_input.py`(세션 차단 안내에 버전 전달), `ai_diagnostics.py`, `qt_ai_settings.py`. 격리 검사(`inspect_restricted_session`·`restricted_session`)와 `required_version` 동일성 검사는 그대로다.
+
+| ID | 변경 전(0e69caf) | 변경 후 |
+|---|---|---|
+| CV-01 | 0.174.1·0.180.0·1.0.0이 `version_problem`에서 막힘, 세션 시작 전 `CodexCapabilityError("version")` | 모두 통과해 격리 검사(`inspect_restricted_session`/`restricted_session`)까지 진행(단위 4건) |
+| CV-02 | "필요 0.174.0(정확히 일치)" 문구, 등록 실패는 "검증된 공식 Codex CLI 버전이 필요합니다." | "설치됨 0.163.0 · 0.174.0 이상 필요 · Codex를 업데이트하세요", 세션·원본 전송 0회, 설정·진단 복사·빠른 입력 동일 |
+| CV-03 | 높은 버전이 막히는 이유는 "낮추고 자동 업데이트를 끄세요"뿐, 실패 검사 미표시 | 검사 설명 + "설치된 Codex 0.180.0은 아직 앱이 검증하지 않은 방식으로 응답했습니다 … 실패한 검사 · protocol_features", 전송 0회 |
+| CV-04 | 시험판·이상 문자열 구분 없음 | 비교 키(숫자 3개, 시험판은 같은 번호 정식판보다 낮음), 읽지 못하면 차단·이유 표시 |
+| CV-05 | `version_changed` 차단 | 동일(시험으로 고정) |
+| CV-06 | 설정·진단·빠른 입력에 "정확히" 문구, 진단에 "격리 미검증" | 새 문구로 일관, 높은 버전 실패 안내 끝에 검사 이름, 진단에 버전 안내 줄 |
+| CV-07 | 회귀 1228건 | 1249건(새 21건) 통과, `windows_python.smoke` 통과. `verify_codex_period_ui`·`live_registration_acceptance`·`codex_*_smoke`는 `SUPPORTED_VERSION`(0.174.0) 일치만 쓰므로 수정 없음, CI는 설치 버전을 고정하지 않고 합성 시험만 실행 |
+
+**기존 시험 수정:** `test_operations_fixes`(OP-03 문구 2곳, 0.180.1은 이제 통과), `test_codex`(0.176.0-alpha.25는 이제 통과하므로 0.165.0으로 교체).
+
+**캡처:** 스크래치패드 `codex-version\caps\` (`old-0.163.png`, `new-0.180-protocol_features.png`). 오프스크린 Qt에 한글 글꼴이 없어 글자는 네모로 보이므로 배치만 확인했고, 문구는 `text()`로 확인했다.
+
+**실기로 남김:** 0.174.0보다 높은 실제 Codex CLI에서 격리 검사 통과 여부, 위 업데이트 안내 명령(`npm install -g @openai/codex@latest`)이 사용자 설치 방식에 맞는지.

@@ -1501,7 +1501,8 @@ class QuickInput(QDialog):
             if error:
                 from .codex_registration import CodexRegistrationError
                 if isinstance(error, CodexRegistrationError):
-                    disable_ai_for_session(error.code, isolation_check=error.isolation_check, engine=CODEX)
+                    disable_ai_for_session(error.code, isolation_check=error.isolation_check, engine=CODEX,
+                                            cli_version=error.cli_version)
                 self._report_analysis(attempt, getattr(error, "code", "failed"), error=error)
                 self.store.mark_analysis_failed(attempt.source_id, attempt.revision)
                 self.reload()

@@ -266,6 +266,32 @@ class CodexQuickInputTests(TestCase):
         self.assertEqual(self.store.source(self.dialog.source_id)["input"], TYPED_PERIOD)
         self.assertFalse(self.store.tasks())
 
+    def test_cv06_version_policy_messages_in_quick_input_and_copied_report(self):
+        from schedule_helper import codex
+        from schedule_helper.codex_capabilities import CAPABILITY_CHECKS, CodexCapabilityError
+
+        clipboard = QApplication.clipboard()
+        self.addCleanup(clipboard.setText, clipboard.text())
+        for version, check, expected in (("0.180.0", "protocol_features", "아직 앱이 검증하지 않은"),
+                                         ("0.163.0", "version", "0.174.0 이상 필요")):
+            with self.subTest(version=version):
+                self._open_typed_period()
+                failure = CodexCapabilityError(check)
+                failure.cli_version = version
+                with (self._synthetic_capability(), patch.object(codex, "open_registration_session", side_effect=failure)):
+                    self._analyze(self.dialog.analyze_button.click)
+                text = self.dialog.message.text()
+                self.assertIn(expected, text)
+                self.assertIn(version, text)
+                if check != "version":
+                    self.assertTrue(text.endswith(check), text)
+                self.dialog.copy_diagnostics.click()
+                copied = clipboard.text()
+                self.assertIn(f"[{check}]", copied)
+                self.assertIn(version, copied)
+                self.assertNotIn("정확히", copied)
+                self.assertFalse(self.store.tasks())
+
     def test_response_isolation_and_cli_failure_are_distinct_in_quick_input_and_copied_report(self):
         from schedule_helper import claude, codex
         from schedule_helper._claude_process import ProcessInterrupted
