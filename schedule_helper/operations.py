@@ -98,6 +98,12 @@ def check_details(original, due, details, recheck, status, recheck_time):
     """Validate every typed field in form order before any confirmation; returns the deadline change caption."""
     _, _, change = deadline_change(original, due, details.get("due_time"))
     field_day(details.get("internal_due"), "internal", "내부 취합 마감 날짜")
+    if "memo" in details:
+        from .task_semantics import clean_memo
+        try:
+            clean_memo(details["memo"])
+        except ValueError as error:
+            raise FieldError("memo", str(error)) from None
     if (status or original["status"]) == "기다리는 중":
         if not field_day(recheck, "recheck", "재확인 날짜"):
             raise FieldError("recheck", "기다리는 중 상태에는 재확인 날짜가 필요합니다.")
@@ -146,6 +152,10 @@ def _unchanged(store, original, title, due, cutoff, internal, details, category,
         return False
     if "anchor_event_id" in details and details["anchor_event_id"] != plan.get("anchor_event_id"):
         return False
+    if "memo" in details:
+        from .task_semantics import clean_memo
+        if clean_memo(details["memo"]) != (original.get("memo") or ""):
+            return False
     return details.get("importance", original.get("importance")) == original.get("importance")
 
 
@@ -221,6 +231,9 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
             save_deadline(db, task_id, "user" if due else None, retain_estimate=True)
         if "importance" in details:
             save_importance(db, task_id, details["importance"])
+        if "memo" in details:
+            from .task_semantics import save_memo
+            save_memo(db, task_id, details["memo"])
         db.execute("INSERT INTO task_history(task_id,title,event,at_utc) VALUES(?,?,?,?)",
                    (task_id,title,event,_utc_now()))
         return record_task_change(db, task_id, before, "detail")

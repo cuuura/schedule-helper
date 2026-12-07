@@ -47,10 +47,19 @@ def fit_window_to_screen(window, screen=None):
               max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)))
 
 
+class ManualFields(tuple):
+    """``(title, due)`` of the manual registration form; ``extra`` holds the optional fields (due_time, category, importance)."""
+    extra: dict
+
+
 def manual_fields(parent, title="", due=""):
     from datetime import date
     from PySide6.QtCore import QDate
-    from PySide6.QtWidgets import QCalendarWidget, QDialogButtonBox, QMenu, QToolButton, QWidgetAction
+    from PySide6.QtWidgets import (QCalendarWidget, QComboBox, QDialogButtonBox, QMenu, QToolButton,
+                                   QWidgetAction)
+    from .relative_dates import parse_typed_date
+    from .task_semantics import IMPORTANCE_LABELS
+    store = getattr(parent, "store", None)
     dialog = QDialog(parent)
     dialog.setWindowTitle("직접 등록")
     form = QFormLayout(dialog)
@@ -58,7 +67,8 @@ def manual_fields(parent, title="", due=""):
     name.setMinimumWidth(320)
     name.setMaxLength(200)
     deadline = QLineEdit(due or "")
-    deadline.setPlaceholderText("YYYY-MM-DD · 기한이 없으면 비워 두세요")
+    deadline.setObjectName("manual.due")
+    deadline.setPlaceholderText("2027-01-05 · 1/5 · 2027년 1월 5일 · 기한이 없으면 비워 두세요")
     form.addRow("업무명", name)
     date_row = QHBoxLayout()
     date_row.addWidget(deadline)
@@ -74,7 +84,8 @@ def manual_fields(parent, title="", due=""):
         deadline.setText(day.toString("yyyy-MM-dd"))
         menu.close()
     def show_day():
-        selected = QDate.fromString(deadline.text(), "yyyy-MM-dd")
+        parsed = parse_typed_date(deadline.text(), current_day())
+        selected = QDate(parsed[0].year, parsed[0].month, parsed[0].day) if parsed else QDate()
         calendar.setSelectedDate(selected if selected.isValid() else QDate.currentDate())
     calendar.clicked.connect(set_day)
     calendar.activated.connect(set_day)
@@ -83,11 +94,35 @@ def manual_fields(parent, title="", due=""):
     picker.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
     date_row.addWidget(picker)
     form.addRow("실제 마감", date_row)
+    clock_row = QWidget()  # inside a holder, so the form's own direct children stay the title and date fields
+    clock_layout = QHBoxLayout(clock_row)
+    clock_layout.setContentsMargins(0, 0, 0, 0)
+    clock = QLineEdit()
+    clock.setObjectName("manual.dueTime")
+    clock.setAccessibleName("마감 시각")
+    clock.setPlaceholderText("HH:MM · 선택")
+    clock.setMaximumWidth(120)
+    clock_layout.addWidget(clock)
+    clock_layout.addStretch()
+    form.addRow("마감 시각", clock_row)
+    category = QComboBox()
+    category.setObjectName("manual.category")
+    category.setAccessibleName("업무 구분")
+    category.addItem("미분류", "")
+    for row in store.categories() if store is not None else ():
+        category.addItem(row["name"], row["name"])
+    form.addRow("업무 구분", category)
+    importance = QComboBox()
+    importance.setObjectName("manual.importance")
+    importance.setAccessibleName("중요도")
+    importance.addItems(IMPORTANCE_LABELS)
+    form.addRow("중요도", importance)
     actions = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
     actions.button(QDialogButtonBox.Save).setText("등록")
     actions.button(QDialogButtonBox.Cancel).setText("취소")
     error = QLabel()
     form.addRow(error)
+    chosen = {}
     def submit():
         from .desktop_store import _title
         try:
@@ -96,29 +131,48 @@ def manual_fields(parent, title="", due=""):
             error.setText(str(problem))
             return
         value = deadline.text().strip()
-        try:
-            if value and date.fromisoformat(value).isoformat() != value:
-                raise ValueError
-        except ValueError:
-            error.setText("마감일을 YYYY-MM-DD 형식으로 입력하세요.")
+        today = current_day()
+        parsed = parse_typed_date(value, today) if value else None
+        if value and parsed is None:
+            error.setText("마감일을 YYYY-MM-DD 형식으로 입력하세요. (2027년 1월 5일, 2027/1/5, 1/5도 됩니다)")
             return
-        if value:
-            today = current_day()
-            if not today.year - 1 <= int(value[:4]) <= today.year + 5:
+        day, assumed_year = parsed if parsed else (None, False)
+        if day:
+            if not today.year - 1 <= day.year <= today.year + 5:
                 error.setText(f"마감일은 {today.year - 1}년부터 {today.year + 5}년 사이로 입력하세요.")
                 return
-            if date.fromisoformat(value) < today and QMessageBox.question(
-                dialog, "직접 등록", "이미 지난 날짜입니다. 이대로 등록할까요?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            ) != QMessageBox.Yes:
+        time_text = clock.text().strip()
+        if time_text:
+            from .operations import FieldError, field_clock
+            try:
+                field_clock(time_text, "cutoff", "마감 시각")
+            except FieldError as problem:
+                error.setText(str(problem))
                 return
+            if day is None:
+                error.setText("마감 시각과 함께 마감 날짜를 입력하세요.")
+                return
+        if day and day < today:
+            asked = (f"{day.month}월 {day.day}일을 올해({day.year}년)로 읽었는데 이미 지난 날짜입니다. 이대로 등록할까요?"
+                     if assumed_year else "이미 지난 날짜입니다. 이대로 등록할까요?")
+            if QMessageBox.question(dialog, "직접 등록", asked, QMessageBox.Yes | QMessageBox.No,
+                                    QMessageBox.No) != QMessageBox.Yes:
+                return
+        if store is not None and store.find_duplicate_task(name.text(), day.isoformat() if day else None) and \
+                QMessageBox.question(dialog, "직접 등록", "같은 업무가 이미 있습니다 · 그래도 등록할까요?",
+                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        chosen["due"] = day.isoformat() if day else None
         error.setText("")
         dialog.accept()
     actions.accepted.connect(submit)
     actions.rejected.connect(dialog.reject)
     form.addRow(actions)
     if dialog.exec() == QDialog.Accepted:
-        return name.text().strip(), deadline.text().strip() or None
+        result = ManualFields((name.text().strip(), chosen["due"]))
+        result.extra = {"due_time": clock.text().strip() or None, "category": category.currentData() or None,
+                        "importance": importance.currentIndex()}
+        return result
     return None
 
 
@@ -1802,7 +1856,8 @@ class QuickInput(QDialog):
         fields = manual_fields(self, proposal.get("title") or " ".join(first_line.split())[:200], self.confirmed.get(pos,
             proposal.get("due_date") if proposal.get("date_grounded") else None))
         if fields:
-            title, due = fields
+            title, due = fields[:2]
+            extra = getattr(fields, "extra", {})
             if self.source_id:
                 if not self._confirm_registration("\n".join(filter(None, (title, due))),
                                                   selected_positions=(pos,) if pos is not None else (),
@@ -1813,7 +1868,7 @@ class QuickInput(QDialog):
                     return
                 try:
                     added = self.store.register_source_manually(
-                        self.source_id, title, due, position=pos, annual_choice=annual,
+                        self.source_id, title, due, position=pos, annual_choice=annual, **extra,
                     )
                 except ValueError as exc:
                     self.message.setText(str(exc))
@@ -1822,7 +1877,7 @@ class QuickInput(QDialog):
                     self.message.setText("등록할 제안을 선택하세요.")
                     return
             else:
-                self.store.add_manual(title, due)
+                self.store.add_manual(title, due, **extra)
             self.updated.emit()
             self.accept()
         elif typed and self.source_id:

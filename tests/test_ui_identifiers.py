@@ -53,6 +53,11 @@ class UiIdentifierTests(unittest.TestCase):
             action.trigger()
             self.assertEqual(self.window.section, text)
 
+    def test_day_list_midnight_notice_has_an_identifier(self):
+        notice = self.unique("daily.todayChanged", QAbstractButton)
+        self.assertEqual(notice.text(), "오늘이 바뀌었습니다 · 오늘로 이동")
+        self.assertFalse(notice.isVisible())
+
     def test_masthead_ids_keep_the_visible_text_as_accessible_name(self):
         for name, texts in MASTHEAD.items():
             control = self.unique(name, QAbstractButton)

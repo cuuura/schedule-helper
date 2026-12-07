@@ -477,6 +477,7 @@ class OverlayController(QObject):
         self.today_source: Callable[[], date] = lambda: current_day()
         self._drawn_day: date | None = None
         self._snapshot: tuple[tuple[Any, str, str, str, int, str, str, str, str, str], ...] = ()
+        self._memos: dict[Any, str] = {}  # task id -> memo, shown only as the card tooltip
         self._urgent_count = 0
         self._complete_buttons: list[QPushButton] = []
         self._alert: QWidget | None = None
@@ -1757,13 +1758,14 @@ class OverlayController(QObject):
                           recheck_text(task.get("recheck_date"), task.get("recheck_time")), str(task.get("estimated_due") or ""),
                           str(task.get("recommended_finish") or "") if not task.get("due") else "",
                           f"{task['period_start']} ~ {task['period_end']}" if task.get("period_start") else "") for task in active)
+        memos = {task["id"]: str(task.get("memo") or "") for task in active if task.get("memo")}
         urgent = sum(bool(task.get("urgent_alert")) for task in active)
         if urgent != self._urgent_count:
             self._urgent_count = urgent
             for widget in (self.header, self.body, self._count):
                 _visual_state(widget, "urgent", urgent > 0)
-        if snapshot != self._snapshot or self.today_source() != self._drawn_day:
-            self._snapshot = snapshot
+        if snapshot != self._snapshot or memos != self._memos or self.today_source() != self._drawn_day:
+            self._snapshot, self._memos = snapshot, memos
             self._draw_tasks()
         self._update_count()
 
@@ -1842,6 +1844,9 @@ class OverlayController(QObject):
         card.setObjectName("taskCard")
         card.setProperty("tone", tone)
         card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        if self._memos.get(identifier):
+            from .qt_board import _tooltip, memo_tooltip_lines
+            card.setToolTip(_tooltip([title, *memo_tooltip_lines({"memo": self._memos[identifier]})]))
         row = QHBoxLayout(card)
         row.setContentsMargins(10, 7, 9, 7)
         labels = QVBoxLayout()

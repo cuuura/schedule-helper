@@ -20,6 +20,11 @@ _IMPORTANCE_SCHEMA = """CREATE TABLE IF NOT EXISTS task_importance (
     task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
     level INTEGER NOT NULL CHECK(level BETWEEN 0 AND 3)
 )"""
+_MEMO_SCHEMA = """CREATE TABLE IF NOT EXISTS task_memo (
+    task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    memo TEXT NOT NULL CHECK(length(memo) BETWEEN 1 AND 2000)
+)"""
+MEMO_LIMIT = 2000
 
 
 def has_table(db, name):
@@ -29,10 +34,12 @@ def has_table(db, name):
 def task_semantics_query(db):
     deadline = has_table(db, "task_deadline_data")
     importance = has_table(db, "task_importance")
+    memo = has_table(db, "task_memo")
     schedule, schedule_join = select_task_schedule(db)
     joins = (
         (" LEFT JOIN task_deadline_data dd ON dd.task_id=t.id" if deadline else "") +
-        (" LEFT JOIN task_importance tii ON tii.task_id=t.id" if importance else "") + schedule_join
+        (" LEFT JOIN task_importance tii ON tii.task_id=t.id" if importance else "") +
+        (" LEFT JOIN task_memo tm ON tm.task_id=t.id" if memo else "") + schedule_join
     )
     rule = "EXISTS(SELECT 1 FROM recurrence_occurrences ro WHERE ro.task_id=t.id)"
     if has_table(db, "recurrence_slots"):
@@ -42,7 +49,7 @@ def task_semantics_query(db):
     importance_value = "COALESCE(tii.level,p.priority,0)" if importance else "COALESCE(p.priority,0)"
     precision = ("CASE WHEN tr.period_start IS NOT NULL AND tr.period_end IS NOT NULL THEN 'period' ELSE 'undetermined' END"
                  if schedule_join else "'undetermined'")
-    fields = (f"{source} AS deadline_source, {importance_value} AS importance, "
+    fields = (f"{source} AS deadline_source, {importance_value} AS importance, {'tm.memo' if memo else 'NULL'} AS memo, "
               f"CASE WHEN d.due_date IS NULL THEN {precision} WHEN p.due_time IS NULL THEN 'date' ELSE 'datetime' END AS deadline_precision, " +
               ("dd.raw_expression AS deadline_raw,dd.estimated_due,dd.estimate_status" if deadline else
                "NULL AS deadline_raw,NULL AS estimated_due,NULL AS estimate_status") + f",{schedule}")
@@ -58,6 +65,28 @@ def save_importance(db, task_id, level):
                    (task_id, level))
     elif has_table(db, "task_importance"):
         db.execute("DELETE FROM task_importance WHERE task_id=?", (task_id,))
+
+
+def clean_memo(value):
+    """The memo as stored: line ends normalised, outer blank space dropped; '' when empty."""
+    if value is None:
+        return ""
+    if not isinstance(value, str) or "\0" in value:
+        raise ValueError("메모를 확인하세요.")
+    text = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(text) > MEMO_LIMIT:
+        raise ValueError(f"메모는 {MEMO_LIMIT:,}자까지 입력할 수 있습니다. (현재 {len(text):,}자)")
+    return text
+
+
+def save_memo(db, task_id, memo):
+    text = clean_memo(memo)
+    if text:
+        db.execute(_MEMO_SCHEMA)
+        db.execute("INSERT INTO task_memo VALUES (?,?) ON CONFLICT(task_id) DO UPDATE SET memo=excluded.memo",
+                   (task_id, text))
+    elif has_table(db, "task_memo"):
+        db.execute("DELETE FROM task_memo WHERE task_id=?", (task_id,))
 
 
 def save_deadline(db, task_id, origin=None, *, expression=None, source_id=None, position=None,
@@ -117,6 +146,8 @@ def deadline_note(task, today=None, overdue=""):
     day, clock = task.get("due", task.get("due_date")), task.get("due_time")
     if day:
         label = inferred_label(task) or DEADLINE_LABELS.get(task.get("deadline_source"))
+        if task.get("deadline_source") == "user" and not inferred_label(task):
+            label = None  # the user's own date needs no label on a list line (shown in the detail view)
         clock = clock or (day[11:16] if len(day) > 10 else None)
         if overdue and today:
             head, reason = split_overdue(overdue)

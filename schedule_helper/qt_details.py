@@ -197,6 +197,8 @@ def show_task(parent,store,task):
         category.addItem(task["category"] + " · 보관", task["category"])
     category.setCurrentIndex(max(0, category.findData(task["category"])))
     form.addRow("구분", category)
+    from .qt_board import category_legend
+    category.setToolTip(category_legend(store.categories()))
     due=entry("실제 마감",task["due"],"YYYY-MM-DD","due")
     annotations = []
     if label := DEADLINE_LABELS.get(task.get("deadline_source")):
@@ -232,6 +234,30 @@ def show_task(parent,store,task):
     internal=entry("내부 취합 마감",plan.get("internal_due"),"YYYY-MM-DD","internal")
     condition=entry("마감 조건",plan.get("condition"))
     completion=entry("완료 확인 문구",plan.get("completion_check"))
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    from .task_semantics import MEMO_LIMIT
+    memo=QPlainTextEdit(task.get("memo") or "")
+    memo.setObjectName("task.detail.memo")
+    memo.setAccessibleName("업무 메모")
+    memo.setPlaceholderText("이 업무에만 남기는 메모 (여러 줄 · 최대 2,000자). 원본 자료의 메모와는 별개입니다.")
+    memo.setFixedHeight(84)
+    memo.setTabChangesFocus(True)
+    form.addRow("메모",memo)
+    memo_note=QLabel()
+    memo_note.setObjectName("task.detail.error.memo")
+    memo_note.setAccessibleName("메모 오류")
+    memo_note.setStyleSheet("color:#B42318")
+    memo_note.setWordWrap(True)
+    memo_note.setTextFormat(Qt.TextFormat.PlainText)
+    memo_note.hide()
+    form.addRow(memo_note)
+    problems["memo"]=(memo,memo_note)
+    def memo_length():
+        size=len(memo.toPlainText().strip())
+        memo_note.setText(f"메모는 {MEMO_LIMIT:,}자까지 입력할 수 있습니다. (현재 {size:,}자)" if size>MEMO_LIMIT else "")
+        memo_note.setVisible(size>MEMO_LIMIT)
+    memo.textChanged.connect(memo_length)
     habits = QWidget()
     habit_form = QFormLayout(habits)
     habit_days = QSpinBox()
@@ -331,7 +357,7 @@ def show_task(parent,store,task):
                      "completion_check":completion.text(),"priority":priority.currentIndex() if priority.currentIndex()<3 else 0,
                      "importance":priority.currentIndex(),"lead_days":days.value(),
                      "anchor_task":anchor_value if isinstance(anchor_value,int) else None,
-                     "anchor_event":legacy_name,"anchor_event_id":academic_id}
+                     "anchor_event":legacy_name,"anchor_event_id":academic_id,"memo":memo.toPlainText()}
             change = check_details(task, due.text(), updated, recheck.text(), status.currentText(),
                                    check_clock.text().strip())
             if (status.currentText() == "끝남" and task["status"] != "끝남"

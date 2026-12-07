@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from html import escape
 
 from PySide6.QtCore import QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
     QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
@@ -69,11 +69,36 @@ def _tooltip(lines):
     return "<div>" + "<br>".join(escape(line) for line in lines) + "</div>"
 
 
+# Chips of these kinds do not carry a task id, so the category colour never applies to them.
+_NO_CATEGORY_KINDS = frozenset({"학사", "예상", "반복 예정"})
+_MEMO_TIP_LINES = 4
+_MEMO_TIP_CHARS = 160
+
+
+def category_legend(categories):
+    """Tooltip for a category chooser: what the calendar chip's left stripe means, with each colour."""
+    lines = ["달력 칩 왼쪽 줄의 색이 업무 구분 색입니다. 구분이 없으면 줄이 없습니다."]
+    lines += [f"■ {row['name']}  {row['color']}" for row in categories if row.get("color")]
+    return "\n".join(lines)
+
+
+def memo_tooltip_lines(task):
+    """The first lines of a task's memo for a card tooltip (cut with an ellipsis), or []."""
+    memo = (task.get("memo") or "").strip()
+    if not memo:
+        return []
+    lines = [line.strip() for line in memo.splitlines() if line.strip()]
+    shown = [line if len(line) <= _MEMO_TIP_CHARS else line[:_MEMO_TIP_CHARS - 1] + "…" for line in lines[:_MEMO_TIP_LINES]]
+    if len(lines) > _MEMO_TIP_LINES:
+        shown[-1] += " …"
+    return ["메모", *shown]
+
+
 class CalendarDay(QPushButton):
     """Native button with full event text available to assistive technology."""
 
     def __init__(self, day, events, *, current, selected, outside, overdue, today=None, closed=frozenset(), holiday="",
-                 parent=None):
+                 categories=None, parent=None):
         super().__init__(str(day.day), parent)
         self.day = day
         self.events = tuple(events)
@@ -84,6 +109,7 @@ class CalendarDay(QPushButton):
         self.today = today or (day if current else None)
         self.closed = closed
         self.holiday = holiday
+        self.categories = categories or {}  # task id -> (category name, colour) for the chip's left stripe
         self.neighbors = {}
         self.group = {}  # every cell of the grid: one of them is the Tab stop (roving focus)
         self.request = None  # callback(action, day, amount) for moves that leave the grid
@@ -96,7 +122,8 @@ class CalendarDay(QPushButton):
         weekday = _WEEKDAYS[day.weekday()]
         self.setAccessibleName(f"{day.year}년 {day.month}월 {day.day}일 {weekday}요일")
         states = [name for shown, name in ((current, "오늘"), (selected, "선택됨"), (outside, "다른 달"), (bool(holiday), holiday)) if shown]
-        details = [f"{self._kind_text(kind, ident)} · {title}" for kind, title, ident in self.events]
+        details = [f"{self._kind_text(kind, ident)} · {title}" + (f" · 구분 {name}" if name else "")
+                   for kind, title, ident in self.events for name in [self._category(kind, ident)[0]]]
         self.setAccessibleDescription(". ".join([*states, *(details or ["일정 없음"]), "일자별 업무 열기"]))
         self._tooltip_lines = [self.accessibleName(), *states, *details]
         self._update_tooltip()
@@ -145,6 +172,12 @@ class CalendarDay(QPushButton):
         wide = width >= 112
         caption = f"{prefix} · {title}" if prefix and wide else title
         return fill, ink, caption, marked and not wide
+
+    def _category(self, kind, ident):
+        """(name, colour) of the task's category for a chip, or ('', None) when the chip has none."""
+        if kind in _NO_CATEGORY_KINDS or ident is None:
+            return "", None
+        return self.categories.get(ident, ("", None))
 
     def _kind_text(self, kind, ident):
         if kind != "마감":
@@ -231,6 +264,15 @@ class CalendarDay(QPushButton):
             if chip.width() > 10:
                 _rounded(painter, chip, fill, "#8092A6" if kind == "예상" else None, dashed=kind == "예상", radius=3)
                 text = chip.adjusted(4, 0, -4, 0)
+                stripe = self._category(kind, ident)[1]
+                if stripe:
+                    clip = QPainterPath()
+                    clip.addRoundedRect(chip, 3, 3)
+                    painter.save()
+                    painter.setClipPath(clip)
+                    painter.fillRect(QRect(chip.x(), chip.y(), 3, chip.height()), QColor(stripe))
+                    painter.restore()
+                    text = text.adjusted(3, 0, 0, 0)
                 if icon:
                     painter.setPen(Qt.PenStyle.NoPen)
                     painter.setBrush(QColor(ink))
@@ -246,7 +288,7 @@ class CalendarDay(QPushButton):
 
 
 def fill_calendar(grid, month, current, selected, events, overdue, activate, *, week_anchor=None, closed=frozenset(),
-                  holidays=None, request=None, stop=None):
+                  holidays=None, request=None, stop=None, categories=None):
     cells = {}
     for column, text in enumerate(_WEEKDAYS):
         head = QLabel(text)
@@ -270,7 +312,7 @@ def fill_calendar(grid, month, current, selected, events, overdue, activate, *, 
             entries = sorted(events.get(day.isoformat(), ()), key=lambda entry: priority.get(entry[0], len(priority)))
             cell = CalendarDay(day, entries, current=day == current, selected=day == selected,
                                outside=week_anchor is None and day.month != month.month, overdue=overdue, today=current, closed=closed,
-                               holiday=(holidays or {}).get(day.isoformat(), ""))
+                               holiday=(holidays or {}).get(day.isoformat(), ""), categories=categories)
             cell.group = cells
             cell.request = request
             cell.clicked.connect(lambda _checked, value=day: activate(value))
@@ -355,7 +397,9 @@ def _task_caption(task, state, current, zone, overdue):
         details.append(deadline)
         from .task_semantics import inferred_label
 
-        if origin := inferred_label(task) or DEADLINE_LABELS.get(task.get("deadline_source")):
+        origin = inferred_label(task) or (DEADLINE_LABELS.get(task.get("deadline_source"))
+                                          if task.get("deadline_source") != "user" else None)
+        if origin:  # the user's own date is not worth saying on every card
             details.append(origin)
     if task.get("estimated_due") and task["estimated_due"] != task["due"]:
         details.append("추정 " + schedule_with_relative(task["estimated_due"], current))
@@ -425,6 +469,7 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
         item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"{state}. {subtitle}. 업무 상세 열기.")
         item.setToolTip(_tooltip([task["title"], state, *subtitle.split(" · "),
                                   *([task["group_title"]] if task.get("group_title") else []),
+                                  *memo_tooltip_lines(task),
                                   *([schedule_from_iso(task["due"], current)] if task["due"] else [])]))
         rows.addItem(item)
         if task["id"] == selected_task:

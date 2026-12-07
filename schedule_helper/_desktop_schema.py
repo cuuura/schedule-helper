@@ -119,6 +119,7 @@ COLUMNS = {
     'change_log': ('transaction_id', 'ordinal', 'entity_kind', 'entity_id', 'instance', 'before_json', 'after_json', 'schema_version'),
     'task_deadline_data': ('task_id', 'source_kind', 'raw_expression', 'source_id', 'source_position', 'estimated_due', 'estimate_status'),
     'task_importance': ('task_id', 'level'),
+    'task_memo': ('task_id', 'memo'),
     'tasks': ('id', 'title', 'created_at', 'reminder_at', 'completed_at', 'scheduled_utc'),
     'reminder_checkpoint': ('id', 'through_utc'),
     'missed_reminders': ('id', 'task_id', 'title', 'reminder_utc', 'acknowledged'),

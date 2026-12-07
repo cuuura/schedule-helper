@@ -54,6 +54,24 @@
 
 캡처(오프스크린, 맑은 고딕 적용, 저장소 밖 작업 폴더): 첨부 목록과 썸네일 [빼기], 결과가 있을 때 비활성, 원본 보기의 경로·[열기].
 
+## 실행 기록 (묶음 2)
+
+- 기준: 8631a5d. 시험은 구현 전에 `tests/test_deferred_batch2.py`(21건)와 `tests/test_ui_identifiers.py`(1건)에 먼저 썼다. "전"은 같은 시험을 8631a5d 트리에 그대로 돌린 결과(21건 중 20건 실패·오류, 통과 1건은 "다른 마감이면 묻지 않음")이고, "후"는 구현 뒤 같은 시험이다. 시계는 `desktop.today`·`desktop.datetime`·`display_text._override`로 주입했다.
+- 전체 회귀 **1240건 통과**(기준 1218 + 새 22), `windows_python.smoke` 통과, `verify_workspace_reset.py` Python 단계 seed·cancelled 통과(requested·approved·restarted는 패키지 앱이 초기화를 요청·승인해야 하므로 미실행. 시드에 `task_memo` 1건을 넣어 초기화 뒤 0건 확인 항목에 포함했다. 같은 확인을 `test_di08_memo_survives_reset_and_deletion`이 `workspace_reset.clear`로 직접 한다).
+
+| ID | 전 (8631a5d) | 후 | 구현 |
+|---|---|---|---|
+| DI-06 | 대화상자는 업무명·실제 마감뿐. 날짜는 YYYY-MM-DD만 받고 "2027년 1월 5일"·"1/5"는 "YYYY-MM-DD 형식으로 입력하세요" | 마감 시각(선택)·업무 구분(선택, 미분류 포함)·중요도 칸이 있다. "2027-01-05", "2027/1/5", "2027.1.5", "2027년 1월 5일", "1/5", "12월 25일"을 받는다. 연도가 없으면 올해로 읽고, 지난 날이면 "1월 5일을 올해(2026년)로 읽었는데 이미 지난 날짜입니다. 이대로 등록할까요?"로 묻는다. 시각만 있거나 HH:MM이 아니면 칸 아래 오류. 빠른 입력(원본 연결)·메뉴 직접 등록 모두 같은 값으로 저장 | `relative_dates.parse_typed_date`, `qt_input.manual_fields`·`manual_task`, `desktop.manual`, `desktop_store.add_manual`·`register_source_manually`(`due_time`, `category`, `importance`) |
+| DI-07 | 같은 제목·같은 마감을 두 번 등록해도 묻지 않음(업무 #1, #2) | "같은 업무가 이미 있습니다 · 그래도 등록할까요?"를 묻고, 아니오면 등록하지 않는다. 공백 차이는 무시, 마감이 다르거나 둘 다 마감이 없으면 각각 다르게/같게 본다 | `desktop_store.find_duplicate_task`, `manual_fields` |
+| DI-08 | 업무 상세에 메모 칸 없음. 진행판·패널 툴팁·검색에 메모 없음 | 상세의 "메모"(여러 줄, 2,000자, 넘으면 칸 아래 오류)가 저장되고, 변경 이력에 "메모 추가/변경/삭제"가 남고 되돌리면 이전 메모로 돌아간다. 진행판 카드·패널 카드 툴팁에 앞 4줄, 검색 대상에 포함. 원본 자료 메모와 별개 | 새 선택 표 `task_memo`(task_importance와 같은 방식: 처음 저장할 때 만들고 `_desktop_schema.COLUMNS`·`command_store` 스냅샷·복원·`workspace_reset`·`task_deletion`에 등록, 설정 DB 버전은 올리지 않음. 백업은 DB째 복사라 함께 간다), `operations.check_details`·`save_details`, `qt_details.show_task`, `qt_board.memo_tooltip_lines`, `qt_overlay._task_card`, `planning.search` |
+| DI-09 | 칩은 종류 색만 있고 구분 색 없음 | 달력 칩 왼쪽 3px 줄이 업무 구분 색(상태 배경색은 유지, 구분 없음·학사·예상·반복은 줄 없음). 접근성 설명에 "구분 교무". 범례는 상세의 구분 선택 상자 툴팁 | `qt_board.CalendarDay._category`·`paintEvent`·`category_legend`, `desktop.draw_calendar`, `qt_details` |
+| DI-10 | 구분 없는 수동 업무 카드·일자별 줄에 "사용자 지정" | 근거가 사용자 입력이면 카드·일자별 업무·브리핑 줄에서 생략(추론한 날짜·원문 명시 라벨은 유지, 상세의 "마감 근거"는 그대로) | `qt_board._task_caption`, `task_semantics.deadline_note` |
+| DI-11 | 일자별 업무에서 날짜를 고른 뒤 "오늘"을 눌러도 자정을 따라가지 않고 안내 없음. 오늘 목록을 열어 둔 뒤 달력에서 다른 날을 고르면 갱신 때 오늘로 되돌아가는 결함도 재현됨 | 직접 고른 날은 자정 뒤에도 유지하고 "오늘이 바뀌었습니다 · 오늘로 이동" 단추를 보인다. 누르거나 "오늘"을 누르면 오늘로 가서 이후 자정을 따라간다. 같은 날 갱신에는 고른 날이 유지된다 | `desktop.Workspace.day_notice`(`daily.todayChanged`), `go_today`·`day`·`_step_day` |
+
+- 캡처(`widget.grab`, Windows 플랫폼, 시계 주입): 저장소 밖 임시 폴더 `deferred-2`의 `di06-manual-dialog.png`, `di08-detail-memo.png`, `di08-di10-board.png`, `di09-calendar-stripes.png`, `di11-day-notice.png`. 눈으로 확인한 결과: 12/9 칩 3개 중 교무는 파랑, 행정은 주황 줄, 구분 없음은 줄 없음. 직접 등록 대화상자는 마감 시각·업무 구분·중요도가 정렬됨. 안내 단추는 목록 위에 전체 폭으로 보임.
+- 검토에서 정한 것: ① `manual_fields`는 기존 호출·시험과 같게 `(업무명, 마감)`처럼 풀리는 값을 돌려주고 새 칸은 `.extra`에 담는다(2개 값으로 푸는 기존 시험 유지). ② 새 시각 칸은 대화상자의 직접 자식이 아니도록 한 줄 묶음에 둔다(`test_registration_usability`가 직접 자식 입력 칸 2개를 가정). ③ `packaged_ui_smoke.ps1`은 "직접 등록" 창을 열고 닫는 것만 해서 문구·흐름이 바뀌지 않아 고치지 않았다. ④ 업무 메모는 별도 열이 아니라 선택 표로 두어 `task_plan`의 `INSERT OR REPLACE`가 지우지 않게 했다.
+- 남은 일: 메모를 검색 결과에서 "메모에서 찾음"처럼 구분해 보이지 않는다(제목·구분과 같은 줄로만 찾는다). 지난 연도 없는 날짜(예: 12월에 "1/5")는 올해로 읽고 묻기만 하며 내년으로 자동 추정하지 않는다.
+
 ## 실행 기록 (묶음 3)
 
 | 항목 | 전 | 후 | 근거 |

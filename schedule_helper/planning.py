@@ -926,12 +926,13 @@ class PlanningStore:
         if not term and not filtered:
             return LimitedRows()
         _, extra_joins, importance = task_semantics_query(self.store._connection)
+        memo = "tm.memo" if "task_memo tm" in extra_joins else "NULL"
         values = dict(term=term, tokens=tokens, category=category, status=status, priority=priority, first=first,
                       last=last, field=date_field, filtered=filtered)
         inner = f"""
             WITH task_rows AS (
                 SELECT t.id,t.title,COALESCE(b.category,'') category,t.created_at,t.completed_at,
-                    {importance} priority,d.due_date,
+                    {importance} priority,d.due_date,{memo} memo,
                     CASE WHEN c.task_id IS NOT NULL OR a.annual_cancellation=1 THEN '취소'
                          WHEN a.task_id IS NOT NULL THEN '보관' WHEN t.completed_at IS NOT NULL THEN '끝남'
                          ELSE COALESCE(b.state,'할 일') END status
@@ -959,7 +960,7 @@ class PlanningStore:
             )
             SELECT * FROM (
                 SELECT '업무' kind,id,title,category || ' · ' || status detail,created_at at FROM scoped
-                WHERE :term='' OR kmatch(COALESCE(title,'')||' '||COALESCE(category,''),:tokens)
+                WHERE :term='' OR kmatch(COALESCE(title,'')||' '||COALESCE(category,'')||' '||COALESCE(memo,''),:tokens)
                 UNION ALL SELECT '기록',h.task_id,h.title,h.event,h.at_utc FROM task_history h
                     WHERE (NOT :filtered OR EXISTS (SELECT 1 FROM scoped s WHERE s.id=h.task_id))
                     AND (:term='' OR kmatch(COALESCE(h.title,'')||' '||COALESCE(h.event,''),:tokens))

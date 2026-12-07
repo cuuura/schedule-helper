@@ -368,7 +368,38 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         )
         return task_id
 
-    def add_manual(self, title: str, due: str | None = None) -> int:
+    @staticmethod
+    def _manual_extras(connection, task_id: int, due: str | None, due_time: str | None, category: str | None,
+                       importance: int) -> None:
+        """The optional fields of the manual registration form: a clock needs a day, a category must exist."""
+        from .operations import field_clock
+        from .task_semantics import save_importance
+
+        if due_time:
+            clock = field_clock(due_time, "cutoff", "마감 시각")
+            if not due:
+                raise ValueError("마감 시각과 함께 마감 날짜를 지정하세요.")
+            connection.execute("UPDATE task_plan SET due_time=? WHERE task_id=?", (clock, task_id))
+        if category:
+            if has_workspace_metadata(connection) and not connection.execute(
+                    "SELECT 1 FROM work_categories WHERE name=? AND archived=0", (category,)).fetchone():
+                raise ValueError("업무 구분을 확인하세요.")
+            connection.execute("INSERT INTO task_board(task_id,state,category) VALUES (?,'할 일',?) "
+                               "ON CONFLICT(task_id) DO UPDATE SET category=excluded.category",
+                               (task_id, _category_name(category)))
+        if importance:
+            connection.execute("UPDATE task_plan SET priority=? WHERE task_id=?", (importance if importance < 3 else 0, task_id))
+            save_importance(connection, task_id, importance)
+
+    def find_duplicate_task(self, title: str, due: str | None = None) -> dict | None:
+        """An open or finished task with the same title (spacing ignored) and the same deadline day, if any."""
+        wanted = "".join(_title(title).split()).casefold()
+        due = _date(due)
+        return next((task for task in self.tasks()
+                     if "".join(task["title"].split()).casefold() == wanted and (task["due"] or None) == due), None)
+
+    def add_manual(self, title: str, due: str | None = None, *, due_time: str | None = None,
+                   category: str | None = None, importance: int = 0) -> int:
         from .task_semantics import save_deadline
 
         title, due = _title(title), _date(due)
@@ -376,6 +407,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             task_id = self._insert_task(connection, title, due)
             if due:
                 save_deadline(connection, task_id, "user")
+            self._manual_extras(connection, task_id, due, due_time, category, importance)
             return task_id
 
     def set_status(self, task_id: int, status: str) -> bool:
@@ -1181,7 +1213,8 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         return approved
 
     def register_source_manually(self, source_id: int, title: str, due: str | None = None,
-                                 position: int | None = None, *, annual_choice=Ellipsis) -> bool:
+                                 position: int | None = None, *, annual_choice=Ellipsis, due_time: str | None = None,
+                                 category: str | None = None, importance: int = 0) -> bool:
         from . import annual_intake
         from .task_semantics import proposal_deadline
 
@@ -1205,6 +1238,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 task_id = annual_intake.register(self, connection, annual, source_id, title, due, position=position)
             else:
                 task_id = self._add_source_task(connection, source_id, title, due, position=position)
+            self._manual_extras(connection, task_id, due, due_time, category, importance)
             if not annual or not annual["existing_due"] or due is not None and due != annual["existing_due"]:
                 proposal_deadline(connection, task_id, source_id, proposals[position] if position is not None else {},
                                   due, corrected=True)

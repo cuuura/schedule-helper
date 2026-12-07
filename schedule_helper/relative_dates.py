@@ -246,3 +246,28 @@ def clause_date(title, quote, originals, reference):
     if len(found) != 1 or found[0][1] is None or found[0][1] < reference:
         return None
     return found[0][1].isoformat(), quote
+
+
+_TYPED_FULL = re.compile(r"(\d{4})\s*(?:[-./]|년)\s*(\d{1,2})\s*(?:[-./]|월)\s*(\d{1,2})\s*일?")
+_TYPED_YEARLESS = re.compile(r"(\d{1,2})\s*(?:[./]|월)\s*(\d{1,2})\s*일?")
+
+
+def parse_typed_date(text, reference):
+    """A date typed by hand as (date, year_assumed), or None when it is not a recognised form.
+
+    Accepts 2027-01-05, 2027/1/5, 2027.1.5, "2027년 1월 5일" and, without a year, 1/5, 1.5, "1월 5일" (the year of
+    ``reference``). A date that does not exist (2027-02-30) is None.
+    """
+    import unicodedata
+
+    value = unicodedata.normalize("NFKC", text or "").strip()
+    match = _TYPED_FULL.fullmatch(value)
+    try:
+        if match:
+            return date(*map(int, match.groups())), False
+        match = _TYPED_YEARLESS.fullmatch(value)
+        if match:
+            return date(reference.year, int(match[1]), int(match[2])), True
+    except ValueError:
+        return None
+    return None

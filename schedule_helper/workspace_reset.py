@@ -25,7 +25,7 @@ _CLEAR = (
     "academic_impact_reviews", "task_academic_anchors", "academic_event_ids", "academic_events",
     "recurrence_slots", "recurrence_overrides", "recurrence_schedules", "recurrence_schedule_history",
     "recurrence_occurrences", "recurrence_rules", "work_group_sources", "task_work_groups", "work_groups",
-    "ai_task_sources", "work_category_tasks", "task_recommendations", "task_deadline_data", "task_importance",
+    "ai_task_sources", "work_category_tasks", "task_recommendations", "task_deadline_data", "task_importance", "task_memo",
     "waiting_recheck_times", "waiting_auto_returns", "notification_snoozes", "notification_dispatch",
     "missed_reminders", "reminder_checkpoint", "workspace_cancelled", "task_archive", "task_history", "task_plan",
     "task_board", "task_deadlines", "task_instances", "tasks", "ai_registration_requests", "task_change_versions",
