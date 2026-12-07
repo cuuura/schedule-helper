@@ -417,7 +417,7 @@ class PreferencesPanel(QWidget):
         live = self._overlay() if self._overlay else None
         summary = getattr(live, "placement_summary", None)
         where = summary() if summary else ANCHOR_LABELS[value.anchor]
-        return f"위치 {where} · 크기 {size_text(value)} · 마우스를 올리면 {100 - value.hover_transparency}%만 보임 · 준비 업무 최대 {value.preparation_limit}건"
+        return f"위치 {where} · 크기 {size_text(value)} · 마우스를 올리면 {100 - value.hover_transparency}%만 보임 · 임박 아닌 업무 최대 {value.preparation_limit}건"
 
     def _workday_summary(self) -> str:
         connection = self.store._connection

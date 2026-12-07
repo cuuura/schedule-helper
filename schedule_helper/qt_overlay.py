@@ -2137,8 +2137,8 @@ class OverlayController(QObject):
         self._clear_layout(layout)
         layout.addWidget(_text("이 업무 알림 끔", "alertBand", wrap=True))
         layout.addWidget(_text(title, "alertTitle", wrap=True))
-        layout.addWidget(_text(f"‘{title}’ 업무의 알림을 껐습니다. 설정 › 알림 세부 › 업무별에서 다시 켤 수 있습니다.",
-                               "alertDetail", wrap=True))
+        layout.addWidget(_text("이 업무의 알림을 껐습니다.", "alertDetail", wrap=True))
+        layout.addWidget(_text("다시 켜기: 설정 › 알림 세부 › 업무별", "alertDetail", wrap=True))
         actions = QHBoxLayout()
         actions.setSpacing(5)
 
@@ -2151,7 +2151,12 @@ class OverlayController(QObject):
         actions.addWidget(undo_button)
         actions.addWidget(_button("확인", "footerAction", alert.hide))
         layout.addLayout(actions)
-        alert.resize(_PANEL_WIDTH, max(115, layout.totalHeightForWidth(_PANEL_WIDTH)))
+        layout.invalidate()
+        layout.activate()
+        height = max(115, layout.totalHeightForWidth(_PANEL_WIDTH), layout.sizeHint().height() + 8)
+        bottom = alert.geometry().bottom()
+        alert.resize(_PANEL_WIDTH, height)
+        alert.move(alert.x(), bottom - height + 1)  # the card grows upwards from the screen corner
 
     def _open_related(self, related):
         from PySide6.QtWidgets import QDialog, QListWidget, QListWidgetItem
