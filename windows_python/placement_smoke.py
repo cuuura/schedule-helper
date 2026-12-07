@@ -831,8 +831,16 @@ def mode_drag_probe(root: Path, mode: str) -> dict:
                 x, y = heading_point()
                 native.move_to(x, y)
                 native.pump(0.1)
+                if not appbar_mode:
+                    # Touching the panel folds it, and a bottom-anchored tab then jumps to the edge: grab the tab where it
+                    # is now, as a user does after hovering.
+                    native.until(lambda: not overlay.body.isVisible(), f"{label}: the panel did not fold under the pointer")
+                    native.pump(0.1)
+                    x, y = heading_point()
+                    native.move_to(x, y)
+                    native.pump(0.1)
                 native.send(native.mouse(0x0002))
-                steps = max(8, max(abs(target[0] - x), abs(target[1] - y)) // 25)
+                steps =max(8, max(abs(target[0] - x), abs(target[1] - y)) // 25)
                 for step in range(1, steps + 1):
                     native.move_to(x + (target[0] - x) * step // steps, y + (target[1] - y) * step // steps)
                     native.pump(0.03)

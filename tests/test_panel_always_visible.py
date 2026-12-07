@@ -153,6 +153,30 @@ class AlwaysVisiblePanelTests(unittest.TestCase):
         self.poll(overlay, seconds=1.0)
         self.assertEqual(self.whole(overlay), expanded)
 
+    def test_pv06_hovering_the_header_of_a_bottom_anchor_folds_it_and_the_tab_can_be_grabbed(self):
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        overlay = self.open(1, {"overlay_anchor": "bottom-right", "overlay_offset": "0,16"})
+        expanded_header = overlay.header.geometry()
+        self.poll(overlay, expanded_header.center())  # hover the expanded header
+        self.assertEqual(self.shown(overlay), (True, False))
+        tab = overlay.header.geometry()
+        self.assertGreater(tab.y(), expanded_header.y())  # the tab dropped to the edge, away from where the pointer was
+
+        def send(kind, point, buttons):
+            widget = overlay._heading
+            QApplication.sendEvent(widget, QMouseEvent(kind, QPointF(widget.mapFromGlobal(point)), QPointF(point),
+                                                       Qt.MouseButton.LeftButton, buttons, Qt.KeyboardModifier.NoModifier))
+
+        start = overlay._heading.mapToGlobal(overlay._heading.rect().center())
+        self.pointer = start
+        self.poll(overlay, start)
+        self.assertEqual(self.shown(overlay), (True, False))  # still folded under the pointer
+        send(QEvent.Type.MouseButtonPress, start, Qt.MouseButton.LeftButton)
+        send(QEvent.Type.MouseMove, start + QPoint(-40, -30), Qt.MouseButton.LeftButton)
+        self.assertIsNotNone(overlay._drag)
+        send(QEvent.Type.MouseButtonRelease, start + QPoint(-40, -30), Qt.MouseButton.NoButton)
+
     def test_pv06_dragging_a_folded_bottom_tab_starts_where_the_tab_is(self):
         overlay = self.open(1, {"overlay_anchor": "bottom-right", "overlay_offset": "0,16"})
         self.poll(overlay, self.whole(overlay).center())
