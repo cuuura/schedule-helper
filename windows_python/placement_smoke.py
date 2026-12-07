@@ -39,10 +39,15 @@ def _passive_taps(bounds) -> tuple[tuple[int, int], ...]:
 
 
 def _read_int(path: Path) -> int:
-    try:
-        return int(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):  # missing, or mid-replace on Windows (sharing violation): not yet available
-        return 0
+    for attempt in range(20):
+        try:
+            return int(path.read_text(encoding="utf-8"))
+        except PermissionError:  # mid-replace on Windows (sharing violation): retry briefly, then not yet available
+            if attempt < 19:
+                time.sleep(0.01)
+        except (OSError, ValueError):
+            break
+    return 0
 
 
 def _replace_retry(source: Path, target: Path) -> None:

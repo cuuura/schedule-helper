@@ -69,8 +69,11 @@ class NativePlacementProbeTests(TestCase):
             self.assertEqual(_read_int(root / "missing.txt"), 0)
             (root / "n.txt").write_text("", encoding="utf-8")
             self.assertEqual(_read_int(root / "n.txt"), 0)
-            with patch.object(Path, "read_text", side_effect=PermissionError(13, "denied")):
-                self.assertEqual(_read_int(root / "n.txt"), 0)
+            with patch("windows_python.placement_smoke.time.sleep"):
+                with patch.object(Path, "read_text", side_effect=PermissionError(13, "denied")) as read:
+                    self.assertEqual((_read_int(root / "n.txt"), read.call_count), (0, 20))
+                with patch.object(Path, "read_text", side_effect=[PermissionError(13, "denied")] * 2 + ["9"]):
+                    self.assertEqual(_read_int(root / "n.txt"), 9)
             real, calls = Path.replace, []
 
             def flaky(source, target):
