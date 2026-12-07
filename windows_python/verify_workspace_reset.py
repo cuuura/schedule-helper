@@ -20,7 +20,8 @@ TASK_B = "초기화 시험 · 기자재 확인"
 CATEGORY = "초기화 시험 구분"
 SETTINGS = {"setup_completed_version": "1", "work_end": "17:37",
             "source_retention": "path", "notification_mode": "0",
-            "notification_date_only_time": "16:42", "command_review_mode": "auto"}
+            "notification_date_only_time": "16:42", "command_review_mode": "auto",
+            "completion_learning": "1"}  # the fixture needs learned reminder suggestions; the switch is off by default
 WORK_TABLES = ("tasks", "ai_registration_requests", "ai_task_sources", "source_attachment_files",
                "attachment_objects", "task_history", "history_import_drafts", "recurrence_rules", "recurrence_occurrences",
                "habit_proposals", "habit_evidence", "work_habits")
