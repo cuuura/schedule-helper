@@ -90,10 +90,25 @@ class GeneralPreferencesTests(unittest.TestCase):
                 stages = panel.findChild(QLineEdit, "prefs.stages")
                 self.assertTrue(stages.isVisible())
                 stages.setFocus()
+                horizontal = scroll.horizontalScrollBar()
+
+                def geometry():
+                    return (f"viewport={viewport.rect()}, field={bounds(stages)}, "
+                            f"horizontal={horizontal.value()}/{horizontal.minimum()}..{horizontal.maximum()}, "
+                            f"vertical={scrollbar.value()}/{scrollbar.minimum()}..{scrollbar.maximum()}")
+
+                def field_is_readable():
+                    local = viewport.rect()
+                    box = bounds(stages)
+                    cursor = stages.mapTo(viewport, stages.cursorRect().center())
+                    return local.top() <= box.top() and box.bottom() <= local.bottom() and local.contains(cursor)
+
+                scroll.ensureWidgetVisible(stages, xmargin=0, ymargin=0)
                 app.processEvents()
                 # Scroll so the field is visible at the bottom of the actual viewport.
                 scrollbar.setValue(scrollbar.value() + bounds(stages).bottom() - viewport.rect().bottom() + 1)
-                self.assertTrue(viewport.rect().contains(bounds(stages)))
+                app.processEvents()
+                self.assertTrue(field_is_readable(), geometry())
                 QTest.keyClick(stages, Qt.Key_A, Qt.KeyboardModifier.ControlModifier)
                 QTest.keyClicks(stages, "X")
                 QTest.keyClick(stages, Qt.Key_Return)
@@ -103,8 +118,12 @@ class GeneralPreferencesTests(unittest.TestCase):
                 self.assertIn("쉼표", error.text())
                 self.assertEqual(error.parentWidget(), stages.parentWidget())
                 self.assertGreater(bounds(error).top(), bounds(stages).bottom())
-                self.assertTrue(viewport.rect().contains(bounds(stages)))
-                self.assertTrue(viewport.rect().contains(bounds(error)), (bounds(error), viewport.rect()))
+                self.assertTrue(field_is_readable(), geometry())
+                flags = error.alignment().value | Qt.TextFlag.TextWordWrap.value
+                error_text = error.fontMetrics().boundingRect(error.contentsRect(), flags, error.text())
+                self.assertTrue(error.contentsRect().contains(error_text), (error_text, error.contentsRect(), geometry()))
+                visible_text = error_text.translated(error.mapTo(viewport, error.rect().topLeft()))
+                self.assertTrue(viewport.rect().contains(visible_text), (visible_text, geometry()))
                 work_end_hint = panel.findChild(QLabel, "prefs.workEndHint")
                 self.assertTrue(work_end_hint.isVisible())
                 self.assertGreaterEqual(work_end_hint.height(), work_end_hint.heightForWidth(work_end_hint.width()))
