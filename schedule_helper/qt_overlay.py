@@ -43,6 +43,8 @@ _PANEL_HEIGHT = PANEL_BODY_HEIGHT
 _HEADER_HEIGHT = PANEL_HEADER_HEIGHT
 _QT_MAX_WIDGET_SIZE = 16777215
 _DRAG_THRESHOLD = 6  # logical px a header press must move before it is a drag instead of a click
+_EDGE_UNFOLD_MARGIN = 24  # logical px around the expanded panel inside which a folded panel stays folded
+_EDGE_UNFOLD_DELAY = 0.35  # seconds the pointer must stay outside that area before the panel unfolds
 _ADJUST_HINT = "방향키로 이동 · Enter 확정 · Esc 취소"
 _ADJUST_STEP, _ADJUST_FINE_STEP, _ADJUST_EDGE_MARGIN = 10, 1, DEFAULT_OFFSET[0]
 _SNAP_DISTANCE = 12  # logical px from a work-area edge inside which a dragged panel sticks to it
@@ -348,6 +350,9 @@ class OverlayController(QObject):
         self._workspace: QWidget | None = None
         self._workspace_poll_pending = False
         self._hovered = False
+        self._edge_folded = False  # 가장자리로 비키기: only the tab is left while the pointer is over the panel
+        self._edge_rect = QRect()  # the expanded panel, remembered while folded
+        self._edge_left_at: float | None = None
         self._showing_from = 0
         self._previous = (0, None)
         self.today_source: Callable[[], date] = lambda: current_day()
@@ -974,12 +979,20 @@ class OverlayController(QObject):
         area = self._target.available
         width, header_height, body_height = self._panel_size(area)
         settings = self._preferences
-        if mode == 1:  # 가장자리 접힘: flush with the chosen side; top or bottom anchor and the vertical gap are stored
+        if mode == 1:  # 가장자리로 비키기: flush with the chosen side; top or bottom anchor and the vertical gap are stored
             anchor, offset = settings.anchor, (0, settings.offset[1])
         else:
             anchor, offset = settings.anchor, settings.offset
         # The clamp inside place_panel keeps header and body in the work area; stored offsets are never changed.
         x, y = place_panel(area, (width, header_height + body_height), anchor, offset)
+        self._edge_rect = QRect(x, y, width, header_height + body_height) if mode == 1 else QRect()
+        if mode == 1 and self._edge_folded and not self._editing:
+            # Folded: the tab sits at the panel's own edge, so a bottom anchor drops it by the body height.
+            for part in (self.header, self.body):
+                part.setFixedWidth(width)
+            self.header.setGeometry(x, y + (body_height if anchor.startswith("bottom") else 0), width, header_height)
+            self.body.setGeometry(x, y + header_height, width, body_height)
+            return
         # Both floating windows share one width. Platform fonts and style changes
         # may otherwise make the header layout resize its top-level window.
         for part in (self.header, self.body):
@@ -1030,8 +1043,8 @@ class OverlayController(QObject):
             self._place()
         self._adopt_substitute(infos)
         cursor = QCursor.pos()
-        should_show = (self._actual_placement != 1 or self._editing or self.header.frameGeometry().contains(cursor) or
-                       (self.body.isVisible() and self.body.frameGeometry().contains(cursor)))
+        self._update_edge_fold(cursor)
+        should_show = not self._edge_folded
         if self._overlaps_workspace(should_show):
             self._leave_edit(False, refresh=False)
             self.header.hide()
@@ -1051,6 +1064,33 @@ class OverlayController(QObject):
             self._set_body_opacity(hovered)
             if self._windows:
                 self._windows.style(int(self.body.winId()), passive=True, transparent=True)
+
+    def _set_edge_fold(self, folded: bool) -> None:
+        if folded == self._edge_folded:
+            return
+        self._edge_folded, self._edge_left_at = folded, None
+        if self._target is not None and self._actual_placement == 1:
+            self._place_floating(1)
+
+    def _update_edge_fold(self, cursor: QPoint) -> None:
+        """가장자리로 비키기: fold under the pointer at once; unfold once it has been outside the old panel for a while."""
+        if self._actual_placement != 1 or self._editing or self._target is None:
+            self._set_edge_fold(False)
+            return
+        if not self._edge_folded:
+            if (self.header.frameGeometry().contains(cursor)
+                    or (self.body.isVisible() and self.body.frameGeometry().contains(cursor))):
+                self._set_edge_fold(True)
+            return
+        margin = _EDGE_UNFOLD_MARGIN
+        if self._edge_rect.adjusted(-margin, -margin, margin, margin).contains(cursor):
+            self._edge_left_at = None  # the fold itself moves the panel from under the pointer: stay folded near it
+            return
+        now = self.clock()
+        if self._edge_left_at is None:
+            self._edge_left_at = now
+        if now - self._edge_left_at >= _EDGE_UNFOLD_DELAY:
+            self._set_edge_fold(False)
 
     # -- dragging the header ---------------------------------------------------------------------------------
     def _drag_allowed(self) -> bool:
@@ -1098,6 +1138,9 @@ class OverlayController(QObject):
     def _begin_drag(self, start: QPoint) -> None:
         target = self._target
         self._capture_lost_at = None
+        if self._actual_placement == 1:
+            self._set_edge_fold(True)  # the tab alone is dragged; the body is shown again where it lands
+            self.body.hide()
         self._drag = {"start": start, "origin": self.header.pos(), "screen": target,
                       "mode": self._preferences.placement, "text": self._heading.text(), "rect": None, "drop": None}
         if self._native_drag:
@@ -1153,6 +1196,8 @@ class OverlayController(QObject):
         screen = self._screen_for(infos, point)
         sizes = self._panel_size(screen.available)
         width, header_height, body_height = sizes
+        if drag["mode"] == 1:
+            sizes, body_height = (width, header_height, 0), 0  # the tab alone: what is seen is what is placed
         size = (width, header_height + body_height)
         x = drag["origin"].x() + point.x() - drag["start"].x()
         y = drag["origin"].y() + point.y() - drag["start"].y()
@@ -1162,7 +1207,7 @@ class OverlayController(QObject):
         if mode == 0:
             x, y = self._snap(area, x, y, size)
             anchor, offset = self._drop_anchor(area, (x, y), size)
-        elif mode == 1:  # 가장자리 접힘: flush with that side, the vertical position follows the cursor
+        elif mode == 1:  # 가장자리로 비키기: flush with that side, the vertical position follows the cursor
             _, y = self._snap(area, x, y, size)
             x = area[0] if side == "left" else area[0] + area[2] - width
             vertical, (_, gap) = self._drop_anchor(area, (x, y), size)
@@ -1305,6 +1350,7 @@ class OverlayController(QObject):
             if prior and not self._passive_window(prior):
                 self._previous = prior, self._windows.identity(prior)
         self._editing = True
+        self._set_edge_fold(False)
         self._heading.setText("조작 중 · Esc 종료")
         self._set_input(True)
         if not self.body.isVisible():

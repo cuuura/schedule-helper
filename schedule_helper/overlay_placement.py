@@ -11,7 +11,10 @@ from typing import Any
 
 DEFAULT_HOTKEY = 0x00060048  # Windows Forms Ctrl+Alt+H.
 DEFAULT_QUICK_HOTKEY = 0x00020020  # Windows Forms Ctrl+Space.
-PLACEMENTS = ("화면 위에 띄우기", "가장자리 접힘", "자리 확보")
+PLACEMENTS = ("화면 위에 띄우기", "가장자리로 비키기", "자리 확보")
+PLACEMENT_EFFECTS = ("항상 펼쳐 두고, 마우스를 올리면 반투명해집니다.",
+                     "평소에는 펼쳐 두고, 마우스를 올리면 가장자리로 접힙니다.",
+                     "Windows 작업 영역을 줄여 패널 자리를 확보합니다.")
 FILTERS = ("마감만", "전체", "우선순위", "혼합")
 
 _CTRLS = (("Ctrl", 0x20000, 2), ("Alt", 0x40000, 1), ("Shift", 0x10000, 4))

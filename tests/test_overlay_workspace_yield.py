@@ -102,7 +102,7 @@ class WorkspaceYieldTests(TestCase):
                 foreground.return_value = dialog
                 dialog.show()
                 self.app.processEvents()
-                self.assert_panel(overlay, header=True, body=False)
+                self.assert_panel(overlay, header=True, body=True)
                 dialog.move(overlay.header.frameGeometry().topLeft())
                 self.app.processEvents()
                 self.assert_panel(overlay, header=False, body=False)

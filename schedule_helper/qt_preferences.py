@@ -30,7 +30,7 @@ from .desktop_timing import (
     DEFAULT_AGGRESSIVE_MINUTES, DEFAULT_DATE_ONLY_ALERT_TIME, KST, MODE_LABELS, NotificationPreferences, reminder_stages,
 )
 from .korean_holidays import KOREAN_HOLIDAYS
-from .overlay_placement import (ANCHOR_LABELS, DEFAULT_HOTKEY, DEFAULT_QUICK_HOTKEY, FILTERS, HEIGHT_LABELS, HEIGHT_STEPS, PLACEMENTS,
+from .overlay_placement import (ANCHOR_LABELS, PLACEMENT_EFFECTS, DEFAULT_HOTKEY, DEFAULT_QUICK_HOTKEY, FILTERS, HEIGHT_LABELS, HEIGHT_STEPS, PLACEMENTS,
                                 POSITION_KEYS, SCREEN_RULE_LABELS, SCREEN_RULES, SIZE_KEYS, WIDTH_LABELS, WIDTH_STEPS,
                                 MonitorRef, OverlaySettings, ScreenInfo, anchor_values, find_monitor, hotkey_text,
                                 panel_size, parse_hotkey, place_panel, position_text, resolve_screen, screen_label,
@@ -1002,15 +1002,15 @@ class PreferencesPanel(QWidget):
             value = self.store.get_setting(key)
             return int(value) if value in {str(index) for index in range(count)} else default
 
-        def overlay_option(field, label, key, labels):
+        def overlay_option(field, label, key, labels, effects=()):
             option(key, label, labels, lambda: getattr(OverlaySettings.read(self.store), field),
-                   lambda index: self._commit(key, label, {_OVERLAY_FIELDS[field]: str(index)}))
+                   lambda index: self._commit(key, label, {_OVERLAY_FIELDS[field]: str(index)}), effects)
 
         option("notificationMode", "알림 강도", MODE_LABELS,
                lambda: saved_index("notification_mode", len(MODE_LABELS), 1),
                lambda index: self._commit("notificationMode", "알림 강도", {"notification_mode": str(index)}),
                _ALERT_EFFECTS)
-        overlay_option("placement", "패널 표시 방식", "panelPlacement", PLACEMENTS)
+        overlay_option("placement", "패널 표시 방식", "panelPlacement", PLACEMENTS, PLACEMENT_EFFECTS)
         overlay_option("content", "패널에 표시할 업무", "panelContent", FILTERS)
         from .command_store import review_mode
 

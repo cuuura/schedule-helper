@@ -274,7 +274,7 @@ class ImmediateApplyTests(AppliedSettingsBase):
             self.assertTrue(all(shown[i].isChecked() == (i == index) for i in range(3)))
             self.assertEqual(shown[index].toolTip(), shown[index].accessibleDescription())
         self.assertEqual([preset_option(panel, "panelPlacement", i).text() for i in range(3)],
-                         ["화면 위에 띄우기", "가장자리 접힘", "자리 확보"])
+                         ["화면 위에 띄우기", "가장자리로 비키기", "자리 확보"])
 
     def test_unchanged_values_write_and_log_nothing(self):
         panel = self.panel()

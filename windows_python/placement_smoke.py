@@ -741,7 +741,7 @@ class _Native:
 
 
 def mode_drag_probe(root: Path, mode: str) -> dict:
-    """Phases "appbar-drag" and "edge-drag": real SendInput drags of the header in 자리 확보 / 가장자리 접힘 mode.
+    """Phases "appbar-drag" and "edge-drag": real SendInput drags of the header in 자리 확보 / 가장자리로 비키기 mode.
 
     A text window made by this phase keeps the foreground. appbar-drag: reserved on the right, dragged to the left
     edge; the work area (SPI_GETWORKAREA) is compared before, during and after; Esc leaves the reservation alone;

@@ -2,11 +2,12 @@
 import re
 from datetime import datetime, timezone
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox, QFormLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWizard, QWizardPage,
 )
 from .desktop_timing import MODE_LABELS
-from .overlay_placement import OverlaySettings, PLACEMENTS
+from .overlay_placement import OverlaySettings, PLACEMENTS, PLACEMENT_EFFECTS
 from .qt_ai_settings import AiSettings
 
 
@@ -60,6 +61,8 @@ class SetupWizard(QWizard):
         last.addLayout(form)
         self.placement = QComboBox()
         self.placement.addItems(PLACEMENTS)
+        for index, effect in enumerate(PLACEMENT_EFFECTS):
+            self.placement.setItemData(index, effect, Qt.ItemDataRole.ToolTipRole)
         self.placement.setCurrentIndex(OverlaySettings.read(self.store).placement)
         self.intensity = QComboBox()
         self.intensity.addItems(MODE_LABELS)

@@ -1,4 +1,4 @@
-"""PP-12 / PP-13 (docs/qa/PANEL-PLACEMENT.md): dragging the panel in 자리 확보 (AppBar) and 가장자리 접힘 modes.
+"""PP-12 / PP-13 (docs/qa/PANEL-PLACEMENT.md): dragging the panel in 자리 확보 (AppBar) and 가장자리로 비키기 modes.
 
 Injected monitors; the Windows AppBar is replaced by a recorder so that the order of reserve and remove is visible.
 The real work area is checked by windows_python/placement_smoke.py (phases "appbar-drag" and "edge-drag").
@@ -314,7 +314,8 @@ class ModeDragTests(unittest.TestCase):
         self.assertTrue(offset.startswith("0,"))
         again = self.make({"overlay_placement": "1"})
         again.show()
-        self.assertEqual(self.rect(again)[:2], (x, y))
+        # The dropped tab is still under the pointer, so it stays folded; the expanded panel is what is stored.
+        self.assertEqual(self.rect(again)[:2], self.overlay._edge_rect.topLeft().toTuple())
 
     def test_pp13_dropping_on_the_other_screen_moves_the_tab_there(self):
         self.open(1)
@@ -326,23 +327,27 @@ class ModeDragTests(unittest.TestCase):
     def test_pp13_fold_and_unfold_work_after_the_move(self):
         overlay = self.open(1)
         self.drag_to((100, 300))
-        top = self.origin()[1]
-        self.cursor = QPoint(5000, 5000)
-        overlay._poll_pointer()
-        self.assertTrue(overlay.header.isVisible())
-        self.assertFalse(overlay.body.isVisible())  # folded: only the tab
-        self.cursor = overlay.header.frameGeometry().center()
-        overlay.cursor_pos = lambda: self.cursor
-        from PySide6.QtGui import QCursor
+        now = [__import__("time").monotonic()]
+        overlay.clock = lambda: now[0]
         with unittest.mock.patch("schedule_helper.qt_overlay.QCursor.pos", lambda: self.cursor):
+            self.cursor = QPoint(5000, 5000)
+            overlay._poll_pointer()
+            now[0] += 1
+            overlay._poll_pointer()
+            self.assertTrue(overlay.header.isVisible())
+            self.assertTrue(overlay.body.isVisible())  # PV-01: expanded unless the pointer is over it
+            top = overlay.header.y()
+            self.cursor = overlay.body.frameGeometry().center()
+            overlay._poll_pointer()
+            self.assertFalse(overlay.body.isVisible())  # folded: only the tab
+            self.assertEqual(overlay.header.y(), top)
+            self.cursor = QPoint(5000, 5000)
+            overlay._poll_pointer()
+            now[0] += 1
             overlay._poll_pointer()
             self.assertTrue(overlay.body.isVisible())
             self.assertEqual(overlay.body.geometry().x(), overlay.header.x())
             self.assertEqual(overlay.body.geometry().y(), overlay.header.geometry().bottom() + 1)
-            self.assertEqual(overlay.header.y(), top)
-            self.cursor = QPoint(5000, 5000)
-            overlay._poll_pointer()
-            self.assertFalse(overlay.body.isVisible())
 
     def test_pp13_escape_and_capture_loss_put_the_tab_back(self):
         for signal in ("esc", "capture"):
