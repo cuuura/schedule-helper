@@ -6,6 +6,7 @@ from threading import Thread
 from PySide6.QtCore import QObject, Signal
 
 from .desktop_store import DesktopStore
+from .display_text import korean_error
 from .planning import PlanningStore
 
 
@@ -19,7 +20,7 @@ class BackupJob(QObject):
                     value = action(PlanningStore(store))
                 error = ""
             except (ValueError, OSError, RuntimeError, DatabaseError) as failure:
-                value, error = None, str(failure)
+                value, error = None, korean_error(failure)
             except Exception:  # always report exactly once so the shared backup guard is released
                 value, error = None, "백업 또는 복원을 마치지 못했습니다. 다시 시도하세요."
             try:

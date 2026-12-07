@@ -149,7 +149,7 @@ def registration_review_mode(store):
 
 
 def set_review_mode(store, mode):
-    if mode not in MODES:
+    if mode is not None and mode not in MODES:  # None restores the unset default
         raise ValueError("AI 처리 방식을 확인하세요.")
     with store._write():
         store.set_setting("command_review_mode", mode)
@@ -1026,9 +1026,9 @@ class CommandService:
         return self.store._connection.execute("UPDATE command_batches SET state=? WHERE id=? AND state IN ('review','pending')",
                                               ("failed" if failed else "dismissed", identifier)).rowcount == 1
 
-    def apply(self, identifier, fingerprint, *, permanent=False):
+    def apply(self, identifier, fingerprint, *, permanent=False, skip_recovery_copy=False):
         if permanent is True and (review := self.review(identifier)) is not None and review["reset"]:
-            return self._apply_workspace_reset(identifier, fingerprint)
+            return self._apply_workspace_reset(identifier, fingerprint, skip_recovery_copy=skip_recovery_copy is True)
         with self.store._write() as db:
             row = self._batch(db, identifier)
             if not row or row["state"] != "review":
@@ -1072,7 +1072,7 @@ class CommandService:
             self.store.collect_attachment_objects()
         return result
 
-    def _apply_workspace_reset(self, identifier, fingerprint):
+    def _apply_workspace_reset(self, identifier, fingerprint, *, skip_recovery_copy=False):
         from . import attachments, workspace_reset
         from .workspace_reset_backup import create_reset_backup
 
@@ -1087,14 +1087,16 @@ class CommandService:
                     self._deletion_fingerprint(row["request_key"], targets, _RESET_OPERATION) != fingerprint or
                     self._reset_scope(db, identifier) != targets):
                 raise WorkspaceResetStale()
-            try:
-                backup = create_reset_backup(self.store, storage_locked=True)
-            except (OSError, ValueError, sqlite3.Error) as error:
-                raise WorkspaceResetBackupError() from error
+            backup = None
+            if not skip_recovery_copy:  # the user asked twice to reset without a recovery copy
+                try:
+                    backup = create_reset_backup(self.store, storage_locked=True)
+                except (OSError, ValueError, sqlite3.Error) as error:
+                    raise WorkspaceResetBackupError() from error
             workspace_reset.clear(db, targets["_reset"], batch_id=identifier)
             db.execute("""UPDATE command_batches SET state='applied',question='업무 데이터 초기화',targets=?,
                 summary='업무 데이터를 초기화했습니다.',fingerprint=NULL,clarifications='[]' WHERE id=?""",
-                (_json(dict(reset_backup=str(backup))), identifier))
+                (_json(dict(reset_backup=str(backup) if backup else None)), identifier))
         self.retry_reset_cleanup()
         return 1
 

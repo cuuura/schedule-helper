@@ -39,8 +39,9 @@ class ProductProfileMigrationTests(TestCase):
             with DesktopStore(same_user) as selected:
                 selected.add_manual("사용 중인 업무")
                 selected.set_setting("first_run_notice", "1")
-            with working_database(legacy) as old:
-                old.adopt(same_user)
+            from schedule_helper.working_database import _write_choice
+            if True:  # a profile written by an older release points straight at the chosen file
+                _write_choice(legacy.parent / "working-database.json", same_user)
             previous = same_user.read_bytes()
             with working_database(target, legacy=legacy) as profile:
                 self.assertTrue(profile.path.samefile(target))

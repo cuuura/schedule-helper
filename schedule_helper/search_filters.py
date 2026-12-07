@@ -7,6 +7,37 @@ DATE_FIELDS = {"created": "등록일", "due": "실제 마감일", "completed": "
 _KEYS = {"query", "category", "status", "priority", "first", "last", "date_field"}
 
 
+_PARTICLES = ("에서", "으로", "은", "는", "이", "가", "을", "를", "의", "에", "로")
+
+
+def fold(text) -> str:
+    """NFKC, case-insensitive and without spaces: "학생 명단" and "학생명단", "ＰＤＦ" and "pdf" compare equal."""
+    import unicodedata
+
+    return "".join(unicodedata.normalize("NFKC", text or "").casefold().split())
+
+
+def query_tokens(term) -> list[tuple[str, str]]:
+    """Each space-separated word as (word, word without a trailing particle). Every word must be present."""
+    tokens = []
+    for piece in (term or "").split():
+        word = fold(piece)
+        if not word:
+            continue
+        stem = word
+        for particle in _PARTICLES:
+            if word.endswith(particle) and len(word) - len(particle) >= 2:
+                stem = word[:-len(particle)]
+                break
+        tokens.append((word, stem))
+    return tokens
+
+
+def matches(haystack, tokens) -> bool:
+    folded = fold(haystack)
+    return all(word in folded or stem in folded for word, stem in tokens)
+
+
 def validate_filters(query, category, status, priority, first, last, date_field):
     if not isinstance(query, str) or len(query) > 200 or "\0" in query:
         raise ValueError("검색어를 200자 이내로 입력하세요.")

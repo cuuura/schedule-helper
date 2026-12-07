@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QTextBrowser, QVBoxLayout, QWidget,
 )
 
-from .working_database import validate_existing_workspace, working_database
+from .working_database import reset_selection, selection_broken, validate_existing_workspace, working_database
 from .desktop_store import DesktopStore
 from .display_text import day_label, schedule_date, schedule_with_relative
 from .desktop_timing import decorate_tasks, holiday_labels, read_workday_calendar
@@ -29,6 +29,8 @@ from .qt_settings_nav import SETTINGS_NAV_STYLE, SettingsArea, SettingsCategoryB
 from .settings_changes import SettingsChangeLog
 
 KST = timezone(timedelta(hours=9))
+BACKUP_REFRESH = timedelta(hours=6)  # the day's automatic backup is replaced with the current state after this long
+from .planning import EXTRA_BACKUP_PREFIX  # noqa: E402
 STATES = ("할 일", "하는 중", "기다리는 중", "끝남")
 _RESET_CLEANUP_HELP = ("업무 데이터는 초기화했습니다. 사용 중이거나 접근할 수 없는 원본 사본의 파일 정리가 남아 있습니다. "
                        "파일을 사용하는 프로그램을 닫고 설정 → 문제 해결에서 ‘원본 사본 정리 다시 시도’를 선택하세요.")
@@ -163,6 +165,9 @@ class Workspace(QMainWindow):
         self._workspace_reset_active = False
         self.habit_signature = None
         self.backup_day = None
+        self.backup_at = None
+        self.backup_extra_failure = ""
+        self.backup_extra_retry_at = None
         self.backup_failure = ""
         self.backup_job = None
         from .backup_guard import BackupGuard
@@ -337,7 +342,7 @@ class Workspace(QMainWindow):
         self._review_fallback_row = None
         layout.addWidget(self.review_actions)
         from .qt_inbox import MaterialsInbox
-        self.inbox = MaterialsInbox(store, self.process_inbox_source)
+        self.inbox = MaterialsInbox(store, self.process_inbox_source, lambda: self.refresh())
         layout.addWidget(self.inbox, 1)
         from .planning_ui import PlanningPanel
         from .qt_ai_settings import AiSettings
@@ -405,7 +410,7 @@ class Workspace(QMainWindow):
         notice.setContentsMargins(12, 2, 12, 4)
         self.preferences_panel = PreferencesPanel(
             store, self.refresh, overlay=lambda: self.overlay, ordinary_workspace=adopt_restored is not None,
-            diagnose=self.diagnose, setup=self.open_setup,
+            diagnose=self.diagnose, setup=lambda: self.open_setup(True),
             reset_workspace=self.request_workspace_reset, retry_reset_cleanup=self.retry_workspace_reset_cleanup,
             notice=notice, log=self.settings_log,
         )
@@ -416,8 +421,8 @@ class Workspace(QMainWindow):
         add_page("general", general_page, lambda: self.preferences_panel.reset_defaults())
         from .qt_workspace_metadata import WorkspaceMetadataPanel
         self.metadata_settings = WorkspaceMetadataPanel(store, self.refresh)
-        add_page("categories", scrolled(self.metadata_settings.categories_section))
-        add_page("habits", scrolled(self.metadata_settings.habits_section))
+        add_page("categories", scrolled(self.metadata_settings.categories_section), lambda: self.metadata_settings.reset_category_defaults())
+        add_page("habits", scrolled(self.metadata_settings.habits_section), lambda: self.metadata_settings.reset_habit_defaults())
         self.ai_settings = AiSettings(store, self.refresh, inline_troubleshooting=False, log=self.settings_log)
         self.ai_settings.engine_changed.connect(self.refresh_input_engine)
         self.ai_settings.status_changed.connect(self._refresh_settings_status)
@@ -610,9 +615,9 @@ class Workspace(QMainWindow):
             self.open_dashboard()
             self.chat.question.setFocus()
 
-    def open_setup(self):
+    def open_setup(self, reopened=False):
         from .onboarding import SetupWizard
-        wizard = SetupWizard(self)
+        wizard = SetupWizard(self, reopened=bool(reopened))
         wizard.exec()
         self.preferences_panel.refresh_saved_settings()
         self.refresh_input_engine()
@@ -655,6 +660,36 @@ class Workspace(QMainWindow):
             return "AI 연결 확인 또는 등록 시험을 마친 뒤 다시 확인하세요."
         return ""
 
+    def refresh_tray_summary(self, review_count, pending_count):
+        """Counts on the tray menu entries and the tray tooltip (the same numbers as the navigation badges)."""
+        self._tray_counts = (review_count, pending_count)
+        for action, caption, count in ((getattr(self, "tray_review_action", None), "확인함", review_count),
+                                       (getattr(self, "tray_inbox_action", None), "미처리 자료함", pending_count)):
+            if action is not None:
+                action.setText(f"{caption} {count}" if count else caption)
+        if self.tray is not None:
+            self.tray.setToolTip(f"업무 비서 · 확인함 {review_count} · 미처리 {pending_count}")
+
+    def running_work(self):
+        """Names of long-running jobs that quitting would interrupt (AI analysis, attachments, backup, search, login check)."""
+        running = []
+        quick = self.dialog
+        if quick is not None and quick.attempt is not None:
+            running.append("빠른 입력 AI 분석")
+        if quick is not None and quick.attachment_job is not None:
+            running.append("첨부 파일 읽기")
+        if getattr(getattr(self, "voice", None), "session", None) is not None:
+            running.append("음성 입력")
+        if self.chat is not None and self.chat.job is not None:
+            running.append("AI 대화 응답")
+        if self.backup_guard.busy:
+            running.append("백업 또는 복원")
+        if getattr(self.plan_panel, "_history_read_job", None) is not None or self.plan_panel.search_selection is not None:
+            running.append("업무일지 읽기 또는 AI 검색")
+        if self.ai_settings._connection_mask is not None:
+            running.append("AI 연결 확인")
+        return running
+
     def retry_workspace_reset_cleanup(self):
         from .command_store import CommandService
 
@@ -683,18 +718,38 @@ class Workspace(QMainWindow):
         self._workspace_reset_active = True
         applied = False
         try:
+            # A request made earlier may describe old numbers: count again now (an outdated request is replaced).
+            current = commands.request_workspace_reset(row["question"])
+            if current is not None and current["id"] != identifier:
+                row, identifier = current, current["id"]
             backup_folder = str(commands.reset_backup_directory())
             summary = row["summary"]
             if backup_folder not in summary:
                 summary += f"\n복구 사본 폴더 · {backup_folder}"
-            prompt = WorkspaceResetDialog(self, summary, str(self.store.path), backup_folder)
+            import json as _json
+
+            counts = (_json.loads(row["targets"]).get("_reset") or {}).get("counts")
+            prompt = WorkspaceResetDialog(self, summary, str(self.store.path), backup_folder, counts)
             if prompt.exec() != QDialog.DialogCode.Accepted:
                 commands.dismiss(identifier)
                 return
+            skip_copy = prompt.skip_backup.isChecked()
+            if skip_copy:
+                answer = QMessageBox(QMessageBox.Icon.Warning, "복구 사본 없이 초기화",
+                                     "복구 사본 없이 초기화하면 지운 업무와 원본을 앱에서 되살릴 수 없습니다.\n"
+                                     "정말 복구 사본을 만들지 않고 초기화할까요?",
+                                     QMessageBox.StandardButton.NoButton, self)
+                go = answer.addButton("복구 사본 없이 초기화", QMessageBox.ButtonRole.DestructiveRole)
+                stop = answer.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+                answer.setDefaultButton(stop)
+                answer.setEscapeButton(stop)
+                answer.exec()
+                if answer.clickedButton() is not go:
+                    return
             if reason := self._workspace_reset_blocker():
                 QMessageBox.information(self, "업무 데이터 초기화", reason)
                 return
-            applied = bool(commands.apply(identifier, row["fingerprint"], permanent=True))
+            applied = bool(commands.apply(identifier, row["fingerprint"], permanent=True, skip_recovery_copy=skip_copy))
         except (OSError, ValueError, DatabaseError) as error:
             QMessageBox.warning(self, "업무 데이터 초기화", str(error))
         finally:
@@ -803,20 +858,30 @@ class Workspace(QMainWindow):
     def diagnose(self):
         from PySide6 import __version__ as qt_version
         from . import __version__
-        path = self.planning.backup_directory
-        latest = max((p.name for p in path.glob("automatic-*.sqlite3")), default="아직 없음")
-        integrity = self.store._connection.execute("PRAGMA quick_check").fetchone()[0]
         from .ai_selection import engine_label, selected_engine
+        from .capture_ocr import installed_languages
+        from .qt_diagnosis import DiagnosisDialog, UPDATE_NOTE, ocr_line
+        from .working_database import SCHEMA_VERSION
 
-        status = engine_label(selected_engine(self.store))
+        newest = self.planning.latest_backup_at()
+        latest = f"{newest:%Y-%m-%d %H:%M}" if newest else "아직 없음"
+        extra = self.store.get_setting("additional_backup_root")
+        extra_text = "없음" if not extra else extra + ("" if Path(extra).is_dir() else " · 연결 필요")
+        failures = " / ".join(filter(None, (self.backup_failure, self.backup_extra_failure))) or "없음"
+        default = self.preferences_panel._is_default_database(self.store)
+        stored = self.store._connection.execute("PRAGMA user_version").fetchone()[0]
         details = [
             f"ScheduleHelper {__version__} · PySide6 {qt_version}",
-            f"업무 저장소  {self.store.path}",
-            f"SQLite 검사  {integrity}", f"최근 자동 백업  {latest}",
-            f"사용할 AI  {status}",
-            "업데이트는 Windows 설치 EXE를 다시 실행하면 적용됩니다. 포터블은 새 ZIP을 다른 폴더에 풉니다.",
+            f"업무 저장소  {self.store.path}" + ("" if default else "  (기본 저장소가 아닙니다)"),
+            f"저장 형식  {stored or '기록 없음'} (이 앱 {SCHEMA_VERSION})",
+            f"자동 백업  {self.planning.backup_directory}\n최근 자동 백업  {latest}\n추가 백업 폴더  {extra_text}\n백업 상태  {failures}",
+            f"사용할 AI  {engine_label(selected_engine(self.store))} · {self.ai_settings.status_summary()}",
+            f"캡처 OCR  {ocr_line(installed_languages())}",
+            UPDATE_NOTE,
         ]
-        QMessageBox.information(self,"버전·저장소 진단","\n\n".join(details))
+        dialog = DiagnosisDialog(self, details, self.store.path)
+        dialog.exec()
+        dialog.deleteLater()
 
     def go_today(self):
         self.week_anchor = today()
@@ -875,6 +940,7 @@ class Workspace(QMainWindow):
         pending_count = sum(r["state"]=="pending" for r in sources)
         self.navbar.set_count("확인함", review_count)
         self.navbar.set_count("미처리 자료함", pending_count)
+        self.refresh_tray_summary(review_count, pending_count)
         self.navbar.set_current(self.section)
         self.stamp.setText(f"{now.month}월 {now.day}일({'월화수목금토일'[now.weekday()]}) {now:%H:%M}")
         self.title.setText(self.section)
@@ -903,9 +969,10 @@ class Workspace(QMainWindow):
         if reset_cleanup_waiting:
             summary = "    ·    ".join(filter(None, (summary, "원본 사본 정리 대기 · 설정의 문제 해결에서 다시 시도")))
             plain_pieces.append("원본 사본 정리 대기 · 설정의 문제 해결에서 다시 시도")
-        if self.backup_failure:
-            summary = "    ·    ".join(filter(None, (summary, escape(self.backup_failure, quote=False))))
-            plain_pieces.append(self.backup_failure)
+        for notice in (self.backup_failure, self.backup_extra_failure):
+            if notice:
+                summary = "    ·    ".join(filter(None, (summary, escape(notice, quote=False))))
+                plain_pieces.append(notice)
         self.summary.setText(summary)
         self.summary.setAccessibleName("  ·  ".join(plain_pieces))
         self.reference_settings.setVisible(self.section in ("브리핑","달력"))
@@ -1415,12 +1482,19 @@ class Workspace(QMainWindow):
         if plan != self.backup_plan:
             self.backup_day = self.backup_retry_at = None
             self.backup_plan = plan
-        if self.backup_day == now.date() or (self.backup_retry_at is not None and now < self.backup_retry_at):
+        if self.backup_retry_at is not None and now < self.backup_retry_at:
+            return
+        # One file per day, but replaced with the current state when the last copy is several hours old.
+        due_local = (self.backup_day != now.date() or self.backup_at is None
+                     or now - self.backup_at >= BACKUP_REFRESH)
+        due_extra = bool(self.backup_extra_failure) and (self.backup_extra_retry_at is None or now >= self.backup_extra_retry_at)
+        if not due_local and not due_extra:
             return
         from .qt_backups import BackupJob
 
         self.backup_guard.acquire("automatic")
         local_day = now.date()
+        extra_only = not due_local
 
         def failed(error):
             self.backup_job = None
@@ -1440,19 +1514,29 @@ class Workspace(QMainWindow):
             job.deleteLater()
             if self.store.closed:
                 return
-            if error:
-                self.backup_failure = "자동 백업 확인 필요 · " + error
-                self.backup_retry_at = datetime.now(KST) + timedelta(minutes=5)
-            else:
+            moment = datetime.now(KST)
+            if error.startswith(EXTRA_BACKUP_PREFIX):
+                # The local copy is safe; only the additional folder needs attention (and is retried without re-checking the local file).
                 self.backup_failure = ""
-                self.backup_day = local_day
+                if not extra_only:
+                    self.backup_day, self.backup_at = local_day, moment
+                self.backup_extra_failure = "추가 백업 폴더 연결 필요" + error[len(EXTRA_BACKUP_PREFIX):]
+                self.backup_extra_retry_at = moment + timedelta(minutes=30)
+            elif error:
+                self.backup_failure = "자동 백업 확인 필요 · " + error
+                self.backup_retry_at = moment + timedelta(minutes=5)
+            else:
+                self.backup_failure = self.backup_extra_failure = ""
+                self.backup_extra_retry_at = None
+                if not extra_only:
+                    self.backup_day, self.backup_at = local_day, moment
             if not self.store.collect_attachment_objects(sweep=True) and not self.backup_failure:
                 self.backup_failure = "원본 저장소 확인 필요 · 정리하지 못한 파일을 다시 확인합니다."
             self.refresh()
 
         job.completed.connect(finished, Qt.QueuedConnection)
         try:
-            job.start(self.store.path, lambda planning: planning.daily_backup(local_day))
+            job.start(self.store.path, lambda planning: planning.daily_backup(local_day, extra_only=extra_only))
         except Exception:
             job.deleteLater()
             failed("백업을 시작하지 못했습니다.")
@@ -1556,12 +1640,26 @@ def _open_workspace_database(explicit, snapshot):
             notice.setTextFormat(Qt.PlainText)
             notice.setDetailedText(startup_recovery_details(error, default, legacy, explicit=explicit,
                                                              attempted=attempted))
+            use_default = None
+            if explicit is None and selection_broken(default):
+                notice.setInformativeText("선택해 둔 업무 파일을 찾을 수 없습니다. 기본 업무 폴더의 파일은 그대로 있습니다. "
+                                          "[기본 저장소로 열기]를 누르면 그 파일로 시작합니다(파일은 지우지 않습니다).")
+                use_default = notice.addButton("기본 저장소로 열기", QMessageBox.AcceptRole)
             versions = notice.addButton("이전 버전 목록 열기", QMessageBox.ActionRole)
             notice.addButton(QMessageBox.Close)
-            notice.setDefaultButton(QMessageBox.Close)
+            notice.setDefaultButton(use_default or QMessageBox.Close)
             notice.exec()
             if notice.clickedButton() == versions:
                 QDesktopServices.openUrl(QUrl(RELEASES))
+            elif use_default is not None and notice.clickedButton() == use_default:
+                try:
+                    reset_selection(default)
+                except (OSError, ValueError):
+                    pass
+                else:
+                    with _open_workspace_database(explicit, snapshot) as reopened:
+                        yield reopened
+                    return
             yield None
             return
         yield selected, store
@@ -1571,6 +1669,8 @@ def install_tray(window, app):
     tray = QSystemTrayIcon(app.windowIcon(),window)
     menu = QMenu()
     menu.addAction("대시보드",window.open_dashboard)
+    window.tray_review_action = menu.addAction("확인함", lambda: window.open_queue("확인함"))
+    window.tray_inbox_action = menu.addAction("미처리 자료함", lambda: window.open_queue("미처리 자료함"))
     window.tray_quick_action = menu.addAction("빠른 입력", lambda: window.open_input())  # not the checked flag as ident
     window._refresh_quick_hint()
     menu.addAction("상시 패널 표시 / 숨김",window.overlay._toggle_visible)
@@ -1578,14 +1678,21 @@ def install_tray(window, app):
     recovery_action = menu.addAction("복구 요약…", window.open_reminder_recovery)
     recovery_action.setVisible(window.overlay.recovery_available)
     window.overlay.recovery_available_changed.connect(recovery_action.setVisible)
+    menu.addAction("설정", lambda: window.open_queue("설정"))
     def quit_app():
-        if QMessageBox.question(window,"업무 비서 종료","종료하면 업무 알림이 멈춥니다. 종료할까요?")==QMessageBox.Yes:
+        text = "종료하면 업무 알림이 멈춥니다. 종료할까요?"
+        if running := window.running_work():
+            text = ("지금 진행 중인 작업이 있습니다: " + ", ".join(running) + ".\n종료하면 이 작업이 중단됩니다.\n\n"
+                    "종료하면 업무 알림도 멈춥니다. 그래도 종료할까요?")
+        if QMessageBox.question(window,"업무 비서 종료",text)==QMessageBox.Yes:
             app.quit()
     menu.addAction("종료",quit_app)
     window.tray = tray
     if window.overlay is not None:
         window.overlay.attach_tray(tray)  # reminders use this one icon; no second icon appears
     tray.messageClicked.connect(window.tray_message_clicked)
+    tray.setToolTip("업무 비서")
+    window.refresh_tray_summary(*getattr(window, "_tray_counts", (0, 0)))
     tray.setContextMenu(menu)
     tray.activated.connect(window.tray_activated)
     tray.show()
@@ -1603,6 +1710,13 @@ def main(argv=None):
         parser.error("--snapshot requires an explicit fixture --db and --output")
     app = QApplication(sys.argv[:1])
     app.setApplicationName("ScheduleHelper")
+    instance = None
+    if not args.snapshot:
+        from .single_instance import instance_name, notify_existing
+
+        instance = instance_name(args.db, default_path())
+        if notify_existing(instance):
+            return 0  # this profile is already running (maybe only in the tray): its window comes to the front
     app.setWindowIcon(QIcon(str(Path(__file__).parent / "assets" / "calendar.ico")))
     if args.snapshot == "advanced":
         from ._advanced_snapshot import check_advanced, open_advanced, seed_dark_host
@@ -1628,6 +1742,13 @@ def main(argv=None):
         window.overlay.show()
         tray = install_tray(window, app)
         app.setQuitOnLastWindowClosed(False)
+        if instance is not None:
+            from .single_instance import InstanceServer
+
+            window.instance_server = InstanceServer(instance, window.open_dashboard, window)
+            if selected.notice:
+                QTimer.singleShot(0, lambda: QMessageBox.information(window if window.isVisible() else None,
+                                                                    "복원 결과", selected.notice))
         if args.dashboard or not tray.isSystemTrayAvailable():
             window.show()
         if args.snapshot:

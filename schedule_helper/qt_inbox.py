@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
     QTabBar, QVBoxLayout, QWidget,
 )
 
@@ -13,15 +13,17 @@ from .qt_input import button, heading
 from .qt_work_list import WorkListDelegate
 
 _KST = timezone(timedelta(hours=9))
-_FILTERS = ("미처리", "분석 중", "재시도 대기", "제외함")
-_EMPTY = ("미처리 자료가 없습니다.", "분석 중인 자료가 없습니다.", "재시도 대기 중인 자료가 없습니다.", "제외한 자료가 없습니다.")
+_FILTERS = ("처리 대기", "분석 중", "재시도 대기", "제외함")  # no overlap: the tab numbers add up to the badge (plus 제외함)
+_EMPTY = ("처리를 기다리는 자료가 없습니다.", "분석 중인 자료가 없습니다.", "재시도 대기 중인 자료가 없습니다.", "제외한 자료가 없습니다.")
+_RETRY_HINT = "분석에 실패했습니다. 설정의 AI 연결을 확인한 뒤 ‘처리 화면 열기’에서 다시 분석하세요"
 
 
 class MaterialsInbox(QWidget):
-    def __init__(self, store, process_source):
+    def __init__(self, store, process_source, changed=None):
         super().__init__()
         self.store = store
         self.process_source = process_source
+        self.changed = changed or (lambda: None)
         self.working_id = None
         self.groups = [[], [], [], []]
         self.displayed = []
@@ -51,6 +53,12 @@ class MaterialsInbox(QWidget):
         actions.addStretch()
         self.read = button("원본 보기", self.view_selected)
         self.process = button("처리 화면 열기", self.process_selected, True)
+        self.restore = button("제외 취소", self.restore_selected)
+        self.purge = button("영구 삭제…", self.purge_selected)
+        self.restore.setObjectName("inbox.restore")
+        self.purge.setObjectName("inbox.purge")
+        actions.addWidget(self.purge)
+        actions.addWidget(self.restore)
         actions.addWidget(self.read)
         actions.addWidget(self.process)
         layout.addLayout(actions)
@@ -76,16 +84,16 @@ class MaterialsInbox(QWidget):
             first_line = next((line.strip() for line in record["input"].splitlines() if line.strip()), "")
             title = first_line[:100] or record["first_document"] or f"첨부 자료 #{ident}"
             details = [status]
+            if group == 2:
+                details.append(_RETRY_HINT)
             if record["image_count"]:
                 details.append(f"캡처 {record['image_count']}장")
             if record["document_count"]:
                 details.append(f"문서 {record['document_count']}개")
             if record["created_utc"]:
-                details.append(record_time(record["created_utc"]))
+                details.append(record_time(record["created_utc"]) + " (한국 시각)")
             row = (ident, title, "  ·  ".join(details))
             self.groups[group].append(row)
-            if group in (1, 2):
-                self.groups[0].append(row)
         for index, (caption, group) in enumerate(zip(_FILTERS, self.groups)):
             self.filters.setTabText(index, f"{caption} {len(group)}")
         self.draw()
@@ -108,6 +116,8 @@ class MaterialsInbox(QWidget):
                 if ident == selected_id:
                     self.rows.setCurrentItem(item)
             scroll.setValue(offset)
+            if self.rows.currentItem() is None and self.rows.count():
+                self.rows.setCurrentRow(0)
         self.empty.setText(_EMPTY[current])
         self.empty.setVisible(not records)
         self.rows.setVisible(bool(records))
@@ -123,6 +133,10 @@ class MaterialsInbox(QWidget):
         excluded = self.filters.currentIndex() == 3
         self.read.setEnabled(selected is not None)
         self.process.setVisible(not excluded)
+        self.restore.setVisible(excluded)
+        self.purge.setVisible(excluded)
+        self.restore.setEnabled(selected is not None)
+        self.purge.setEnabled(selected is not None)
         self.process.setEnabled(selected is not None and not busy and not excluded)
         self.process.setToolTip("분석이 끝나면 이 자료를 처리할 수 있습니다." if busy else "")
 
@@ -136,6 +150,27 @@ class MaterialsInbox(QWidget):
     def process_selected(self):
         if self.process.isEnabled():
             self.process_source(self.selected_id())
+
+    def restore_selected(self):
+        ident = self.selected_id()
+        if ident is not None and self.restore.isEnabled() and self.store.restore_source(ident):
+            self.changed()
+
+    def purge_selected(self):
+        ident = self.selected_id()
+        if ident is None or not self.purge.isEnabled():
+            return
+        box = QMessageBox(QMessageBox.Icon.Warning, "자료 영구 삭제",
+                          "제외한 자료의 원문과 첨부(캡처·문서 사본)를 영구히 지웁니다.\n"
+                          "이 앱에서는 되돌릴 수 없습니다. 이미 만든 백업 파일에는 남아 있을 수 있습니다(자동 백업은 최대 30일).",
+                          QMessageBox.StandardButton.NoButton, self)
+        confirm = box.addButton("영구 삭제", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        if box.clickedButton() is confirm and self.store.delete_dismissed_source(ident):
+            self.changed()
 
     def view_selected(self):
         if self.read.isEnabled():

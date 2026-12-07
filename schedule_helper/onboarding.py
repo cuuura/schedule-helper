@@ -12,22 +12,25 @@ from .qt_ai_settings import AiSettings
 
 
 def setup_needed(store):
-    return store.get_setting("setup_completed_version") != "1" or not store.get_setting("work_end")
+    return store.get_setting("setup_completed_version") != "1"  # a blank work end is allowed ("설정 안 함")
 
 
 class SetupWizard(QWizard):
-    def __init__(self, workspace):
+    def __init__(self, workspace, *, reopened=False):
         super().__init__(workspace)
         self.workspace = workspace
         self.store = workspace.store
-        self.setWindowTitle("첫 실행 · 자료 처리 안내")
+        self._allow_blank = reopened  # the first run asks for a clear choice; a later visit may leave it blank
+        self.setWindowTitle("처음 설정 다시 열기 · 자료 처리 안내" if reopened else "첫 실행 · 자료 처리 안내")
         self.setButtonText(QWizard.BackButton, "이전")
         self.setButtonText(QWizard.NextButton, "다음")
         self.setButtonText(QWizard.FinishButton, "설정 완료")
         self.setButtonText(QWizard.CancelButton, "나중에 계속")
         self.resize(700, 540)
 
-        intro = self.page_layout("업무 비서 시작", "업무와 원본은 이 PC에 저장합니다.")
+        intro = self.page_layout("업무 비서 시작" if not reopened else "처음 설정 다시 보기",
+                                 "업무와 원본은 이 PC에 저장합니다." if not reopened
+                                 else "지금 설정이 채워져 있습니다. 바꾸지 않아도 되고, 업무 자료는 그대로입니다.")
         notice = QLabel("AI 분석을 선택하면 지정한 자료를 외부 구독 서비스에 보냅니다. 기관의 자료 반출 기준을 먼저 확인하세요. AI 연결 없이도 직접 등록과 알림을 사용할 수 있습니다.")
         notice.setWordWrap(True)
         intro.addWidget(notice)
@@ -69,7 +72,7 @@ class SetupWizard(QWizard):
         level = self.store.get_setting("notification_mode", "1")
         self.intensity.setCurrentIndex(int(level) if level in ("0","1","2","3") else 1)
         self.end_time = QLineEdit(self.store.get_setting("work_end", ""))
-        self.end_time.setPlaceholderText("HH:MM")
+        self.end_time.setPlaceholderText("HH:MM · 비워 두면 설정 안 함")
         form.addRow("패널 표시", self.placement)
         form.addRow("알림 강도", self.intensity)
         form.addRow("평소 근무 종료 시각", self.end_time)
@@ -115,12 +118,12 @@ class SetupWizard(QWizard):
 
     def finish_setup(self):
         value = self.end_time.text().strip()
-        if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
-            self.error.setText("평소 근무 종료 시각을 24시간 형식 HH:MM으로 입력해 주세요.")
+        if (value or not self._allow_blank) and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+            self.error.setText("평소 근무 종료 시각을 24시간 형식 HH:MM으로 입력하거나 비워 두세요.")
             self.end_time.setFocus()
             return False
         with self.store._write() as db:
-            for key, setting in (("work_end", value), ("overlay_placement", str(self.placement.currentIndex())),
+            for key, setting in (("work_end", value or None), ("overlay_placement", str(self.placement.currentIndex())),
                                  ("notification_mode", str(self.intensity.currentIndex())), ("first_run_notice","1"),
                                  ("setup_step","0"), ("setup_completed_version","1")):
                 self.store.set_setting(key, setting)

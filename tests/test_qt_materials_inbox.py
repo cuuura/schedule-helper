@@ -65,7 +65,7 @@ class MaterialsInboxTests(TestCase):
         self.assertIn("한도 초과.txt", dialog.message.text())
         self.assertIn("자료마다 캡처 5장과 문서 4개까지", dialog.message.text())
         self.assertIn("이전 안내.hwp", dialog.message.text())
-        self.assertEqual(window.inbox.filters.tabText(0), "미처리 1")
+        self.assertEqual(window.inbox.filters.tabText(0), "처리 대기 1")
         dialog.close()
         with DesktopStore(self.database) as reopened:
             record = reopened.source(source_id)
@@ -95,7 +95,7 @@ class MaterialsInboxTests(TestCase):
         self.addCleanup(self.store.close)
         window = self.open_inbox()
         inbox = window.inbox
-        self.assertEqual(inbox.filters.tabText(0), "미처리 1")
+        self.assertEqual(inbox.filters.tabText(0), "처리 대기 1")
         self.assertEqual(inbox.filters.tabText(3), "제외함 1")
         inbox.filters.setCurrentIndex(3)
         self.assertEqual(inbox.rows.count(), 1)
@@ -162,9 +162,8 @@ class MaterialsInboxTests(TestCase):
             try:
                 quick.analyze_button.click()
                 self.wait_for_analysis(started.is_set)
-                self.assertEqual(inbox.filters.tabText(0), "미처리 2")
+                self.assertEqual(inbox.filters.tabText(0), "처리 대기 1")
                 self.assertEqual(inbox.filters.tabText(1), "분석 중 1")
-                self.assertEqual(inbox.selected_id(), ident)
                 inbox.filters.setCurrentIndex(1)
                 self.assertEqual(inbox.rows.count(), 1)
                 self.assertEqual(inbox.selected_id(), ident)

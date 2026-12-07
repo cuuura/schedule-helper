@@ -434,6 +434,55 @@ class WorkspaceMetadataPanel(QWidget):
         if row and row["state"] == "accepted":
             self._run(lambda: self.store.undo_habit_suggestion(row["id"], row["revision"]))
 
+    def reset_category_defaults(self) -> bool:
+        """업무 구분 화면의 기본값: every active category shows in the calendar and on the board again. Names, colors,
+        archived state and tasks stay."""
+        from .qt_settings_nav import confirm_reset
+
+        hidden = [row["name"] for row in self.store.categories()
+                  if not row["show_calendar"] or not row["show_board"]]
+        if not hidden:
+            self.category_notice.setText("이 화면은 이미 기본값입니다.")
+            return False
+        listing = "\n".join(f"• {name}: 달력·진행판 표시 켬" for name in hidden)
+        if not confirm_reset(self, "이 화면 기본값으로",
+                             f"업무 구분 화면의 표시 설정을 기본값으로 되돌립니다.\n\n{listing}\n\n"
+                             "구분 이름·색·보관 상태와 업무는 바뀌지 않습니다."):
+            return False
+        with self.store._write() as db:
+            db.execute("UPDATE work_categories SET show_calendar=1,show_board=1 WHERE archived=0")
+        self.category_notice.setText("기본값으로 되돌렸습니다.")
+        self.changed()
+        self.refresh()
+        return True
+
+    def reset_habit_defaults(self) -> bool:
+        """AI 업무 습관 화면의 기본값: the two automatic suggestion switches go back to off. Habits stay."""
+        from .qt_settings_nav import confirm_reset
+
+        rows = [(key, label) for key, label in (("rule_auto_learning", "반복 수정에서 자동으로 습관 제안"),
+                                                ("completion_learning", "완료 기록에서 준비 알림 제안"))
+                if self.store.get_setting(key, "0") == "1"]
+        if not rows:
+            self.notice.setText("이 화면은 이미 기본값입니다.")
+            return False
+        listing = "\n".join(f"• {label}: 켬 → 끔" for _, label in rows)
+        if not confirm_reset(self, "이 화면 기본값으로",
+                             f"AI 업무 습관 화면의 설정을 기본값으로 되돌립니다.\n\n{listing}\n\n등록된 습관과 업무는 바뀌지 않습니다."):
+            return False
+        with self.store._write():
+            for key, _ in rows:
+                self.store.set_setting(key, None)
+        for name, key in (("meta.autoLearning", "rule_auto_learning"), ("meta.completionLearning", "completion_learning")):
+            box = self.findChild(QCheckBox, name)
+            if box is not None:
+                box.blockSignals(True)
+                box.setChecked(False)
+                box.blockSignals(False)
+        self.notice.setText("기본값으로 되돌렸습니다.")
+        self.changed()
+        return True
+
     def _scan_suggestions(self):
         self.suggestion_rows.show()
         self._run(self.store.refresh_habit_suggestions)

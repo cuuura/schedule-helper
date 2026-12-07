@@ -333,7 +333,7 @@ class SettingsCategoryTests(unittest.TestCase):
         show_settings_category(window, "troubleshoot")
         page = self.page(window, "troubleshoot")
         texts = [label.text() for label in page.findChildren(QLabel) if label.isVisibleTo(page)]
-        for row in ("AI 연결 화면에서", "글자를 이 PC에서", "자동으로 등록한 업무 묶음", "Claude 시험 창", "앱 버전", "처음부터 고릅니다",
+        for row in ("AI 연결 화면에서", "글자를 이 PC에서", "자동으로 등록한 업무 묶음", "Claude 시험 창", "앱 버전", "다시 고릅니다",
                     "모두 지웁니다"):
             matching = [text for text in texts if row in text]
             self.assertEqual(len(matching), 1, row)
@@ -432,8 +432,9 @@ class SettingsCategoryTests(unittest.TestCase):
             self.find(window, "ai.autoUndo", QPushButton).click()
             self.assertEqual(info.call_args.args[1:], ("자동 등록 취소", "취소할 자동 등록이 없습니다."))
             info.reset_mock()
-            self.find(window, "prefs.diagnose", QPushButton).click()
-            self.assertEqual(info.call_args.args[1], "버전·저장소 진단")
+            with patch("schedule_helper.qt_diagnosis.DiagnosisDialog.exec") as shown:
+                self.find(window, "prefs.diagnose", QPushButton).click()
+            self.assertTrue(shown.called)
 
     # SN-25 ----------------------------------------------------------------------------------------------------
     def test_guidance_names_the_new_locations_and_they_exist(self):

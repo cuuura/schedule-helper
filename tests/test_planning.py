@@ -249,9 +249,10 @@ class PlanningTests(unittest.TestCase):
         self.store.add_manual("백업 전")
         original = self.planner.daily_backup(start)
         self.store.add_manual("같은 날 백업 후")
-        self.assertEqual(self.planner.daily_backup(start), original)
+        self.assertEqual(self.planner.daily_backup(start), original)  # one file per day, replaced with the latest state
         with DesktopStore(original, read_only=True) as snapshot:
-            self.assertEqual(len(snapshot.tasks()), 1)
+            self.assertEqual(len(snapshot.tasks()), 2)
+        self.assertEqual(self.planner.daily_backup(start, refresh=False), original)
         manual = self.planner.backup(self.planner.backup_directory / "직접 백업.sqlite3")
         kept = self.planner.daily_backup(start + timedelta(days=1))
         current = self.planner.daily_backup(start + timedelta(days=30))

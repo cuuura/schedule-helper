@@ -1,3 +1,4 @@
+; 사용하지 않음: 0.7 샘플용 옛 설치 정의다. 현재 설치 파일은 windows_python/setup.iss로 만든다(CI: python-desktop.yml).
 #ifndef ProductVersion
 #define ProductVersion "0.7.0"
 #endif

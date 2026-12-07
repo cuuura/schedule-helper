@@ -1,4 +1,4 @@
-[Setup]
+﻿[Setup]
 AppId={{65966A63-A51F-479C-80A3-FE004E6D025F}
 AppName=ScheduleHelper Python
 SetupIconFile=..\schedule_helper\assets\calendar.ico
@@ -14,6 +14,9 @@ OutputDir=..\release
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+[Languages]
+Name: "korean"; MessagesFile: "Korean.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
 [Files]
 Source: "..\dist\ScheduleHelper\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Registry]
@@ -36,6 +39,13 @@ begin
       RegDeleteValue(HKCU, Key, ValueName);
 end;
 
+procedure CurUninstallStepChangedNotice(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
+    MsgBox('업무 데이터(업무·원본·백업)는 이 PC에 그대로 남아 있습니다.' + #13#10 + ExpandConstant('{localappdata}\ScheduleHelper\data') + #13#10 +
+      '다시 설치하면 이어서 쓸 수 있고, 필요 없으면 이 폴더를 직접 지우세요.', mbInformation, MB_OK);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
@@ -43,4 +53,5 @@ begin
     ClearOwnStartupValue('ScheduleHelper');
     ClearOwnStartupValue('ScheduleHelperSample');
   end;
+  CurUninstallStepChangedNotice(CurUninstallStep);
 end;

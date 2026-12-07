@@ -23,6 +23,27 @@ _METADATA_MESSAGES = {
 }
 
 
+def _newer(version, reference):
+    def parts(text):
+        return tuple(int(piece) for piece in re.findall(r"[0-9]+", text.split("-")[0])[:3])
+
+    try:
+        return parts(version) > parts(reference)
+    except ValueError:
+        return False
+
+
+def version_problem(version):
+    """Why an installed Codex CLI cannot be used: only the exact tested release works. None when it matches."""
+    if version == SUPPORTED_VERSION:
+        return None
+    installed = f"설치됨 {version}" if version else "설치된 버전을 읽지 못함"
+    advice = f"{SUPPORTED_VERSION}으로 맞춰 다시 설치하세요."
+    if version and _newer(version, SUPPORTED_VERSION):
+        advice = f"더 높은 버전은 아직 검증하지 않았습니다. {SUPPORTED_VERSION}으로 낮추고 자동 업데이트를 끄세요."
+    return f"{installed} · 필요 {SUPPORTED_VERSION}(정확히 일치) · {advice}"
+
+
 @dataclass(frozen=True)
 class CodexStatus:
     installed: bool

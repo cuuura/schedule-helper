@@ -124,7 +124,7 @@ class BackupSettingsTests(unittest.TestCase):
         notes = [label.text() for label in window.settings_pages["backup"].findChildren(QLabel)
                  if "30일" in label.text()]
         self.assertEqual(len(notes), 1)  # one retention sentence only
-        self.assertTrue(notes[0].startswith("자동 백업은 기본 30일입니다. 장치가 분리되거나"))
+        self.assertTrue(notes[0].startswith("자동 백업은 하루에 한 파일이며 기본 30일"))
         combo.setCurrentIndex(combo.findData("off"))
         self.assertEqual(self.store.get_setting("automatic_backup"), "off")
         combo.setCurrentIndex(combo.findData("on"))
@@ -150,7 +150,7 @@ class BackupSettingsTests(unittest.TestCase):
         self.wait_idle(window)
         files = list(PlanningStore(self.store).backup_directory.glob("automatic-*.sqlite3"))
         self.assertEqual(len(files), 1)
-        self.assertEqual(self.feedback(window), "오늘 자동 백업을 확인했습니다.")
+        self.assertRegex(self.feedback(window), r"^오늘 자동 백업을 최신 상태로 저장했습니다\. \(\d\d:\d\d\)$")
         self.assertRegex(window.settings_bar.buttons["backup"].status_label.text(), r"^오늘 \d\d:\d\d$")
 
     def test_save_backup_writes_a_verified_copy_and_cancel_changes_nothing(self):

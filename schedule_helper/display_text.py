@@ -17,6 +17,24 @@ FAR_DAYS = 60  # beyond this many days a date is shown instead of "N일 남음/�
 RECORD_TIME_HEADER = "한국 시각"
 
 
+def korean_error(failure: BaseException) -> str:
+    """Words for a file or database failure: keep our own Korean messages, replace system/English ones."""
+    text = str(failure)
+    if any("가" <= char <= "힣" for char in text):
+        return text
+    if isinstance(failure, PermissionError):
+        return "파일에 쓸 권한이 없거나 다른 프로그램이 파일을 사용 중입니다. 다른 위치나 이름을 선택하세요."
+    if isinstance(failure, FileNotFoundError):
+        return "파일이나 폴더를 찾을 수 없습니다. 위치를 다시 선택하세요."
+    if isinstance(failure, FileExistsError):
+        return "같은 이름의 파일이 이미 있습니다. 다른 이름을 선택하세요."
+    if isinstance(failure, OSError):
+        return "파일을 읽거나 쓰지 못했습니다. 저장 공간과 위치를 확인한 뒤 다시 시도하세요."
+    if "not a database" in text or "malformed" in text or "encrypted" in text:
+        return "선택한 파일은 업무 비서 백업(SQLite) 파일이 아니거나 손상되었습니다. 다른 파일을 선택하세요."
+    return "백업 파일을 처리하지 못했습니다. 파일을 확인한 뒤 다시 시도하세요."
+
+
 _override = None  # tests may set a callable returning the fixed day
 
 

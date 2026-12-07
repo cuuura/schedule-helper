@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from .desktop_timing import KST
+from .display_text import korean_error
 from .planning import PlanningStore, parse_annual_tsv, today
 from .qt_recurrence import RepeatOccurrenceDialog, RepeatRuleDialog
 from .recurrence_schedule import FREQUENCIES, RecurrenceRule
@@ -353,6 +354,15 @@ class PlanningPanel(QWidget):
         layout.addLayout(_row(self.search_category, self.search_status, self.search_priority, self.search_field))
         self.export_button = _button("내보내기…", self._export)
         layout.addLayout(_row(self.search_period, self.search_range, self.earliest, self.latest, self.export_button))
+        self.records_note = QLabel()
+        self.records_note.setObjectName("records.note")
+        self.records_note.setAccessibleName("검색 결과 안내")
+        self.records_note.setWordWrap(True)
+        self.records_note.setTextFormat(Qt.PlainText)
+        self.records_note.hide()
+        self._export_ids = None
+        self._export_scope = "전체 업무"
+        layout.addWidget(self.records_note)
         self.records = _table(["종류", "제목", "내용", "시각 (한국 시각)"], "업무 기록 검색과 보고")
         self.records.cellDoubleClicked.connect(self._open_record)
         layout.addWidget(self.records, 1)
@@ -804,6 +814,8 @@ class PlanningPanel(QWidget):
         archived = kind == ARCHIVED_VIEW
         self.archive_view.setVisible(archived)
         self.records.setVisible(not archived)
+        self.records_note.hide()
+        self._export_ids, self._export_scope = None, "전체 업무"
         self.term.setVisible(not (report or archived))
         self.lookup.setVisible(not archived)
         self.export_button.setVisible(not archived)
@@ -826,6 +838,7 @@ class PlanningPanel(QWidget):
             self.records.setHorizontalHeaderLabels(["분류", "등록", "완료", "보관"])
             _fill(self.records, self.planning.report(self.earliest.date().toPython(), self.latest.date().toPython()),
                   ("분류", "등록", "완료", "보관"))
+            self._export_scope = "기간 보고 업무"
         elif kind == "변경 이력":
             from .command_store import CommandService
 
@@ -838,8 +851,12 @@ class PlanningPanel(QWidget):
                     self.records.item(index, 3).setToolTip(row["reason"])
         elif kind == "업무 기록":
             self.records.setHorizontalHeaderLabels(["한국 시각", "업무", "기록", "업무 번호"])
-            _fill(self.records, self.planning.history(self.term.text()), (lambda row: kst_minutes(row["at_utc"]), "title",
-                                                 lambda row: localize_dates("끝남" if row["event"] == "완료" else row["event"], _today()), "task_id"))
+            found = self.planning.history(self.term.text())
+            _fill(self.records, found, (lambda row: kst_minutes(row["at_utc"]), "title",
+                                        lambda row: localize_dates("끝남" if row["event"] == "완료" else row["event"], _today()), "task_id"))
+            self._result_note(found, bool(self.term.text().strip()), "업무 기록")
+            if self.term.text().strip():
+                self._export_ids, self._export_scope = {row["task_id"] for row in found}, "검색한 업무"
         else:
             self.records.setHorizontalHeaderLabels(["종류", "제목", "내용", "한국 시각"])
             first = last = None
@@ -851,6 +868,32 @@ class PlanningPanel(QWidget):
                                         status=self.search_status.currentData(), priority=self.search_priority.currentData(),
                                         first=first, last=last, date_field=self.search_field.currentData())
             _fill(self.records, rows, ("kind", "title", "detail", lambda row: kst_minutes(row.get("at"))))
+            conditions = bool(self.term.text().strip()) or any(
+                value is not None for value in (self.search_category.currentData(), self.search_status.currentData(),
+                                                self.search_priority.currentData())) or first is not None or last is not None
+            self._result_note(rows, conditions, "검색")
+            if conditions:
+                self._export_ids = {row["id"] for row in rows if row["kind"] in ("업무", "기록")}
+                self._export_scope = "검색 결과 업무"
+
+    def _result_note(self, rows, conditions, what):
+        """Say why a table is empty and when only part of the matches is listed."""
+        total = getattr(rows, "total", len(rows))
+        term = self.term.text().strip()
+        if not rows:
+            if conditions:
+                text = (f"‘{term}’와 맞는 {what} 결과가 없습니다. 낱말을 줄이거나 띄어쓰기·조사를 바꿔 보세요."
+                        if term else f"맞는 {what} 결과가 없습니다. 조건을 바꿔 보세요.")
+            elif what == "검색":
+                text = "검색어를 입력하거나 구분·상태·기간 조건을 고른 뒤 [조회]를 누르세요."
+            else:
+                text = ""
+        elif total > len(rows):
+            text = f"{total}건 중 최근 {len(rows)}건만 표시합니다. 검색어나 조건을 더해 좁혀 보세요."
+        else:
+            text = ""
+        self.records_note.setText(text)
+        self.records_note.setVisible(bool(text))
 
     def _refresh_search_categories(self):
         names = sorted({row[0] for row in self.store._connection.execute(
@@ -974,15 +1017,30 @@ class PlanningPanel(QWidget):
         dialog.exec()
 
     def _export(self):
+        if self._export_ids is not None and not self._export_ids:
+            self.feedback.setText("내보낼 검색 결과가 없습니다. 먼저 조건에 맞는 결과를 찾으세요.")
+            return
         destination, selected_filter = QFileDialog.getSaveFileName(
-            self, "업무 내보내기", "ScheduleHelper-업무.xlsx", "Excel 통합 문서 (*.xlsx);;CSV UTF-8 (*.csv)"
+            self, "업무 내보내기", "ScheduleHelper-업무.xlsx", "Excel 통합 문서 (*.xlsx);;CSV UTF-8 (*.csv)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
         )
         if not destination:
             return
         if not Path(destination).suffix:
             destination += ".csv" if "CSV" in selected_filter else ".xlsx"
+        replace = False
+        if Path(destination).exists():
+            if not self._confirm("파일 덮어쓰기", f"{Path(destination).name} 파일이 이미 있습니다. 덮어쓸까요?\n\n{destination}"):
+                self.feedback.setText("내보내기를 취소했습니다.")
+                return
+            replace = True
         dates = (self.earliest.date().toPython(), self.latest.date().toPython()) if self.record_kind.currentText() == "기간 보고" else ()
-        self._run(lambda: self.planning.export_tasks(destination, *dates), f"업무 파일을 저장했습니다. {destination}")
+        try:
+            self.planning.export_tasks(destination, *dates, task_ids=self._export_ids, replace=replace)
+        except (ValueError, OSError, DatabaseError) as exc:
+            self.feedback.setText(korean_error(exc))
+            return
+        self.feedback.setText(f"{self._export_scope} {self.planning.last_export_count}건을 저장했습니다. {destination}")
 
     def _confirm(self, title, message):
         return QMessageBox.question(self, title, message, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,

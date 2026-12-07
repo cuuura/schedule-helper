@@ -82,6 +82,30 @@ def troubleshoot_hint(text):
     return result
 
 
+_INSTALL_BLOCKED = {"unavailable", "native_required", "unsigned_cli", "unsupported_cli", "unsupported_platform"}
+_LOGIN_BLOCKED = {"auth", "login_closed", "login_unverified"}
+_MARKS = {"ok": "완료", "fail": "필요", "todo": "확인 전"}
+
+
+def connection_steps(outcome, signed_in, tested):
+    """The three connection steps (설치 · 로그인 · 시험) as states ok/fail/todo, and the one action that unblocks them."""
+    if outcome in _INSTALL_BLOCKED:
+        return ("fail", "todo", "todo"), "install"
+    if not signed_in:
+        if outcome in _LOGIN_BLOCKED:
+            return ("ok", "fail", "todo"), "login"
+        if outcome in (None, "", "cancelled"):
+            return ("todo", "todo", "todo"), "check"
+        return ("todo", "todo", "todo"), "check"
+    if not tested:
+        return ("ok", "ok", "todo"), "test"
+    return ("ok", "ok", "ok"), "done"
+
+
+def steps_text(states):
+    return " · ".join(f"{number} {name} {_MARKS[state]}" for number, name, state in zip("①②③", ("설치", "로그인", "시험"), states))
+
+
 class _ConnectionProgress(QProgressDialog):
     def __init__(self, parent, *, cancellable):
         super().__init__(parent)
@@ -161,15 +185,25 @@ class AiSettings(QGroupBox):
         self.codex_check.setAccessibleName("Codex 연결 확인")
         self.use_claude_button = _named(button("Claude Code 사용", lambda: self.choose_engine(CLAUDE)), "ai.useClaude")
         self.use_codex_button = _named(button("Codex 사용", lambda: self.choose_engine(CODEX)), "ai.useCodex")
-        for title, status, check, use in (
-            ("Claude Code", self.claude_status, self.claude_check, self.use_claude_button),
-            ("Codex", self.codex_status, self.codex_check, self.use_codex_button),
+        self.claude_steps, self.codex_steps = _line(), _line()
+        self.claude_next = _named(button("연결 확인", lambda: self._run_next(CLAUDE)), "ai.claudeNext")
+        self.codex_next = _named(button("연결 확인", lambda: self._run_next(CODEX)), "ai.codexNext")
+        self.claude_steps.setObjectName("ai.claudeSteps")
+        self.codex_steps.setObjectName("ai.codexSteps")
+        self._next_actions = {}
+        for title, status, check, use, steps, following in (
+            ("Claude Code", self.claude_status, self.claude_check, self.use_claude_button, self.claude_steps, self.claude_next),
+            ("Codex", self.codex_status, self.codex_check, self.use_codex_button, self.codex_steps, self.codex_next),
         ):
             row = QHBoxLayout()
             row.addWidget(status, 1)
             row.addWidget(check)
             row.addWidget(use)
             form.addRow(title, row)
+            steps_row = QHBoxLayout()
+            steps_row.addWidget(steps, 1)
+            steps_row.addWidget(following)
+            form.addRow("", steps_row)
         form.addRow(_line("연결 확인은 자료를 보내지 않습니다."))
         self.codex_setup = _named(button("Codex 설치·로그인 안내…", lambda: QDesktopServices.openUrl(QUrl(_CODEX_GUIDE))), "ai.codexSetup")
         self.codex_login = _named(button("Codex 전용 구독 로그인…", lambda: self.diagnose("codex-login")), "ai.codexLogin")
@@ -364,6 +398,54 @@ class AiSettings(QGroupBox):
         languages = installed_languages()
         self.ocr_languages.setText("설치 언어 · " + ", ".join(languages) if languages else "Tesseract OCR 설치 필요")
 
+    def _engine_steps(self, engine):
+        outcome = self._outcomes.get(engine)
+        if engine == CODEX:
+            signed_in, tested = self._codex_profile_signed_in, self._codex_preflight_confirmed
+        else:
+            signed_in = self._claude_subscription_verified or outcome in ("verified", "login_verified")
+            tested = bool(self.store.get_setting("claude_test_verified_utc"))
+        return connection_steps(outcome, signed_in, tested)
+
+    def _refresh_steps(self):
+        selected = selected_engine(self.store)
+        for engine, steps, following in ((CLAUDE, self.claude_steps, self.claude_next), (CODEX, self.codex_steps, self.codex_next)):
+            states, step = self._engine_steps(engine)
+            steps.setText(steps_text(states))
+            if step == "install":
+                text, action = "설치 안내…", "guide"
+            elif step == "login":
+                text, action = (("구독 로그인…", "login") if engine == selected or (engine == CLAUDE and selected is None)
+                                else (f"{engine_label(engine)} 사용", "use"))
+            elif step == "test" and engine == CLAUDE:
+                text, action = ("합성 공문 등록 시험…", "probe") if selected != CODEX else ("Claude Code 사용", "use")
+            elif step == "done":
+                text, action = "다시 확인", "check"
+            else:
+                text, action = "연결 확인", "check"
+            if engine == CLAUDE and selected == CODEX and action in ("check", "login", "probe"):
+                text, action = "Claude Code 사용", "use"
+            self._next_actions[engine] = action
+            following.setText(text)
+            following.setAccessibleName(f"{engine_label(engine)} 다음 단계 · {text}")
+            for target in (following,):
+                target.setProperty("primary", step != "done")
+                target.style().unpolish(target)
+                target.style().polish(target)
+
+    def _run_next(self, engine):
+        action = self._next_actions.get(engine, "check")
+        if action == "guide":
+            QDesktopServices.openUrl(QUrl(_CODEX_GUIDE if engine == CODEX else _SETUP_GUIDE))
+        elif action == "login":
+            self.diagnose("codex-login" if engine == CODEX else "login")
+        elif action == "use":
+            self.choose_engine(engine)
+        elif action == "probe":
+            self.open_subscription_probe()
+        else:
+            self.diagnose("codex" if engine == CODEX else "claude")
+
     def _refresh_ocr_warning(self):
         masking = self.transmission_policy.currentData() in ("mask", "mask_confirm")
         self.ocr_warning.setVisible(masking and not installed_languages())
@@ -375,7 +457,9 @@ class AiSettings(QGroupBox):
             return "선택 안 함"
         name = "Codex" if engine == CODEX else "Claude Code"
         outcome = self._outcomes.get(engine)
-        if outcome == "verified":
+        if outcome == "unsupported_cli":
+            state = "버전 불일치"
+        elif outcome == "verified":
             state = ("로그인 확인" if engine == CODEX and not self._codex_preflight_confirmed
                      else "사전 점검 확인 · 자료 전송 없음")
         elif outcome == "login_verified":
@@ -388,6 +472,8 @@ class AiSettings(QGroupBox):
             state = "지원 환경 아님"
         elif outcome in ("unavailable", "native_required"):
             state = "설치 필요"
+        elif outcome == "unsupported_cli":
+            state = "버전 불일치"
         elif outcome in ("timeout",):
             state = "확인 시간 초과"
         elif outcome:
@@ -477,7 +563,15 @@ class AiSettings(QGroupBox):
                     cli = f"Codex {report.version}" if report.version else "공식 Codex CLI"
                     profile = "전용 프로필" if report.integration_subscription else "기본 CLI"
                     message = f"{cli} · {profile} ChatGPT 구독 로그인 확인" if report.subscription else f"{cli} · {report.message}"
-                    if report.subscription and (not report.integration_subscription or not report.status_code):
+                    from .codex import version_problem
+
+                    mismatch = (report.installed and report.version is not None and version_problem(report.version)
+                                if report.status_code == "unsupported_cli" or getattr(report, "isolation_check", None) == "version"
+                                else None)
+                    if mismatch:
+                        message, outcome = f"Codex {mismatch}", "unsupported_cli"
+                        details["version_problem"] = mismatch
+                    elif report.subscription and (not report.integration_subscription or not report.status_code):
                         outcome = "verified"
                     else:
                         outcome = report.status_code or ("unknown" if report.installed else "unavailable")
@@ -578,11 +672,14 @@ class AiSettings(QGroupBox):
                status=stored_outcome, cli_version=details.get("version"),
                metadata_status=metadata, isolation_check=details.get("isolation_check"),
                custom_config_ignored=details.get("custom_config_ignored"), source_attempted=False, receipt_received=False)
+        self._refresh_steps()
         if codex:
             if outcome != "cancelled":
                 self.codex_setup.setVisible(outcome not in {"verified", "unsupported_platform"})
                 specific = CAPABILITY_CHECKS.get(details.get("isolation_check"))
-                if self._codex_preflight_confirmed:
+                if outcome == "unsupported_cli":
+                    reason = (details.get("version_problem") or message) + " ‘Codex 설치·로그인 안내…’를 확인하세요."
+                elif self._codex_preflight_confirmed:
                     reason = "자료 전송 전 실행 환경 확인 · 실제 등록 미시험. 빠른 입력에서 원문으로 등록할 수 있습니다."
                 elif self._codex_profile_signed_in and outcome == "verified":
                     reason = "전용 프로필 로그인 확인 · 공문 분석에 필요한 권한은 요청마다 확인합니다."
@@ -665,6 +762,7 @@ class AiSettings(QGroupBox):
         self.use_claude_button.setEnabled(engine != CLAUDE)
         self.use_codex_button.setEnabled(engine != CODEX)
         self._refresh_previous_checks()
+        self._refresh_steps()
         self._refresh_ocr_warning()
         self.status_changed.emit()
         if (dialog := getattr(self, "_subscription_probe", None)) is not None:
@@ -680,11 +778,20 @@ class AiSettings(QGroupBox):
         self.analysis_engine.setToolTip((problem or ISOLATION_MESSAGE) if state == _CODEX_BLOCKED else "")
 
     def choose_engine(self, engine):
+        old = selected_engine(self.store)
         try:
             select_engine(self.store, engine)
         except DatabaseError:
             self.analysis_engine.setText("AI 선택을 저장하지 못했습니다. 다시 시도해 주세요.")
             return
+        self.refresh_engine()
+        self.engine_changed.emit()
+        if self.log is not None and old != engine:
+            self.log.record("ai", "ai_engine", "사용할 AI", old, engine,
+                            read=lambda: selected_engine(self.store), write=self._undo_engine)
+
+    def _undo_engine(self, engine):
+        select_engine(self.store, engine)
         self.refresh_engine()
         self.engine_changed.emit()
 
@@ -745,6 +852,7 @@ class AiSettings(QGroupBox):
             self._claude_subscription_verified = False
             self.status_changed.emit()
             self._highlight_next_action(auth)
+        self._refresh_steps()
         if mode == "auth-only":
             return
         registration = report.get("registration", {})

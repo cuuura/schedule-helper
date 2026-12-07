@@ -760,7 +760,7 @@ class WorkspaceFooterTests(AppliedSettingsBase):
 
     def test_reset_buttons_exist_only_where_a_default_exists(self):
         window = self.window()
-        for key, expected in (("general", True), ("categories", False), ("habits", False), ("ai", True),
+        for key, expected in (("general", True), ("categories", True), ("habits", True), ("ai", True),
                               ("backup", True), ("troubleshoot", False)):
             show_settings_category(window, key)
             found = window.settings_page.currentWidget().findChild(QPushButton, f"settings.resetDefaults.{key}")

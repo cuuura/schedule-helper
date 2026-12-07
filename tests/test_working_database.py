@@ -39,14 +39,15 @@ class WorkingDatabaseTests(unittest.TestCase):
         self.assertEqual(original, self.original.read_bytes())
         self.assertEqual(backup, self.backup.read_bytes())
         with working_database(self.original) as selection:
-            self.assertEqual(selection.path, restored)
+            self.assertEqual(selection.path, self.original)  # the restored copy replaced the workspace at this start
+            self.assertIn("복원한 업무 파일로 시작", selection.notice)
             with DesktopStore(selection.path) as store:
                 self.assertEqual(store.tasks()[0]["due"], "2028-02-29")
         with working_database(self.original, explicit=self.original) as selection:
             self.assertEqual(selection.path, self.original)
             self.assertIsNone(selection.adopt)
         with working_database(self.original) as selection:
-            self.assertEqual(selection.path, restored)
+            self.assertEqual(selection.path, self.original)
 
     def test_locked_or_invalid_copy_cannot_replace_ordinary_choice(self):
         bad = self.root / "bad.sqlite3"

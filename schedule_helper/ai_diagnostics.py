@@ -41,7 +41,7 @@ _CODEX_STATUSES = {
     "unavailable": "Codex CLI를 실행하지 못함",
     "unsigned_cli": "공식 OpenAI 게시자 서명 확인 실패",
     "native_required": "Windows 네이티브 Codex CLI 필요",
-    "unsupported_cli": "Codex CLI 실행 조건 확인 실패",
+    "unsupported_cli": "Codex CLI 버전 불일치 (정확히 0.174.0 필요)",
     "isolation": "Codex 실행 격리 확인 실패",
     "login_closed": "Codex 구독 로그인 미완료",
     "timeout": "Codex CLI 응답 제한 시간 초과",

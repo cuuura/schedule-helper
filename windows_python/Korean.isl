@@ -1,0 +1,42 @@
+﻿[LangOptions]
+LanguageName=<D55C><AD6D><C5B4>
+LanguageID=$0412
+LanguageCodePage=949
+
+[Messages]
+SetupAppTitle=설치
+SetupWindowTitle=%1 설치
+UninstallAppTitle=제거
+UninstallAppFullTitle=%1 제거
+InformationTitle=정보
+ConfirmTitle=확인
+ErrorTitle=오류
+ButtonBack=< 이전(&B)
+ButtonNext=다음(&N) >
+ButtonInstall=설치(&I)
+ButtonOK=확인
+ButtonCancel=취소
+ButtonYes=예(&Y)
+ButtonYesToAll=모두 예(&A)
+ButtonNo=아니요(&N)
+ButtonNoToAll=모두 아니요(&O)
+ButtonFinish=마침(&F)
+ButtonBrowse=찾아보기(&B)...
+WelcomeLabel1=[name] 설치 마법사를 시작합니다
+WelcomeLabel2=이 마법사는 [name/ver]을(를) 이 PC에 설치합니다.%n%n계속하기 전에 실행 중인 다른 프로그램을 모두 닫는 것이 좋습니다.
+SelectDirLabel3=[name]을(를) 다음 폴더에 설치합니다.
+SelectDirBrowseLabel=계속하려면 [다음]을 누르세요.
+SelectDirDesc=[name]을(를) 어디에 설치할까요?
+SelectDirLabel=설치할 폴더를 확인하세요.
+ReadyLabel1=이제 [name]을(를) 설치할 준비가 되었습니다.
+ReadyLabel2a=[설치]를 눌러 설치를 계속합니다.
+InstallingLabel=[name]을(를) 설치하는 동안 기다려 주세요.
+StatusExtractFiles=파일을 복사하는 중...
+FinishedHeadingLabel=[name] 설치를 마쳤습니다
+FinishedLabelNoIcons=[name]을(를) 설치했습니다. 업무 데이터는 설치 폴더 밖에 저장되므로 업데이트해도 그대로 유지됩니다.
+FinishedLabel=[name]을(를) 설치했습니다. 시작 메뉴에서 실행할 수 있습니다. 업무 데이터는 설치 폴더 밖에 저장되므로 업데이트해도 그대로 유지됩니다.
+ClickFinish=[마침]을 눌러 설치 마법사를 끝냅니다.
+ConfirmUninstall=%1을(를) 완전히 제거할까요?
+UninstallStatusLabel=%1을(를) 제거하는 동안 기다려 주세요.
+UninstalledAll=%1을(를) 제거했습니다.
+UninstalledMost=%1 제거를 마쳤습니다.

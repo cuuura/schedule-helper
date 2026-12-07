@@ -111,6 +111,16 @@ def _launch_command() -> str:
     return result
 
 
+def _registered_executable_missing(command: str) -> str:
+    """The program path of a registered startup command when that file no longer exists, else an empty string."""
+    text = command.strip()
+    program = text[1:text.find('"', 1)] if text.startswith('"') and text.find('"', 1) > 0 else text.split(" ", 1)[0]
+    try:
+        return "" if not program or Path(program).exists() else program
+    except OSError:
+        return ""
+
+
 def _read_login() -> str | None:
     import winreg
 
@@ -261,7 +271,7 @@ class PreferencesPanel(QWidget):
             restart = QVBoxLayout(self.restart_card)
             if setup is not None:
                 restart.addWidget(_line(_button("처음 설정 다시 열기…", setup, "prefs.setup")))
-                restart.addWidget(_hint("패널·알림·근무 시각을 처음부터 고릅니다. 업무는 그대로이며 자료를 보내지 않습니다."))
+                restart.addWidget(_hint("지금 설정이 채워진 안내 창에서 패널·알림·근무 시각을 다시 고릅니다. 업무는 그대로이며 자료를 보내지 않습니다."))
             if retry_reset_cleanup is not None:
                 self.reset_cleanup = _line(_button("원본 사본 정리 다시 시도", retry_reset_cleanup, "prefs.resetCleanupRetry"))
                 self.reset_cleanup.hide()  # only while a cleanup is pending
@@ -576,7 +586,7 @@ class PreferencesPanel(QWidget):
             ("overlay_placement", "패널 표시 방식", None, PLACEMENTS[current_overlay.placement],
              PLACEMENTS[default_overlay.placement]),
             ("overlay_content", "패널에 표시할 업무", None, FILTERS[current_overlay.content], FILTERS[default_overlay.content]),
-            (_REVIEW, _REVIEW_TITLE, "risk", review_text[self._read_value(_REVIEW)], review_text["risk"]),
+            (_REVIEW, _REVIEW_TITLE, None, review_text[self._read_value(_REVIEW)], review_text["risk"]),
             ("notification_grouping", "여러 업무 알림 방식", None,
              grouping.get(store.get_setting("notification_grouping", "mixed"), "혼합"), "혼합"),
             ("notification_group_minutes", "여러 업무 묶는 시간", None, f"{current_values.group_minutes}분", "5분"),
@@ -629,7 +639,7 @@ class PreferencesPanel(QWidget):
             self._report(f"기본값으로 되돌리지 못했습니다. {error}")
             return False
         self._report("")
-        self._log_change("defaults", "일반 설정 기본값 복원", old, values)
+        self._log_change("defaults", "일반 설정 기본값 복원", old, {key: self._read_value(key) for key in values})
         self.refresh_saved_settings()
         self.changed()
         return True
@@ -944,7 +954,9 @@ class PreferencesPanel(QWidget):
                 current_command = _read_login() or ""
                 startup.setChecked(current_command.casefold() == _launch_command().casefold())
                 if current_command and not startup.isChecked():
-                    self._report("다른 위치의 업무 비서가 등록되어 있습니다. 선택하면 이 위치로 바꿉니다.")
+                    missing = _registered_executable_missing(current_command)
+                    self._report(f"이전에 등록한 실행 파일을 찾을 수 없습니다({missing}). 선택하면 이 위치로 바꿉니다." if missing
+                                 else "다른 위치의 업무 비서가 등록되어 있습니다. 선택하면 이 위치로 바꿉니다.")
             except (OSError, ValueError) as error:
                 self._report(str(error))
                 startup.setEnabled(False)

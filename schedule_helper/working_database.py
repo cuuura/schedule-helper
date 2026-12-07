@@ -14,6 +14,7 @@ import tempfile
 from typing import Callable, Iterator
 
 from ._desktop_schema import workspace_schema_plan
+from .display_text import korean_error
 from .desktop_lock import database_lock
 from .waiting import recheck_clock
 from .workspace_settings import settings_table
@@ -22,6 +23,15 @@ from . import attachments
 _PROFILE_FILE = "working-database.json"
 _PROFILE_LOCK = "working-database-profile"
 _MIGRATION_FILE = "profile-migration.json"
+SCHEMA_VERSION = 1  # stored as PRAGMA user_version; raise it whenever a release changes the saved structure incompatibly
+
+
+def check_schema_version(database: sqlite3.Connection) -> None:
+    """Refuse a database written by a newer release instead of opening it and writing in an older layout."""
+    version = database.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        raise ValueError(f"이 파일은 더 새 버전의 업무 비서(저장 형식 {version})가 만들었습니다. "
+                         f"이 앱은 저장 형식 {SCHEMA_VERSION}까지 열 수 있으니 앱을 최신 버전으로 업데이트한 뒤 여세요.")
 
 
 @dataclass(frozen=True)
@@ -30,6 +40,7 @@ class WorkingDatabase:
     adopt: Callable[[Path], None] | None
     create: bool = False
     remember_opened: Callable[[], None] | None = None
+    notice: str = ""
 
 
 def recorded_database_path(pointer: Path) -> Path:
@@ -95,6 +106,7 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
     from .workspace_metadata import validate_workspace_metadata
 
     from .recurrence_schedule import validate_schema as validate_recurrences
+    check_schema_version(database)
     pragma = "PRAGMA integrity_check" if full else "PRAGMA quick_check"
     if database.execute(pragma).fetchall() != [("ok",)]:
         raise ValueError("SQLite 무결성을 확인하지 못했습니다.")
@@ -285,6 +297,79 @@ def _finish_interrupted_migration(target: Path) -> None:
         _write_profile_state(target.parent / _MIGRATION_FILE, dict(state, state="published"))
 
 
+_PENDING = "pending_restore"
+
+
+def _read_state(pointer: Path) -> dict | None:
+    try:
+        state = json.loads(pointer.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def _stage_restore(candidate: Path, default: Path, pointer: Path) -> Path:
+    """Copy a verified restore file next to the default workspace and record it to take effect at the next start."""
+    from .planning import PlanningStore
+
+    staged = default.with_name(default.stem + ".restore-pending.sqlite3")
+    PlanningStore.copy_database(candidate, staged, replace=True)
+    _write_profile_state(pointer, {"database": str(default), _PENDING: str(staged)})
+    return staged
+
+
+def _apply_pending_restore(default: Path, pointer: Path) -> str:
+    """At the start of an ordinary launch: keep the current workspace as a recovery copy, then use the restored file.
+
+    Returns a user-facing notice ("" when nothing was pending). A failure keeps the current workspace and the
+    pending file, so the next launch tries again.
+    """
+    from .planning import PlanningStore
+
+    state = _read_state(pointer)
+    if not state or not state.get(_PENDING):
+        return ""
+    staged = Path(state[_PENDING])
+    if not staged.is_file():
+        _write_profile_state(pointer, {"database": str(default)})
+        return ""
+    try:
+        with database_lock(default):
+            recovery = ""
+            if default.is_file():
+                folder = default.parent / (default.stem + "-automatic-backups")
+                folder.mkdir(exist_ok=True)
+                stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                recovery_path = folder / f"before-restore-{stamp}-{os.urandom(4).hex()}.sqlite3"
+                PlanningStore.copy_database(default, recovery_path)
+                recovery = str(recovery_path)
+            validate_existing_workspace(staged)
+            os.replace(staged, default)
+            _write_profile_state(pointer, {"database": str(default)})
+    except (OSError, ValueError, sqlite3.Error) as error:
+        return f"복원 파일로 바꾸지 못해 지금 업무 파일로 시작합니다. 다음 실행에서 다시 시도합니다. ({korean_error(error)})"
+    return ("복원한 업무 파일로 시작했습니다." + (f" 이전 업무는 복구 사본으로 남겼습니다.\n{recovery}" if recovery else ""))
+
+
+def selection_broken(default: Path) -> bool:
+    """The recorded workspace file is gone while the default one exists: the start window can offer the default."""
+    pointer = default.parent / _PROFILE_FILE
+    if not default.is_file() or not pointer.exists():
+        return False
+    try:
+        _selected_path(default, pointer)
+    except (OSError, ValueError):
+        return True
+    return False
+
+
+def reset_selection(default: Path) -> None:
+    """Point the next start back at the default workspace (keeps every file)."""
+    default = default.expanduser().resolve()
+    with database_lock(default.parent / _PROFILE_LOCK):
+        _write_profile_state(default.parent / _PROFILE_FILE, {"database": str(default)})
+
+
 @contextmanager
 def working_database(default: Path, explicit: Path | None = None, *, legacy: Path | None = None) -> Iterator[WorkingDatabase]:
     """Hold the native application lock across the full use of the selected DB.
@@ -316,6 +401,7 @@ def working_database(default: Path, explicit: Path | None = None, *, legacy: Pat
                 raise FileNotFoundError(f"이전 중이던 업무 DB의 폴더를 찾을 수 없습니다. {legacy.parent}")
         if legacy is not None and unselected and default.exists():
             _finish_interrupted_migration(default)
+        notice = _apply_pending_restore(default, pointer)
         path = _selected_path(default, pointer)
         with database_lock(path):
             def remember_opened() -> None:
@@ -328,7 +414,9 @@ def working_database(default: Path, explicit: Path | None = None, *, legacy: Pat
                     raise ValueError("현재 업무 DB와 다른 복원 파일을 선택하세요.")
                 with database_lock(candidate):
                     validate_existing_workspace(candidate)
-                    _write_choice(pointer, candidate)
+                    # The restored file is copied into the default workspace folder at the next start, so it never has
+                    # to stay where the user saved it; the current workspace is kept as a recovery copy first.
+                    _stage_restore(candidate, default, pointer)
 
             yield WorkingDatabase(path, adopt_restored, create=unselected and not path.exists(),
-                                  remember_opened=remember_opened)
+                                  remember_opened=remember_opened, notice=notice)

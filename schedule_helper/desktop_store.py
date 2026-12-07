@@ -141,11 +141,16 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         self._connection.row_factory = sqlite3.Row
         try:
             self._connection.execute("PRAGMA foreign_keys=ON")
+            from .working_database import SCHEMA_VERSION, check_schema_version
+
+            check_schema_version(self._connection)
             if not read_only:
                 self._connection.execute("PRAGMA secure_delete=ON")
                 self._ensure_schema(product_profile=product_profile,
                                     file_attachments=product_profile if file_attachments is None else file_attachments,
                                     require_existing=require_existing)
+                if product_profile and self._connection.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+                    self._connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 from .workspace_reset import collect_pending
 
                 collect_pending(self)
@@ -1141,6 +1146,30 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         if changed:
             self.collect_attachment_objects()
         return changed
+
+    def restore_source(self, source_id: int) -> bool:
+        """Put an excluded material back among the unprocessed ones."""
+        with self._write() as db:
+            return db.execute(
+                "UPDATE ai_registration_requests SET state='pending',failed=0 WHERE id=? AND state='dismissed' "
+                "AND NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=?)", (source_id, source_id)
+            ).rowcount == 1
+
+    def delete_dismissed_source(self, source_id: int) -> bool:
+        """Permanently remove an excluded material's text and attachments (the row stays as a deleted marker)."""
+        with self._write() as db:
+            if not db.execute(
+                "SELECT 1 FROM ai_registration_requests r WHERE r.id=? AND r.state='dismissed' "
+                "AND NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=r.id) "
+                "AND NOT EXISTS (SELECT 1 FROM ai_task_sources l WHERE l.request_id=r.id)", (source_id,)
+            ).fetchone():
+                return False
+            db.execute("DELETE FROM ai_registration_images WHERE request_id=?", (source_id,))
+            db.execute("DELETE FROM ai_registration_documents WHERE request_id=?", (source_id,))
+            db.execute("UPDATE ai_registration_requests SET input='',memo='' WHERE id=?", (source_id,))
+            db.execute("INSERT INTO ai_deleted_sources(request_id,deleted_utc) VALUES (?,?)", (source_id, _utc_now()))
+        self.collect_attachment_objects()
+        return True
 
     def collect_attachment_objects(self, *, sweep=False) -> bool:
         try:

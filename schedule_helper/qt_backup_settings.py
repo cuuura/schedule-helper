@@ -9,13 +9,15 @@ from datetime import datetime
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
 from .backup_guard import BUSY_MESSAGE, BackupGuard
-from .planning import KST, PlanningStore
+from .display_text import korean_error
+from .planning import EXTRA_BACKUP_PREFIX, KST, PlanningStore
 from .qt_settings_nav import confirm_reset
 from .settings_changes import SettingsChangeLog
 
@@ -83,7 +85,7 @@ class BackupSettings(QWidget):
             "자동 백업", {"automatic_backup": self.automatic.currentData()}, self._show_choices))
         box.addLayout(_row(self.automatic,
                            _button("오늘 자동 백업", lambda: self._backup_job(
-                               lambda planning: planning.daily_backup(), "오늘 자동 백업을 확인했습니다."),
+                               lambda planning: planning.daily_backup(), "", success=self._today_backup_done),
                                "backup.todayBackup")))
         self.extra_backup_label = QLabel()
         self.extra_backup_label.setObjectName("backup.extraLabel")
@@ -92,13 +94,32 @@ class BackupSettings(QWidget):
         box.addWidget(self.extra_backup_label)
         box.addLayout(_row(_button("추가 자동 백업 폴더…", self._choose_extra_backup, "backup.extraChoose"),
                            _button("추가 대상 해제", lambda: self._save_extra_backup(None), "backup.extraClear")))
-        box.addWidget(_note("자동 백업은 기본 30일입니다. 장치가 분리되거나 백업이 실패하면 정리가 지연될 수 있습니다."))
+        box.addWidget(_note("자동 백업은 하루에 한 파일이며 기본 30일 보관합니다. 같은 날 다시 백업하면 최신 상태로 바뀝니다. "
+                            "장치가 분리되거나 백업이 실패하면 정리가 지연될 수 있습니다."))
+        layout.addWidget(card)
+
+        card, box = _card("백업 보관 위치")
+        self.folder_label = QLabel()
+        self.folder_label.setObjectName("backup.folder")
+        self.folder_label.setTextFormat(Qt.PlainText)
+        self.folder_label.setWordWrap(True)
+        self.folder_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        box.addWidget(self.folder_label)
+        self.recent_label = QLabel()
+        self.recent_label.setObjectName("backup.recent")
+        self.recent_label.setAccessibleName("최근 백업 목록")
+        self.recent_label.setTextFormat(Qt.PlainText)
+        self.recent_label.setWordWrap(True)
+        box.addWidget(self.recent_label)
+        box.addLayout(_row(_button("백업 폴더 열기", self._open_folder, "backup.openFolder")))
         layout.addWidget(card)
 
         card, box = _card("백업 저장과 복원")
         box.addLayout(_row(_button("백업 저장…", self._backup, "backup.save"),
                            _button("새 파일로 복원…", self._restore_db, "backup.restore")))
-        box.addWidget(_note("복원은 새 파일로 저장하며, 현재 업무는 바뀌지 않습니다."))
+        box.addWidget(_note("복원은 선택한 백업을 새 파일로 저장하며, 현재 업무는 바뀌지 않습니다. "
+                            "저장 뒤 ‘다음 실행부터 사용’을 고르면 그 사본을 기본 업무 폴더에 복사해 사용하고, 지금 업무 파일은 복구 사본으로 남깁니다. "
+                            "업무 초기화 직전의 복구 사본도 위 폴더에 있습니다."))
         layout.addWidget(card)
 
         card, box = _card("새 자료 보관 방식")
@@ -122,6 +143,12 @@ class BackupSettings(QWidget):
         self.feedback.setTextFormat(Qt.PlainText)
         layout.addWidget(self.feedback)
         layout.addStretch()
+        self._show_extra_label()
+        self.refresh_backups()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh_backups()
         self._show_extra_label()
 
     def status_summary(self, now: datetime | None = None) -> str:
@@ -212,7 +239,45 @@ class BackupSettings(QWidget):
         return True
 
     def _show_extra_label(self):
-        self.extra_backup_label.setText(self.store.get_setting("additional_backup_root") or "추가 자동 백업 폴더 없음")
+        root = self.store.get_setting("additional_backup_root")
+        text = root or "추가 자동 백업 폴더 없음"
+        if root:
+            try:
+                connected = Path(root).is_dir()
+            except OSError:
+                connected = False
+            if not connected:
+                text += " · 연결 필요(장치나 폴더를 다시 연결하면 자동으로 이어서 백업합니다)"
+        self.extra_backup_label.setText(text)
+
+    def refresh_backups(self):
+        """Show where the automatic backups are and the newest files (date, size)."""
+        self.folder_label.setText(f"자동 백업 폴더 · {self.planning.backup_directory}")
+        rows = self.planning.backup_files()
+        lines = []
+        for row in rows:
+            size = row["size"] / 1_000_000
+            kind = " · 초기화 직전 복구 사본" if row["reset"] else ""
+            lines.append(f"{row['moment']:%Y-%m-%d %H:%M}  ·  {size:.1f} MB{kind}")
+        self.recent_label.setText("\n".join(lines) if lines else "아직 자동 백업 파일이 없습니다.")
+
+    def _open_folder(self):
+        folder = self.planning.backup_directory
+        try:
+            folder.mkdir(exist_ok=True)
+        except OSError as exc:
+            self.feedback.setText(korean_error(exc))
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            self.feedback.setText(f"폴더를 열지 못했습니다. {folder}")
+
+    def _today_backup_done(self, value):
+        if value is None:
+            self.feedback.setText("자동 백업이 중단되어 있어 백업을 만들지 않았습니다. "
+                                  "‘자동 백업 사용’으로 바꾼 뒤 다시 누르세요. 지금 저장하려면 ‘백업 저장…’을 쓰세요.")
+        else:
+            moment = datetime.fromtimestamp(Path(value).stat().st_mtime, KST)
+            self.feedback.setText(f"오늘 자동 백업을 최신 상태로 저장했습니다. ({moment:%H:%M})")
 
     def _run(self, action, message="저장했습니다."):
         try:
@@ -235,9 +300,35 @@ class BackupSettings(QWidget):
     def _backup(self):
         if self._busy():
             return
-        path, _ = QFileDialog.getSaveFileName(self, "새 백업 파일 저장", "schedule-backup.sqlite3", "SQLite (*.sqlite3)")
-        if path:
-            self._backup_job(lambda planning: planning.backup(path), f"백업 파일을 저장했습니다. {path}")
+        path, _ = QFileDialog.getSaveFileName(self, "새 백업 파일 저장", "schedule-backup.sqlite3", "SQLite (*.sqlite3)",
+                                              options=QFileDialog.Option.DontConfirmOverwrite)
+        if not path:
+            return
+        replace = self._confirm_overwrite(path)
+        if replace is None:
+            return
+        self._backup_job(lambda planning: planning.backup(path, replace=replace), f"백업 파일을 저장했습니다. {path}")
+
+    def _confirm_overwrite(self, path):
+        """None: stop (refused or cancelled, feedback shown). Otherwise whether an existing file is replaced."""
+        target = Path(path)
+        try:
+            if target.resolve() == Path(self.store.path).resolve():
+                self.feedback.setText("지금 사용 중인 업무 파일에는 저장할 수 없습니다. 다른 이름을 선택하세요.")
+                return None
+            exists = target.exists()
+        except OSError as exc:
+            self.feedback.setText(korean_error(exc))
+            return None
+        if not exists:
+            return False
+        if target.is_dir():
+            self.feedback.setText("폴더가 아니라 파일 이름을 선택하세요.")
+            return None
+        if not self._confirm("파일 덮어쓰기", f"{target.name} 파일이 이미 있습니다. 덮어쓸까요?\n\n{target}"):
+            self.feedback.setText("저장을 취소했습니다.")
+            return None
+        return True
 
     def _choose_extra_backup(self):
         root = self.store.get_setting("additional_backup_root") or ""
@@ -282,12 +373,15 @@ class BackupSettings(QWidget):
             job.deleteLater()
             if self.store.closed:
                 return
-            if error:
+            if error.startswith(EXTRA_BACKUP_PREFIX):
+                self.feedback.setText("이 PC의 자동 백업은 저장했습니다. " + error)
+            elif error:
                 self.feedback.setText(error)
             elif success is not None:
                 success(value)
             else:
                 self.feedback.setText(message)
+            self.refresh_backups()
             self.changed()
 
         job.completed.connect(finished, Qt.QueuedConnection)
@@ -305,12 +399,16 @@ class BackupSettings(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, "SQLite 백업 선택", "", "SQLite (*.sqlite3 *.db)")
         if not path:
             return
-        destination, _ = QFileDialog.getSaveFileName(self, "새 복원 파일 선택", "schedule-restored.sqlite3", "SQLite (*.sqlite3)")
+        destination, _ = QFileDialog.getSaveFileName(self, "새 복원 파일 선택", "schedule-restored.sqlite3", "SQLite (*.sqlite3)",
+                                                     options=QFileDialog.Option.DontConfirmOverwrite)
         if not destination:
             return
         if not Path(destination).suffix:
             destination += ".sqlite3"
-        self._backup_job(lambda planning: planning.copy_database(path, destination), "",
+        replace = self._confirm_overwrite(destination)
+        if replace is None:
+            return
+        self._backup_job(lambda planning: planning.copy_database(path, destination, replace=replace), "",
                          success=self._adopt_restore_result)
 
     def _adopt_restore_result(self, restored):
@@ -320,6 +418,8 @@ class BackupSettings(QWidget):
         adopt = self._confirm(
             "다음에 사용할 업무 DB 선택",
             "검증을 마친 복원 파일로 다음 일반 실행부터 업무를 열까요?\n"
+            "복원 파일은 기본 업무 폴더로 복사해 사용하므로 저장한 위치에 두지 않아도 됩니다. "
+            "지금 업무는 바꾸기 전에 복구 사본으로 백업 폴더에 남깁니다.\n"
             "지금 화면에서는 현재 업무를 계속 사용할 수 있습니다.\n\n"
             f"{restored}",
         )

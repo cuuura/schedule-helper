@@ -5,6 +5,7 @@ from __future__ import annotations
 import calendar
 import csv
 import io
+import json
 import os
 import re
 import sqlite3
@@ -14,6 +15,7 @@ import zipfile
 from collections import Counter, defaultdict
 from contextlib import closing, nullcontext
 from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from uuid import uuid4
 from xml.etree import ElementTree as ET
@@ -115,10 +117,40 @@ def parse_annual_tsv(text: str, academic: bool = False, *, delimiter="\t") -> li
     return rows
 
 
+EXTRA_BACKUP_PREFIX = "추가 자동 백업 확인 필요"
+
+
+class ExtraBackupError(OSError):
+    """The local automatic backup succeeded but the additional folder could not be written."""
+
+
+HISTORY_LIMIT = 600
+SEARCH_LIMIT = 500
+
+
+class LimitedRows(list):
+    """Rows capped for display; ``total`` is how many matched before the cap."""
+
+    total = 0
+
+
+@lru_cache(maxsize=64)
+def _tokens_from(blob: str):
+    return tuple(tuple(pair) for pair in json.loads(blob))
+
+
+def _kmatch(haystack, blob) -> int:
+    from .search_filters import matches
+
+    return 1 if matches(haystack, _tokens_from(blob)) else 0
+
+
 class PlanningStore:
     def __init__(self, store: DesktopStore):
         self.store = store
         self.import_notes: list[str] = []
+        self.last_export_count = 0
+        store._connection.create_function("kmatch", 2, _kmatch, deterministic=True)
 
     def rows(self, sql, values=()):
         return [dict(row) for row in self.store._connection.execute(sql, values)]
@@ -870,28 +902,33 @@ class PlanningStore:
                     save_annual_preparation(db, candidate["task_id"], _day(candidate["preparation"]))
 
     def history(self, query: str = "") -> list[dict]:
-        query = query.strip()
-        return self.rows(
-            """
-            SELECT at_utc,title,event,task_id FROM task_history
-            WHERE instr(lower(title),lower(?))>0 OR instr(lower(event),lower(?))>0 OR ?=''
-            ORDER BY id DESC LIMIT 600
-            """, (query, query, query)
-        )
+        from .search_filters import query_tokens
+
+        tokens = json.dumps(query_tokens(query.strip()), ensure_ascii=False)
+        where = "kmatch(COALESCE(title,'')||' '||COALESCE(event,''),?)" if query.strip() else "1"
+        values = (tokens,) if query.strip() else ()
+        rows = LimitedRows(self.rows(
+            f"SELECT at_utc,title,event,task_id FROM task_history WHERE {where} ORDER BY id DESC LIMIT {HISTORY_LIMIT}", values))
+        rows.total = len(rows)
+        if len(rows) >= HISTORY_LIMIT:
+            rows.total = self.store._connection.execute(f"SELECT COUNT(*) FROM task_history WHERE {where}", values).fetchone()[0]
+        return rows
 
     def search(self, query: str, *, category=None, status=None, priority=None, first=None, last=None,
                date_field="created") -> list[dict]:
-        from .search_filters import validate_filters
+        from .search_filters import query_tokens, validate_filters
         from .task_semantics import task_semantics_query
 
         validate_filters(query, category, status, priority, first, last, date_field)
         term = query.strip()
+        tokens = json.dumps(query_tokens(term), ensure_ascii=False)
         filtered = any(value is not None for value in (category, status, priority, first, last))
         if not term and not filtered:
-            return []
+            return LimitedRows()
         _, extra_joins, importance = task_semantics_query(self.store._connection)
-        return self.rows(
-            f"""
+        values = dict(term=term, tokens=tokens, category=category, status=status, priority=priority, first=first,
+                      last=last, field=date_field, filtered=filtered)
+        inner = f"""
             WITH task_rows AS (
                 SELECT t.id,t.title,COALESCE(b.category,'') category,t.created_at,t.completed_at,
                     {importance} priority,d.due_date,
@@ -922,23 +959,26 @@ class PlanningStore:
             )
             SELECT * FROM (
                 SELECT '업무' kind,id,title,category || ' · ' || status detail,created_at at FROM scoped
-                WHERE :term='' OR instr(lower(title),lower(:term))>0 OR instr(lower(category),lower(:term))>0
+                WHERE :term='' OR kmatch(COALESCE(title,'')||' '||COALESCE(category,''),:tokens)
                 UNION ALL SELECT '기록',h.task_id,h.title,h.event,h.at_utc FROM task_history h
                     WHERE (NOT :filtered OR EXISTS (SELECT 1 FROM scoped s WHERE s.id=h.task_id))
-                    AND (:term='' OR instr(lower(h.title),lower(:term))>0 OR instr(lower(h.event),lower(:term))>0)
+                    AND (:term='' OR kmatch(COALESCE(h.title,'')||' '||COALESCE(h.event,''),:tokens))
                 UNION ALL SELECT '원본',r.id,'자료 #'||r.id,substr(r.input,1,140),COALESCE(r.created_utc,'')
                 FROM ai_registration_requests r WHERE NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=r.id)
                     AND (:field <> 'received' OR ((:first IS NULL OR date(r.created_utc,'+9 hours')>=:first)
                                                AND (:last IS NULL OR date(r.created_utc,'+9 hours')<=:last)))
                     AND (:field='received' AND :category IS NULL AND :status IS NULL AND :priority IS NULL OR NOT :filtered
                          OR EXISTS (SELECT 1 FROM ai_task_sources l JOIN scoped s ON s.id=l.task_id WHERE l.request_id=r.id))
-                    AND (:term='' OR instr(lower(r.input),lower(:term))>0 OR instr(lower(r.memo),lower(:term))>0 OR EXISTS (
+                    AND (:term='' OR kmatch(COALESCE(r.input,'')||' '||COALESCE(r.memo,''),:tokens) OR EXISTS (
                     SELECT 1 FROM ai_registration_documents d WHERE d.request_id=r.id AND
-                    (instr(lower(d.file_name),lower(:term))>0 OR instr(lower(d.extracted_text),lower(:term))>0)))
-            ) ORDER BY at DESC,id DESC LIMIT 500
-            """, dict(term=term, category=category, status=status, priority=priority, first=first, last=last,
-                      field=date_field, filtered=filtered),
-        )
+                    kmatch(COALESCE(d.file_name,'')||' '||COALESCE(d.extracted_text,''),:tokens)))
+            )
+            """
+        rows = LimitedRows(self.rows(f"SELECT * FROM ({inner}) ORDER BY at DESC,id DESC LIMIT {SEARCH_LIMIT}", values))
+        rows.total = len(rows)
+        if len(rows) >= SEARCH_LIMIT:
+            rows.total = self.store._connection.execute(f"SELECT COUNT(*) FROM ({inner})", values).fetchone()[0]
+        return rows
 
     def report(self, first: date, last: date) -> list[dict]:
         groups = defaultdict(Counter)
@@ -980,10 +1020,21 @@ class PlanningStore:
     def _display_timestamp(timestamp):
         return datetime.fromisoformat(timestamp).astimezone(KST).strftime("%Y-%m-%d %H:%M:%S") if timestamp else ""
 
-    def export_tasks(self, destination: str | Path, first: date | None = None, last: date | None = None) -> Path:
+    def export_tasks(self, destination: str | Path, first: date | None = None, last: date | None = None, *,
+                     task_ids=None, replace: bool = False) -> Path:
+        """Write the tasks (all, a report period, or only ``task_ids``) as CSV (UTF-8 with BOM) or XLSX.
+
+        An existing file is replaced only with ``replace`` (after the caller asked the user); the file is written
+        beside the target and swapped in, so a failure never leaves a half-written file.
+        """
         from .task_semantics import DEADLINE_LABELS, IMPORTANCE_LABELS
 
         destination = Path(destination)
+        if destination.suffix.lower() not in (".csv", ".xlsx"):
+            raise ValueError("CSV 또는 XLSX 파일을 선택하세요.")
+        if destination.exists() and not replace:
+            raise FileExistsError("같은 이름의 파일이 이미 있습니다. 다른 이름을 선택하세요.")
+        wanted = None if task_ids is None else set(task_ids)
         rows = [("번호", "업무명", "분류", "상태", "등록 시각 (KST)", "마감일", "마감 시각", "내부 마감",
                  "알림 (KST)", "완료 (KST)", "보관 (KST)", "중요도", "마감 출처", "마감 정확도", "추정 기한", "마감 원문 표현")]
         rows.extend((str(t["id"]), t["title"], t["category"] or "", t["status"],
@@ -993,19 +1044,24 @@ class PlanningStore:
                      IMPORTANCE_LABELS[t["importance"]], DEADLINE_LABELS.get(t["deadline_source"], ""),
                      {"date": "날짜", "datetime": "날짜·시각", "period": "기간", "undetermined": "미정"}.get(t["deadline_precision"], ""),
                      t["estimated_due"] or "", t["deadline_raw"] or "")
-                    for t in self._report_tasks(first, last))
-        if destination.suffix.lower() == ".csv":
-            with destination.open("x", encoding="utf-8-sig", newline="") as stream:
-                csv.writer(stream).writerows(tuple(_spreadsheet_safe(cell) for cell in row) for row in rows)
-        elif destination.suffix.lower() == ".xlsx":
-            _write_xlsx(destination, rows)
-        else:
-            raise ValueError("CSV 또는 XLSX 파일을 선택하세요.")
+                    for t in self._report_tasks(first, last) if wanted is None or t["id"] in wanted)
+        staged = destination.with_name(f".{destination.stem}-{uuid4().hex[:8]}{destination.suffix}.tmp")
+        try:
+            if destination.suffix.lower() == ".csv":
+                with staged.open("x", encoding="utf-8-sig", newline="") as stream:
+                    csv.writer(stream).writerows(tuple(_spreadsheet_safe(cell) for cell in row) for row in rows)
+            else:
+                _write_xlsx(staged, rows)
+            os.replace(staged, destination)
+        finally:
+            staged.unlink(missing_ok=True)
+        self.last_export_count = len(rows) - 1
         return destination
 
-    def backup(self, destination: str | Path) -> Path:
+    def backup(self, destination: str | Path, *, replace: bool = False) -> Path:
         with attachments.storage_lock(self.store.path):
-            return self.copy_database(self.store.path, destination)
+            return (self.copy_database(self.store.path, destination, replace=True) if replace
+                    else self.copy_database(self.store.path, destination))
 
     @property
     def backup_directory(self) -> Path:
@@ -1045,7 +1101,7 @@ class PlanningStore:
             self.store.set_setting("additional_backup_root", str(root))
             self.store.set_setting("additional_backup_device", str(root.stat().st_dev))
 
-    def _extra_backup(self, current, source):
+    def _extra_backup(self, current, source, *, refresh=True):
         directory = self.additional_backup_directory
         if directory is None:
             return
@@ -1055,32 +1111,65 @@ class PlanningStore:
                     or str(root.stat().st_dev) != self.store.get_setting("additional_backup_device")):
                 raise OSError("선택한 장치 또는 폴더가 연결되어 있지 않습니다.")
             directory.mkdir(exist_ok=True)
-            self._publish_daily(current, directory, lambda path: self.copy_database(source, path))
+            self._publish_daily(current, directory, lambda path: self.copy_database(source, path), refresh=refresh)
             self._prune_backups(directory, current)
         except (OSError, ValueError, sqlite3.Error) as error:
-            raise OSError(f"추가 자동 백업 확인 필요 · {error}") from error
+            raise ExtraBackupError(f"{EXTRA_BACKUP_PREFIX} · {error}") from error
 
-    def daily_backup(self, local_day: date | None = None) -> Path | None:
-        """Keep distinct automatic daily snapshots for at most 30 calendar days."""
+    def daily_backup(self, local_day: date | None = None, *, refresh: bool = True, extra_only: bool = False) -> Path | None:
+        """Keep one automatic snapshot per day for at most 30 calendar days.
+
+        A later call on the same day replaces that day's file with the current state (the old file stays until the
+        new one is verified). ``extra_only`` only retries the additional folder from today's verified local file.
+        """
         enabled = self.store.get_setting("automatic_backup", "on") != "off"
         if not enabled and not self.backup_directory.exists():
             return None
         current = local_day or today()
         directory = self.backup_directory
         directory.mkdir(exist_ok=True)
-        destination = self._publish_daily(current, directory, self.backup) if enabled else None
+        if extra_only:
+            destination = directory / f"automatic-{current.isoformat()}.sqlite3"
+            if not enabled or not destination.is_file() or destination.is_symlink():
+                return None
+            self._extra_backup(current, destination)
+            return destination
+        destination = self._publish_daily(current, directory, self.backup, refresh=refresh) if enabled else None
         self._prune_backups(directory, current)
         if destination:
             self._extra_backup(current, destination)
         return destination
 
+    def backup_files(self, limit: int = 8) -> list[dict]:
+        """Newest automatic and reset-recovery snapshots with date, size and kind; read-only."""
+        rows = []
+        try:
+            for path in self.backup_directory.glob("automatic-*.sqlite3"):
+                if path.is_file() and not path.is_symlink():
+                    stat = path.stat()
+                    rows.append(dict(name=path.name, path=path, size=stat.st_size,
+                                     moment=datetime.fromtimestamp(stat.st_mtime, KST), reset="-reset-" in path.name))
+        except OSError:
+            return []
+        return sorted(rows, key=lambda row: row["moment"], reverse=True)[:limit]
+
     @staticmethod
-    def _publish_daily(current, directory, copy):
+    def _publish_daily(current, directory, copy, *, refresh=False):
         if directory.resolve() != directory:
             raise OSError("자동 백업 폴더에 링크나 재분석 경로가 있습니다.")
         destination = directory / f"automatic-{current.isoformat()}.sqlite3"
         if destination.is_symlink():
             raise OSError("자동 백업 대상은 실제 파일이어야 합니다.")
+        if destination.exists() and refresh:
+            staged = directory / f".refresh-{uuid4().hex}.sqlite3"
+            try:
+                copy(staged)
+                with closing(sqlite3.connect(staged.as_uri() + "?mode=ro", uri=True)) as verified:
+                    validate_workspace_snapshot(verified, full=True)
+                os.replace(staged, destination)
+            finally:
+                staged.unlink(missing_ok=True)
+            return destination
         if not destination.exists():
             try:
                 copy(destination)
@@ -1107,9 +1196,12 @@ class PlanningStore:
                     path.unlink()
 
     @staticmethod
-    def copy_database(source: str | Path, destination: str | Path) -> Path:
+    def copy_database(source: str | Path, destination: str | Path, *, replace: bool = False) -> Path:
+        """Publish a verified, self-contained copy. ``replace`` (after the user confirmed) swaps an existing file at the end."""
         source, destination = Path(source).resolve(), Path(destination).resolve()
-        if source == destination or destination.exists():
+        if source == destination:
+            raise FileExistsError("현재 사용 중인 파일과 다른 이름을 선택하세요.")
+        if destination.exists() and (not replace or destination.is_dir()):
             raise FileExistsError("새 백업/복원 파일 이름을 선택하세요.")
         with tempfile.NamedTemporaryFile(prefix=".schedule-backup-", suffix=".sqlite3",
                                          dir=destination.parent, delete=False) as scratch:
@@ -1129,7 +1221,9 @@ class PlanningStore:
                         validate_workspace_snapshot(backup, full=True)
             # SQLite has closed the fully checked snapshot. Publish it in one step.
             # On Windows rename rejects existing destinations; on POSIX use a hard link.
-            if os.name == "nt":
+            if replace and destination.exists():
+                os.replace(temporary, destination)
+            elif os.name == "nt":
                 temporary.rename(destination)
             else:
                 os.link(temporary, destination)
