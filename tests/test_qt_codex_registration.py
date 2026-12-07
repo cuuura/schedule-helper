@@ -283,6 +283,9 @@ class CodexQuickInputTests(TestCase):
                 text = self.dialog.message.text()
                 self.assertIn(expected, text)
                 self.assertIn(version, text)
+                self.assertNotIn("npm", text)
+                if check == "version":
+                    self.assertIn("처음 설치한 방법으로 Codex를 업데이트한 뒤 [연결 확인]을 누르세요", text)
                 if check != "version":
                     self.assertTrue(text.endswith(check), text)
                 self.dialog.copy_diagnostics.click()

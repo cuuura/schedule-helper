@@ -40,6 +40,9 @@ def parse_version(text):
     return numbers, (0, *((0, int(tag), "") if tag.isdigit() else (1, 0, tag) for tag in match[4].split(".")))
 
 
+_UPDATE_HINT = "처음 설치한 방법으로 Codex를 업데이트한 뒤 [연결 확인]을 누르세요. 방법은 ‘Codex 설치·로그인 안내…’에 있습니다."
+
+
 def version_supported(version):
     key = parse_version(version)
     return key is not None and key >= parse_version(SUPPORTED_VERSION)
@@ -50,12 +53,10 @@ def version_problem(version):
     if version_supported(version):
         return None
     if not version:
-        return f"설치된 버전을 읽지 못함 · {SUPPORTED_VERSION} 이상 필요 · Codex를 업데이트한 뒤 다시 확인하세요."
+        return f"설치된 버전을 읽지 못함 · {SUPPORTED_VERSION} 이상 필요 · {_UPDATE_HINT}"
     if parse_version(version) is None:
-        return (f"설치된 버전 형식을 해석하지 못함({str(version)[:40]}) · {SUPPORTED_VERSION} 이상 필요 · "
-                "Codex를 업데이트한 뒤 다시 확인하세요.")
-    return (f"설치됨 {version} · {SUPPORTED_VERSION} 이상 필요 · Codex를 업데이트하세요"
-            "(예: npm install -g @openai/codex@latest, 또는 공식 안내의 설치 방법).")
+        return f"설치된 버전 형식을 해석하지 못함({str(version)[:40]}) · {SUPPORTED_VERSION} 이상 필요 · {_UPDATE_HINT}"
+    return f"설치됨 {version} · {SUPPORTED_VERSION} 이상 필요 · {_UPDATE_HINT}"
 
 
 def unverified_version_note(version, check):

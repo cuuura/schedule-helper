@@ -26,6 +26,7 @@ from .transmission import POLICIES, set_policy
 
 _LINK_STYLE = ("QPushButton {border:0;background:transparent;color:#205889;text-align:left;padding:3px 0;}"
                "QPushButton:hover,QPushButton:focus {text-decoration:underline;}")
+_LINK_HIGHLIGHT = "QPushButton {font-weight:bold;border:2px solid #205889;border-radius:3px;padding:2px 8px;}"
 _SETUP_GUIDE = "https://code.claude.com/docs/en/setup"
 _CODEX_GUIDE = "https://developers.openai.com/codex/cli/"
 _OCR_GUIDE = "https://tesseract-ocr.github.io/tessdoc/Installation.html"
@@ -695,11 +696,12 @@ class AiSettings(QGroupBox):
         if codex:
             if outcome != "cancelled":
                 self.codex_setup.setVisible(outcome not in {"verified", "unsupported_platform"})
+                self.codex_setup.setStyleSheet(_LINK_HIGHLIGHT if outcome == "unsupported_cli" else "")
                 from .codex import check_message
 
                 specific = check_message(details.get("version"), details.get("isolation_check")) or None
                 if outcome == "unsupported_cli":
-                    reason = (details.get("version_problem") or message) + " ‘Codex 설치·로그인 안내…’를 확인하세요."
+                    reason = details.get("version_problem") or message
                 elif self._codex_preflight_confirmed:
                     reason = "자료 전송 전 실행 환경 확인 · 실제 등록 미시험. 빠른 입력에서 원문으로 등록할 수 있습니다."
                 elif self._codex_profile_signed_in and outcome == "verified":

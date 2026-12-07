@@ -42,7 +42,9 @@ class VersionRuleTests(TestCase):
                 text = codex.version_problem(version)
                 self.assertIn(f"설치됨 {version}", text)
                 self.assertIn("0.174.0 이상 필요", text)
-                self.assertIn("업데이트", text)
+                self.assertIn("처음 설치한 방법으로 Codex를 업데이트한 뒤 [연결 확인]을 누르세요. "
+                              "방법은 ‘Codex 설치·로그인 안내…’에 있습니다.", text)
+                self.assertNotIn("npm", text)
                 self.assertNotIn("정확히", text)
 
     def test_cv04_odd_or_unreadable_versions_block_and_prerelease_sorts_below_its_release(self):
@@ -214,7 +216,8 @@ class DiagnosticCopyTests(TestCase):
         self.assertIn("0.163.0", text)
         self.assertIn("설치됨 0.163.0", text)
         self.assertIn("0.174.0 이상 필요", text)
-        self.assertIn("업데이트", text)
+        self.assertIn("처음 설치한 방법으로 Codex를 업데이트한 뒤 [연결 확인]을 누르세요", text)
+        self.assertNotIn("npm", text)
         self.assertNotIn("정확히", text)
         self.assertNotIn("[verified]", text)
         self.assertNotIn("격리 미검증", text)
@@ -267,6 +270,9 @@ class SettingsAndQuickInputTests(TestCase):
         self.assertNotIn("정확히", text)
         self.assertNotIn("자료 전송 없음", text)
         self.assertNotIn("확인됨", text)
+        self.assertNotIn("npm", text)
+        self.assertTrue(settings.codex_setup.isVisibleTo(settings))
+        self.assertIn("bold", settings.codex_setup.styleSheet())
         self.assertEqual(settings.status_summary().split(" · ")[-1], "버전 불일치")
         self.assertIn("0.174.0 이상", settings.codex_runtime.text())
         copied = ai_diagnostics.format_report(self.store)

@@ -24,7 +24,7 @@
 ## 실행 기록 (Sol, 2026-12-08)
 
 - 변경 전: `tests/test_codex_version_policy.py`(20건)와 `test_qt_codex_registration.py`의 CV-06 시험을 먼저 만들어 0e69caf 코드에서 실행했다 → 20건 중 18건 실패·오류(기존 정확 일치 규칙·문구). 변경 후 같은 시험 전부 통과.
-- 사용자 보고 사례(RC20, Codex 0.163.0, 전용 프로필 없음): 설정은 `unsupported_cli`(OP-03)로 "확인됨"을 보이지 않았다. 다만 문구가 "필요 0.174.0(정확히 일치)"였고 진단 복사는 "버전 불일치 (정확히 0.174.0 필요)" + "격리 미검증"만 보였다. 이제 둘 다 "설치됨 0.163.0 · 0.174.0 이상 필요 · Codex를 업데이트하세요(…)"를 보이고, 진단 복사의 "격리 미검증" 줄은 버전 미달에서 뺐다.
+- 사용자 보고 사례(RC20, Codex 0.163.0, 전용 프로필 없음): 설정은 `unsupported_cli`(OP-03)로 "확인됨"을 보이지 않았다. 다만 문구가 "필요 0.174.0(정확히 일치)"였고 진단 복사는 "버전 불일치 (정확히 0.174.0 필요)" + "격리 미검증"만 보였다. 이제 둘 다 "설치됨 0.163.0 · 0.174.0 이상 필요 · 처음 설치한 방법으로 Codex를 업데이트한 뒤 [연결 확인]을 누르세요. 방법은 ‘Codex 설치·로그인 안내…’에 있습니다"를 보이고, 진단 복사의 "격리 미검증" 줄은 버전 미달에서 뺐다.
 - 구현: `codex.py`(`parse_version`·`version_supported`·`version_problem`·`unverified_version_note`·`check_message`; 전용 프로필·기본 프로필·등록 세션의 `!=` 비교 제거), `codex_registration.py`(`CodexRegistrationError.cli_version`·`add_version`), `claude.py`·`qt_input.py`(세션 차단 안내에 버전 전달), `ai_diagnostics.py`, `qt_ai_settings.py`. 격리 검사(`inspect_restricted_session`·`restricted_session`)와 `required_version` 동일성 검사는 그대로다.
 
 | ID | 변경 전(0e69caf) | 변경 후 |
@@ -41,4 +41,6 @@
 
 **캡처:** 스크래치패드 `codex-version\caps\` (`old-0.163.png`, `new-0.180-protocol_features.png`). 오프스크린 Qt에 한글 글꼴이 없어 글자는 네모로 보이므로 배치만 확인했고, 문구는 `text()`로 확인했다.
 
-**실기로 남김:** 0.174.0보다 높은 실제 Codex CLI에서 격리 검사 통과 여부, 위 업데이트 안내 명령(`npm install -g @openai/codex@latest`)이 사용자 설치 방식에 맞는지.
+**실기로 남김:** 0.174.0보다 높은 실제 Codex CLI에서 격리 검사 통과 여부.
+
+**안내 문구 수정(조정자 검토 반영):** 설치 방식(공식 Windows 설치 프로그램 또는 npm)이 사용자마다 달라 특정 명령을 쓰지 않는다. 설정·진단 복사·빠른 입력 모두 "설치됨 X · 0.174.0 이상 필요 · 처음 설치한 방법으로 Codex를 업데이트한 뒤 [연결 확인]을 누르세요. 방법은 ‘Codex 설치·로그인 안내…’에 있습니다."로 같고, 버전 미달이면 설정의 ‘Codex 설치·로그인 안내…’ 단추가 보이고 굵은 테두리로 강조된다. 시험: 	est_codex_version_policy(문구·단추 가시성·강조), 	est_qt_codex_registration.
