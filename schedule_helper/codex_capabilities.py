@@ -12,7 +12,7 @@ from .claude import ClaudeError, _read_object
 SUPPORTED_VERSION = "0.174.0"
 _PROFILE = "schedule-helper-registration"
 _DISABLED_FEATURES = (
-    "apps", "artifact", "auth_elicitation", "code_mode", "code_mode_only", "context_management",
+    "apps", "artifact", "auth_elicitation", "code_mode", "code_mode_host", "code_mode_only", "context_management",
     "current_time_reminder", "deferred_executor", "enable_fanout", "goals", "hooks", "image_generation",
     "memories", "multi_agent_v2", "plugins", "remote_control", "remote_plugin", "request_permissions_tool",
     "shell_snapshot", "shell_tool", "standalone_web_search", "token_budget", "tool_suggest", "view_image",
@@ -368,6 +368,7 @@ def restricted_session(binary, profile, work, deadline, *, require_subscription,
             raise
         if handoff:
             pipe.verified_subscription_plan = rpc.subscription_plan
+            pipe.verified_code_mode_host_disabled = True
             yield pipe, thread_id, rpc.serial + 1
         else:
             yield None

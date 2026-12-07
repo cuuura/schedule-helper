@@ -43,7 +43,11 @@ _PASSIVE = {
 _PRELUDE = {'account/updated', 'account/rateLimits/updated', 'thread/started', 'thread/status/changed'}
 _ITEM_EVENTS = {'item/started', 'item/completed'}
 _DISPLAY_NOTICES = {'turn/moderationMetadata', 'model/verification', 'model/safetyBuffering/updated'}
-_NOTIFICATION_TYPES = _PASSIVE | _ITEM_EVENTS | _DISPLAY_NOTICES | {'item/agentMessage/delta', 'turn/completed', 'error'}
+_NOTIFICATION_TYPES = _PASSIVE | _ITEM_EVENTS | _DISPLAY_NOTICES | {'item/agentMessage/delta', 'turn/completed', 'error', 'warning'}
+_DISABLED_CODE_MODE_WARNING = (
+    'Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; '
+    'enable `features.code_mode_host` and install `codex-code-mode-host`.'
+)
 _PASSIVE_ITEMS = {'userMessage', 'reasoning', 'agentMessage'}
 _REJECTED_METHODS = {
     'model/rerouted': 'response_model_route',
@@ -378,6 +382,7 @@ class _JsonLines:
         self.pipe = pipe
         self.deadline = deadline
         self.subscription_plan = getattr(pipe, 'verified_subscription_plan', None)
+        self.code_mode_host_disabled = getattr(pipe, 'verified_code_mode_host_disabled', False) is True
         self.events = 0
         self.size = 0
 
@@ -424,7 +429,7 @@ class _JsonLines:
                 raise CodexRegistrationError('isolation', isolation_check=check)
             params = frame.get('params')
             if not isinstance(params, dict):
-                if method in _DISPLAY_NOTICES:
+                if method in _DISPLAY_NOTICES or method == 'warning':
                     raise CodexRegistrationError('isolation', isolation_check='response_notification')
                 raise CodexRegistrationError('invalid_response')
             if method == 'account/updated':
@@ -506,6 +511,12 @@ def _read_turn(wire, thread_id, turn_id, pending):
         method, params = frame.get('method'), frame.get('params')
         if method is None:
             raise CodexRegistrationError('invalid_response')
+        if method == 'warning':
+            # Pinned CLI models can request Code Mode independently of the feature
+            # defaults. Consume only the exact notice for our intentionally disabled host.
+            if not wire.code_mode_host_disabled or params != {'threadId': thread_id, 'message': _DISABLED_CODE_MODE_WARNING}:
+                raise CodexRegistrationError('isolation', isolation_check='response_notification')
+            continue
         if method in _DISPLAY_NOTICES:
             if params.get('threadId') != thread_id or params.get('turnId') != turn_id:
                 raise CodexRegistrationError('isolation', isolation_check='response_turn')

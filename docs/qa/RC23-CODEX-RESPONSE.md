@@ -33,3 +33,11 @@ python -m windows_python.codex_turn_contract_smoke --binary /absolute/path/to/co
 **수정 후 독립 검증.** Linux Qt 오프스크린 집중 시험 5개 모듈 53건이 통과했다. 현재 스레드·턴에 속하고 형식이 일치하는 표시용 알림 세 종류는 정상 영수증 반환을 막지 않았다. 서버 실행 요청·파일 쓰기·외부 도구·미확인 알림·타 턴 표시·계정 변경은 거절됐으며, 진단에는 원문 대신 구분된 사유가 남았다. 공식 Linux Codex CLI 0.174.0과 로컬 합성 응답기로 텍스트·이미지·재연결·moderation·verification·buffering 6건의 영수증을 모두 판독했다. 각 사례의 앱 턴 시작은 1회였고 재연결의 루프백 요청은 2회였다. Windows CI에도 기존 서명 검증 공식 바이너리로 같은 합성 턴을 실행하는 단계가 연결됐다. 이번 독립 실행은 Windows 구독 계정을 사용하지 않았으며, 사용자가 실제로 받은 이벤트는 미확인이다. [공식 CLI 재현](../../windows_python/codex_turn_contract_smoke.py) · [Windows 워크플로](../../.github/workflows/python-desktop.yml)
 
 최종 네이티브 루프백 시험은 8건이었다. 텍스트·이미지·재연결·인라인 표시·명시적 허용·모델 검증·버퍼링 7건에서 등록 응답을 판독했고, 표시가 제한된 결과 1건은 등록 전에 차단됐다. 모든 사례에서 앱이 시작한 턴은 1개였다. 별도 합성 통합 시험은 계정 라우팅과 모델 검증 알림이 같은 요청에 도착해도 일정 한 건이 저장되고 DB 재개방 후 달력에 나타나는지 검사한다. 응답 실패 진단은 등록에 사용한 CLI 실행 파일에서 확인한 버전을 표시한다. [통합 시험](../../tests/test_codex_subscribed_registration.py) · [실행 요청이 차단된 빠른 입력 화면 · Linux Qt 합성 시험](captures/codex-blocked-response.png)
+
+## RC24 단독 실행 파일 대조
+
+Windows CI의 자격 증명 없는 합성 턴에서 `turn/start` 응답 앞에 `warning`이 관측됐다. 같은 공식 0.174.0 Linux 실행 파일을 보조 파일이 없는 임시 폴더에 복사하고 기존 RC24 판독기를 실행했다. 이 경우에도 첫 응답에 보조 Code Mode 실행 파일이 없다는 공식 경고가 나타났고 판독기가 응답을 차단했다. 보조 파일이 있는 Linux npm 배포 폴더에서는 기존 시험이 통과했다. 이 대조로 보조 파일 유무가 어떤 경고를 만드는지 확인했다. 사용자 세션의 경고 원문이나 내용은 기록하지 않았다. [공식 보조 파일 탐지](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/install-context/src/lib.rs#L175-L206) · [공식 경고 조립](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/core/src/tools/code_mode/mod.rs#L116-L130)
+
+수정된 등록 프로필은 Code Mode 호스트를 명시적으로 끈다. 앱은 시작 설정과 실효 기능 목록에서 호스트가 꺼진 상태를 확인한다. 확인한 실행과 스레드에서 의도적으로 끈 호스트의 고정 알림만 읽고 등록을 계속한다. 파일이 없다는 경고, 직접 도구로 전환한다는 경고, 다른 스레드·알 수 없는 경고는 계속 차단한다. 제어 요청이나 새 도구를 허용하지 않는다. [공식 비활성 호스트](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/code-mode/src/disabled.rs#L8-L24) · [검증된 세션](../../schedule_helper/codex_capabilities.py) · [경고 대조 시험](../../tests/test_codex_registration.py)
+
+수정 후 보조 파일 없는 공식 Linux 실행 파일에서 로컬 합성 8건 모두 기대대로 처리됐다. 각 턴에서 정확한 호스트 비활성 알림 1건과 도구 선언 0건을 관찰했다. 보조 파일이 포함된 Linux 배포에서도 텍스트 대조를 통과했다. 이 시험은 루프백 합성 공급자만 사용했고, 실제 Windows 구독 계정의 결과는 별도로 확인한다. [재현 시험기](../../windows_python/codex_turn_contract_smoke.py)

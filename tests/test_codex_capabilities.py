@@ -166,12 +166,12 @@ class CodexCapabilityTests(TestCase):
             bundled = copy.deepcopy(config)
             bundled["layers"][2]["config"] = {"plugins": {}, "marketplaces": {}}
             capability._verify_config(bundled, profile)
-            for mutation, check in (("managed", "config"), ("shell_enabled", "features")):
+            for mutation, check in (("managed", "config"), ("shell_tool", "features"), ("code_mode_host", "features")):
                 evidence = copy.deepcopy(config)
                 if mutation == "managed":
                     evidence["layers"][2]["config"] = {"hooks": {"fixture-private": True}}
                 else:
-                    evidence["config"]["features"]["shell_tool"] = True
+                    evidence["config"]["features"][mutation] = True
                 with self.subTest(mutation=mutation), self.assertRaises(ProcessInterrupted) as failure:
                     capability._verify_config(evidence, profile)
                 self.assertEqual(failure.exception.code, "isolation")

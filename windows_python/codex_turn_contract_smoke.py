@@ -107,6 +107,9 @@ def _thread(process, project, config):
                                     "capabilities": {"experimentalApi": True}})
     metadata.send({"method": "initialized"})
     assert metadata.request("account/read", {"refreshToken": False})["account"] is None
+    flags = metadata.request("experimentalFeature/list", {})
+    assert any(feature["name"] == "code_mode_host" and feature["enabled"] is False for feature in flags["data"])
+    process.verified_code_mode_host_disabled = True
     response = metadata.request("thread/start", {
         "cwd": str(project), "modelProvider": "fixture", "model": _MODEL, "ephemeral": True,
         "approvalPolicy": "never", "permissions": config["default_permissions"], "runtimeWorkspaceRoots": [],
@@ -155,19 +158,27 @@ def _case(binary, path, name):
             deadline = Deadline(30, None)
             source_attempts = []
             observed = []
+            disabled_host_notices = []
             outcome = "receipt_parsed"
             with CliProcess(command, str(binary), str(project), env, deadline) as process:
                 thread, identifier = _thread(process, project, config)
-                if metadata := _METADATA_FIXTURES.get(name):
-                    read = process.read
+                metadata = _METADATA_FIXTURES.get(name)
+                read = process.read
 
-                    def capture():
-                        raw = read()
-                        if raw is not None and json.loads(raw).get("method") == metadata[0]:
+                def capture():
+                    raw = read()
+                    if raw is not None:
+                        frame = json.loads(raw)
+                        method = frame.get("method")
+                        if metadata is not None and method == metadata[0]:
                             observed.append(name)
-                        return raw
+                        if method == "warning" and frame.get("params") == {
+                            "threadId": thread, "message": adapter._DISABLED_CODE_MODE_WARNING,
+                        }:
+                            disabled_host_notices.append(1)
+                    return raw
 
-                    process.read = capture
+                process.read = capture
                 try:
                     raw = adapter._read_source_receipt(
                         adapter._JsonLines(process, deadline), thread, identifier, adapter._input_parts(_SOURCE, images),
@@ -181,6 +192,7 @@ def _case(binary, path, name):
                     assert name != "moderation_blocked", "A moderated answer was accepted"
                     assert adapter.parse_saved_receipt(raw)["tasks"][0]["schedule"] == _SCHEDULE
             assert source_attempts == [1]
+            assert disabled_host_notices == [1], "Expected the verified native Code Mode disabled notice"
             if name in _METADATA_FIXTURES:
                 assert observed == [name], "Expected native display-only notification"
             assert len(server.payloads) == (2 if server.reconnect else 1)
@@ -197,7 +209,7 @@ def _case(binary, path, name):
                     mime, encoded = image_parts[0]["image_url"].split(",", 1)
                     assert mime == "data:image/png;base64" and b64decode(encoded, validate=True) == image
             return {"scenario": name, "turn_starts": len(source_attempts), "loopback_requests": len(server.payloads),
-                    "tool_declarations": 0, "routine": outcome}
+                    "tool_declarations": 0, "disabled_host_notices": len(disabled_host_notices), "routine": outcome}
         finally:
             server.shutdown()
             worker.join()
@@ -212,7 +224,7 @@ def run(binary, scenarios=None):
         profile.mkdir()
         env = _environment(root, profile)
         if os.name == "nt":
-            assert verify_publisher(binary, "OpenAI OpCo, LLC", root, env, Deadline(30, None))
+            assert verify_publisher(binary, "OpenAI OpCo, LLC", root, env, Deadline(120, None))
         assert _installed_version(binary, root, env, Deadline(15, None)) == SUPPORTED_VERSION
         cases = [_case(binary, root / name, name) for name in (scenarios or ("text", "image", "reconnect", *_METADATA_FIXTURES))]
     print(json.dumps({"cli_version": SUPPORTED_VERSION, "provider": "loopback_synthetic", "cases": cases}))

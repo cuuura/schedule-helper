@@ -188,6 +188,35 @@ class CodexRegistrationTests(unittest.TestCase):
             self.assertNotIn('fixture-private', str(failure.exception))
             self.assertFalse(any(frame.get('id') == 44 for frame in pipe.sent))
 
+    def test_only_verified_disabled_code_mode_notice_can_precede_turn_ack(self):
+        from schedule_helper import codex_registration as adapter
+
+        harmless = ('Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; '
+                    'enable `features.code_mode_host` and install `codex-code-mode-host`.')
+        for message, thread, verified, allowed in (
+            (harmless, THREAD, True, True), (harmless, THREAD, False, False), (harmless, 'foreign-thread', True, False),
+            (harmless.replace('Code mode will fail closed', 'Falling back to direct tools'), THREAD, True, False),
+            (harmless.replace('code-mode host is disabled', 'failed to spawn code-mode host fixture-private'),
+             THREAD, True, False),
+        ):
+            with self.subTest(verified=verified, thread=thread, allowed=allowed):
+                pipe = ScriptedPipe(thread_already_open=True)
+                pipe.verified_code_mode_host_disabled = verified
+                ack = next(pipe.events)
+                pipe.events = iter((notice('warning', message=message, threadId=thread), ack, item(), complete()))
+
+                def read():
+                    return adapter._read_source_receipt(adapter._JsonLines(pipe, adapter._RegistrationDeadline(3, None)),
+                                                        THREAD, 3, adapter._input_parts(TEXT, ()), lambda: None)
+
+                if allowed:
+                    self.assertEqual(read(), adapter._fixture_wire_receipt(RECEIPT))
+                else:
+                    with self.assertRaises(adapter.CodexRegistrationError) as failure:
+                        read()
+                    self.assertEqual(failure.exception.code, 'isolation')
+                    self.assertNotIn('fixture-private', str(failure.exception))
+
     def test_moderation_blocks_unusable_final_items_and_does_not_pass_through_provider_details(self):
         from schedule_helper import codex_registration as adapter
 

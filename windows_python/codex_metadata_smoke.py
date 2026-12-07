@@ -230,7 +230,7 @@ def run(report_path, *, registration=False, synthetic_routing=False, synthetic_t
         clean, clean_env = _profile(root / "clean", False)
         marked, marked_env = _profile(root / "marked", True)
         with open_executable(binary):
-            _require(verify_publisher(binary, PUBLISHER, root, clean_env, Deadline(40, None)),
+            _require(verify_publisher(binary, PUBLISHER, root, clean_env, Deadline(120, None)),
                      "Official Authenticode publisher was not verified")
             version_code, version_lines = _run_cli(binary, ["--version"], clean, clean_env, Deadline(30, None))
             observed = [line.strip() for line in version_lines if line.strip().startswith("codex-cli ")]
