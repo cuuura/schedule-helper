@@ -17,11 +17,11 @@ from pathlib import Path
 from sqlite3 import Error as DatabaseError
 from typing import Any
 
-from PySide6.QtCore import QDate, QTime, Qt
+from PySide6.QtCore import QDate, QTime, QTimer, Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout, QKeySequenceEdit, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QRadioButton, QSizePolicy, QSpinBox, QTimeEdit, QToolButton, QVBoxLayout,
+    QLineEdit, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QTimeEdit, QToolButton, QVBoxLayout,
     QWidget,
 )
 
@@ -298,6 +298,20 @@ class PreferencesPanel(QWidget):
         label.show()
         if field is not None:
             field.setAccessibleDescription(text)
+            QTimer.singleShot(0, label, lambda: self._reveal_field_error(field, label))
+
+    @staticmethod
+    def _reveal_field_error(field: QWidget, label: QLabel) -> None:
+        if not label.isVisible() or not field.isVisible():
+            return
+        area = label.parentWidget()
+        while area is not None and not isinstance(area, QScrollArea):
+            area = area.parentWidget()
+        if area is not None:
+            viewport = area.viewport()
+            field_bounds = field.rect().translated(field.mapTo(viewport, field.rect().topLeft()))
+            if viewport.rect().intersects(field_bounds):
+                area.ensureWidgetVisible(label, xmargin=0, ymargin=4)
 
     def _clear_error(self, key: str) -> None:
         if key not in self._errors:  # the error line of a field is added after its first load
@@ -824,8 +838,8 @@ class PreferencesPanel(QWidget):
         end_layout.setSpacing(1)
         end_layout.addWidget(_line(end))
         end_layout.addWidget(self._error_line("workEnd", end))
-        end_layout.addWidget(end_hint)
         system_form.addRow("근무 종료 시각", end_holder)
+        system_form.addRow(end_hint)
         startup = QCheckBox("Windows 로그인 시 실행")
         startup.setObjectName("prefs.login")
         self._startup = startup

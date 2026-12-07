@@ -6,6 +6,8 @@ from .workspace_settings import settings_table, write_setting
 
 CLAUDE = "claude-code"
 CODEX = "codex"
+CODEX_REGISTRATION_ONLY = "현재 Codex는 빠른 입력 등록만 지원합니다."
+CODEX_WINDOWS_REQUIRED = "Codex 빠른 입력 등록에는 Windows용 공식 CLI가 필요합니다."
 _LABELS = {CLAUDE: "Claude Code", CODEX: "Codex"}
 NO_SELECTION = "사용할 AI가 선택되지 않았습니다. AI 연결 설정에서 선택하세요."
 SELECTION_CHANGED = "사용할 AI 선택이 바뀌었습니다. 다시 요청하세요."
@@ -49,13 +51,16 @@ def write_engine_setting(connection, value):
         write_setting(connection, "ai_engine_revision", uuid4().hex)
 
 
-def engine_problem(engine):
+def engine_problem(engine, *, source_registration=False):
     if engine is None:
         return NO_SELECTION
     if engine == CODEX:
-        from .codex import ISOLATION_MESSAGE
+        from .codex import registration_transport_available
 
-        return f"Codex 선택됨 · {ISOLATION_MESSAGE}"
+        windows_required = None if registration_transport_available() else CODEX_WINDOWS_REQUIRED
+        if source_registration:
+            return windows_required
+        return " ".join(filter(None, (CODEX_REGISTRATION_ONLY, windows_required)))
     return None
 
 
@@ -72,4 +77,4 @@ def codex_diagnostic_notice(store):
         has_record = False
     if has_record:
         return "이전 Codex 구독 로그인 확인 기록이 있습니다. 연결 확인은 자료를 보내지 않습니다."
-    return "Codex CLI 설치와 ChatGPT 구독 로그인 상태는 자료를 보내지 않고 확인할 수 있습니다."
+    return "Codex CLI 설치와 ChatGPT 구독 로그인 상태는 Windows에서 자료 없이 확인할 수 있습니다."

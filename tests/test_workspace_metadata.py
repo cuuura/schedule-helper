@@ -40,6 +40,22 @@ class WorkspaceMetadataTests(unittest.TestCase):
             category = next(row for row in reopened.categories() if row["name"] == "옛 구분")
             self.assertEqual(reopened.tasks()[0]["category_id"], category["id"])
 
+    def test_local_category_habit_proposes_only_the_matching_task_without_model_metadata(self):
+        category = self.store.save_category("교재 내부 분류")
+        self.store.save_habit("category", "교재 사업", str(category))
+        source = self.store.create_source("교재 사업 결과 제출\n별개 업무 시설 점검")
+        tasks = [{"title": title, "due_date": None, "date_status": "none", "date_evidence": None}
+                 for title in ("교재 사업 결과 제출", "시설 점검")]
+        self.assertTrue(self.store.save_proposals(source, tasks))
+        with DesktopStore(self.path) as reopened:
+            first, second = reopened.source(source)["proposals"]
+            self.assertEqual((first["category"], first["category_evidence"], first["category_grounded"]),
+                             ("교재 내부 분류", "교재 사업", True))
+            self.assertNotIn("category", second)
+            self.assertEqual(reopened.tasks(), [])
+            self.assertEqual(reopened.approve(source, [0, 1], confirmed_categories={0: "교재 내부 분류"}), 2)
+            self.assertEqual([task["category"] for task in reopened.tasks()], ["교재 내부 분류", ""])
+
     def test_product_profile_upgrades_actual_legacy_fixture_and_keeps_a_backup(self):
         fixture = Path(__file__).with_name("fixtures") / "csharp-v071.sqlite3.gz"
         legacy = self.path.with_name("legacy.sqlite")

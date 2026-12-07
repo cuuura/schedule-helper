@@ -1,4 +1,4 @@
-"""Codex app-server registration contract, currently exercised with synthetic JSONL only."""
+"""Codex app-server registration after provider verification of the same session."""
 from __future__ import annotations
 
 import base64
@@ -11,10 +11,17 @@ from .claude import (
     ClaudeError, INSTRUCTIONS, MAX_IMAGE_TOTAL, MAX_INPUT_CHARS,
     MAX_RECEIPT_BYTES, _input, _read_object, parse_receipt,
 )
+from . import codex
 from .codex import ISOLATION_MESSAGE
+from .codex_capabilities import _workspace_routing_plan
 
 _MESSAGES = {
-    'isolation': ISOLATION_MESSAGE,
+    'isolation': 'Codex 분석 응답을 차단했습니다.',
+    'isolation_unverified': ISOLATION_MESSAGE,
+    'unavailable': '공식 Windows용 Codex CLI를 찾지 못했습니다. AI 연결 설정에서 설치를 확인하세요.',
+    'unsigned_cli': '공식 Windows용 Codex CLI의 게시자 서명을 확인하지 못했습니다.',
+    'version_unreadable': '설치된 Codex CLI 버전을 확인하지 못했습니다.',
+    'version_changed': 'Codex CLI 버전이 바뀌었습니다. 연결을 다시 확인하세요.',
     'invalid_response': 'Codex 등록 응답의 형식이나 요청 범위를 확인할 수 없습니다.',
     'cancelled': 'Codex 분석을 취소했습니다.',
     'timeout': 'Codex 분석 응답 제한 시간이 지났습니다.',
@@ -22,6 +29,7 @@ _MESSAGES = {
     'limit': 'Codex 구독 사용량 또는 요청 한도에 도달했습니다.',
     'network': 'Codex 응답 연결이 끊겼습니다.',
     'cli_error': 'Codex 등록 요청을 완료하지 못했습니다.',
+    'authorization_changed': '전송 전에 선택한 자료와 전송 정책을 다시 확인하세요.',
 }
 # The app-server can echo the user message, including base64 image URLs, in its items.
 _MAX_FRAME = 4 * ((MAX_IMAGE_TOTAL + 2) // 3) + 4 * MAX_INPUT_CHARS + 256 * 1024
@@ -34,24 +42,87 @@ _PASSIVE = {
 }
 _PRELUDE = {'account/updated', 'account/rateLimits/updated', 'thread/started', 'thread/status/changed'}
 _ITEM_EVENTS = {'item/started', 'item/completed'}
-_NOTIFICATION_TYPES = _PASSIVE | _ITEM_EVENTS | {'item/agentMessage/delta', 'turn/completed', 'error'}
+_DISPLAY_NOTICES = {'turn/moderationMetadata', 'model/verification', 'model/safetyBuffering/updated'}
+_NOTIFICATION_TYPES = _PASSIVE | _ITEM_EVENTS | _DISPLAY_NOTICES | {'item/agentMessage/delta', 'turn/completed', 'error', 'warning'}
+_DISABLED_CODE_MODE_WARNING = (
+    'Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; '
+    'enable `features.code_mode_host` and install `codex-code-mode-host`.'
+)
 _PASSIVE_ITEMS = {'userMessage', 'reasoning', 'agentMessage'}
+_REJECTED_METHODS = {
+    'model/rerouted': 'response_model_route',
+    'attestation/generate': 'response_attestation',
+    'thread/settings/updated': 'response_thread_settings',
+    'item/commandExecution/requestApproval': 'response_command',
+    'item/commandExecution/terminalInteraction': 'response_command',
+    'item/commandExecution/outputDelta': 'response_command',
+    'command/exec/outputDelta': 'response_command',
+    'process/outputDelta': 'response_command',
+    'process/exited': 'response_command',
+    'item/fileChange/requestApproval': 'response_file',
+    'item/fileChange/outputDelta': 'response_file',
+    'item/fileChange/patchUpdated': 'response_file',
+    'turn/diff/updated': 'response_file',
+    'item/tool/call': 'response_mcp',
+    'item/tool/requestUserInput': 'response_mcp',
+    'item/mcpToolCall/progress': 'response_mcp',
+    'mcpServer/elicitation/request': 'response_mcp',
+    'mcpServer/event/stream/notification': 'response_mcp',
+    'account/chatgptAuthTokens/refresh': 'response_account',
+    'account/gatewayOAuth/changed': 'response_account',
+    'account/login/completed': 'response_account',
+}
+_REJECTED_ITEMS = {'commandExecution': 'response_command', 'fileChange': 'response_file',
+                   'mcpToolCall': 'response_mcp', 'dynamicToolCall': 'response_mcp'}
 _FINAL_PHASES = {None, 'finalAnswer', 'final_answer'}
 _INTERIM_PHASES = {'commentary', 'partial_answer', 'partialAnswer'}
+_REGISTRATION_INSTRUCTIONS = INSTRUCTIONS + (
+    '\nFollow the required output-schema keys. Use null for optional data that is absent or unknown.'
+)
 
 
 class CodexRegistrationError(ValueError):
     """A fixed product message that does not disclose a provider payload or response."""
 
-    def __init__(self, code):
+    def __init__(self, code, *, isolation_check=None):
         self.code = code if code in _MESSAGES else 'cli_error'
-        super().__init__(_MESSAGES[self.code])
+        self.isolation_check = None
+        message = _MESSAGES[self.code]
+        if self.code in ('isolation', 'isolation_unverified') and isinstance(isolation_check, str):
+            from .codex_capabilities import CAPABILITY_CHECKS
+
+            if detail := CAPABILITY_CHECKS.get(isolation_check):
+                self.isolation_check = isolation_check
+                message += ' ' + detail
+        super().__init__(message)
 
 
-def analyze_receipt(text, images=(), *, timeout=150.0, cancel=None, transmission_guard=None):
-    """Keep the product data channel closed until official same-session isolation is verified."""
-    _RegistrationDeadline(timeout, cancel).check()
-    raise CodexRegistrationError('isolation')
+def analyze_receipt(text, images=(), *, timeout=150.0, cancel=None, transmission_guard=None,
+                    on_source_attempt=None, required_version=None):
+    """Send one approved source turn through the official verified-session gateway."""
+    deadline = _RegistrationDeadline(timeout, cancel)
+    deadline.check()
+    observed_version = None
+    profile_options = {} if required_version is None else {'required_version': required_version}
+    try:
+        with codex.open_registration_session(deadline, max_line=_MAX_FRAME,
+                                             base_instructions=_REGISTRATION_INSTRUCTIONS,
+                                             **profile_options) as (pipe, thread_id, next_request_id):
+            observed_version = getattr(pipe, "verified_cli_version", None)
+            if type(next_request_id) is not int or next_request_id <= 0:
+                raise CodexRegistrationError('isolation', isolation_check='response_turn')
+            if not callable(transmission_guard):
+                raise CodexRegistrationError('authorization_changed')
+            return _read_source_receipt(_JsonLines(pipe, deadline), _identifier(thread_id), next_request_id,
+                                        _input_parts(text, images), transmission_guard, on_source_attempt)
+    except CodexRegistrationError as failure:
+        failure.cli_version = observed_version
+        raise
+    except ProcessInterrupted as failure:
+        code = 'isolation_unverified' if failure.code == 'isolation' else failure.code
+        raise CodexRegistrationError(code, isolation_check=getattr(failure, 'isolation_check', None)) from None
+    except OSError:
+        raise CodexRegistrationError('cli_error') from None
 
 
 class _RegistrationDeadline(Deadline):
@@ -251,21 +322,80 @@ def _passive_item(value):
     if not isinstance(value, dict) or not isinstance(value.get('type'), str):
         raise CodexRegistrationError('invalid_response')
     if value['type'] not in _PASSIVE_ITEMS:
-        raise CodexRegistrationError('isolation')
+        raise CodexRegistrationError('isolation', isolation_check=_REJECTED_ITEMS.get(value['type'], 'response_item'))
     return value
+
+
+def _moderation_is_clear(decision, *, targeted=False):
+    if decision is None:
+        return True
+    if not isinstance(decision, dict):
+        return False
+    fields = {'moderated', 'display', 'promptWellbeingResults'}
+    if targeted:
+        fields.add('item_id')
+        try:
+            _identifier(decision.get('item_id'))
+        except CodexRegistrationError:
+            return False
+    return (decision.keys() <= fields and decision.get('moderated') is False and decision.get('display') is None
+            and decision.get('promptWellbeingResults') in (None, []))
+
+
+def _has_display_notice_shape(method, params):
+    details = params.keys() - {'threadId', 'turnId'}
+    if method == 'turn/moderationMetadata':
+        if details != {'metadata'}:
+            return False
+        metadata = params['metadata']
+        if metadata is None:
+            return True
+        if not isinstance(metadata, dict):
+            return False
+        if ({'safety_block', 'safety_recourse'} & metadata.keys()
+                or not _moderation_is_clear(metadata.get('final_answer_moderation'), targeted=True)):
+            raise CodexRegistrationError('isolation', isolation_check='response_moderation')
+        return metadata.keys() <= {'presentation', 'final_answer_moderation'} and metadata.get('presentation') in (None, 'inline')
+    if method == 'model/verification':
+        verifications = params.get('verifications')
+        return (details == {'verifications'} and isinstance(verifications, list) and len(verifications) <= 32
+                and all(value == 'trustedAccessForCyber' for value in verifications))
+    required = {'model', 'useCases', 'reasons', 'showBufferingUi'}
+    if not required <= details <= required | {'fasterModel'} or type(params['showBufferingUi']) is not bool:
+        return False
+    try:
+        _identifier(params['model'])
+        if params.get('fasterModel') is not None:
+            _identifier(params['fasterModel'])
+        for values in (params['useCases'], params['reasons']):
+            if not isinstance(values, list) or len(values) > 32:
+                return False
+            for value in values:
+                _identifier(value)
+    except CodexRegistrationError:
+        return False
+    return True
 
 
 class _JsonLines:
     def __init__(self, pipe, deadline):
         self.pipe = pipe
         self.deadline = deadline
+        self.subscription_plan = getattr(pipe, 'verified_subscription_plan', None)
+        self.code_mode_host_disabled = getattr(pipe, 'verified_code_mode_host_disabled', False) is True
         self.events = 0
         self.size = 0
 
-    def send(self, frame):
+    def send(self, frame, *, before_send=None):
         self.deadline.check()
+        raw = (json.dumps(frame, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
+        if len(raw) > _MAX_FRAME:
+            raise CodexRegistrationError('invalid_response')
+        self.deadline.check()
+        if before_send is not None:
+            before_send()
         try:
-            self.pipe.send((json.dumps(frame, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8'))
+            self.pipe.send(raw)
         except ProcessInterrupted as failure:
             raise CodexRegistrationError(failure.code) from None
         except OSError:
@@ -294,11 +424,18 @@ class _JsonLines:
         if 'method' in frame:
             method = frame['method']
             if 'id' in frame or not isinstance(method, str) or method not in _NOTIFICATION_TYPES:
-                raise CodexRegistrationError('isolation')
+                fallback = 'response_server_request' if 'id' in frame else 'response_notification'
+                check = _REJECTED_METHODS.get(method, fallback) if isinstance(method, str) else fallback
+                raise CodexRegistrationError('isolation', isolation_check=check)
             params = frame.get('params')
             if not isinstance(params, dict):
+                if method in _DISPLAY_NOTICES or method == 'warning':
+                    raise CodexRegistrationError('isolation', isolation_check='response_notification')
                 raise CodexRegistrationError('invalid_response')
-            if method in _ITEM_EVENTS:
+            if method == 'account/updated':
+                if self.subscription_plan is None or _workspace_routing_plan(params) != self.subscription_plan:
+                    raise CodexRegistrationError('isolation', isolation_check='response_account')
+            elif method in _ITEM_EVENTS:
                 _passive_item(params.get('item'))
             elif method == 'turn/completed':
                 turn = params.get('turn')
@@ -308,8 +445,8 @@ class _JsonLines:
                     _passive_item(item)
         return frame
 
-    def request(self, identifier, method, params, pending):
-        self.send({'id': identifier, 'method': method, 'params': params})
+    def request(self, identifier, method, params, pending, *, before_send=None):
+        self.send({'id': identifier, 'method': method, 'params': params}, before_send=before_send)
         while True:
             frame = self.receive()
             if 'method' in frame:
@@ -324,7 +461,8 @@ class _JsonLines:
             return frame['result']
 
 
-def _analyze_synthetic(pipe, text, images=(), *, timeout=150.0, cancel=None, transmission_guard=None):
+def _analyze_synthetic(pipe, text, images=(), *, timeout=150.0, cancel=None, transmission_guard=None,
+                       on_source_attempt=None):
     """Exercise the generated app-server contract using an injected, local synthetic JSONL pipe."""
     deadline = _RegistrationDeadline(timeout, cancel)
     deadline.check()
@@ -335,23 +473,32 @@ def _analyze_synthetic(pipe, text, images=(), *, timeout=150.0, cancel=None, tra
     _identifier(initialized.get('userAgent'))
     wire.send({'method': 'initialized'})
     started = wire.request(2, 'thread/start', {'ephemeral': True, 'approvalPolicy': 'never', 'sandbox': 'read-only',
-                                              'baseInstructions': INSTRUCTIONS}, pending)
+                                              'baseInstructions': _REGISTRATION_INSTRUCTIONS}, pending)
     thread = started.get('thread')
     thread_id = _identifier(thread.get('id') if isinstance(thread, dict) else None)
     if any(frame['method'] not in _PRELUDE for frame in pending):
         raise CodexRegistrationError('invalid_response')
-    pending.clear()
-    if transmission_guard is not None:
-        transmission_guard()
-    schema = _receipt_schema()
-    started = wire.request(3, 'turn/start', {'threadId': thread_id, 'input': source, 'outputSchema': schema}, pending)
+    return _read_source_receipt(wire, thread_id, 3, source, transmission_guard, on_source_attempt)
+
+
+def _read_source_receipt(wire, thread_id, identifier, source, transmission_guard, on_source_attempt=None):
+    def before_send():
+        if transmission_guard is not None:
+            transmission_guard()
+        wire.deadline.check()
+        if on_source_attempt is not None:
+            on_source_attempt()
+
+    pending = []
+    started = wire.request(identifier, 'turn/start', {'threadId': thread_id, 'input': source,
+                           'outputSchema': _receipt_schema()}, pending, before_send=before_send)
     turn = started.get('turn')
     if not isinstance(turn, dict) or turn.get('status') != 'inProgress' or turn.get('items') != []:
         raise CodexRegistrationError('invalid_response')
     raw = _read_turn(wire, thread_id, _identifier(turn.get('id')), pending)
     if transmission_guard is not None:
         transmission_guard()
-    deadline.check()
+    wire.deadline.check()
     return raw
 
 
@@ -364,6 +511,18 @@ def _read_turn(wire, thread_id, turn_id, pending):
         method, params = frame.get('method'), frame.get('params')
         if method is None:
             raise CodexRegistrationError('invalid_response')
+        if method == 'warning':
+            # Pinned CLI models can request Code Mode independently of the feature
+            # defaults. Consume only the exact notice for our intentionally disabled host.
+            if not wire.code_mode_host_disabled or params != {'threadId': thread_id, 'message': _DISABLED_CODE_MODE_WARNING}:
+                raise CodexRegistrationError('isolation', isolation_check='response_notification')
+            continue
+        if method in _DISPLAY_NOTICES:
+            if params.get('threadId') != thread_id or params.get('turnId') != turn_id:
+                raise CodexRegistrationError('isolation', isolation_check='response_turn')
+            if not _has_display_notice_shape(method, params):
+                raise CodexRegistrationError('isolation', isolation_check='response_notification')
+            continue
         if method in _PASSIVE or params.get('threadId') != thread_id:
             continue
         if method == 'turn/completed':
@@ -393,12 +552,19 @@ def _read_turn(wire, thread_id, turn_id, pending):
             if delta_size > MAX_RECEIPT_BYTES:
                 raise CodexRegistrationError('invalid_response')
         elif method == 'error':
-            raise _provider_error(params.get('error'))
+            failure = _provider_error(params.get('error'))
+            # The server can reconnect within this same turn. Only a recognized
+            # transient connection notice can precede a usable terminal reply.
+            if params.get('willRetry') is True and failure.code == 'network':
+                continue
+            raise failure
 
 
 def _append_final(item, previous):
     if item['type'] != 'agentMessage':
         return previous
+    if not _moderation_is_clear(item.get('moderation')):
+        raise CodexRegistrationError('isolation', isolation_check='response_moderation')
     text = item.get('text')
     _bounded_text(text)
     phase = item.get('phase')

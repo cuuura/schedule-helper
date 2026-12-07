@@ -2,10 +2,19 @@
     [Parameter(Mandatory = $true)][string]$Executable,
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
     [Parameter(Mandatory = $true)][string]$IsolatedProfile,
-    [ValidateSet('Capture', 'Reset')][string]$Scenario = 'Capture'
+    [ValidateSet('Capture', 'Reset', 'CodexPeriod')][string]$Scenario = 'Capture',
+    [switch]$AllowSyntheticTransmission,
+    [ValidatePattern('^[0-9a-fA-F]{7,40}$')][string]$BuildCommit
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Scenario -eq 'CodexPeriod') {
+    if (-not $AllowSyntheticTransmission) { throw 'CodexPeriod requires explicit permission to send one fixed synthetic example' }
+    if (-not $BuildCommit) { throw 'Specify the commit used to build the Windows executable' }
+    $IsolatedProfile = [IO.Path]::GetFullPath($IsolatedProfile)
+} elseif ($AllowSyntheticTransmission) {
+    throw 'The transmission switch is only valid with CodexPeriod'
+}
 foreach ($assembly in @('UIAutomationClient', 'UIAutomationTypes', 'System.Drawing', 'System.Windows.Forms')) {
     Add-Type -AssemblyName $assembly
 }
@@ -372,7 +381,11 @@ function Save-Window($Owner, [string]$Name) {
         $canvas = [Drawing.Graphics]::FromImage($image)
         try {
             $canvas.CopyFromScreen($rectangle.Left, $rectangle.Top, 0, 0, $image.Size)
-            $prefix = if ($Scenario -eq 'Reset') { 'ScheduleHelper-ui-reset' } else { 'ScheduleHelper-ui-smoke' }
+            $prefix = switch ($Scenario) {
+                'Reset' { 'ScheduleHelper-ui-reset' }
+                'CodexPeriod' { 'ScheduleHelper-ui-codex-period' }
+                default { 'ScheduleHelper-ui-smoke' }
+            }
             $path = Join-Path $results "$prefix-$Name.png"
             $image.Save($path, [Drawing.Imaging.ImageFormat]::Png)
             Write-Host "Captured $Name at ${width}x${height}: $path"
@@ -385,14 +398,26 @@ function Save-Window($Owner, [string]$Name) {
     }
 }
 
-function Start-Application {
-    $options = [Diagnostics.ProcessStartInfo]::new($application, '--dashboard')
+function Start-Application([string]$Database) {
+    $arguments = if ($Database) { '--dashboard --db "' + $Database + '"' } else { '--dashboard' }
+    $options = [Diagnostics.ProcessStartInfo]::new($application, $arguments)
     $options.UseShellExecute = $false
     $options.WorkingDirectory = $IsolatedProfile
-    $options.EnvironmentVariables['LOCALAPPDATA'] = $local
-    $options.EnvironmentVariables['APPDATA'] = $roaming
-    $options.EnvironmentVariables['USERPROFILE'] = $IsolatedProfile
-    $options.EnvironmentVariables['PATH'] = Join-Path $env:SystemRoot 'System32'
+    if ($Database) {
+        # Keep the existing Windows user and native CLI search path for Credential Manager.
+        # The application never receives caller API keys or custom CLI configuration overrides.
+        $options.EnvironmentVariables.Clear()
+        foreach ($name in @('SystemRoot', 'SystemDrive', 'WINDIR', 'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA',
+                'HOMEDRIVE', 'HOMEPATH', 'ProgramW6432', 'ProgramFiles', 'ProgramData', 'TEMP', 'TMP', 'PATH', 'COMSPEC')) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($value) { $options.EnvironmentVariables[$name] = $value }
+        }
+    } else {
+        $options.EnvironmentVariables['LOCALAPPDATA'] = $local
+        $options.EnvironmentVariables['APPDATA'] = $roaming
+        $options.EnvironmentVariables['USERPROFILE'] = $IsolatedProfile
+        $options.EnvironmentVariables['PATH'] = Join-Path $env:SystemRoot 'System32'
+    }
     $script:child = [Diagnostics.Process]::Start($options)
     Write-Host "Started packaged EXE (PID $($script:child.Id))"
 }
@@ -414,6 +439,108 @@ function Stop-Application {
 function Check-ResetDatabase([string]$Phase) {
     python -m windows_python.verify_workspace_reset $IsolatedProfile $Phase
     if ($LASTEXITCODE) { throw "Isolated reset database check failed at phase $Phase" }
+}
+
+function Check-CodexPeriodDatabase([string]$Phase, [string]$Database) {
+    $output = python -m windows_python.verify_codex_period_ui $Phase $Database
+    if ($LASTEXITCODE) { throw "Codex period database verification failed at phase $Phase" }
+    if ($output) { return ($output | ConvertFrom-Json) }
+}
+
+function Open-CodexPeriodCalendar($Window) {
+    Open-Section $Window 'nav.calendar' '달력'
+    $caption = Wait-Control $Window '^\d{4}년 \d{1,2}월$' $null -Regex
+    $parts = [regex]::Match($caption.Current.Name, '^(\d{4})년 (\d{1,2})월$')
+    $current = [datetime]::new([int]$parts.Groups[1].Value, [int]$parts.Groups[2].Value, 1)
+    $target = [datetime]::new(2027, 1, 1)
+    while ($current -ne $target) {
+        $direction = if ($current -lt $target) { 1 } else { -1 }
+        $arrow = if ($direction -gt 0) { '다음 달' } else { '이전 달' }
+        Press-Control $Window $arrow $button
+        $current = $current.AddMonths($direction)
+        [void](Wait-Control $Window ("{0}년 {1}월" -f $current.Year, $current.Month) $null)
+    }
+}
+
+function Test-CodexPeriod {
+    $database = Join-Path $IsolatedProfile 'codex-period\schedule.db'
+    $report = Join-Path $results 'ScheduleHelper-ui-codex-period.json'
+    if ((Test-Path -LiteralPath $report) -or (Get-ChildItem -LiteralPath $results -Filter 'ScheduleHelper-ui-codex-period-*.png')) {
+        throw 'Use a fresh evidence directory for the live Codex test'
+    }
+    $original = (Get-Content -LiteralPath (Join-Path $captureFixtures 'codex-period-ui.txt') -Raw -Encoding UTF8).Trim()
+    $hash = (Get-FileHash -LiteralPath $application -Algorithm SHA256).Hash.ToLowerInvariant()
+    $script:stage = 'open and bind the packaged EXE to a fresh disposable database'
+    Check-CodexPeriodDatabase 'create' $database
+    Start-Application -Database $database
+    $window = Wait-Window $script:caption
+    [void](Check-CodexPeriodDatabase 'opened' $database)
+
+    $script:stage = 'select Codex and verify existing dedicated login without source material'
+    Open-Section $window 'nav.settings' '설정'
+    Open-SettingsCategory $window 'ai' 'AI 연결'
+    Press-ControlById $window 'ai.useCodex' $button '^Codex 사용$'
+    Press-ControlById $window 'ai.codexCheck' $button '^Codex 연결 확인$'
+    [void](Wait-For 'Codex connection check finishes with a recorded result' {
+        Find-Control $window '^\d\d:\d\d · ' $null -Regex
+    } 95)
+    [void](Check-CodexPeriodDatabase 'preflight' $database)
+    [void](Wait-Control $window 'Codex · 빠른 입력 등록 사전 점검 확인' $null)
+    Save-Window $window '01-connection-preflight'
+
+    $script:stage = 'type the fixed notice and use the Codex primary registration control once'
+    Click-Control $window (Wait-ControlById $window 'masthead.quickInput' $button '^[+＋]\s*빠른 입력$')
+    $quick = Wait-Window $script:quickCaption
+    Enter-Text $quick (Wait-ControlById $quick 'quick.originalInput' $edit '^직접 입력할 원문$') $original -Keyboard
+    $submit = Wait-ControlById $quick 'quick.submit' $button '^Codex로 등록$'
+    Save-Window $quick '02-fixed-input'
+    Click-Control $quick $submit
+    [void](Wait-For 'One Codex registration action automatically saves one verified task' {
+        if (Get-Window '날짜 확인') { throw 'The exact period requested a separate date confirmation' }
+        if (Find-Control $quick '진단 정보 복사' $button) { throw 'The live provider returned an analysis error' }
+        if (Find-Control $quick '업무 등록 검토' $null) { throw 'The exact period required a second registration action' }
+        Find-Control $quick '자동 등록 1건' $null
+    } 185)
+    $before = Check-CodexPeriodDatabase 'registered' $database
+    Save-Window $quick '03-automatic-registration'
+
+    $script:stage = 'restart the same EXE and inspect both calendar dates'
+    Stop-Application
+    if ((Get-FileHash -LiteralPath $application -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) {
+        throw 'The tested executable changed before restart'
+    }
+    Start-Application -Database $database
+    $window = Wait-Window $script:caption
+    $after = Check-CodexPeriodDatabase 'restarted' $database
+    if ($after.task_id -ne $before.task_id -or $after.source_id -ne $before.source_id) {
+        throw 'The original task/source identity changed after restart'
+    }
+    Open-CodexPeriodCalendar $window
+    Save-Window $window '04-restarted-calendar'
+    foreach ($event in @(@{ Day = '28'; Kind = '기간 시작'; Capture = '05-period-start' },
+            @{ Day = '29'; Kind = '기간 끝'; Capture = '06-period-end' })) {
+        Click-Control $window (Wait-Control $window ("^2027년 1월 $($event.Day)일 .+요일$") $button -Regex)
+        $pattern = '1\s*학기\s*예비\s*수강\s*신청[\s\S]*' + $event.Kind
+        [void](Wait-Control $window $pattern $listItem -Regex)
+        Save-Window $window $event.Capture
+        if ($event.Day -eq '28') { Open-CodexPeriodCalendar $window }
+    }
+    $summary = [ordered]@{
+        outcome = 'verified'; engine = $after.engine; cli_version = $after.cli_version
+        build_commit = $BuildCommit.ToLowerInvariant(); executable_sha256 = $hash
+        windows_version = [Environment]::OSVersion.Version.ToString()
+        connection_metadata = $after.connection_metadata
+        registration_clicks = 1; fresh_process_relaunch = $true; auto_registered = $after.auto_registered
+        tasks = $after.tasks; sources = $after.sources; original_link_verified = $after.original_link_verified
+        period_start = $after.period_start; period_end = $after.period_end; actual_due = $null
+        native_calendar_start_visible = $true; native_calendar_end_visible = $true
+    }
+    $stream = [IO.FileStream]::new($report, [IO.FileMode]::CreateNew)
+    try {
+        $encoded = [Text.Encoding]::UTF8.GetBytes(($summary | ConvertTo-Json) + "`n")
+        $stream.Write($encoded, 0, $encoded.Length)
+    } finally { $stream.Dispose() }
+    Write-Host 'Verified one real Codex period registration, disposable DB persistence, and both native calendar dates.'
 }
 
 function Find-ResetPreference($Window, [string]$Id) {
@@ -556,6 +683,10 @@ $listItem = [System.Windows.Automation.ControlType]::ListItem
 $clipboard = [Windows.Forms.Clipboard]::GetDataObject()
 $cursor = [Windows.Forms.Cursor]::Position
 try {
+    if ($Scenario -eq 'CodexPeriod') {
+        Test-CodexPeriod
+        return
+    }
     if ($Scenario -eq 'Reset') {
         Test-WorkspaceReset
         return
@@ -596,7 +727,9 @@ try {
     if (Find-ControlById $window 'ai.registrationCheck' $button) { throw 'The Claude registration trial is shown with no AI selected' }
     Open-SettingsCategory $window 'ai' 'AI 연결'
     Press-ControlById $window 'ai.useCodex' $button '^Codex 사용$'
-    [void](Wait-Control $window 'Codex · 자료 분석 보류' $null)
+    [void](Wait-Control $window 'Codex · 빠른 입력 등록 확인 전' $null)
+    [void](Wait-Control $window '현재 Codex는 빠른 입력 등록만 지원합니다.' $null)
+    [void](Wait-ControlById $window 'ai.codexLogin' $button '^Codex 전용 구독 로그인')
     Save-Window $window '05-codex-selected'
     [void](Wait-For 'Codex settings hide Claude checks and trial' {
         -not (Find-ControlById $window 'ai.diagnosticTools' $button) -and
@@ -614,7 +747,7 @@ try {
     Open-SettingsCategory $window 'ai' 'AI 연결'
     Press-ControlById $window 'ai.codexCheck' $button '^Codex 연결 확인$'
     [void](Wait-Control $window '설치된 Codex CLI를 찾지 못했습니다\.' $null -Regex)
-    [void](Wait-Control $window '분석 보류 · 전송 없음' $null)
+    [void](Wait-Control $window 'Codex · 빠른 입력 등록 보류' $null)
     if (Get-Window 'Claude 등록 시험') { throw 'The Codex diagnostic opened a Claude trial' }
     Save-Window $window '10-codex-diagnostic-guard'
     Press-ControlById $window 'ai.useClaude' $button '^Claude Code 사용$'
@@ -651,13 +784,15 @@ try {
     Click-Control $quick (Wait-Control $quick 'Claude Code로 분석' $button) -VerifyOnly
     Save-Window $quick '06-capture-preview'
 
-    $script:stage = 'keep the analysis button exposed when the draft also contains original text'
+    $script:stage = 'submit mixed material with Enter and preserve the source when analysis is unavailable'
     $captureBounds = $quick.Current.BoundingRectangle
     $chatInputName = [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, '업무 대화 입력')
     $descendants = [System.Windows.Automation.TreeScope]::Descendants
     if ($quick.FindFirst($descendants, $chatInputName)) { throw 'Quick Input unexpectedly starts with chat docked' }
     Enter-Text $quick (Wait-Control $quick '직접 입력할 원문' $edit) $captureText
+    [void](Wait-ControlById $quick 'quick.submit' $button '^Claude Code로 등록$')
     [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    [void](Wait-Control $quick '공식 Claude Code CLI를 찾지 못했습니다.' $null)
     Confirm-Capture $quick -Mixed
     $afterEnter = $quick.Current.BoundingRectangle
     if ($afterEnter.Width -ne $captureBounds.Width -or $afterEnter.Height -ne $captureBounds.Height) {
@@ -667,11 +802,6 @@ try {
     Write-Host "Quick Input Enter saved the original with chat closed and window bounds unchanged in size: $afterEnter"
     Click-Control $quick (Wait-Control $quick 'Claude Code로 분석' $button) -VerifyOnly
     Save-Window $quick '10-capture-mixed-preview'
-
-    $script:stage = 'capture analysis is unavailable and connection settings preserve the source'
-    Press-Control $quick 'Claude Code로 분석' $button
-    [void](Wait-Control $quick '공식 Claude Code CLI를 찾지 못했습니다.' $null)
-    Confirm-Capture $quick -Mixed
     Save-Window $quick '07-capture-service-unavailable'
     Press-Control $quick 'AI 연결 설정 열기' $button
     [void](Wait-For 'Quick input closes while connection settings are visible' { -not (Get-Window $script:quickCaption) })
@@ -726,7 +856,7 @@ try {
     Write-Host 'Packaged GUI smoke passed: first setup, local lookup, settings, direct registration, two-page capture and draft recovery.'
 } catch {
     Write-Host "Packaged GUI smoke failed during '$script:stage': $_"
-    if ($script:child -and -not $script:child.HasExited) {
+    if ($Scenario -ne 'CodexPeriod' -and $script:child -and -not $script:child.HasExited) {
         foreach ($window in (Process-Windows)) {
             Write-Host "Window [$($window.Current.Name)] visible=$(-not $window.Current.IsOffscreen)"
             if ($window.Current.IsOffscreen) { continue }

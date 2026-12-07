@@ -65,6 +65,7 @@ class ClaudeTransportTests(unittest.TestCase):
                 failure = error.exception
                 self.assertEqual((failure.code, failure.isolation_check), (code, check))
                 self.assertEqual(failure.cli_version, "2.1.332" if mode == "auth" else "2.1.309")
+                self.assertIs(failure.subscription_verified, mode != "auth")
                 self.assertNotIn("fixture", str(failure))
                 self.assertIsNone(claude.session_block_reason())
         self.marker.unlink(missing_ok=True)
@@ -72,6 +73,7 @@ class ClaudeTransportTests(unittest.TestCase):
             self.check_connection("connection_bad_version")
         self.assertIsNone(invalid_version.exception.cli_version)
         self.assertEqual(invalid_version.exception.code, "version_unreadable")
+        self.assertFalse(invalid_version.exception.subscription_verified)
         self.assertNotIn("fixture", str(invalid_version.exception))
         self.assertFalse(self.marker.exists())
         self.assertEqual(self.check_connection("connection_ok"), "2.1.309")
@@ -92,6 +94,42 @@ class ClaudeTransportTests(unittest.TestCase):
         self.assertEqual(parsed["tasks"][0]["title"], "안전점검표 제출")
         self.assertEqual(parsed["tasks"][0]["due_date"], "2028-05-12")
         self.assertEqual(parsed["document"]["issued"], "2028-05-01")
+
+    def test_same_session_restrictions_allow_analysis_without_global_tool_listing(self):
+        for mode in ("scoped_missing_global_inventory", "scoped_deny_controls"):
+            with self.subTest(mode=mode), patch.object(claude, "_SESSION", claude._SessionPolicy()):
+                self.marker.unlink(missing_ok=True)
+                receipt = self.call(mode)
+                self.assertTrue(self.marker.exists())
+                self.assertEqual(claude.parse_receipt(receipt)["tasks"][0]["title"], "안전점검표 제출")
+
+    def test_actual_file_shell_or_external_tool_exposure_blocks_the_source(self):
+        for mode in ("tool_inventory", "scoped_shell_exposed", "scoped_external_exposed", "scoped_bad_global_inventory"):
+            with self.subTest(mode=mode), patch.object(claude, "_SESSION", claude._SessionPolicy()):
+                attempted = Event()
+                with self.assertRaises(claude.ClaudeError) as failure:
+                    self.call(mode, on_source_attempt=attempted.set)
+                self.assertEqual((failure.exception.code, failure.exception.isolation_check),
+                                 ("isolation", "tool_inventory"))
+                self.assertFalse(attempted.is_set())
+                self.assertFalse(self.marker.exists())
+
+    def test_unqualified_cli_without_tool_capability_evidence_keeps_source_local(self):
+        attempted = Event()
+        with self.assertRaises(claude.ClaudeError) as failure:
+            self.call("scoped_unknown_without_inventory", on_source_attempt=attempted.set)
+        self.assertEqual((failure.exception.code, failure.exception.isolation_check, failure.exception.cli_version),
+                         ("isolation", "tool_capabilities", "9.1.0"))
+        self.assertFalse(attempted.is_set())
+        self.assertFalse(self.marker.exists())
+
+    def test_new_cli_version_with_same_session_tool_evidence_can_continue(self):
+        self.assertIn("tasks", claude.parse_receipt(self.call("scoped_unknown_with_inventory")))
+        self.assertTrue(self.marker.exists())
+
+    def test_normal_request_rejects_unreadable_cli_version_before_source(self):
+        self.assert_failure("scoped_version_unreadable", "version_unreadable")
+        self.assertFalse(self.marker.exists())
 
     def test_quality_recording_checks_same_executable_version_before_source(self):
         self.assert_failure("ok", "version_changed", required_version="2.1.333")

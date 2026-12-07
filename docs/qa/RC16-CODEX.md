@@ -33,4 +33,4 @@ Qt 시험은 실제 전송 차단과 합성 프로토콜을 별도로 확인했�
 
 제품 커밋 `a9c60d0`의 Windows 태그 빌드가 `python -m windows_python.test_suite`로 78개 모듈 **451건 통과, 건너뜀 0건**을 기록했다. 패키지의 설정에서 Codex 선택과 분석 보류 표시를 확인했다. 설치·포터블 실행, 0.8.5 업데이트와 복구도 통과했다. 별도 Linux 시험에서는 0.8.5 데이터 사본에 합성 Codex 응답을 저장하고 재실행해 재생했다. 이전 업무 6건과 원래 DB 해시는 유지됐다. [Windows 태그 빌드](https://github.com/cuuura/schedule-helper/actions/runs/47624858105) · [Windows 실행 화면](../ux/rc16/ScheduleHelper-ui-smoke-05-codex-selected.png)
 
-공개 릴리즈에서 설치 EXE 31,443,455바이트, 포터블 ZIP 44,704,057바이트, 음성 ZIP 39,943,236바이트를 다시 받았다. 세 파일의 크기·SHA-256이 릴리즈 메타데이터와 일치했고, 태그 빌드 산출물과도 바이트 단위로 일치했다. [RC16 배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc16)
+공개 릴리즈에서 설치 EXE 31,443,455바이트, 포터블 ZIP 44,704,057바이트, 음성 ZIP 39,943,236바이트를 다시 받았다. 세 파일의 크기·SHA-256이 릴리즈 메타데이터와 일치했고, 태그 빌드 산출물과도 바이트 단위로 일치했다. [RC16 배포 파일](https://github.com/cuuura/schedule-helper/tree/python-v1.0.0-rc16)

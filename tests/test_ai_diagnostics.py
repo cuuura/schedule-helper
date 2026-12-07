@@ -16,6 +16,23 @@ class AiDiagnosticsTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "private-workspace.sqlite3"
 
+    def test_response_failure_detail_persists_after_a_successful_recheck(self):
+        forbidden = "fixture-private-rpc-name-and-parameters"
+        with DesktopStore(self.path) as store:
+            diagnostics.record(store, "codex", "analysis", status="isolation", phase="response",
+                               isolation_check="response_attestation", source_attempted=True, receipt_received=False)
+            diagnostics.record(store, "codex", "analysis", status="complete", phase="complete",
+                               isolation_check=forbidden, source_attempted=True, receipt_received=True)
+
+        with DesktopStore(self.path) as reopened:
+            report = diagnostics.format_report(reopened)
+        self.assertIn("[complete]", report)
+        self.assertIn("이전 자료 분석 실패 · Codex 분석 응답 차단 [isolation]", report)
+        self.assertIn("attestation/generate", report)
+        self.assertIn("[response_attestation]", report)
+        self.assertIn("등록 응답 수신 · 없음", report)
+        self.assertNotIn(forbidden, report)
+
     def test_last_observation_per_operation_and_engine_survives_reopen(self):
         with DesktopStore(self.path) as store:
             store.set_setting("ai_engine", "claude-code")
@@ -49,6 +66,12 @@ class AiDiagnosticsTests(unittest.TestCase):
             self.assertEqual(diagnostics.most_recent_engine(reopened), "codex")
             self.assertEqual(reopened.tasks(), [])
             self.assertEqual(reopened.sources(), [])
+
+    def test_restricted_codex_profile_is_in_support_report_after_restart(self):
+        with DesktopStore(self.path) as store:
+            diagnostics.record(store, "codex", "connection", status="verified", metadata_status="restricted")
+        with DesktopStore(self.path) as store:
+            self.assertIn("등록 사전 점검 확인 [restricted]", diagnostics.format_report(store, "codex"))
 
     def test_codex_connection_reasons_keep_fixed_codes_and_provider_label(self):
         with DesktopStore(self.path) as store:
@@ -98,7 +121,7 @@ class AiDiagnosticsTests(unittest.TestCase):
         with DesktopStore(self.path) as store:
             report = diagnostics.format_report(store, "codex")
             self.assertNotIn("합성 등록 시험", report)
-            self.assertIn("자료 분석 보류", report)
+            self.assertIn("현재 Codex는 빠른 입력 등록만 지원합니다.", report)
             self.assertIn("합성 등록 시험", diagnostics.format_report(store, "claude-code"))
 
     def test_untrusted_values_stay_out_of_settings_and_export(self):

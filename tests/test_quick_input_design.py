@@ -95,7 +95,7 @@ class QuickInputDesignTests(unittest.TestCase):
             finally:
                 dialog.close()
 
-    def test_enter_saves_original_once_without_docking_chat_or_resizing(self):
+    def test_enter_saves_original_once_without_ai_or_docking_chat_or_resizing(self):
         from PySide6.QtWidgets import QPushButton
         from schedule_helper.desktop import Workspace
         from schedule_helper.desktop_store import DesktopStore
@@ -106,7 +106,6 @@ class QuickInputDesignTests(unittest.TestCase):
         with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "workspace.db") as store, patch(
             "schedule_helper.claude.analyze_receipt"
         ) as analyze, patch("schedule_helper.qt_chat.propose_task_commands") as send_chat:
-            store.set_setting("ai_engine", "claude-code")
             source = store.create_source("", images, "두 페이지를 한 공문으로 등록")
             window = Workspace(store)
             window.show()

@@ -19,80 +19,46 @@ except ImportError:
 
 
 class CodexStatusTests(unittest.TestCase):
-    def ready_session(self, env, working_dir, inventory, *, system_config=None):
-        requests = []
+    def test_codex_registration_and_general_features_have_distinct_availability_messages(self):
+        from schedule_helper.ai_selection import CODEX, engine_problem
 
-        class Session:
-            response = None
+        with patch.object(codex, "registration_transport_available", return_value=True):
+            self.assertIsNone(engine_problem(CODEX, source_registration=True))
+            self.assertEqual(engine_problem(CODEX), "현재 Codex는 빠른 입력 등록만 지원합니다.")
+        with patch.object(codex, "registration_transport_available", return_value=False):
+            self.assertIn("Windows용 공식 CLI", engine_problem(CODEX, source_registration=True))
+            self.assertIn("Windows용 공식 CLI", engine_problem(CODEX))
 
-            def send(self, data):
-                if data is None:
-                    return
-                request = json.loads(data)
-                requests.append(request)
-                method = request["method"]
-                if method == "initialized":
-                    self.response = None
-                    return
-                results = {
-                    "initialize": {"codexHome": env["CODEX_HOME"]},
-                    "account/read": {"account": None},
-                    "configRequirements/read": {"requirements": None},
-                    "config/read": {"layers": [
-                        {"name": {"type": "user", "file": str(Path(env["CODEX_HOME"]) / "config.toml")},
-                         "config": {"features": {"shell_tool": False, "apps": False, "plugins": False, "hooks": False}}},
-                        {"name": {"type": "system"}, "config": system_config or {}},
-                    ]},
-                    "thread/start": {"thread": {"id": "marker"}, "instructionSources": [],
-                                     "approvalPolicy": "never", "cwd": str(working_dir), "modelProvider": "openai"},
-                }
-                response = inventory if method == "tools/list" else {"result": results[method]}
-                self.response = json.dumps({"id": request["id"], **response}).encode()
+    def test_unqualified_official_runtime_cannot_open_a_registration_session(self):
+        with patch.object(codex.sys, "platform", "linux"), patch.object(codex, "CliProcess") as start:
+            self.assertFalse(codex.registration_transport_available())
+            with self.assertRaises(ProcessInterrupted) as failure:
+                with codex.open_registration_session(Deadline(2, None), max_line=1024 * 1024, base_instructions=""):
+                    self.fail("An unqualified runtime cannot hand off a pipe")
+            self.assertEqual(failure.exception.code, "isolation")
+            start.assert_not_called()
 
-            def read(self):
-                result, self.response = self.response, None
-                return result
-
-            def wait(self):
-                return 0
-
-        return Session(), requests
-
-    def test_known_signed_in_report_checks_empty_profile_without_model_turn(self):
-        unknown = {"error": {"code": -32600, "message": "Invalid request: unknown variant `tools/list`, expected ..."}}
-        for inventory, expected in ((unknown, "unsupported"), ({"result": {"tools": []}}, "unverified"),
-                                    ({"error": {"code": -32600, "message": "invalid thread ID"}}, "failed")):
-            with self.subTest(expect=expected), TemporaryDirectory() as folder:
+    def test_default_login_checks_restricted_metadata_without_authorizing_analysis(self):
+        for login_code, login, signed_in in ((0, "Logged in using ChatGPT", True), (1, "Not logged in", False)):
+            with self.subTest(signed_in=signed_in), TemporaryDirectory() as folder:
                 root = Path(folder)
                 binary = root / "codex.exe"
-                requests = []
 
-                def process(command, executable, working_dir, env, deadline):
-                    self.assertEqual((command[0], executable), (str(binary), str(binary)))
-                    self.assertEqual(command[1:4], ["app-server", "--listen", "stdio://"])
-                    self.assertTrue(Path(env["CODEX_HOME"]).is_relative_to(root))
-                    self.assertTrue(Path(env["USERPROFILE"]).is_relative_to(root))
-                    self.assertNotIn("CODEX_API_KEY", env)
-                    session, sent = self.ready_session(env, working_dir, inventory)
-                    requests.append(sent)
-                    return nullcontext(session)
+                def inspect(path, profile, work, _deadline):
+                    self.assertEqual((path, Path(work)), (binary, root))
+                    self.assertTrue(profile.is_relative_to(root) and profile.is_dir())
+                    self.assertEqual(list(profile.iterdir()), [])
 
                 with (
-                    patch.object(codex, "_run", side_effect=[
-                        (0, ["codex-cli 0.174.0"]), (0, ["Logged in using ChatGPT"]),
-                    ]),
-                    patch.object(codex, "CliProcess", side_effect=process),
-                    patch.dict(os.environ, {"CODEX_API_KEY": "synthetic", "CODEX_HOME": "regular-profile"}),
+                    patch.object(codex, "_run", side_effect=[(0, ["codex-cli 0.174.0"]), (login_code, [login])]),
+                    patch.object(codex, "inspect_restricted_session", side_effect=inspect) as inspect_session,
                 ):
-                    result = codex._read_status(binary, str(root), Deadline(2, None))
-                self.assertTrue(result.subscription)
+                    result = codex._read_status(binary, root, Deadline(2, None))
+                inspect_session.assert_called_once()
+                self.assertEqual(result.subscription, signed_in)
                 self.assertFalse(result.analysis_available)
-                self.assertEqual(result.metadata_status, expected)
-                self.assertEqual([item["method"] for item in requests[0]], [
-                    "initialize", "initialized", "account/read", "configRequirements/read", "config/read",
-                    "thread/start", "tools/list",
-                ])
-                self.assertEqual(requests[0][-1]["params"], {"threadId": "marker"})
+                self.assertEqual((result.metadata_status, result.status_code), ("restricted", "auth"))
+                self.assertIn("전용 Codex 프로필", result.message)
 
     def test_connection_diagnostic_codes_distinguish_login_and_version_failures(self):
         for replies, expected in (
@@ -101,7 +67,8 @@ class CodexStatusTests(unittest.TestCase):
             ([(0, ["codex-cli 0.174.0"]), (2, ["untrusted provider text"])], "login_unverified"),
         ):
             with self.subTest(expected=expected), TemporaryDirectory() as work:
-                with patch.object(codex, "_run", side_effect=replies):
+                with (patch.object(codex, "_run", side_effect=replies),
+                      patch.object(codex, "inspect_restricted_session")):
                     status = codex._read_status(Path("codex.exe"), work, Deadline(2, None))
                 self.assertEqual(status.status_code, expected)
                 self.assertFalse(status.subscription)
@@ -110,9 +77,9 @@ class CodexStatusTests(unittest.TestCase):
         with (
             TemporaryDirectory() as work,
             patch.object(codex, "_run", side_effect=[
-                (0, ["codex-cli 0.176.0-alpha.24"]), (0, ["Logged in using ChatGPT"]),
+                (0, ["codex-cli 0.174.0"]), (0, ["Logged in using ChatGPT"]),
             ]),
-            patch.object(codex, "CliProcess", side_effect=ProcessInterrupted("timeout")),
+            patch.object(codex, "inspect_restricted_session", side_effect=ProcessInterrupted("timeout")),
         ):
             result = codex._read_status(Path("codex.exe"), work, Deadline(2, None))
         self.assertTrue(result.subscription)
@@ -120,25 +87,42 @@ class CodexStatusTests(unittest.TestCase):
         self.assertEqual(result.metadata_status, "failed")
         self.assertIn("다시", result.message)
 
-    def test_managed_configuration_stops_the_dry_probe_before_starting_a_thread(self):
-        with TemporaryDirectory() as work:
-            requests = []
+    def test_installed_app_profile_is_independently_verified(self):
+        from schedule_helper import codex_login
+        from schedule_helper.codex_capabilities import CodexCapabilityError
 
-            def process(_command, _executable, working_dir, env, _deadline):
-                session, sent = self.ready_session(env, working_dir, None, system_config={"marker": True})
-                requests.append(sent)
-                return nullcontext(session)
+        denied = CodexCapabilityError("filesystem")
+        denied.subscription_verified = True
+        for error in (None, denied, ProcessInterrupted("auth")):
+            with self.subTest(error=error), TemporaryDirectory() as folder:
+                root = Path(folder)
+                profile = root / "integration"
+                profile.mkdir()
+                binary = root / "codex.exe"
+                with (
+                    patch.object(codex.sys, "platform", "win32"),
+                    patch.object(codex_login, "integration_profile", return_value=profile),
+                    patch.object(codex, "_signed_installation", return_value=nullcontext(binary)),
+                    patch.object(codex, "_run", return_value=(0, ["codex-cli 0.174.0"])) as raw,
+                    patch.object(codex, "inspect_restricted_session", side_effect=error) as inspect,
+                ):
+                    status = codex.check_subscription()
+                raw.assert_called_once()
+                self.assertEqual(raw.call_args.args[1], ["--version"])
+                inspect.assert_called_once()
+                self.assertIs(inspect.call_args.kwargs["require_subscription"], True)
+                self.assertEqual(status.analysis_available, error is None)
+                self.assertEqual(status.integration_subscription, error in (None, denied))
+                self.assertEqual(status.isolation_check, "filesystem" if error is denied else None)
 
-            with (
-                patch.object(codex, "_run", side_effect=[
-                    (0, ["codex-cli 0.174.0"]), (0, ["Logged in using ChatGPT"]),
-                ]),
-                patch.object(codex, "CliProcess", side_effect=process),
-            ):
-                result = codex._read_status(Path("codex.exe"), work, Deadline(2, None))
-        self.assertTrue(result.subscription)
-        self.assertEqual(result.metadata_status, "policy")
-        self.assertEqual(requests[0][-1]["method"], "config/read")
+    def test_app_profile_reports_unsupported_installed_version_before_starting_app_server(self):
+        with (TemporaryDirectory() as folder, patch.object(codex, "_installed_version", return_value="0.176.0-alpha.25"),
+              patch.object(codex, "inspect_restricted_session") as inspect):
+            profile = Path(folder)
+            result = codex._integration_status(Path("codex.exe"), profile, profile, Deadline(2, None))
+        inspect.assert_not_called()
+        self.assertEqual((result.version, result.isolation_check), ("0.176.0-alpha.25", "version"))
+        self.assertFalse(result.analysis_available)
 
     def test_windows_npm_global_install_discovers_the_native_binary(self):
         with TemporaryDirectory() as folder:
@@ -309,7 +293,8 @@ class CodexFallbackTests(unittest.TestCase):
         memo = "빠른 입력 메모"
         response = json.dumps({"tasks": [{"title": "공문 회신", "due_date": "2028-02-29",
                                          "date_status": "explicit", "date_evidence": "2028-02-29"}]})
-        with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "retry.sqlite3") as store:
+        with (TemporaryDirectory() as folder, DesktopStore(Path(folder) / "retry.sqlite3") as store,
+              patch.object(codex, "registration_transport_available", return_value=False)):
             store.set_setting("ai_engine", "codex")
             source_id = store.create_source(original, memo=memo)
             calls = []
@@ -330,7 +315,7 @@ class CodexFallbackTests(unittest.TestCase):
                 dialog.start()
                 self.assertIsNone(dialog.attempt)
                 self.assertEqual(store.get_setting("ai_engine"), "codex")
-                self.assertIn(codex.ISOLATION_MESSAGE, dialog.message.text())
+                self.assertIn("Windows용 공식 CLI", dialog.message.text())
                 with patch.object(window.ai_settings, "diagnose") as diagnose:
                     QTest.mouseClick(dialog.connection_button, Qt.MouseButton.LeftButton)
                     diagnose.assert_called_once_with("codex")

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from sqlite3 import OperationalError
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -120,8 +121,10 @@ class FakeRegistry:
     def __init__(self):
         self.enabled = False
         self.fail = False
+        self.writes = []
 
     def set(self, enabled):
+        self.writes.append(enabled)
         if self.fail:
             raise OSError("레지스트리에 쓰지 못했습니다.")
         self.enabled = enabled
@@ -147,7 +150,9 @@ class AppliedSettingsBase(unittest.TestCase):
         self.addCleanup(self.store.close)
         self.live = FakeLive()
         self.registry = FakeRegistry()
-        for name, replacement in (("_set_login", self.registry.set), ("_read_login", self.registry.read),
+        # Pair the fake registry with the Windows branch only in this module; Qt and other OS checks stay native.
+        for name, replacement in (("sys", SimpleNamespace(platform="win32")),
+                                  ("_set_login", self.registry.set), ("_read_login", self.registry.read),
                                   ("_launch_command", lambda: "cmd"), ("_migrate_login", lambda: None)):
             patcher = patch(f"schedule_helper.qt_preferences.{name}", replacement)
             patcher.start()
@@ -179,6 +184,12 @@ class AppliedSettingsBase(unittest.TestCase):
     def commit(self, widget):
         widget.editingFinished.emit()
         self.app.processEvents()
+
+    def click_login(self, panel):
+        login = self.field(panel, "prefs.login", QCheckBox)
+        self.assertTrue(login.isEnabled(), login.accessibleDescription())
+        login.click()
+        return login
 
 
 class ImmediateApplyTests(AppliedSettingsBase):
@@ -279,7 +290,8 @@ class ImmediateApplyTests(AppliedSettingsBase):
         work_end = self.field(panel, "prefs.workEnd", QLineEdit)
         work_end.setText("17:30")
         self.commit(work_end)
-        self.field(panel, "prefs.login", QCheckBox).setChecked(True)
+        self.click_login(panel)
+        self.assertTrue(self.registry.enabled)
         panel.close()
         self.store.close()
         with DesktopStore(self.path) as reopened:
@@ -462,39 +474,40 @@ class InvalidInputTests(AppliedSettingsBase):
 class LoginRegistryTests(AppliedSettingsBase):
     def test_toggling_writes_the_registry_and_logs(self):
         panel = self.panel()
-        login = self.field(panel, "prefs.login", QCheckBox)
-        login.setChecked(True)
+        login = self.click_login(panel)
         self.assertTrue(self.registry.enabled)
         change = self.log.latest("general")
         self.assertEqual((change.label, change.old, change.new), ("Windows 로그인 시 실행", False, True))
-        login.setChecked(False)
+        login.click()
         self.assertFalse(self.registry.enabled)
+        self.assertEqual(self.registry.writes, [True, False])
 
     def test_registry_failure_restores_the_checkbox_and_logs_nothing(self):
         panel = self.panel()
-        login = self.field(panel, "prefs.login", QCheckBox)
         self.registry.fail = True
-        login.setChecked(True)
+        login = self.click_login(panel)
         self.assertFalse(login.isChecked())
+        self.assertFalse(self.registry.enabled)
         self.assertIn("레지스트리", self.error(panel, "login"))
         self.assertEqual(self.log.entries, ())
 
     def test_undo_restores_the_registry_and_a_failing_undo_reports(self):
         panel = self.panel()
-        login = self.field(panel, "prefs.login", QCheckBox)
-        login.setChecked(True)
+        login = self.click_login(panel)
         self.assertTrue(self.log.undo("general").ok)
         self.assertFalse(self.registry.enabled)
         self.assertFalse(login.isChecked())
-        login.setChecked(True)
+        login.click()
         self.registry.fail = True
         result = self.log.undo("general")
         self.assertFalse(result.ok)
         self.assertTrue(self.registry.enabled)
+        self.assertTrue(login.isChecked())
+        self.assertIn("레지스트리", result.message)
 
     def test_undo_is_refused_when_the_registry_changed_elsewhere(self):
         panel = self.panel()
-        self.field(panel, "prefs.login", QCheckBox).setChecked(True)
+        self.click_login(panel)
         self.registry.enabled = False  # removed by another tool
         result = self.log.undo("general")
         self.assertEqual(result.message, CHANGED_ELSEWHERE)
@@ -506,6 +519,17 @@ class LoginRegistryTests(AppliedSettingsBase):
         login = panel.findChild(QCheckBox, "prefs.login")
         self.assertFalse(login.isEnabled())
         self.assertTrue(login.accessibleDescription())
+        login.click()
+        self.assertEqual(self.registry.writes, [])
+
+    def test_non_windows_cannot_register_and_says_why(self):
+        with patch("schedule_helper.qt_preferences.sys", SimpleNamespace(platform="linux")):
+            panel = self.panel()
+        login = self.field(panel, "prefs.login", QCheckBox)
+        self.assertFalse(login.isEnabled())
+        self.assertIn("Windows", login.accessibleDescription())
+        login.click()
+        self.assertEqual(self.registry.writes, [])
 
 
 class UndoTests(AppliedSettingsBase):
@@ -600,7 +624,7 @@ class DefaultsTests(AppliedSettingsBase):
         work_end = self.field(panel, "prefs.workEnd", QLineEdit)
         work_end.setText("17:30")
         self.commit(work_end)
-        self.field(panel, "prefs.login", QCheckBox).setChecked(True)
+        self.click_login(panel)
         self.store.set_setting("workday_override:2031-03-04", "holiday")
         self.store.set_setting("notification_quiet_hours", "22:00/07:00")
         self.task = self.store.add_manual("보존할 업무")
@@ -657,7 +681,7 @@ class DefaultsTests(AppliedSettingsBase):
         work_end = self.field(panel, "prefs.workEnd", QLineEdit)
         work_end.setText("17:30")
         self.commit(work_end)
-        self.field(panel, "prefs.login", QCheckBox).setChecked(True)
+        self.click_login(panel)
         with patch.object(QMessageBox, "exec", autospec=True) as asked:
             self.assertFalse(panel.reset_defaults())
         asked.assert_not_called()
@@ -675,7 +699,7 @@ class DefaultsTests(AppliedSettingsBase):
 
     def test_a_partial_failure_restores_the_registry(self):
         panel = self.panel()
-        self.field(panel, "prefs.login", QCheckBox).setChecked(True)
+        self.click_login(panel)
         self.live.fail = "작업 영역을 확보하지 못했습니다."
         with self.assertRaises(ValueError):
             panel._apply_values({"startup.login": False, "overlay_placement": "2"})

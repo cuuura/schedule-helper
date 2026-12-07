@@ -853,6 +853,17 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             self._persist_response(connection, source_id, normalized, None, None, 0)
             return True
 
+    def _local_category_candidate(self, title, originals, mixed):
+        habits = self.habits_for(title if mixed else "\n".join(originals))
+        name = next((row["effect"] for row in habits["rules"] if row["kind"] == "category"), None)
+        if not name:
+            return None
+        phrase = " ".join(habits["patterns"]["category"].split())
+        for original in originals:
+            if match := re.search(re.escape(phrase), original, re.IGNORECASE):
+                return name, match[0]
+        return None
+
     def _persist_response(self, connection, source_id, proposals, suggestion, reason, review_mode):
         connection.executemany(
             "INSERT INTO ai_registration_items(request_id,position,title,due_date,date_status,date_evidence) "
@@ -862,11 +873,14 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         )
         has_details = any(row[4] is not None for row in proposals)
         has_categories = any(row[5] is not None for row in proposals)
+        local_categories = bool(proposals and has_workspace_metadata(connection) and connection.execute(
+            "SELECT 1 FROM work_habits WHERE kind='category' AND enabled=1 LIMIT 1"
+        ).fetchone())
         sections = [(row[0], row[6]) for row in proposals]
         schedules = [(row[0], row[7]) for row in proposals]
         has_sections = any(section for _, section in sections)
         has_schedules = any(schedule for _, schedule in schedules)
-        if has_details or has_categories or has_sections or has_schedules:
+        if has_details or has_categories or has_sections or has_schedules or local_categories:
             originals, has_images = self._source_evidence(connection, source_id)
         if has_schedules:
             store_proposal_schedules(self, connection, source_id, schedules, originals)
@@ -884,17 +898,21 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                         (source_id, index, verified["due_time"], verified["due_time_evidence"],
                          verified["condition"], verified["time_grounded"], verified["condition_grounded"]),
                     )
-        if has_categories:
+        if has_categories or local_categories:
             categories = set(self.ai_categories())
             normalized_sources = [" ".join(text.split()) for text in originals if text]
             retained = []
-            for index, (_, _, _, _, _, candidate, *_) in enumerate(proposals):
-                if candidate is None or candidate[0] not in categories:
-                    continue
-                name, quote = candidate
-                grounded = any(quote in text for text in normalized_sources)
-                if grounded or has_images:
-                    retained.append((source_id, index, name, quote, grounded))
+            for index, (title, _, _, _, _, candidate, *_) in enumerate(proposals):
+                if candidate is not None and candidate[0] in categories:
+                    name, quote = candidate
+                    grounded = any(quote in text for text in normalized_sources)
+                    if grounded or has_images:
+                        retained.append((source_id, index, name, quote, grounded))
+                        continue
+                if local_categories:
+                    local = self._local_category_candidate(title, normalized_sources, len(proposals) > 1)
+                    if local is not None and local[0] in categories:
+                        retained.append((source_id, index, *local, True))
             if retained:
                 connection.execute(PROPOSAL_CATEGORIES_SCHEMA)
                 connection.execute(PROPOSAL_CATEGORIES_PURGE)

@@ -4,13 +4,17 @@
 
 ## Windows 실행
 
-Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽 위의 **≡**를 누르면 메뉴가 열리며, 첫 항목 **대시보드 열기**로 대시보드를 엽니다. 같은 메뉴의 **패널 위치**에서 패널을 놓을 화면과 모서리를 고르거나 기본 위치로 되돌릴 수 있습니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc18/ScheduleHelper-Python-Setup.exe) · [RC18 배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc18) · [RC18 Windows 실행 화면과 시험 결과](docs/qa/CLAUDE-21309-REGISTRATION.md#rc18-windows-배포-검증) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
+Windows x64에서 설치 EXE를 실행하거나 포터블 ZIP을 풀고 `ScheduleHelper.exe`를 엽니다. Python과 Qt는 패키지에 포함되어 있습니다. 실행 후 패널 오른쪽 위의 **≡**를 누르면 메뉴가 열리며, 첫 항목 **대시보드 열기**로 대시보드를 엽니다. 같은 메뉴의 **패널 위치**에서 패널을 놓을 화면과 모서리를 고르거나 기본 위치로 되돌릴 수 있습니다. [1.0 출시 후보 설치 EXE](https://github.com/cuuura/schedule-helper/releases/download/python-v1.0.0-rc23/ScheduleHelper-Python-Setup.exe) · [RC23 배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc23) · [RC18 Windows 실행 화면과 시험 결과](docs/qa/CLAUDE-21309-REGISTRATION.md#rc18-windows-배포-검증) · [기존 정식 배포본](https://github.com/cuuura/schedule-helper/releases/latest)
 
 첫 실행 마법사에서 평소 근무 종료 시각을 직접 입력합니다. 음성 확인과 기존 자료 가져오기는 건너뛸 수 있습니다. 업무 기록은 상단 **업무 기록** 탭에서 열고, 달력은 월간과 주간 보기를 전환할 수 있습니다.
 
 **설정 → AI 연결**에서 Claude Code의 **연결 확인** 또는 Codex의 **연결·격리 확인**을 한 번 누르면 공식 CLI와 구독 로그인 상태를 확인합니다. 두 확인 모두 업무 자료와 합성 공문을 보내지 않습니다. 로그인된 Codex는 자료 없이 도구·설정 격리도 점검합니다. Claude Code 로그인이 필요하면 **구독 로그인…**을 누릅니다.
 
 첫 설치의 사용할 AI는 **선택 안 함**입니다. **Claude Code 사용** 또는 **Codex 사용**을 누르면 이후 직접 실행하는 외부 요청의 대상이 바뀝니다. 다른 구독 연결과 작성 중인 자료는 유지됩니다. **AI 연결 설정…**은 설정을 여는 버튼입니다. **작성하던 대화로 돌아가기**를 누르면 대시보드나 빠른 입력 팝업의 초안에 돌아갑니다.
+
+**빠른 입력**에서 글을 입력하면 선택한 에이전트로 등록할 수 있습니다. 파일이나 캡처를 첨부한 경우에는 **분석**을 누릅니다. Codex의 전용 로그인이 필요하다고 표시되면 설정의 **Codex 전용 구독 로그인…**에서 공식 CLI로 로그인하세요. 일반 Codex 프로필과 앱 전용 프로필의 로그인 상태는 별도로 확인합니다. 분류 이름과 관련 업무 습관까지 보내려면 해당 자료에서 **분류 이름·관련 업무 습관 함께 보내기**를 선택하세요. 가림·확인 등 사용자가 설정한 전송 정책이 적용됩니다. [에이전트별 검증 범위](docs/qa/AGENT-CAPABILITIES.md) · [Windows 등록 확인 절차](docs/qa/WINDOWS-LIVE-REGISTRATION.md)
+
+RC23의 기본 승인 모드 **중요한 것만 확인**에서 예를 들어 “1학기 예비수강신청 안내 2027년 1월 28일부터 1월 29일까지임 등록해줘”를 입력하고 **Codex로 등록**을 누르거나 Enter를 누릅니다. 원문에서 업무와 날짜가 명확히 일치하고 별도 확인 사항이 없으면 업무 한 건이 저장됩니다. 달력에는 시작일과 종료일이 표시됩니다. “2027년 1월 29일 학과 회의 등록해줘”처럼 날짜 하나를 지정한 일정은 그날 한 번 표시됩니다. 날짜가 불명확하거나 중복 후보가 있으면 등록 전에 확인합니다. [Windows 실구독 인수 절차](docs/qa/WINDOWS-LIVE-REGISTRATION.md)
 
 Claude Code를 선택한 뒤 실제 등록 흐름까지 확인하려면 **문제 해결 및 고급 설정 → 합성 공문 등록 시험…**에서 별도 시험을 실행할 수 있습니다. 이 선택 시험은 합성 공문 1건을 Claude로 보내고 임시 데이터베이스에서 등록 결과를 확인합니다. ‘그대로 전송’ 정책에서 실행하며 구독 사용량이 차감될 수 있습니다.
 
@@ -26,7 +30,7 @@ Claude Code를 선택한 뒤 실제 등록 흐름까지 확인하려면 **문제
 2. Claude Code를 명시적으로 선택한 뒤 **Claude Code로 분석**을 누르면 공식 Claude Code CLI의 개인 구독 로그인과 도구 차단을 검사합니다. 선택한 본문·캡처와 메모가 구독 서비스에 전송됩니다. 이미 사용 중인 업무 분류가 있으면 그 이름도 분류 후보로 함께 전송합니다. API 키 입력은 필요하지 않습니다. **설정 → AI 연결 → 연결 확인**에서 로그인 상태를 볼 수 있습니다. [Claude Code 설치](https://code.claude.com/docs/en/setup) · [구독 로그인](https://code.claude.com/docs/en/authentication)
 3. 제안의 업무명, 날짜와 근거를 확인합니다. 추정되었거나 읽을 수 없는 날짜는 직접 정한 뒤 **선택 업무 등록**을 누릅니다. 등록된 업무를 두 번 클릭하면 마감 조건과 연결 원본을 볼 수 있습니다.
 4. 분석 도중 **분석 취소**를 누르면 뒤늦게 도착한 응답도 등록하지 않습니다. 원본과 메모는 미처리 자료함에서 다시 열 수 있습니다.
-5. 구독을 사용할 수 없을 때는 **직접 등록**으로 원본에 업무를 연결합니다. Codex를 선택한 상태에서 빠른 입력이나 업무 대화의 **Codex 연결 확인…**을 누르면 설정으로 이동하면서 공식 CLI 설치, ChatGPT 로그인, 도구 격리 진단을 한 번 실행합니다. 일반 설정 탐색에서는 Codex 행의 **연결·격리 확인**을 직접 누릅니다. 연결 확인에는 업무 자료를 보내지 않습니다. Codex 문서 분석은 전체 도구와 설정의 격리를 검증할 때까지 보류합니다. 설정에서 에이전트를 직접 바꾼 뒤에도 초안으로 돌아가 분석 또는 전송을 직접 실행합니다.
+5. 구독을 사용할 수 없을 때는 **직접 등록**으로 원본에 업무를 연결합니다. **Codex 연결 확인…**을 누르면 설정으로 이동하면서 공식 CLI 설치, ChatGPT 로그인, 실행 권한을 업무 자료 없이 확인합니다. 설정에서 직접 확인하려면 Codex 행의 **연결·격리 확인**을 누릅니다. 개발본의 Codex는 Windows용 공식 CLI로 **빠른 입력 등록**만 지원합니다. 자료를 받을 세션의 전용 구독과 개인 파일 읽기·셸·외부 도구 제한을 확인한 뒤 분석합니다. 업무 대화의 외부 AI 응답, 업무일지 AI 초안, AI 자연어 검색은 Codex에서 지원하지 않습니다. 설정에서 에이전트를 바꾸면 초안으로 돌아가 분석이나 전송을 직접 실행할 수 있습니다.
 
 업무를 추출하지 못한 자료는 **미처리 자료함 → 재시도 대기**에 남습니다. 참고용으로 판정한 자료는 사유를 확인함에 표시합니다.
 
@@ -71,7 +75,7 @@ CSV·Markdown은 로컬에서 읽습니다. 구형 XLS, DOC의 Word 97 이후 �
 #### 업데이트 또는 업무 DB 열기에 실패한 경우
 
 1. 실행 중인 ScheduleHelper를 모두 종료하세요. **업무 저장소 열기 실패 → 세부 정보**에서 열려고 한 업무 DB, 업데이트 전에 사용한 원본 DB, 백업 후보를 확인하세요. 이전 형식의 기본 원본은 `%LOCALAPPDATA%\ScheduleHelperSample\tasks.sqlite3`입니다. 이전 버전에서 다른 복원 파일을 선택했다면 실제 원본 경로가 다를 수 있습니다. 앱은 선택한 DB가 사라졌거나 비어 있거나 읽을 수 없으면 새 DB를 만들어 시작하는 대신 실패를 표시합니다.
-2. 표시된 원본과 백업을 그대로 보존하고, 업데이트 전에 정상적으로 사용하던 **같은 Python 버전의 포터블 ZIP**을 별도 폴더에 풀어 주세요. 0.8.5에서 업데이트했다면 0.8.5를, 1.0 RC5에서 업데이트했다면 RC5를 사용하세요. [Python 배포 목록](https://github.com/cuuura/schedule-helper/releases) · [Python 0.8.5](https://github.com/cuuura/schedule-helper/releases/tag/python-v0.8.5) · [Python 1.0 RC5](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc5)
+2. 표시된 원본과 백업을 그대로 보존하고, 업데이트 전에 정상적으로 사용하던 **같은 Python 버전의 포터블 ZIP**을 별도 폴더에 풀어 주세요. 0.8.5에서 업데이트했다면 0.8.5를, 1.0 RC5에서 업데이트했다면 RC5를 사용하세요. [Python 배포 목록](https://github.com/cuuura/schedule-helper/releases) · [Python 0.8.5](https://github.com/cuuura/schedule-helper/releases/tag/python-v0.8.5) · [Python 1.0 RC5](https://github.com/cuuura/schedule-helper/tree/python-v1.0.0-rc5)
 3. 그 버전에서 사용하던 원본의 복구 사본이나 그 버전으로 만든 검증된 백업 사본에 `--db`로 연결하세요. 프로그램이 만든 백업은 첨부를 포함한 단일 SQLite 파일입니다. 작동 중이던 데이터 폴더를 복사하는 경우에는 앱을 모두 종료한 뒤 DB 파일 이름을 유지하고 `attachments` 폴더와 `-wal`, `-shm`, `-journal` 파일이 있으면 그 배치를 함께 보존하세요. 복구 사본에서 업무와 원본이 열리는지 확인한 뒤 다시 업데이트하세요.
 
 ```powershell
@@ -91,7 +95,7 @@ Python 구현별 검증과 실제 구독·기관 장비에서 확인할 항목�
 
 ## 이전 C# 샘플
 
-공개한 0.7.1은 WinForms 기반 기술 샘플입니다. 아래는 해당 계열의 사용 설명입니다. [0.7.1 릴리스](https://github.com/cuuura/schedule-helper/releases/tag/v0.7.1-sample)
+공개한 0.7.1은 WinForms 기반 기술 샘플입니다. 아래는 해당 계열의 사용 설명입니다. [0.7.1 릴리스](https://github.com/cuuura/schedule-helper/tree/v0.7.1-sample)
 
 실행하면 상시 패널과 알림 영역 아이콘이 표시됩니다. 패널은 헤더를 끌거나 ≡ › 패널 위치 메뉴로 옮길 수 있습니다([패널 위치 바꾸는 방법](docs/ux/panel-placement/USAGE.md)). 패널 오른쪽 메뉴 또는 알림 영역의 **대시보드 열기**로 전체 화면을 열 수 있습니다. 헤더를 클릭하면 패널 조작 모드로 들어가고 `Esc`로 이전 작업 창에 돌아갑니다. 기본 `Ctrl+Alt+H`로 패널을 숨기거나 다시 표시하며, **설정 → 패널 숨김 단축키…**에서 바꿀 수 있습니다. 기본 SQLite 파일은 `%LOCALAPPDATA%\ScheduleHelper\data\schedule.db`에 있습니다.
 

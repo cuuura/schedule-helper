@@ -1,7 +1,7 @@
-"""Official Codex subscription diagnostics. Source analysis stays disabled."""
+"""Official Codex subscription diagnostics and restricted registration sessions."""
 
 from dataclasses import dataclass
-import json
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import re
@@ -10,15 +10,13 @@ from tempfile import TemporaryDirectory
 
 from ._claude_process import CliProcess, Deadline, ProcessInterrupted, open_executable
 from ._windows_signer import verify_publisher
-from .claude import _read_object
+from .codex_capabilities import (
+    CAPABILITY_CHECKS, SUPPORTED_VERSION, CodexCapabilityError, inspect_restricted_session, restricted_session,
+)
 
-ISOLATION_MESSAGE = "모든 도구와 설정의 격리를 확인할 수 없어 Codex 자료 분석을 보류합니다."
+ISOLATION_MESSAGE = "Codex 자료 분석은 전용 프로필 로그인과 접근 제한 확인이 필요합니다."
 _VERSION = re.compile(r"codex-cli ([0-9][a-zA-Z0-9.+-]{0,39})")
-_METADATA_VERSIONS = {"0.174.0", "0.176.0-alpha.18", "0.176.0-alpha.24"}
-_METADATA_FEATURES = {"shell_tool": False, "apps": False, "plugins": False, "hooks": False}
 _METADATA_MESSAGES = {
-    "unsupported": "공식 앱 서버가 임시 진단 세션의 전체 도구 목록 조회를 지원하지 않습니다.",
-    "unverified": "이 버전에서 전체 도구 차단과 격리를 검증하지 못했습니다.",
     "policy": "관리 설정 또는 임시 진단 프로필의 격리를 확인하지 못했습니다.",
     "failed": "앱 서버 도구 진단을 완료하지 못했습니다. 연결 확인을 다시 실행할 수 있습니다.",
     "cancelled": "앱 서버 도구 진단을 취소했습니다.",
@@ -34,6 +32,41 @@ class CodexStatus:
     analysis_available: bool = False
     metadata_status: str | None = None
     status_code: str | None = None
+    integration_subscription: bool = False
+    isolation_check: str | None = None
+
+
+def registration_transport_available() -> bool:
+    """Report whether the platform can attempt the official runtime handshake."""
+    return sys.platform == "win32"
+
+
+@contextmanager
+def open_registration_session(deadline, *, max_line, base_instructions, required_version=None):
+    """Hand off the same signed, authenticated and restricted session that was checked."""
+    deadline.check()
+    if not registration_transport_available():
+        raise CodexCapabilityError("profile")
+    from .codex_login import integration_profile
+
+    with TemporaryDirectory(prefix="schedule-codex-registration-") as location:
+        work = Path(location)
+        with _signed_installation(work, deadline) as path:
+            version = _installed_version(path, work, _environment(str(work)), deadline)
+            if version != SUPPORTED_VERSION:
+                raise CodexCapabilityError("version")
+            if required_version is not None and version != required_version:
+                raise ProcessInterrupted("version_changed")
+            try:
+                profile = integration_profile()
+            except OSError:
+                raise CodexCapabilityError("profile") from None
+            if profile is None or not profile.is_dir():
+                raise ProcessInterrupted("auth")
+            with restricted_session(path, profile, work, deadline, require_subscription=True, handoff=True,
+                                    base_instructions=base_instructions, max_line=max_line) as (pipe, thread, next_id):
+                pipe.verified_cli_version = version
+                yield pipe, thread, next_id
 
 
 def _candidates():
@@ -85,159 +118,119 @@ def _verified_publisher(path, work, deadline):
     return verify_publisher(path, "OpenAI OpCo, LLC", work, _environment(work), deadline)
 
 
-def _private_layers(layers, settings):
-    if not isinstance(layers, list):
-        return False
-    private_user_layer = False
-    for layer in layers:
-        if not isinstance(layer, dict) or not isinstance(layer.get("name"), dict):
-            return False
-        name, config = layer["name"], layer.get("config")
-        if name.get("type") == "system" and config == {}:
-            continue
-        if (name.get("type") == "user" and isinstance(name.get("file"), str) and Path(name["file"]) == settings
-                and isinstance(config, dict) and config.get("features") == _METADATA_FEATURES):
-            private_user_layer = True
-            continue
-        return False
-    return private_user_layer
-
-
-def _dry_metadata(path, work, env, deadline):
-    profile = Path(work) / "codex-profile"
-    local = profile / "Local"
-    roaming = profile / "Roaming"
-    project = Path(work) / "empty-project"
-    for directory in (local, roaming, project):
-        directory.mkdir(parents=True)
-    settings = profile / "config.toml"
-    features = "\n".join(f"{name} = false" for name in _METADATA_FEATURES)
-    settings.write_text('web_search = "disabled"\nproject_doc_max_bytes = 0\n'
-                        f'[analytics]\nenabled = false\n[features]\n{features}\n', encoding="utf-8")
-    dry_env = {name: value for name, value in env.items() if name not in ("HOMEDRIVE", "HOMEPATH")}
-    dry_env.update(CODEX_HOME=str(profile), USERPROFILE=str(profile), HOME=str(profile), APPDATA=str(roaming),
-                   LOCALAPPDATA=str(local), CODEX_TELEMETRY_DISABLED="1", DO_NOT_TRACK="1")
-    launch = [str(path), "app-server", "--listen", "stdio://", "--strict-config"]
-    with CliProcess(launch, str(path), str(project), dry_env, deadline) as session:
-        serial = 0
-
-        def send(message):
-            session.send((json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8"))
-
-        def notification(reply):
-            method = reply.get("method")
-            return "id" not in reply and isinstance(method, str) and not method.startswith(("turn/", "item/"))
-
-        def request(method, params=None, *, allow_error=False):
-            nonlocal serial
-            serial += 1
-            message = {"id": serial, "method": method}
-            if params is not None:
-                message["params"] = params
-            send(message)
-            for _ in range(32):
-                reply = _read_object(session.read())
-                if notification(reply):
+@contextmanager
+def _signed_installation(work, deadline):
+    found, visited = False, set()
+    for candidate in _candidates():
+        deadline.check()
+        with ExitStack() as lock:
+            try:
+                path = candidate.resolve(strict=True)
+                if path in visited or not path.is_file():
                     continue
-                if type(reply.get("id")) is not int or reply["id"] != serial:
-                    break
-                if "result" not in reply and allow_error and isinstance(reply.get("error"), dict):
-                    return reply["error"]
-                if "error" not in reply and isinstance(reply.get("result"), dict):
-                    return None if allow_error else reply["result"]
-                break
-            raise ValueError("Unexpected Codex metadata reply.")
+                visited.add(path)
+                found = True
+                lock.enter_context(open_executable(path))
+                if not _verified_publisher(path, str(work), deadline):
+                    continue
+            except OSError:
+                continue
+            yield path
+            return
+    raise ProcessInterrupted("unsigned_cli" if found else "unavailable")
 
-        initial = request("initialize", {"clientInfo": {"name": "schedule_helper_diagnostics", "version": "1.0.0"},
-                                         "capabilities": {"experimentalApi": True}})
-        if not isinstance(initial.get("codexHome"), str) or Path(initial["codexHome"]) != profile:
-            return "policy"
-        send({"method": "initialized"})
-        account = request("account/read", {"refreshToken": False})
-        requirements = request("configRequirements/read")
-        configuration = request("config/read", {"cwd": str(project), "includeLayers": True})
-        if (account.get("account", False) is not None or requirements.get("requirements", False) is not None
-                or not _private_layers(configuration.get("layers"), settings)):
-            return "policy"
-        thread = request("thread/start", {"cwd": str(project), "ephemeral": True, "sandbox": "read-only",
-                                          "approvalPolicy": "never", "dynamicTools": []})
-        record = thread.get("thread")
-        if (not isinstance(record, dict) or not isinstance(record.get("id"), str) or not record["id"]
-                or thread.get("instructionSources") != [] or thread.get("approvalPolicy") != "never"
-                or thread.get("modelProvider") != "openai" or not isinstance(thread.get("cwd"), str)
-                or Path(thread["cwd"]) != project):
-            return "policy"
-        error = request("tools/list", {"threadId": record["id"]}, allow_error=True)
-        session.send(None)
-        for _ in range(32):
-            line = session.read()
-            if line is None and session.wait() == 0:
-                break
-            if line is None or not notification(_read_object(line)):
-                raise ValueError("Unexpected Codex metadata shutdown.")
-        else:
-            raise ValueError("Codex metadata shutdown exceeded the notification budget.")
-        if error is None:
-            return "unverified"
-        message = error.get("message")
-        if (error.get("code") == -32601 or (error.get("code") == -32600 and isinstance(message, str)
-            and message.startswith("Invalid request: unknown variant `tools/list`"))):
-            return "unsupported"
-        return "failed"
+
+def _installed_version(path, work, env, deadline):
+    status, lines = _run(path, ["--version"], work, env, deadline)
+    versions = [match[1] for line in lines if (match := _VERSION.fullmatch(line.strip()))]
+    if status != 0 or len(versions) != 1:
+        raise ProcessInterrupted("version_unreadable")
+    return versions[0]
+
+
+def _integration_status(path, work, profile, deadline):
+    version = None
+    try:
+        version = _installed_version(path, str(work), _environment(str(work)), deadline)
+        if version != SUPPORTED_VERSION:
+            raise CodexCapabilityError("version")
+        inspect_restricted_session(path, profile, work, deadline, require_subscription=True)
+    except (OSError, ProcessInterrupted) as error:
+        check = getattr(error, "isolation_check", None)
+        code = error.code if isinstance(error, ProcessInterrupted) else "cli_error"
+        subscription = getattr(error, "subscription_verified", False) is True
+        message = ("ScheduleHelper 전용 Codex 프로필에서 ChatGPT 구독 로그인이 필요합니다." if code == "auth"
+                   else CAPABILITY_CHECKS.get(check, "ScheduleHelper 전용 Codex 세션의 검증을 완료하지 못했습니다."))
+        if subscription:
+            message = f"ScheduleHelper 전용 프로필 로그인 확인 · {message}"
+        metadata = "cancelled" if code == "cancelled" else "policy" if check else "failed"
+        return CodexStatus(True, subscription, version, message, metadata_status=metadata, status_code=code,
+                           integration_subscription=subscription, isolation_check=check)
+    return CodexStatus(True, True, version, "전용 Codex 프로필 로그인과 자료 없는 세션 격리 확인을 마쳤습니다.",
+                       analysis_available=True, metadata_status="restricted", integration_subscription=True)
 
 
 def _read_status(path, work, deadline):
-    env = _environment(work)
-    status, version = _run(path, ["--version"], work, env, deadline)
-    versions = [match[1] for line in version if (match := _VERSION.fullmatch(line.strip()))]
-    if status != 0 or len(versions) != 1:
-        return CodexStatus(True, False, None, "Codex CLI 버전을 확인하지 못했습니다.", status_code="version_unreadable")
-    version = versions[0]
-    status, output = _run(path, ["login", "status"], work, env, deadline)
+    """Inspect the default login and measure restrictions in a credential-free profile."""
+    env = _environment(str(work))
+    try:
+        version = _installed_version(path, str(work), env, deadline)
+    except ProcessInterrupted as error:
+        return CodexStatus(True, False, None, "Codex CLI 버전을 확인하지 못했습니다.", status_code=error.code)
+
+    status, output = _run(path, ["login", "status"], str(work), env, deadline)
     lines = {line.strip() for line in output}
-    if status == 0 and "Logged in using ChatGPT" in lines:
-        metadata = "unverified"
-        if version in _METADATA_VERSIONS:
-            try:
-                metadata = _dry_metadata(path, work, env, deadline)
-            except ProcessInterrupted as error:
-                metadata = "cancelled" if error.code == "cancelled" else "failed"
-            except (OSError, ValueError):
-                metadata = "failed"
-        message = f"Codex CLI에서 ChatGPT 로그인을 확인했습니다. {_METADATA_MESSAGES[metadata]} 자료 분석은 보류합니다."
-        return CodexStatus(True, True, version, message, metadata_status=metadata)
+    signed_in = status == 0 and "Logged in using ChatGPT" in lines
     signed_out = status == 1 and "Not logged in" in lines
-    problem = ("Codex CLI에서 로그아웃 상태입니다. ChatGPT 구독으로 로그인하세요." if
-               signed_out else "Codex CLI에서 ChatGPT 구독 로그인 상태를 확인하지 못했습니다.")
-    return CodexStatus(True, False, version, problem, status_code="auth" if signed_out else "login_unverified")
+    if signed_in:
+        login = "기본 Codex CLI의 ChatGPT 로그인을 확인했습니다."
+    elif signed_out:
+        login = "기본 Codex CLI는 로그아웃 상태입니다."
+    else:
+        login = "기본 Codex CLI의 ChatGPT 로그인 상태를 확인하지 못했습니다."
+    if version != SUPPORTED_VERSION:
+        return CodexStatus(True, signed_in, version, f"{login} 지원되는 공식 Codex {SUPPORTED_VERSION} 설치가 필요합니다.",
+                           metadata_status="unverified", status_code="unsupported_cli", isolation_check="version")
+
+    profile = Path(work) / "empty-auth-profile"
+    profile.mkdir()
+    try:
+        inspect_restricted_session(path, profile, work, deadline)
+    except (OSError, ProcessInterrupted) as error:
+        check = getattr(error, "isolation_check", None)
+        code = error.code if isinstance(error, ProcessInterrupted) else "cli_error"
+        result = "cancelled" if code == "cancelled" else "policy" if code == "isolation" else "failed"
+        return CodexStatus(True, signed_in, version, f"{login} {CAPABILITY_CHECKS.get(check, _METADATA_MESSAGES[result])}",
+                           metadata_status=result, status_code=code, isolation_check=check)
+    return CodexStatus(True, signed_in, version,
+                       f"{login} 이 앱에서 분석하려면 ScheduleHelper 전용 Codex 프로필에 로그인하세요.",
+                       metadata_status="restricted", status_code="auth" if signed_in or signed_out else "login_unverified")
 
 
 def check_subscription(*, timeout=45.0, cancel=None):
-    """Verify the Windows CLI and inspect its source-free metadata when possible."""
-    if sys.platform != "win32":
-        return CodexStatus(False, False, None, "이 연결 확인은 Windows 공식 Codex CLI를 지원합니다.", status_code="unsupported_platform")
+    """Verify the Windows CLI and its source-free restricted session."""
+    if not registration_transport_available():
+        return CodexStatus(False, False, None, "이 연결 확인은 Windows 공식 Codex CLI를 지원합니다.",
+                           status_code="unsupported_platform")
+    from .codex_login import integration_profile
+
     deadline = Deadline(timeout, cancel)
     try:
-        found = False
-        visited = set()
         with TemporaryDirectory(prefix="schedule-codex-status-") as work:
-            for candidate in _candidates():
-                deadline.check()
+            with _signed_installation(work, deadline) as path:
                 try:
-                    path = candidate.resolve(strict=True)
-                    if path in visited or not path.is_file():
-                        continue
-                    visited.add(path)
-                    found = True
-                    with open_executable(path):
-                        if _verified_publisher(path, work, deadline):
-                            return _read_status(path, work, deadline)
+                    profile = integration_profile()
                 except OSError:
-                    continue
-        status = ("공식 OpenAI 서명을 확인한 Codex CLI가 없습니다." if found else
-                  "설치된 Codex CLI를 찾지 못했습니다.")
-        return CodexStatus(found, False, None, status, status_code="unsigned_cli" if found else "unavailable")
+                    profile = None
+                if profile is not None and profile.is_dir():
+                    return _integration_status(path, Path(work), profile, deadline)
+                return _read_status(path, work, deadline)
     except ProcessInterrupted as error:
-        text = ("Codex CLI 확인을 취소했습니다." if error.code == "cancelled" else
-                "Codex CLI 버전 또는 로그인 상태를 확인하지 못했습니다.")
-        return CodexStatus(False, False, None, text, status_code=error.code)
+        messages = {
+            "cancelled": "Codex CLI 확인을 취소했습니다.",
+            "unsigned_cli": "공식 OpenAI 서명을 확인한 Codex CLI가 없습니다.",
+            "unavailable": "설치된 Codex CLI를 찾지 못했습니다.",
+        }
+        return CodexStatus(error.code == "unsigned_cli", False, None,
+                           messages.get(error.code, "Codex CLI 연결 상태를 확인하지 못했습니다."),
+                           status_code=error.code)

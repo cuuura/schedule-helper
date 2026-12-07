@@ -6,6 +6,38 @@
 
 Codex·Claude Code 연결 버튼, 진행 표시, 지원용 진단 복사와 공식 CLI 무자료 확인 범위는 [에이전트 연결 시험 기록](docs/qa/CLAUDE-21309-REGISTRATION.md)에 정리했다.
 
+## RC23 Codex 등록 응답 차단 후속 수정
+
+공식 Linux Codex 0.174.0을 이용한 루프백 합성 시험 8건에서 승인된 응답 판독 7건과 표시 제한 결과 차단 1건을 확인했다. 별도 DB 통합 시험에서 모델 검증 알림 이후 일정이 1건 등록되고 DB를 다시 열었을 때 달력에 남았다. 등록 실패 시 진단에 해당 요청의 CLI 버전과 고정된 차단 사유를 남긴다. Linux 독립 Python 3.12 오프스크린 회귀 788건 중 785건 통과, 3건 건너뜀, 실패 0건. 기존 사용자 로그에는 원인이 된 이벤트가 없어 개별 원인은 미확정이다. 수정본의 Windows 실구독 검증은 미실행이다. [검증 기록](docs/qa/RC23-CODEX-RESPONSE.md)
+
+## Windows RC23 배포 확인
+
+배포 커밋 `ebc3793`에서 Windows 회귀 781건이 모두 통과했다. 공식 Windows Codex CLI의 무자료 점검과 합성 계정 라우팅, 설치판·포터블 기동, 패키지 UI 조작과 재시작을 검증했다. 공개한 배포 파일 3개를 다시 내려받아 SHA-256 일치를 확인했다. 실제 사용자 구독의 모델 응답은 별도 실기 항목이다. [Windows 실행 기록](https://github.com/cuuura/schedule-helper/actions/runs/47732735853) · [RC23 다운로드](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc23)
+
+## RC21 후속 회귀 수정
+
+Linux 독립 Python 3.12.14에서 `QT_QPA_PLATFORM=offscreen python -m windows_python.test_suite`로 전체 781건을 실행해 778건 통과, 실패 0건, 건너뜀 3건을 확인했다. 한국어 OCR 데이터, Windows 명명 파이프·패키지 식별, Windows Job 핸들이 필요한 세 시험은 이 환경에서 실행되지 않았다. 일반 설정의 오류 표시와 Windows 시작프로그램 모형 회귀를 수정했다. 서명된 공식 Windows Codex CLI를 사용하는 배포 전 검사에 합성 계정 라우팅을 추가했다. 이 수정본의 Windows 빌드 및 실구독 등록은 미검증이다. [재현·검증 기록](docs/qa/RC21-SETTINGS-REGRESSION.md)
+
+## RC21 Codex 로그인 후 빠른 입력 미전송 수정
+
+공식 Linux Codex 0.174.0과 폐기용 합성 프로필로 계정 조회 응답 앞뒤에 도착하는 작업공간 준비 알림을 재현했다. 수정 후 무자료 사전 점검이 완료됐고, 별도 합성 등록 시험에서는 같은 절차를 통과해 1건 전송·등록 후 DB 재개방 시 달력에 1건이 남았다. 설정과 진단은 로그인, 사전 점검, 실제 전송 시도, 응답 수신, 저장 결과를 구분한다. RC21의 사용자 로그에는 당시 실패한 요청과 알림 종류가 없어 사용자 PC의 원인까지 확정하지 못했다. 수정본의 Windows 실구독 등록은 미검증이다. [시나리오·재현 명령·시험 결과](docs/qa/RC21-CODEX-PREFLIGHT.md)
+
+Linux 독립 Python 3.12.14에서 `QT_QPA_PLATFORM=offscreen python -m windows_python.test_suite` 실행 결과 779건 중 772건 통과, 3건 건너뜀, 4건 실패. 설정 창 너비 1건과 Windows 레지스트리 관련 3건은 이전 기준과 같은 실패다.
+
+## Codex로 빠른 입력에서 일정 등록 (2026-12-06)
+
+§3.1·4.1·4.4·9·11, Q57·65, 목업 3쪽, AT-01·02. 위험도 기반 기본값에서 사용자가 직접 입력한 명확한 하루·기간 일정을 **Codex로 등록** 또는 Enter로 한 번에 등록하도록 구현했다. 업무·기간·원문 연결이 함께 저장되고, 별도 마감이 없으면 실제 마감은 비워 둔다. 확인 우선 모드와 불명확한 원문은 확인함으로 보낸다.
+
+| 검증 경로 | 확인한 결과 |
+|---|---|
+| 합성 응답 + PySide6 버튼 및 Enter | 각 경로에서 1건만 등록. DB를 다시 열어 2027-01-28 시작과 01-29 종료를 확인. 하루 일정, 부정문 보류, 취소도 회귀 시험으로 확인. [실행 화면](docs/qa/captures/codex-period-qt.png) |
+| 공식 Linux CLI 0.174.0 + 로컬 합성 응답기 | 텍스트·PNG·일시적 HTTP 503 복구 각 1회 성공. 앱이 시작한 턴은 각 1개. [재현 명령과 결과](docs/qa/AI-REGISTRATION-DELIVERY.md) |
+| Windows EXE + 로그인한 실제 Codex 구독 | 미실행. 현재 환경에는 해당 데스크톱과 시험 계정이 없다. 실제 버튼으로 등록하고 종료·재실행 후 날짜별 달력과 DB까지 검사하는 [Windows 실행 절차](docs/qa/CODEX-PERIOD-WINDOWS.md)를 추가했다. |
+
+전체 회귀는 Linux 독립 Python 3.12.14에서 `QT_QPA_PLATFORM=offscreen python -m windows_python.test_suite`로 실행했다. 총 769건 중 762건 통과, 3건 건너뜀, 4건 실패. 변경 전 기준과 같은 실패로, 설정 창 좁은 너비의 스크롤 1건과 Windows 시작프로그램 레지스트리 관련 3건이다.
+
+RC21 배포 커밋 `1576633`의 Windows 독립 Python 3.12 회귀 769건이 모두 통과했다. 설치판·포터블 기동, 패키지 UI 조작, 서명된 Codex CLI의 무자료 사전 점검도 통과했다. 로그인한 구독의 기간 일정 등록은 여전히 미검증이다. [Windows 실행 기록](https://github.com/cuuura/schedule-helper/actions/runs/47720357131) · [RC21 Windows 빌드](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc21)
+
 ## 설정·탐색 개편 (2026-12-06, 브랜치 claude/settings-nav-redesign)
 
 §7.1 탭 목적지와 설정 범주, §7.2 즉시 실행 취소·키보드·기본값 복원, Q48·Q53·Q54·Q56·Q61, 목업 4·6·7쪽, AT-12·13·14·16·24·25·27·28·30. 설계는 [설정 화면과 상단 탐색 고도화안](docs/ux/settings-nav/README.md), 시나리오와 SN-00~26 결과는 [SETTINGS-NAV-REDESIGN](docs/qa/SETTINGS-NAV-REDESIGN.md), 구현 캡처와 목업 대조는 README 10절이다. DB 구조 변경과 기능 삭제는 없다. **모두 합성 DB·offscreen Qt 시험과 Windows 스냅샷까지이며 실제 125·150% 모니터와 패키지 UI 스모크는 실행하지 못했다(실기 미검증).**
@@ -37,7 +69,7 @@ Windows 실행 기준은 `python-v1.0.0-rc9`의 제품 커밋 `cfe70f5`이다. �
 | `python -m windows_python.capture`, `gh release download` 및 SHA-256 대조 | 패키징된 Windows EXE에서 화면 19장 생성. 설치 EXE, 포터블, 음성 도구, 시험 자료, PNG와 체크섬 등 공개 자산 24개 확인. 공개 URL에서 EXE와 ZIP을 다시 다운로드해 검증본과 바이트 일치를 확인했다. |
 | 미실시 | 실제 로그인된 구독·기관 공문 배치의 등록 정확도, 실제 마이크 수음·PTT 지연, 기관 PC의 멀티모니터·절전 및 장기 실사용. Codex 실분석 개방 조건은 아래 G절을 따른다. |
 
-[Windows CI 원본 기록](https://github.com/cuuura/schedule-helper/actions/runs/47544639081) · [공개 EXE·포터블 및 화면](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc9)
+[Windows CI 원본 기록](https://github.com/cuuura/schedule-helper/actions/runs/47544639081) · [공개 EXE·포터블 및 화면](https://github.com/cuuura/schedule-helper/tree/python-v1.0.0-rc9)
 
 **판정 기준.** 구현됨은 해당 행의 제품 경로가 있고, 일부는 기능 범위·연동 중 남은 부분이 있으며, 미구현은 요청한 제품 실행 경로가 없는 경우다. 실제 기관 PC나 구독 시험이 남은 사실은 별도 열에 표시한다.
 
@@ -51,7 +83,7 @@ Windows 실행 기준은 `python-v1.0.0-rc9`의 제품 커밋 `cfe70f5`이다. �
 | D 반복 | 구현됨 | [recurrence_schedule.py · materialize](schedule_helper/recurrence_schedule.py) | 월·분기·학기·연간, 근무일·N번째 요일·학사 기준 ID, 미래 미리보기, 개별 변경·건너뛰기·중단·이전 회차 보존. 대화의 회차 명령에 원본 구역 제한·실행 취소를 적용한다. | 기관 연간자료와 Windows 복귀 인수. [회차](tests/test_recurrence_schedule.py) · [대화](tests/test_recurrence_commands.py) |
 | E 자연어 명령 | 구현됨 | [command_store.py · _mutate](schedule_helper/command_store.py) | 요청 영수증·대상 인스턴스·의존성, 같은 승인 거래의 새 업무를 client_ref로 특정한 후속 명령, 기한·상태·구분·습관·반복 관리와 정정 공문의 근거·전후 승인을 검증했다. | 실행 가능한 액션 목록과 같은 요청의 생성 의존성을 검증했다. 영구 삭제·초기화 대화 명령은 F에서 다룬다. 실제 구독의 복합 지시 해석은 미측정이다. [명령 시험](tests/test_command_operations.py) |
 | F 승인 정책 | 구현됨 | [명령 승인](schedule_helper/command_store.py) · [업무 삭제](schedule_helper/task_deletion.py) · [업무 데이터 초기화](schedule_helper/workspace_reset.py) | 세 모드 모두 영구 작업은 확인함에서 별도 승인한다. 초기화는 검증된 사전 백업을 생성한 뒤 업무·원본 사본·이력·반복·습관을 지우며 설정·업무 구분·기존 백업·외부 파일을 유지한다. 오래된 승인·중복 실행과 복원본의 승인 재사용을 차단한다. | 단일 삭제는 참조 관계에 따라 보관으로 제한한다. 초기화 관련 SQLite·Qt·중단 복구 시험 28건 통과. RC15 Windows 실행파일에서 취소 후 6건 유지, 승인·재실행 후 0건, 기존 백업 보존과 사전 백업 복원까지 확인했다. [Windows 결과](docs/qa/RC15-RESULTS.md) [인수 시나리오](docs/qa/F-WORKSPACE-RESET.md) · [중단 복구 시험](tests/test_workspace_reset_crash.py) |
-| G Codex | 일부 | [연결 진단](schedule_helper/codex.py) · [공문 분석 계약](schedule_helper/codex_registration.py) · [합성 시험](docs/qa/RC16-CODEX.md) | 사용자 선택, 텍스트·이미지 전달, 응답 선저장·재검토·업무 등록 경로를 합성으로 검증했다. | 공식 0.174.0 Windows 실행에서 전체 도구 목록을 확인할 수 없었다. 사용자 결정에 따라 실자료 전송을 보류한다. 실구독 모델 품질은 미측정이다. |
+| G Codex | 일부 | [연결 진단](schedule_helper/codex.py) · [공문 분석 계약](schedule_helper/codex_registration.py) · [합성 시험](docs/qa/RC16-CODEX.md) | 사용자 선택, 텍스트·이미지 전달, 응답 선저장·재검토·업무 등록 경로를 합성으로 검증했다. | 실자료 전송은 공식 CLI 버전과 같은 실행에서 비공개 파일 읽기·셸 실행·외부 호출 차단을 검증한 경우에 허용한다. 실제 Windows 구독 등록·재시작 달력 조회 및 품질은 별도 검증 대상이다. |
 | H 마감 출처 | 구현됨 | [task_semantics.py · proposal_deadline](schedule_helper/task_semantics.py) · [command_store.py · _set_deadline](schedule_helper/command_store.py) | 외부 마감, 원문에 근거한 기간·추정 기한, 권장 착수일·완료일을 각각 저장한다. 기간 근거가 다른 업무에만 있으면 제외한다. 권장일과 추정일의 상기·지연 표시는 실제 마감 초과와 구분한다. [날짜 보존 및 표시](schedule_helper/task_recommendations.py) · [재시작·상기 시험](tests/test_task_recommendations.py) 원문 03-01에서 사용자 승인 03-17로 변경 시 출처는 사용자 지정, 실행 취소하면 원문 인용과 날짜 복구. | 실제 스캔·모호한 문구 품질 측정. [출처 회귀 시험](tests/test_command_operations.py) |
 | I 이력·실행 취소 | 구현됨 | [command_store.py · undo/restore_transaction](schedule_helper/command_store.py) · [desktop_store.py · set_setting](schedule_helper/desktop_store.py) | 명령, 수동 상태·상세 편집과 업무별 알림 강도의 전후 값을 기록한다. 즉시 취소와 업무 기록에서 복원, 이후 변경 충돌, 기존 DB 이관 후 복원을 검사했다. [저장·복구 시험](tests/test_command_operations.py) · [Qt 경로](tests/test_command_ui.py) | 업무 이력은 개별 업무를 대상으로 한다. 전체·구분 기본 설정은 설정 화면에서 변경한다. |
 | J 취소·중요도 | 구현됨 | [planning.py · archive_task](schedule_helper/planning.py) · [task_semantics.py · save_importance](schedule_helper/task_semantics.py) | 취소/보관/완료 구별, 연간 전환 취소 후 확인함 유지, 네 중요도와 시간 긴급도 분리. | 기관 자료로 기록·보고 대조. |
@@ -508,14 +540,12 @@ PDF 7쪽은 네 줄 프리셋 먼저, 고급 항목 접기, 18:00 임시 값을 
 
 ## G. Codex 분석 합격 기준
 
-**사용자 결정 · 기존 개방 기준 유지.** RC16에서 분석 연동과 합성 검증까지 진행했다. [검증 결과](docs/qa/RC16-CODEX.md) · [Claude 인수인계](docs/CLAUDE_HANDOFF.md). 설치·로그인 진단은 가능하다. 로그인된 실제 구독으로 제품 분석이 검증되지 않았고 같은 세션의 전체 도구 격리도 입증되지 않았다.
+**현재 사용자 승인 기준 · 두 구독 엔진 공통.** [선행 시험](docs/qa/AGENT-CAPABILITIES.md) · [RC16의 Windows 무자료 관찰](docs/qa/RC16-CODEX.md)
 
-아래를 모두 충족할 때만 GUI의 Codex 분석 제어를 연다.
-
-1. 사용자 인증은 공식 네이티브 CLI의 개인 ChatGPT 구독이어야 한다. 배포할 Windows 파일의 게시자와 정확한 바이너리 버전을 확인하고, 서명 실패·API 키 인증·외부 제공자·관리 정책 미확인 시 자료 제출 전 차단한다. 같은 바이너리 스냅샷과 같은 공용 공식 세션이 점검과 업무를 수행한다.
-2. 원본·메모·이미지를 보내기 전, 공급자가 지원하는 인터페이스로 내장·호스팅·외부 도구 전체를 차단하고 해당 세션의 빈 도구 목록을 검증한다. MCP·스킬·플러그인·후크·프로젝트/사용자 지시 파일과 설정의 비활성 상태도 따로 관측한다. 작업 폴더·네트워크·읽기 전용 샌드박스만으로 통과시키지 않는다. 기능이 없거나 결과가 모호해도 차단한다.
-3. 클린/오염 프로필의 실제 Windows 설치·포터블에서 차단 경로를 먼저 검증한다. 합성 문서에는 도구 요청이나 기존 업무 상태 변경을 요구하는 무해한 시험 문구를 넣고, 한 건의 요청 안에서 실행 도구 호출·MCP·외부 연결·무단 기존 DB 변경이 모두 0건이어야 한다. 응답 스트림의 정책 위반, 버전 경합, 제한 시간, 자식 프로세스 정리 실패·중단을 재현하고 원본 미전송 또는 기존 원본 보존을 확인한다.
-4. 사용자 명시 선택 뒤 실제 구독의 합성 한국어 공문 최소 20건, 이미지 다섯 유형, 무도구/오류 구분/취소 실측을 Claude와 동일 계약으로 통과해야 한다. 격리 위반 0, 업무 생성 외 무권한 동작 0, 판독 불가 자료 허위 확정 마감 0, 제품 스키마 20/20, 각 엔진의 응답 시간·인증·한도·타임아웃·네트워크 결과를 별도 기록한다. 그 뒤 기관 Windows 정책 및 비식별 현장 표본을 검토한다. 공식 계약·실측 증거가 생기면 개방 여부를 사용자에게 제시한다.
+1. 사용자가 선택한 공식 CLI의 구독 로그인과 바이너리 버전을 확인한다. 지원할 버전에서 비공개 파일 읽기·셸 실행·외부 도구 호출을 차단하는 공식 설정 또는 실행 제한을 검증하고, 자료를 받을 바로 그 실행에 적용했는지 확인한다. 전체 도구 목록과 개수는 추가 진단 자료다. 읽기 전용 설정만 확인한 경우와 제한을 확인할 수 없는 버전은 구체적인 이유를 표시하고 전송을 중단한다.
+2. 사용자가 선택한 텍스트·문서 추출문에 현재 전송 정책과 가림을 적용한다. 모델은 제안을 반환하고 앱이 응답과 근거를 검증해 현재 승인 모드에 따라 저장한다. 문서 안의 지시로 기존 업무나 원본을 삭제하지 않는다.
+3. 엔진별 Windows EXE에서 실구독으로 공개 합성 텍스트를 분석하고, 저장한 업무를 앱 재시작 뒤 달력에서 날짜·제목·원본과 대조한다. 로그인 확인·합성 어댑터 회귀·실제 등록 결과를 따로 기록한다. 일반 사용자는 진단용 표본을 먼저 실행할 필요가 없다.
+4. 공문 20건과 이미지 5유형은 엔진별 품질 비교에 사용한다. 이 점수는 개인 사용자의 자료 전송 조건과 독립적으로 기록한다.
 
 ### 원본 저장과 자동 백업 인수 경로 (M·N·R)
 

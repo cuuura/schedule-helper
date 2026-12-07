@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from schedule_helper._claude_process import CliProcess, Deadline, open_executable
 from schedule_helper._windows_signer import verify_publisher
 from schedule_helper.codex import _run as _run_cli
+from schedule_helper.codex_capabilities import inspect_restricted_session
 
 
 VERSION = "0.174.0"
@@ -206,7 +207,22 @@ def _inspect_profile(binary, project, env):
     }
 
 
-def run(report_path):
+def inspect_registration(binary, root, *, synthetic_routing=False):
+    """Exercise the production restrictions without credentials, material or a model turn."""
+    with TemporaryDirectory(dir=root) as location:
+        work = Path(location)
+        profile = work / "registration-profile"
+        profile.mkdir()
+        inspect_restricted_session(binary, profile, work, Deadline(90, None))
+    result = {"outcome": "signed_out_capability_check", "version": VERSION, "binary_sha256": BINARY_DIGEST,
+              "source_payloads_sent": 0, "model_turns_requested": 0, "live_registration_verified": False}
+    if synthetic_routing:
+        from . import codex_preflight_auth_smoke
+        result["synthetic_account_routing"] = codex_preflight_auth_smoke.run(binary)
+    return result
+
+
+def run(report_path, *, registration=False, synthetic_routing=False, synthetic_turns=False):
     _require(sys.platform == "win32", "Windows is required to verify the official CLI publisher")
     with TemporaryDirectory(prefix="ScheduleHelper-Codex-Metadata-", ignore_cleanup_errors=True) as directory:
         root = Path(directory)
@@ -214,7 +230,7 @@ def run(report_path):
         clean, clean_env = _profile(root / "clean", False)
         marked, marked_env = _profile(root / "marked", True)
         with open_executable(binary):
-            _require(verify_publisher(binary, PUBLISHER, root, clean_env, Deadline(40, None)),
+            _require(verify_publisher(binary, PUBLISHER, root, clean_env, Deadline(120, None)),
                      "Official Authenticode publisher was not verified")
             version_code, version_lines = _run_cli(binary, ["--version"], clean, clean_env, Deadline(30, None))
             observed = [line.strip() for line in version_lines if line.strip().startswith("codex-cli ")]
@@ -222,6 +238,15 @@ def run(report_path):
             login_code, login_lines = _run_cli(binary, ["login", "status"], clean, clean_env, Deadline(30, None))
             _require(login_code == 1 and "Not logged in" in {line.strip() for line in login_lines},
                      "Isolated CLI signed-out state was not confirmed")
+            if registration:
+                result = inspect_registration(binary, root, synthetic_routing=synthetic_routing)
+                with report_path.open("x", encoding="utf-8") as report:
+                    json.dump(result, report, indent=2)
+                print(json.dumps(result, indent=2))
+                if synthetic_turns:
+                    from . import codex_turn_contract_smoke
+                    codex_turn_contract_smoke.run(binary)
+                return
             schemas = {name: _schema(binary, clean, clean_env, root / name, option)
                        for name, option in (("public", False), ("experimental", True))}
             _require(not any(item["complete_inventory_method_observed"] for item in schemas.values()),
@@ -242,4 +267,14 @@ def run(report_path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
-    run(parser.parse_args().report)
+    parser.add_argument("--registration-capabilities", action="store_true",
+                        help="Test the production registration restrictions with a signed-out profile")
+    parser.add_argument("--synthetic-account-routing", action="store_true",
+                        help="Also check account routing with a disposable synthetic account and loopback responder")
+    parser.add_argument("--synthetic-turns", action="store_true",
+                        help="Run separate text, image and response diagnostics against loopback after the preflight")
+    args = parser.parse_args()
+    if (args.synthetic_account_routing or args.synthetic_turns) and not args.registration_capabilities:
+        parser.error("Synthetic registration checks require --registration-capabilities")
+    run(args.report, registration=args.registration_capabilities, synthetic_routing=args.synthetic_account_routing,
+        synthetic_turns=args.synthetic_turns)

@@ -322,17 +322,10 @@ class TaskChat(QWidget):
                 return
             self._diagnostic_selection = selection
 
-    def _record_codex_hold(self, selection):
-        if self._diagnostic_selection != selection:
-            self._record_analysis_failure(selection, "isolation_unverified", phase="preflight", source_attempted=False)
-
     @Slot()
     def _copy_diagnostics(self):
         from .ai_diagnostics import format_report
 
-        selection = selection_snapshot(self.store)
-        if selection[0] == CODEX and engine_problem(CODEX):
-            self._record_codex_hold(selection)
         try:
             QApplication.clipboard().setText(format_report(self.store))
         except (OSError, RuntimeError, sqlite3.Error):
@@ -388,7 +381,6 @@ class TaskChat(QWidget):
         selection = selection_snapshot(self.store)
         if problem := engine_problem(selection[0]):
             if selection[0] == CODEX:
-                self._record_codex_hold(selection)
                 problem = "작성 중인 메시지를 유지했습니다."
             self.notice.setText(problem)
             return
@@ -470,7 +462,6 @@ class TaskChat(QWidget):
         selection = selection_snapshot(self.store)
         if problem := engine_problem(selection[0]):
             if selection[0] == CODEX:
-                self._record_codex_hold(selection)
                 problem = "작성 중인 메시지를 유지했습니다. 로컬 업무 조회는 사용할 수 있습니다."
             self.notice.setText(problem)
             return

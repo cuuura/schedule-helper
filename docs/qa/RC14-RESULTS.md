@@ -26,4 +26,4 @@ Windows에서 `python -m windows_python.test_suite`를 실행해 70개 모듈 39
 
 `python -m windows_python.subscription_smoke`에서 공식 Windows Claude 2.1.332와 2.1.337 각각 로그아웃을 판별하고 자료 전송 0건을 확인했다. `python -m windows_python.package_smoke`의 설치·포터블 실행 및 0.8.5 업그레이드·복구, 선택형 Windows 음성 도구 빌드도 통과했다. [Windows 태그 빌드](https://github.com/cuuura/schedule-helper/actions/runs/47610619776)
 
-공개 릴리즈에서 `gh release download python-v1.0.0-rc14`로 설치 EXE 31,397,731바이트, 포터블 ZIP 44,661,913바이트, 선택형 음성 ZIP 39,943,232바이트를 다시 받았다. 세 파일의 SHA-256이 릴리즈 메타데이터와 일치했고 Windows 태그 빌드 파일과도 바이트 단위로 일치했다. [RC14 릴리즈](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc14)
+공개 릴리즈에서 `gh release download python-v1.0.0-rc14`로 설치 EXE 31,397,731바이트, 포터블 ZIP 44,661,913바이트, 선택형 음성 ZIP 39,943,232바이트를 다시 받았다. 세 파일의 SHA-256이 릴리즈 메타데이터와 일치했고 Windows 태그 빌드 파일과도 바이트 단위로 일치했다. [RC14 릴리즈](https://github.com/cuuura/schedule-helper/tree/python-v1.0.0-rc14)

@@ -18,6 +18,15 @@ _HEADER_FIELD = re.compile(
 _HEADER_ROLES = {"문서번호": "number", "공문번호": "number", "발신": "sender", "발신처": "sender",
                  "보낸곳": "sender", "시행일": "issued", "시행일자": "issued"}
 _DOCUMENT_FIELDS = ("number", "sender", "issued")
+_AUTOREGISTRATION_HOLD = re.compile(
+    r"(?:등록|저장|추가|반영)\s*(?:은|는|을|를)?\s*"
+    r"(?:하(?:지|진)\s*(?:마|말|않)|안\s*(?:해|함)|말고|금지|보류|취소)"
+    r"|(?:확인|검토|검증)\s*만(?:\s|[.!?]|$)|(?:확인|검토|검증)\s*부터\s*(?:해|하|부탁)"
+    r"|(?:확인|검토|검증)\s*(?:한\s*)?후\s*(?:등록|저장|추가|반영)"
+    r"|아닙니다|아니(?:라고|에요|예요|다|야)|아님"
+    r"|(?:일정|기간|기한|마감|회의|행사|예약)\s*(?:은|는|이|가|을|를)?\s*"
+    r"(?:모두\s*)?취소(?:됐|되|합니다|해|함|됨|예정|입니다)"
+)
 
 
 def task_plan(store, task_id):
@@ -273,28 +282,49 @@ def grounded(text,p,mode):
 def apply_auto(store,source):
     from .annual_intake import options as annual_options
     from .command_store import registration_review_mode
+    from .task_recommendations import adopt_schedule, auto_period_grounded
     from .task_semantics import proposal_deadline
 
     with store._write() as db:
-        row=db.execute("""SELECT p.mode,r.input FROM ai_registration_policy p JOIN ai_registration_requests r
+        row=db.execute("""SELECT p.mode,r.input,r.memo FROM ai_registration_policy p JOIN ai_registration_requests r
             ON r.id=p.request_id WHERE r.id=? AND r.state='ready' AND p.applied_utc IS NULL""",(source,)).fetchone()
         if not row: return 0
         db.execute("UPDATE ai_registration_policy SET applied_utc=? WHERE request_id=?",(_utc_now(),source))
-        if registration_review_mode(store) == 0:
+        mode = min(row["mode"], registration_review_mode(store))
+        if mode == 0:
             return 0
         if db.execute("SELECT 1 FROM ai_document_suggestions WHERE request_id=?",(source,)).fetchone() or matches(store,source):
             return 0
         text=row["input"]+"\n"+"\n".join(r[0] for r in db.execute(
             "SELECT extracted_text FROM ai_registration_documents WHERE request_id=? AND status='extracted'",(source,)))
+        if _AUTOREGISTRATION_HOLD.search(unicodedata.normalize("NFKC", text + "\n" + row["memo"])):
+            return 0
         added=0
-        for p in store._proposals(db,source):
-            if (p["approved"] or requires_date_confirmation(p) or p.get("details_need_review")
-                    or p.get("due_time") or p.get("condition") or p.get("category") or p.get("category_needs_review") or p.get("schedule")
-                    or not grounded(text,p,row["mode"])
-                    or annual_options(store, source, p["title"], p["due_date"], position=p["position"])):
+        proposals = store._proposals(db, source)
+        for p in proposals:
+            if (p["approved"] or p.get("details_need_review") or p.get("due_time") or p.get("condition")
+                    or p.get("category") or p.get("category_needs_review")):
+                continue
+            if p.get("schedule"):
+                if len(proposals) != 1:
+                    continue
+                originals, has_images = store._source_evidence(db, source)
+                incomplete = db.execute("SELECT 1 FROM ai_registration_documents WHERE request_id=? AND status<>'extracted'",
+                                        (source,)).fetchone()
+                if incomplete or has_images or not auto_period_grounded(p, originals, memo=row["memo"]):
+                    continue
+                title = _identity_value(p["title"])
+                active_titles = db.execute("SELECT t.title FROM tasks t WHERE NOT EXISTS "
+                                           "(SELECT 1 FROM task_archive a WHERE a.task_id=t.id)")
+                if any(_identity_value(task[0]) == title for task in active_titles):
+                    continue
+            elif requires_date_confirmation(p) or not grounded(text, p, mode):
+                continue
+            if annual_options(store, source, p["title"], p["due_date"], position=p["position"]):
                 continue
             task = store._add_source_task(db, source, p["title"], p["due_date"], position=p["position"])
             proposal_deadline(db, task, source, p, p["due_date"])
+            adopt_schedule(db, task, source, p, p["due_date"])
             db.execute("""INSERT INTO ai_registration_auto_tasks(request_id,position,task_id,created_utc)
                 SELECT ?,?,id,created_at FROM tasks WHERE id=?""",(source,p["position"],task))
             store._mark_approved(db,source,p["position"])
@@ -319,6 +349,8 @@ def resume_analyses(store):
 
 
 def undo_auto(store, source):
+    from .task_recommendations import auto_schedule_unchanged
+
     with store._write() as db:
         rows=list(db.execute("""SELECT a.task_id,a.position,i.title FROM ai_registration_auto_tasks a
             JOIN ai_registration_policy p ON p.request_id=a.request_id
@@ -344,7 +376,8 @@ def undo_auto(store, source):
               AND NOT EXISTS(SELECT 1 FROM notification_snoozes WHERE task_id=t.id)
               AND NOT EXISTS(SELECT 1 FROM missed_reminders WHERE task_id=t.id)""",
                  (ident, completion_question(row["title"]))).fetchone()
-            if not valid: raise ValueError("등록 뒤 변경된 업무가 있어 일괄 취소할 수 없습니다.")
+            if not valid or not auto_schedule_unchanged(db, ident, source, row[1]):
+                raise ValueError("등록 뒤 변경된 업무가 있어 일괄 취소할 수 없습니다.")
         for row in rows:
             ident=row[0]
             db.execute("UPDATE ai_registration_items SET approved=0 WHERE request_id=? AND position=?",(source,row[1]))
@@ -381,7 +414,8 @@ def calendar_entries(store, planning, year, tasks, current_day, *, preview_month
         if task.get("estimated_due") and task["estimated_due"] != task["due"]:
             add(task["estimated_due"], task["title"], "추정 기한", task["id"])
         if task.get("period_start"):
-            add(task["period_start"], task["title"], "기간 시작", task["id"])
+            caption = "일정" if task["period_start"] == task["period_end"] else "기간 시작"
+            add(task["period_start"], task["title"], caption, task["id"])
             if task["period_end"] != task["period_start"]:
                 add(task["period_end"], task["title"], "기간 끝", task["id"])
         planned = preparation_day(task, calendar)

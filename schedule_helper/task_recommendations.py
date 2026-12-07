@@ -2,14 +2,19 @@
 from datetime import date, datetime, timedelta
 import re
 
-from .deadline_evidence import _DATE, _flat, _quote
+from .deadline_evidence import _CALENDAR_CUE, _DATE, _flat, _quote
 
 _PERIOD = ('period_start', 'period_end', 'period_evidence')
 _RECOMMENDED = ('recommended_start', 'recommended_finish')
 _FIELDS = (*_PERIOD, *_RECOMMENDED)
 _RELATIVE_WEEK = re.compile(r'금주\s*중|이번\s*주\s*(?:중|까지)|다음\s*주\s*(?:중|까지)')
 _RANGE = re.compile(r'기간|부터.*까지|[~～〜–—]')
+_SHARED_YEAR_END = re.compile(r'\s*(?:부터|[~～〜–—])\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일(?!\d)')
 _REVOKED = re.compile(r'취소|철회|무효|미정|추후|별도\s*안내')
+_AUTO_SEPARATOR = re.compile(r'\s*(?:부터|[~～〜–—])\s*')
+_AUTO_CONFLICT = re.compile(r'또는|혹은|아니면|대체|변경|정정|연기|잠정|예정|미확정|상황에\s*따라|확인\s*(?:한\s*)?후')
+_AUTO_OTHER_TIMING = re.compile(r'기한|마감|[0-9]+\s*일(?:까지|부터)|[0-9]+\s*시(?:\s*[0-9]+\s*분)?|오전|오후')
+_AUTO_HEADER = re.compile(r'^(?:발신(?:처)?|수신(?:처)?|문서\s*번호|공문\s*번호|시행\s*일(?:자)?)\s*[:：]')
 _OPTIONALS = {
     'ai_registration_schedules': ('request_id','position',*_FIELDS),
     'task_recommendations': ('task_id','source_id',*_FIELDS),
@@ -46,8 +51,9 @@ def _verified_period(schedule, title, originals, created, calendar):
     quote = _flat(schedule['period_evidence'])
     terms = set(re.findall(r'[^\W_]+', _flat(title).casefold())) - {'업무', '제출', '접수', '회신', '신청', '마감'}
     contexts = (_flat(clause) for text in originals for clause in re.split(r'[\n,;；]', text))
-    if not terms or not any(quote in line and not _REVOKED.search(line) and
-                            all(term in line.casefold() for term in terms) for line in contexts):
+    matching = [line for line in contexts if quote in line and not _REVOKED.search(line)
+                and all(term in line.casefold() for term in terms)]
+    if not terms or not matching:
         return None
     weeks = list(_RELATIVE_WEEK.finditer(quote))
     explicit = list(_DATE.finditer(quote))
@@ -60,13 +66,64 @@ def _verified_period(schedule, title, originals, created, calendar):
             return (nominal.isoformat(), last.isoformat()) if last is not None and last >= nominal else None
         except OverflowError:
             return None
-    if len(explicit) != 2 or not _RANGE.search(quote):
-        return None
     values = (schedule.get('period_start'), schedule.get('period_end'))
     try:
-        return values if tuple(date(*map(int, match.groups())).isoformat() for match in explicit) == values else None
+        dates = [date(*map(int, match.groups())) for match in explicit]
+        if len(dates) == 1 and values == (dates[0].isoformat(),) * 2:
+            # Check the surrounding source as well: a short quotation may omit "부터" or "마감".
+            exact_day = explicit[0].group()
+            other_date = r'부터|까지|마감|기한|또는|아니면|[~～〜–—]|\d+\s*(?:월|일)|\d{4}[-./]\d'
+            if all(not re.search(other_date, line.replace(exact_day, '', 1)) for line in matching):
+                return values
+            return None
+        if not _RANGE.search(quote):
+            return None
+        if len(dates) == 1:
+            end = _SHARED_YEAR_END.match(quote, explicit[0].end())
+            if end is None or re.search(r'\d+\s*월\s*\d+\s*일', quote[end.end():]):
+                return None
+            dates.append(date(dates[0].year, int(end[1]), int(end[2])))
+        return values if tuple(day.isoformat() for day in dates) == values else None
     except ValueError:
         return None
+
+
+def auto_period_grounded(proposal, originals, *, memo=''):
+    """Allow only a single literal period, without a competing temporal claim."""
+    schedule = proposal.get('schedule') or {}
+    if proposal['date_status'] != 'none' or set(schedule) != set(_PERIOD):
+        return False
+    quote = schedule['period_evidence']
+    if _RELATIVE_WEEK.search(quote) or _verified_period(schedule, proposal['title'], originals, None, None) is None:
+        return False
+    dates = list(_DATE.finditer(quote))
+    if len(dates) == 2:
+        separator = _AUTO_SEPARATOR.fullmatch(quote[dates[0].end():dates[1].start()])
+        end = dates[1].end()
+        if not separator or (separator[0].strip() == '부터' and not quote[end:].lstrip().startswith('까지')):
+            return False
+    elif len(dates) == 1:
+        end = dates[0].end()
+        if schedule['period_start'] != schedule['period_end']:
+            shared = _SHARED_YEAR_END.match(quote, end)
+            if not shared or ('부터' in shared[0] and not quote[shared.end():].lstrip().startswith('까지')):
+                return False
+            end = shared.end()
+    else:
+        return False
+    # Check the full retained material, including qualifiers beyond the model's quote.
+    mention = quote[dates[0].start():end]
+    normalized = [_flat(line) for original in originals for line in original.splitlines()]
+    if any(_REVOKED.search(line) or _AUTO_CONFLICT.search(line) for line in normalized):
+        return False
+    lines = [line for line in normalized if not _AUTO_HEADER.match(line)]
+    if sum(line.count(mention) for line in lines) != 1:
+        return False
+    # A user memo can require review, while grounding still comes from retained source text.
+    lines.append(_flat(memo))
+    residual = '\n'.join(line.replace(mention, '', 1) for line in lines)
+    return not (_REVOKED.search(residual) or _AUTO_CONFLICT.search(residual) or _RELATIVE_WEEK.search(residual)
+                or _DATE.search(residual) or _CALENDAR_CUE.search(residual) or _AUTO_OTHER_TIMING.search(residual))
 
 
 def _has(db, name):
@@ -161,6 +218,19 @@ def adopt_schedule(db, task_id, source_id, proposal, actual_due):
         recommended_finish=excluded.recommended_finish''', (task_id, source_id, *(schedule.get(field) for field in _FIELDS)))
 
 
+def auto_schedule_unchanged(db, task_id, source_id, position):
+    fields = ','.join(_FIELDS)
+    expected = db.execute(f'SELECT {fields} FROM ai_registration_schedules WHERE request_id=? AND position=?',
+                          (source_id, position)).fetchone() if _has(db, 'ai_registration_schedules') else None
+    actual = db.execute(f'SELECT source_id,{fields} FROM task_recommendations WHERE task_id=?',
+                        (task_id,)).fetchone() if _has(db, 'task_recommendations') else None
+    if expected is None:
+        return actual is None
+    # Extraction-only retention clears both quotes and the recommendation's source key.
+    origin = source_id if expected['period_evidence'] else None
+    return actual is not None and tuple(actual) == (origin, *expected)
+
+
 def select_task_schedule(db):
     if not _has(db, 'task_recommendations'):
         return ','.join('NULL AS ' + field for field in _FIELDS), ''
@@ -188,7 +258,10 @@ def schedule_labels(task, today=None):
         return (schedule_with_relative if relative else schedule_date)(value, today)
 
     if task.get('period_start') and task.get('period_end'):
-        yield f"기간 {shown(task['period_start'], False)} ~ {shown(task['period_end'], False)}"
+        if task['period_start'] == task['period_end']:
+            yield f"일정 {shown(task['period_start'], False)}"
+        else:
+            yield f"기간 {shown(task['period_start'], False)} ~ {shown(task['period_end'], False)}"
     due = task.get('due')
     if task.get('recommended_start') and (not due or task['recommended_start'] <= due[:10]):
         yield f"권장 착수 {shown(task['recommended_start'])}"

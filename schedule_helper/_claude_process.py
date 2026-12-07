@@ -179,10 +179,14 @@ else:
 
 
 class CliProcess:
-    def __init__(self, command, executable, cwd, env, deadline, executable_fd=None, *, memory_limit=None, merge_errors=False):
+    def __init__(self, command, executable, cwd, env, deadline, executable_fd=None, *, memory_limit=None,
+                 merge_errors=False, max_line=MAX_LINE):
+        if type(max_line) is not int or not 1 <= max_line <= 32 * 1024 * 1024:
+            raise ValueError("Invalid CLI output line limit.")
         self.deadline = deadline
         self.stop = Event()
-        self.lines = Queue(maxsize=12)
+        self.max_line = max_line
+        self.lines = Queue(maxsize=2 if max_line > MAX_LINE else 12)
         self.process = None
         self.job = None
         self.reader = self.writer = None
@@ -226,8 +230,8 @@ class CliProcess:
     def _read(self):
         try:
             while not self.stop.is_set():
-                line = self.process.stdout.readline(MAX_LINE + 1)
-                if len(line) > MAX_LINE:
+                line = self.process.stdout.readline(self.max_line + 1)
+                if len(line) > self.max_line:
                     self._offer(ProcessInterrupted("invalid_response"))
                     return
                 self._offer(line or None)

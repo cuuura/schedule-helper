@@ -1,5 +1,6 @@
 """G1c/d synthetic Codex app-server registration, with no process or account."""
 import base64
+from contextlib import contextmanager
 import json
 from threading import Event
 from time import sleep
@@ -32,13 +33,13 @@ def complete(status='completed', *, error=None, thread=THREAD, turn=TURN, items=
 
 
 class ScriptedPipe:
-    def __init__(self, *events, before_read=None):
+    def __init__(self, *events, before_read=None, thread_already_open=False):
         self.sent = []
         self.before_read = before_read
         prefix = [dict(id=1, result=dict(userAgent='codex/test')),
                   dict(id=2, result=dict(thread=dict(id=THREAD))),
                   dict(id=3, result=dict(turn=dict(id=TURN, items=[], status='inProgress')))]
-        self.events = iter([*prefix, *events])
+        self.events = iter([*(prefix[2:] if thread_already_open else prefix), *events])
 
     def send(self, frame):
         if not frame.endswith(b'\n') or b'\n' in frame[:-1]:
@@ -131,6 +132,113 @@ class CodexRegistrationTests(unittest.TestCase):
                                         phase='final_answer')])
         self.assertEqual(adapter._analyze_synthetic(ScriptedPipe(commentary, delta, terminal), TEXT), adapter._fixture_wire_receipt(RECEIPT))
 
+    def test_native_display_notifications_wait_for_current_turn_receipt(self):
+        from schedule_helper import codex_registration as adapter
+
+        notices = (
+            notice('turn/moderationMetadata', threadId=THREAD, turnId=TURN, metadata={'presentation': 'inline'}),
+            notice('turn/moderationMetadata', threadId=THREAD, turnId=TURN,
+                   metadata={'final_answer_moderation': {'item_id': ITEM, 'moderated': False}}),
+            notice('model/verification', threadId=THREAD, turnId=TURN, verifications=['trustedAccessForCyber']),
+            notice('model/verification', threadId=THREAD, turnId=TURN, verifications=[]),
+            notice('model/safetyBuffering/updated', threadId=THREAD, turnId=TURN, model='fixture-model',
+                   useCases=['fixture'], reasons=['fixture'], showBufferingUi=True, fasterModel=None),
+            notice('model/safetyBuffering/updated', threadId=THREAD, turnId=TURN, model='fixture-model',
+                   useCases=[], reasons=['fixture'], showBufferingUi=False),
+        )
+        for event in notices:
+            for placement in ('before_ack', 'after_ack', 'before_completed'):
+                with self.subTest(method=event['method'], placement=placement):
+                    pipe = ScriptedPipe(event, item(), complete(), thread_already_open=True)
+                    if placement == 'before_ack':
+                        ack = next(pipe.events)
+                        pipe.events = iter((event, ack, item(), complete()))
+                    elif placement == 'before_completed':
+                        ack = next(pipe.events)
+                        pipe.events = iter((ack, item(), event, complete()))
+                    raw = adapter._read_source_receipt(adapter._JsonLines(pipe, adapter._RegistrationDeadline(3, None)),
+                                                       THREAD, 3, adapter._input_parts(TEXT, ()), lambda: None)
+                    self.assertEqual(raw, adapter._fixture_wire_receipt(RECEIPT))
+                    self.assertEqual([request['method'] for request in pipe.sent], ['turn/start'])
+
+    def test_only_expected_response_metadata_can_be_passive(self):
+        from schedule_helper import codex_registration as adapter
+
+        cases = (
+            (notice('turn/moderationMetadata', threadId=THREAD, turnId=TURN,
+                    metadata={'presentation': 'inline', 'unexpected': 'fixture-private'}), 'response_notification'),
+            (notice('model/verification', threadId=THREAD, turnId='foreign-turn',
+                    verifications=['trustedAccessForCyber']), 'response_turn'),
+            (notice('model/rerouted', threadId=THREAD, turnId=TURN, model='fixture-private'), 'response_model_route'),
+            (notice('thread/settings/updated', threadId=THREAD, threadSettings={}), 'response_thread_settings'),
+            (dict(id=44, method='attestation/generate', params={}), 'response_attestation'),
+            (dict(id=44, method='item/commandExecution/requestApproval', params={}), 'response_command'),
+            (notice('item/started', threadId=THREAD, turnId=TURN,
+                    item=dict(type='fileChange', id='fixture-private')), 'response_file'),
+            (notice('item/started', threadId=THREAD, turnId=TURN,
+                    item=dict(type='mcpToolCall', id='fixture-private')), 'response_mcp'),
+            (dict(id=44, method='fixture-private', params={}), 'response_server_request'),
+            (notice('fixture-private', threadId=THREAD, turnId=TURN), 'response_notification'),
+        )
+        for event, check in cases:
+            pipe = ScriptedPipe(event, item(), complete())
+            with self.subTest(check=check), self.assertRaises(adapter.CodexRegistrationError) as failure:
+                adapter._analyze_synthetic(pipe, TEXT)
+            self.assertEqual((failure.exception.code, failure.exception.isolation_check), ('isolation', check))
+            self.assertNotIn('fixture-private', str(failure.exception))
+            self.assertFalse(any(frame.get('id') == 44 for frame in pipe.sent))
+
+    def test_only_verified_disabled_code_mode_notice_can_precede_turn_ack(self):
+        from schedule_helper import codex_registration as adapter
+
+        harmless = ('Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; '
+                    'enable `features.code_mode_host` and install `codex-code-mode-host`.')
+        for message, thread, verified, allowed in (
+            (harmless, THREAD, True, True), (harmless, THREAD, False, False), (harmless, 'foreign-thread', True, False),
+            (harmless.replace('Code mode will fail closed', 'Falling back to direct tools'), THREAD, True, False),
+            (harmless.replace('code-mode host is disabled', 'failed to spawn code-mode host fixture-private'),
+             THREAD, True, False),
+        ):
+            with self.subTest(verified=verified, thread=thread, allowed=allowed):
+                pipe = ScriptedPipe(thread_already_open=True)
+                pipe.verified_code_mode_host_disabled = verified
+                ack = next(pipe.events)
+                pipe.events = iter((notice('warning', message=message, threadId=thread), ack, item(), complete()))
+
+                def read():
+                    return adapter._read_source_receipt(adapter._JsonLines(pipe, adapter._RegistrationDeadline(3, None)),
+                                                        THREAD, 3, adapter._input_parts(TEXT, ()), lambda: None)
+
+                if allowed:
+                    self.assertEqual(read(), adapter._fixture_wire_receipt(RECEIPT))
+                else:
+                    with self.assertRaises(adapter.CodexRegistrationError) as failure:
+                        read()
+                    self.assertEqual(failure.exception.code, 'isolation')
+                    self.assertNotIn('fixture-private', str(failure.exception))
+
+    def test_moderation_blocks_unusable_final_items_and_does_not_pass_through_provider_details(self):
+        from schedule_helper import codex_registration as adapter
+
+        for moderation in (None, {'moderated': False, 'display': None}):
+            self.assertEqual(adapter._analyze_synthetic(ScriptedPipe(item(moderation=moderation), complete()), TEXT),
+                             adapter._fixture_wire_receipt(RECEIPT))
+        cases = (
+            notice('turn/moderationMetadata', threadId=THREAD, turnId=TURN,
+                   metadata={'safety_block': {'observed': 'fixture-private'}}),
+            notice('turn/moderationMetadata', threadId=THREAD, turnId=TURN,
+                   metadata={'safety_recourse': {'observed': 'fixture-private'}}),
+            notice('turn/moderationMetadata', threadId=THREAD, turnId=TURN,
+                   metadata={'final_answer_moderation': {'item_id': ITEM, 'moderated': True}}),
+            item(moderation={'moderated': True}),
+            item(moderation={'moderated': False, 'display': {'show': 'fixture-private'}}),
+        )
+        for event in cases:
+            with self.subTest(event=event['method']), self.assertRaises(adapter.CodexRegistrationError) as failure:
+                adapter._analyze_synthetic(ScriptedPipe(event, item(), complete()), TEXT)
+            self.assertEqual((failure.exception.code, failure.exception.isolation_check), ('isolation', 'response_moderation'))
+            self.assertNotIn('fixture-private', str(failure.exception))
+
     def test_tool_requests_and_tool_items_never_become_a_receipt(self):
         from schedule_helper import codex_registration as adapter
 
@@ -168,6 +276,54 @@ class CodexRegistrationTests(unittest.TestCase):
                 self.assertNotIn('private-trace', str(error.exception))
                 self.assertEqual(sum(f['method'] == 'turn/start' for f in pipe.sent), 1)
 
+    def test_active_turn_only_accepts_routing_notice_matching_its_verified_subscription(self):
+        from schedule_helper import codex, codex_registration as adapter
+
+        routing = dict(authMode='chatgpt', planType='plus', reason='workspaceRoutingReady')
+        for params, accepted in ((routing, True), (dict(routing, planType='pro'), False),
+                                 (dict(routing, authMode=None, planType=None, reason=None), False),
+                                 (dict(routing, reason=None), False)):
+            with self.subTest(params=params):
+                pipe = ScriptedPipe(notice('account/updated', **params), item(), complete(), thread_already_open=True)
+                pipe.verified_subscription_plan = 'plus'
+
+                @contextmanager
+                def verified(*_args, **_kwargs):
+                    yield pipe, THREAD, 3
+
+                attempted = Event()
+                with patch.object(codex, 'open_registration_session', verified):
+                    if accepted:
+                        raw = adapter.analyze_receipt(TEXT, transmission_guard=lambda: None,
+                                                      on_source_attempt=attempted.set)
+                        self.assertEqual(raw, adapter._fixture_wire_receipt(RECEIPT))
+                    else:
+                        with self.assertRaises(adapter.CodexRegistrationError) as failure:
+                            adapter.analyze_receipt(TEXT, transmission_guard=lambda: None,
+                                                    on_source_attempt=attempted.set)
+                        self.assertEqual((failure.exception.code, failure.exception.isolation_check),
+                                         ('isolation', 'response_account'))
+                self.assertTrue(attempted.is_set())
+                self.assertEqual([frame['method'] for frame in pipe.sent], ['turn/start'])
+
+    def test_official_reconnect_notice_can_complete_without_a_second_turn_start(self):
+        from schedule_helper import codex_registration as adapter
+
+        transient = {'message': 'private traceback',
+                     'codexErrorInfo': {'responseStreamDisconnected': {'httpStatusCode': 503}}}
+        reconnect = notice('error', threadId=THREAD, turnId=TURN, error=transient, willRetry=True)
+        pipe = ScriptedPipe(reconnect, item(), complete())
+        self.assertEqual(adapter._analyze_synthetic(pipe, TEXT), adapter._fixture_wire_receipt(RECEIPT))
+        self.assertEqual(sum(frame['method'] == 'turn/start' for frame in pipe.sent), 1)
+
+        for marker in (False, 'true', True):
+            details = transient if marker is not True else {'message': 'private traceback', 'codexErrorInfo': 'unauthorized'}
+            terminal = notice('error', threadId=THREAD, turnId=TURN, error=details, willRetry=marker)
+            with self.subTest(marker=marker), self.assertRaises(adapter.CodexRegistrationError) as failure:
+                adapter._analyze_synthetic(ScriptedPipe(terminal, item(), complete()), TEXT)
+            self.assertEqual(failure.exception.code, 'auth' if marker is True else 'network')
+            self.assertNotIn('private traceback', str(failure.exception))
+
     def test_reopen_preserves_raw_codex_receipt_until_validation(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -188,13 +344,100 @@ class CodexRegistrationTests(unittest.TestCase):
                 self.assertEqual(reopened.tasks(), [])
 
     def test_public_entry_cannot_use_test_pipe_or_open_real_material_channel(self):
-        from schedule_helper import codex_registration as adapter
+        from schedule_helper import codex, codex_registration as adapter
 
-        with self.assertRaises(adapter.CodexRegistrationError) as error:
+        with patch.object(codex, 'registration_transport_available', return_value=False), self.assertRaises(
+                adapter.CodexRegistrationError) as error:
             adapter.analyze_receipt(TEXT, [('image/png', PNG)])
-        self.assertEqual(error.exception.code, 'isolation')
+        self.assertEqual(error.exception.code, 'isolation_unverified')
         with self.assertRaises(TypeError):
             adapter.analyze_receipt(TEXT, pipe=ScriptedPipe(item(), complete()))
+
+    def test_public_entry_sends_source_only_on_the_official_session_and_thread(self):
+        from schedule_helper import codex, codex_registration as adapter
+
+        observed = []
+        pipe = ScriptedPipe()
+        pipe.events = iter([dict(id=17, result=dict(turn=dict(id=TURN, items=[], status='inProgress'))), item(), complete()])
+
+        @contextmanager
+        def verified(deadline, *, max_line, base_instructions):
+            self.assertLessEqual(deadline.check(), 150)
+            self.assertGreater(max_line, len(PNG))
+            self.assertIn('required output-schema', base_instructions)
+            self.assertNotIn('합성 공문', base_instructions)
+            observed.append('verify')
+            try:
+                yield pipe, THREAD, 17
+            finally:
+                observed.append('close')
+
+        with patch.object(codex, 'open_registration_session', verified, create=True):
+            answer = adapter.analyze_receipt(TEXT, [('image/png', PNG)],
+                transmission_guard=lambda: observed.append('authorize'), on_source_attempt=lambda: observed.append('attempt'))
+        self.assertEqual(answer, adapter._fixture_wire_receipt(RECEIPT))
+        self.assertEqual(observed, ['verify', 'authorize', 'attempt', 'authorize', 'close'])
+        self.assertEqual([(frame['id'], frame['method'], frame['params']['threadId']) for frame in pipe.sent],
+                         [(17, 'turn/start', THREAD)])
+        self.assertEqual(pipe.sent[0]['params']['input'], [dict(type='text', text=TEXT),
+            dict(type='image', url='data:image/png;base64,' + base64.b64encode(PNG).decode())])
+
+    def test_unverified_public_session_never_attempts_a_source_send(self):
+        from schedule_helper import codex, codex_registration as adapter
+        from schedule_helper.codex_capabilities import CodexCapabilityError
+
+        @contextmanager
+        def rejected(deadline, *, max_line, base_instructions):
+            raise CodexCapabilityError('filesystem')
+            yield
+
+        attempted = Event()
+        with patch.object(codex, 'open_registration_session', rejected, create=True):
+            with self.assertRaises(adapter.CodexRegistrationError) as error:
+                adapter.analyze_receipt(TEXT, [('image/png', PNG)], on_source_attempt=attempted.set)
+        self.assertEqual(error.exception.code, 'isolation_unverified')
+        self.assertEqual(error.exception.isolation_check, 'filesystem')
+        self.assertFalse(attempted.is_set())
+
+    def test_verified_session_never_bypasses_the_selected_source_permission(self):
+        from schedule_helper import codex, codex_registration as adapter
+
+        pipe = ScriptedPipe(item(), complete(), thread_already_open=True)
+
+        @contextmanager
+        def verified(deadline, *, max_line, base_instructions):
+            yield pipe, THREAD, 3
+
+        attempted = Event()
+        with patch.object(codex, 'open_registration_session', verified):
+            with self.assertRaises(adapter.CodexRegistrationError) as error:
+                adapter.analyze_receipt(TEXT, on_source_attempt=attempted.set)
+            self.assertEqual(error.exception.code, 'authorization_changed')
+
+            def stale():
+                raise ValueError('선택이 바뀌었습니다')
+
+            with self.assertRaisesRegex(ValueError, '선택'):
+                adapter.analyze_receipt(TEXT, transmission_guard=stale, on_source_attempt=attempted.set)
+        self.assertFalse(attempted.is_set())
+        self.assertEqual(pipe.sent, [])
+
+    def test_app_server_pipes_accept_bounded_image_echoes_without_raising_the_default_limit(self):
+        import os
+        import sys
+        from tempfile import TemporaryDirectory
+        from schedule_helper._claude_process import CliProcess, Deadline, MAX_LINE, ProcessInterrupted
+
+        line_length = MAX_LINE + 1
+        command = [sys.executable, '-I', '-c', f'import sys; sys.stdout.buffer.write(b"x" * {line_length - 1} + b"\\n")']
+        with TemporaryDirectory() as work:
+            with CliProcess(command, sys.executable, work, dict(os.environ), Deadline(10, None)) as default:
+                with self.assertRaises(ProcessInterrupted) as error:
+                    default.read()
+                self.assertEqual(error.exception.code, 'invalid_response')
+            with CliProcess(command, sys.executable, work, dict(os.environ), Deadline(10, None), max_line=line_length) as sized:
+                self.assertEqual(len(sized.read()), line_length)
+                self.assertIsNone(sized.read())
 
     def test_wire_schema_requires_all_fields_and_normalizes_only_known_nullable_keys(self):
         from schedule_helper import codex_registration as adapter
