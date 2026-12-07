@@ -170,6 +170,19 @@ class _AdjustKeys(QWidget):
             super().keyPressEvent(event)
 
 
+GRIP_BACKING, GRIP_REST, GRIP_HOVER = "#ffffff", "#245c97", "#0b2a4a"  # DI-12: grip stripes on a white pill
+
+
+def contrast_ratio(foreground: str, background: str) -> float:
+    """WCAG relative-luminance contrast of two #rrggbb colours."""
+    def luminance(value: str) -> float:
+        channels = [int(value[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    high, low = sorted((luminance(foreground), luminance(background)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
 class _ResizeHandle(QWidget):
     """An edge or corner strip that resizes the panel while 조작 모드 is on (PANEL-RESIZE.md RS-01, RS-02).
 
@@ -183,6 +196,7 @@ class _ResizeHandle(QWidget):
         super().__init__(parent)
         self._controller = controller
         self._press: QPoint | None = None
+        self._hover = False
         self.dx = self.dy = 0
         self.setObjectName("overlayResizeHandle")
         self.setAccessibleName(name)
@@ -196,10 +210,60 @@ class _ResizeHandle(QWidget):
         self.setGeometry(rect)
         self.raise_()
 
+    def enterEvent(self, event) -> None:
+        self._set_hover(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._set_hover(False)
+        super().leaveEvent(event)
+
+    def hideEvent(self, event) -> None:
+        self._hover = False
+        super().hideEvent(event)
+
+    def _set_hover(self, hover: bool) -> None:
+        if self._hover != hover:
+            self._hover = hover
+            self.update()
+
+    def grip_color(self) -> str:
+        return GRIP_HOVER if self._hover else GRIP_REST
+
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         corner = bool(self.dx and self.dy)
-        painter.fillRect(self.rect(), QColor(37, 99, 235, 150 if corner else 90))
+        # A faint strip shows the hit area; the grip sits on a white pill so it reads on the dark header and the pale body.
+        painter.fillRect(self.rect(), QColor(37, 99, 235, 80 if self._hover else 38))
+        w, h = self.width(), self.height()
+        if corner:
+            size = min(w, h, 12)
+            x0 = w - size if self.dx > 0 else 0
+            y0 = h - size if self.dy > 0 else 0
+            pill = QRect(x0, y0, size, size)
+        elif self.dy:  # top or bottom edge: a wide, short pill
+            pill = QRect((w - 24) // 2, (h - 5) // 2, 24, 5)
+        else:
+            pill = QRect((w - 5) // 2, (h - 24) // 2, 5, 24)
+        painter.setPen(QColor(GRIP_REST))
+        painter.setBrush(QColor(GRIP_BACKING))
+        painter.drawRect(pill.adjusted(0, 0, -1, -1))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(self.grip_color()))
+        if corner:
+            # Triangle of 2x2 dots pointing at the outer corner: rows of 3, 2 and 1.
+            for row in range(3):
+                for col in range(3 - row):
+                    x = pill.right() - 3 - col * 3 if self.dx > 0 else pill.left() + 1 + col * 3
+                    y = pill.bottom() - 3 - row * 3 if self.dy > 0 else pill.top() + 1 + row * 3
+                    painter.drawRect(x, y, 2, 2)
+        elif self.dy:
+            for i in (-1, 0, 1):
+                painter.drawRect(pill.center().x() + i * 5 - 1, pill.top() + 1, 2, 3)
+        else:
+            for i in (-1, 0, 1):
+                painter.drawRect(pill.left() + 1, pill.center().y() + i * 5 - 1, 3, 2)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self._controller._resize_begin(self.dx, self.dy):

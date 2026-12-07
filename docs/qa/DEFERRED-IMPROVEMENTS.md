@@ -37,3 +37,12 @@
 
 - 전체 회귀, `windows_python.smoke`, `verify_workspace_reset.py` Python 단계, 패키지 스모크 문구 시험 유지. 문구·흐름이 바뀌면 `packaged_ui_smoke.ps1`도 함께 고친다.
 - 각 묶음은 이 문서에 자기 "실행 기록"(전/후 표)을 덧붙인다.
+
+## 실행 기록 (묶음 3)
+
+| 항목 | 전 | 후 | 근거 |
+|---|---|---|---|
+| DI-12 크기 손잡이 | 반투명 파랑 띠(알파 90/150)만 있어 손잡이 위치가 보이지 않음 | 가장자리 손잡이 중앙에 흰 알약 바탕 위 짧은 줄무늬 3개, 모서리 손잡이에 삼각 점 그립. 평상시 #245c97, 올리면 #0b2a4a(바탕 대비 6.6:1 → 14:1 이상). 흰 바탕은 편집 머리말 #245c97에서도 6.6:1, 본문 #f3f6fa 위에서는 그립 테두리가 6.0:1. 마우스 진입·이탈·숨김에서 상태 갱신. 클릭 영역·크기 조절 동작 변경 없음 | `tests/test_panel_resize_grip.py` 5개(대비 계산, 호버, 손잡이별 그림), 캡처 `scratchpad/deferred-3/after-body.png`, `after-header.png`(offscreen, 글꼴은 두부 글자) |
+| DI-13 설치 마법사 번역 | Korean.isl 약 35개 메시지만 정의, CI Inno Setup 6 컴파일에 "has not been defined for the korean language" 경고 244건 | [Messages] 전 항목과 [CustomMessages] 12개 번역, 경고 244건 이름 전부 정의. UTF-8 BOM 유지, %1/%2·[name]·& 가속 키 보존. 제거 화면 데이터 위치 안내는 setup.iss `CurUninstallStepChangedNotice`에 이미 있어 시험으로 고정 | `tests/test_installer_korean_isl.py` 6개(이름 목록, 중복, BOM, 자리 표시자, 가속 키, 제거 안내) |
+
+미검증: Inno Setup 컴파일러가 이 PC에 없어 실제 컴파일 경고 0건은 CI 빌드 로그로 확인해야 한다. 영어 원문은 기억 기반으로 옮겼으므로 Default.isl에만 있고 CI 경고에 없던 새 이름이 있다면 경고로 남을 수 있다. 실기 캡처(placement_smoke)는 검수자 몫.
