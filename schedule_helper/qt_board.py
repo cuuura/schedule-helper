@@ -276,7 +276,9 @@ def _task_caption(task, state, current, zone, overdue):
             if deadline_tone(due, current) == "soon":
                 accent, ink = "#B87122", SOON_INK
         details.append(deadline)
-        if origin := DEADLINE_LABELS.get(task.get("deadline_source")):
+        from .task_semantics import inferred_label
+
+        if origin := inferred_label(task) or DEADLINE_LABELS.get(task.get("deadline_source")):
             details.append(origin)
     if task.get("estimated_due") and task["estimated_due"] != task["due"]:
         details.append("추정 " + schedule_with_relative(task["estimated_due"], current))

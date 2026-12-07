@@ -146,7 +146,8 @@ def _receipt_schema():
     text = {'type': 'string'}
     optional_text = {'type': ['string', 'null']}
     schedule = _object_schema({key: optional_text for key in ('period_start', 'period_end', 'period_evidence',
-                                                              'recommended_start', 'recommended_finish')})
+                                                              'recommended_start', 'recommended_finish',
+                                                              'start_time', 'start_time_evidence')})
     task = _object_schema({
         'title': text, 'due_date': optional_text,
         'date_status': {'type': 'string', 'enum': ['none', 'explicit', 'inferred', 'unreadable']},
@@ -166,11 +167,14 @@ def _shape(schema, value, *, fill=False):
         return None if value is None else _shape(schema['anyOf'][0], value, fill=fill)
     if schema['type'] == 'object':
         fields = schema['properties']
-        if not isinstance(value, dict) or value.keys() - fields.keys() or (not fill and value.keys() != fields.keys()):
+        # Receipts saved before event times existed lack the two late keys; they stay readable.
+        missing = fields.keys() - value.keys() - _LATE_KEYS if isinstance(value, dict) else None
+        if not isinstance(value, dict) or value.keys() - fields.keys() or (not fill and missing):
             raise CodexRegistrationError('invalid_response')
         return {name: _shape(rule, value.get(name), fill=fill) for name, rule in fields.items()}
     if schema['type'] == 'array':
-        if not isinstance(value, list) or len(value) > 20:
+        # More than 20 rows are trimmed by the lenient parser instead of rejecting the whole response.
+        if not isinstance(value, list) or len(value) > 100:
             raise CodexRegistrationError('invalid_response')
         return [_shape(schema['items'], row, fill=fill) for row in value]
     types = schema['type']
@@ -181,7 +185,10 @@ def _shape(schema, value, *, fill=False):
     return value
 
 
-def parse_saved_receipt(raw):
+_LATE_KEYS = frozenset({'start_time', 'start_time_evidence'})
+
+
+def parse_saved_receipt(raw, *, lenient=False):
     try:
         reply = _shape(_receipt_schema(), _read_object(raw, MAX_RECEIPT_BYTES))
         for key in ('document', 'no_action_required'):
@@ -193,7 +200,7 @@ def parse_saved_receipt(raw):
                 if task[key] is None:
                     del task[key]
         compatible = json.dumps(reply, ensure_ascii=False, separators=(',', ':'))
-        return parse_receipt(compatible)
+        return parse_receipt(compatible, lenient=lenient)
     except (ClaudeError, ValueError, TypeError, RecursionError):
         raise CodexRegistrationError('invalid_response') from None
 

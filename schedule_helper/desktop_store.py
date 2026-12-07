@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Iterable, Iterator, Mapping
 
 from ._desktop_schema import (
-    DEADLINE_DETAILS_PURGE, DEADLINE_DETAILS_SCHEMA, PROPOSAL_CATEGORIES_PURGE,
+    DEADLINE_DETAILS_PURGE, DEADLINE_DETAILS_SCHEMA, DROPPED_NOTICE_SCHEMA, PROPOSAL_CATEGORIES_PURGE,
     PROPOSAL_CATEGORIES_SCHEMA, workspace_schema_plan,
 )
 from .deadline_evidence import date_grounded, ground_details, normalize_details, omitted_deadline_cue, requires_date_confirmation
@@ -625,6 +625,14 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             result["documents"] = [{key: value for key, value in item.items() if key != "position"}
                                    for item in documents.values()]
             result["proposals"] = self._proposals(self._connection, source_id)
+            result["dropped_notice"] = None
+            if self._connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_registration_notices'"
+            ).fetchone():
+                notice = self._connection.execute(
+                    "SELECT notice FROM ai_registration_notices WHERE request_id=?", (source_id,)
+                ).fetchone()
+                result["dropped_notice"] = notice[0] if notice else None
             return result
         finally:
             if owns_snapshot:
@@ -810,16 +818,17 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 raw = row["wire_bytes"].decode("utf-8")
                 if row["codex_wire"]:
                     from .codex_registration import parse_saved_receipt
-                    parsed = parse_saved_receipt(raw)
+                    parsed = parse_saved_receipt(raw, lenient=True)
                 else:
-                    parsed = parse_receipt(raw)
+                    parsed = parse_receipt(raw, lenient=True)
                 proposals = _normalize_proposals(parsed["tasks"])
                 suggestion, reason = _response_metadata(parsed)
             except (ClaudeError, ValueError, TypeError, KeyError, UnicodeError):
                 disposition = "rejected"
             else:
                 if proposals or reason is not None:
-                    self._persist_response(connection, source_id, proposals, suggestion, reason, row["review_mode"])
+                    self._persist_response(connection, source_id, proposals, suggestion, reason, row["review_mode"],
+                                           dropped=parsed.get("dropped"))
                     return "applied"
                 disposition = "no_proposals"
             connection.execute("UPDATE ai_registration_requests SET failed=1 WHERE id=?", (source_id,))
@@ -868,7 +877,11 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 return name, match[0]
         return None
 
-    def _persist_response(self, connection, source_id, proposals, suggestion, reason, review_mode):
+    def _persist_response(self, connection, source_id, proposals, suggestion, reason, review_mode, *, dropped=None):
+        if dropped:
+            connection.execute(DROPPED_NOTICE_SCHEMA)
+            connection.execute("INSERT OR REPLACE INTO ai_registration_notices(request_id,notice) VALUES (?,?)",
+                               (source_id, "일부 응답을 확인할 수 없어 제외했습니다 · " + ", ".join(dropped[:4])))
         connection.executemany(
             "INSERT INTO ai_registration_items(request_id,position,title,due_date,date_status,date_evidence) "
             "VALUES (?,?,?,?,?,?)",
@@ -896,10 +909,13 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             for index, (title, due, _, _, details, *_) in enumerate(proposals):
                 if details is not None:
                     verified = ground_details(details, due, originals, has_images, title=title)
+                    # Keep an unverified time (time_grounded=0) so review can say it was left out and why.
+                    kept_time = verified["due_time"] or verified["dropped_time"]
+                    kept_evidence = verified["due_time_evidence"] or verified["dropped_time_evidence"]
                     connection.execute(
                         "INSERT INTO ai_registration_deadline_details(request_id,position,due_time,due_time_evidence,"
                         "condition,time_grounded,condition_grounded) VALUES (?,?,?,?,?,?,?)",
-                        (source_id, index, verified["due_time"], verified["due_time_evidence"],
+                        (source_id, index, kept_time, kept_evidence,
                          verified["condition"], verified["time_grounded"], verified["condition_grounded"]),
                     )
         if has_categories or local_categories:
@@ -958,6 +974,8 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         task_id = self._insert_task(connection, title, due)
         attach_work_group(connection, source_id, task_id, position=position)
         connection.execute("INSERT INTO ai_task_sources(task_id,request_id) VALUES (?,?)", (task_id, source_id))
+        from .operations import retain_capture_key
+        retain_capture_key(connection, source_id)
         if category is not None:
             connection.execute(
                 "INSERT INTO task_board(task_id,state,category) VALUES (?,'할 일',?)", (task_id, category)

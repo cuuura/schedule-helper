@@ -114,8 +114,10 @@ class WorkspaceActions(TestCase):
         mixed = self.document(header + "\n\n" + header.replace("교육-123", "교육-124"))
         image = Path(__file__).resolve().parent.parent / "poc2_fixtures" / "cropped.png"
         image_only = self.document("", images=[("image/png", image.read_bytes())])
-        for source in (wrong_role, wrong_quote, mixed, image_only):
+        for source in (wrong_role, wrong_quote, mixed):
             self.assertEqual(matches(self.store, source), [])
+        # AR-09 (docs/qa/AI-AUTO-REGISTRATION.md): a capture has no header text, so the AI-read key alone identifies it.
+        self.assertEqual([item["id"] for item in matches(self.store, image_only)], [1])
 
     def test_manual_key_priority_and_retention_match_rules(self):
         original = "발신: 교무처\n문서번호: 교육-123\n시행일: 2027. 4. 1."

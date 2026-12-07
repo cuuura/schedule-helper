@@ -1197,7 +1197,11 @@ class Workspace(QMainWindow):
                 self.dialog.raise_()
                 self.dialog.activateWindow()
                 return True
+        closed = self.dialog
         self.dialog = QuickInput(self.store,self,ident,voice=getattr(self,"voice",None),open_chat=self._chat_in_quick_input)
+        if closed is not None and closed is not self.dialog and not closed.isVisible():
+            # A closed Quick Input would otherwise stay a hidden child of this window for the whole resident session.
+            closed.deleteLater()
         owner = self.dialog
         owner.finished.connect(lambda _: self._restore_chat_from_input(owner))
         owner.finished.connect(lambda _: self.refresh_inbox())

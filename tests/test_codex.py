@@ -296,6 +296,9 @@ class CodexFallbackTests(unittest.TestCase):
         with (TemporaryDirectory() as folder, DesktopStore(Path(folder) / "retry.sqlite3") as store,
               patch.object(codex, "registration_transport_available", return_value=False)):
             store.set_setting("ai_engine", "codex")
+            # The single dated reply now registers by itself (AR-01); this test is about the engine switch, so keep review.
+            from schedule_helper.command_store import set_review_mode
+            set_review_mode(store, "confirm")
             source_id = store.create_source(original, memo=memo)
             calls = []
 

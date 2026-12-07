@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from .desktop_store import _utc_now, completion_question
-from .deadline_evidence import requires_date_confirmation
+from .deadline_evidence import _time_supported, requires_date_confirmation
 from .waiting import auto_return_enabled, recheck_clock, set_auto_return, set_recheck_clock
 from .workspace_metadata import attach_work_group
 from .habit_learning import record_task_habit_corrections
@@ -190,6 +190,38 @@ def _document_headers(db, source_ids):
     return headers
 
 
+def _capture_only(db, source):
+    """The source is images alone: no pasted text and no extracted document text."""
+    if not db.execute("SELECT 1 FROM ai_registration_images WHERE request_id=? LIMIT 1", (source,)).fetchone():
+        return False
+    return not any(value and value.strip() for (value,) in db.execute(
+        """SELECT input FROM ai_registration_requests WHERE id=? UNION ALL SELECT extracted_text
+        FROM ai_registration_documents WHERE request_id=?""", (source, source)))
+
+
+def retain_capture_key(db, source):
+    """Keep the document key the AI read from a registered capture, so the same notice is found again."""
+    row = db.execute("SELECT number,sender,issued,evidence FROM ai_document_suggestions WHERE request_id=?",
+                     (source,)).fetchone()
+    if not row or not all(row) or not _capture_only(db, source):
+        return
+    number, sender, evidence = _identity_value(row[0]), _identity_value(row[1]), _identity_value(row[3])
+    if not (number in evidence or sender in evidence) or not number or not sender or max(len(number), len(sender)) > 160:
+        return
+    if _issued_heading(row[2]) is None:
+        return
+    db.execute("INSERT OR IGNORE INTO source_document_keys VALUES(?,?,?,?)", (source, number, sender, _issued_heading(row[2])))
+
+
+def auto_summary(store, source):
+    """Tasks registered automatically from the source that have not been undone, in proposal order."""
+    ids = [row[0] for row in store._connection.execute(
+        """SELECT a.task_id FROM ai_registration_auto_tasks a JOIN ai_registration_policy p ON p.request_id=a.request_id
+        WHERE a.request_id=? AND a.task_id IS NOT NULL AND p.undone_utc IS NULL ORDER BY a.position""", (source,))]
+    tasks = {task["id"]: task for task in store.tasks()}
+    return [tasks[ident] for ident in ids if ident in tasks]
+
+
 def matches(store, source):
     """Find linked tasks by confirmed keys or independently grounded source headers."""
     db = store._connection
@@ -212,7 +244,9 @@ def matches(store, source):
             if not (identity[0] in evidence or identity[1] in evidence or identity[2] in
                     {_issued_heading(token.group()) for token in DATE_TOKEN.finditer(unicodedata.normalize("NFKC", record[6]))}):
                 return []
-            if not _same_document_headings(_document_headers(db, (source,))[source], identity, evidence):
+            # A capture has no header text to compare; what the AI read from the image is the only identity there is.
+            if not _capture_only(db, source) and not _same_document_headings(
+                    _document_headers(db, (source,))[source], identity, evidence):
                 return []
 
         candidates = list(db.execute("""SELECT t.id,t.title,s.request_id,k.request_id IS NOT NULL AS confirmed
@@ -282,11 +316,12 @@ def grounded(text,p,mode):
 def apply_auto(store,source):
     from .annual_intake import options as annual_options
     from .command_store import registration_review_mode
-    from .task_recommendations import adopt_schedule, auto_period_grounded
+    from .relative_dates import explicit_grounded, inferred_grounded
+    from .task_recommendations import adopt_schedule, auto_period_grounded, source_reference_day
     from .task_semantics import proposal_deadline
 
     with store._write() as db:
-        row=db.execute("""SELECT p.mode,r.input,r.memo FROM ai_registration_policy p JOIN ai_registration_requests r
+        row=db.execute("""SELECT p.mode,r.input,r.memo,r.created_utc FROM ai_registration_policy p JOIN ai_registration_requests r
             ON r.id=p.request_id WHERE r.id=? AND r.state='ready' AND p.applied_utc IS NULL""",(source,)).fetchone()
         if not row: return 0
         db.execute("UPDATE ai_registration_policy SET applied_utc=? WHERE request_id=?",(_utc_now(),source))
@@ -295,16 +330,29 @@ def apply_auto(store,source):
             return 0
         if db.execute("SELECT 1 FROM ai_document_suggestions WHERE request_id=?",(source,)).fetchone() or matches(store,source):
             return 0
-        text=row["input"]+"\n"+"\n".join(r[0] for r in db.execute(
-            "SELECT extracted_text FROM ai_registration_documents WHERE request_id=? AND status='extracted'",(source,)))
+        documents=[r[0] for r in db.execute(
+            "SELECT extracted_text FROM ai_registration_documents WHERE request_id=? AND status='extracted'",(source,))]
+        text=row["input"]+"\n"+"\n".join(documents)
         if _AUTOREGISTRATION_HOLD.search(unicodedata.normalize("NFKC", text + "\n" + row["memo"])):
             return 0
+        reference=source_reference_day(row["created_utc"])
         added=0
         proposals = store._proposals(db, source)
+        originals = [row["input"], *documents]
         for p in proposals:
-            if (p["approved"] or p.get("details_need_review") or p.get("due_time") or p.get("condition")
-                    or p.get("category") or p.get("category_needs_review")):
+            if (p.get("dropped_time") and p["date_status"] == "explicit" and not p["approved"]
+                    and _time_supported(p["due_date"], p["dropped_time"], p["dropped_time_evidence"])
+                    and explicit_grounded(p["title"], p["due_date"], p["dropped_time_evidence"], originals)):
+                # The review view ties a time to its task by title words; a notice's single deadline line is enough here.
+                p = dict(p, due_time=p["dropped_time"], due_time_evidence=p["dropped_time_evidence"], time_grounded=True,
+                         dropped_time=None, dropped_time_evidence=None)
+            # Each detail that is kept must carry an original quotation that the source itself confirms.
+            if (p["approved"] or p.get("dropped_time")
+                    or (p.get("due_time") and not p.get("time_grounded"))
+                    or (p.get("condition") and not p.get("condition_grounded"))
+                    or (p.get("category_needs_review") and not p.get("category_grounded"))):
                 continue
+            date_confirmed=False
             if p.get("schedule"):
                 if len(proposals) != 1:
                     continue
@@ -318,12 +366,30 @@ def apply_auto(store,source):
                                            "(SELECT 1 FROM task_archive a WHERE a.task_id=t.id)")
                 if any(_identity_value(task[0]) == title for task in active_titles):
                     continue
-            elif requires_date_confirmation(p) or not grounded(text, p, mode):
-                continue
+            else:
+                status = p["date_status"]
+                if status == "inferred":
+                    # Only a date the app itself computes from the reference day (내일, 이번 주 금요일, 12/20).
+                    if not inferred_grounded(p["title"], p["due_date"], originals, reference):
+                        continue
+                elif status == "explicit" and (requires_date_confirmation(p) or not grounded(text, p, mode)):
+                    if not explicit_grounded(p["title"], p["due_date"], p["date_evidence"], originals):
+                        continue
+                    date_confirmed = True
+                elif status != "explicit" and (requires_date_confirmation(p) or not grounded(text, p, mode)):
+                    continue
+                title = _identity_value(p["title"])
+                if any(_identity_value(task[0]) == title and (task[1] or "")[:10] == (p["due_date"] or "")
+                       for task in db.execute(
+                           "SELECT t.title,d.due_date FROM tasks t LEFT JOIN task_deadlines d ON d.task_id=t.id "
+                           "WHERE t.completed_at IS NULL AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)")):
+                    continue
             if annual_options(store, source, p["title"], p["due_date"], position=p["position"]):
                 continue
-            task = store._add_source_task(db, source, p["title"], p["due_date"], position=p["position"])
-            proposal_deadline(db, task, source, p, p["due_date"])
+            task = store._add_source_task(db, source, p["title"], p["due_date"], due_time=p.get("due_time"),
+                                          condition=p.get("condition"), category=p.get("category"), position=p["position"])
+            proposal_deadline(db, task, source, dict(p, date_grounded=True) if date_confirmed else p, p["due_date"],
+                              clock=p.get("due_time"))
             adopt_schedule(db, task, source, p, p["due_date"])
             db.execute("""INSERT INTO ai_registration_auto_tasks(request_id,position,task_id,created_utc)
                 SELECT ?,?,id,created_at FROM tasks WHERE id=?""",(source,p["position"],task))
@@ -356,9 +422,17 @@ def undo_auto(store, source):
             JOIN ai_registration_policy p ON p.request_id=a.request_id
             JOIN ai_registration_items i ON i.request_id=a.request_id AND i.position=a.position
             WHERE p.undone_utc IS NULL AND a.request_id=? AND a.task_id IS NOT NULL""",(source,)))
+        def kept(table, columns, position):
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+                return None
+            return db.execute(f"SELECT {columns} FROM {table} WHERE request_id=? AND position=?",(source,position)).fetchone()
+
         for row in rows:
             ident=row[0]
-            # The generated completion question is the only plan field automatic registration sets.
+            # Automatic registration sets the completion question and the verified time, condition and category.
+            details=kept("ai_registration_deadline_details","due_time,condition",row[1])
+            category=kept("ai_registration_categories","category",row[1])
+            expected=(details[0] if details else None, (details[1] if details else None) or "", category[0] if category else "")
             valid=db.execute("""SELECT 1 FROM tasks t JOIN ai_registration_auto_tasks a ON a.task_id=t.id
               JOIN ai_registration_items i ON i.request_id=a.request_id AND i.position=a.position
               LEFT JOIN task_deadlines d ON d.task_id=t.id WHERE t.id=? AND t.title=i.title AND d.due_date IS i.due_date
@@ -367,15 +441,16 @@ def undo_auto(store, source):
               AND EXISTS(SELECT 1 FROM ai_task_sources s WHERE s.task_id=t.id AND s.request_id=a.request_id)
               AND (SELECT MAX(h.id) FROM task_history h WHERE h.task_id=t.id)=
                   (SELECT MAX(h.id) FROM task_history h WHERE h.task_id=t.id AND h.event='등록')
-              AND NOT EXISTS(SELECT 1 FROM task_board WHERE task_id=t.id)
+              AND NOT EXISTS(SELECT 1 FROM task_board WHERE task_id=t.id AND NOT (
+                  state='할 일' AND category=? AND category<>'' AND recheck_date IS NULL AND waiting_prior_state IS NULL))
               AND NOT EXISTS(SELECT 1 FROM task_archive WHERE task_id=t.id)
               AND NOT EXISTS(SELECT 1 FROM task_plan WHERE anchor_task=t.id OR (task_id=t.id AND NOT (
-                  internal_due IS NULL AND due_time IS NULL AND condition='' AND completion_check=?
+                  internal_due IS NULL AND due_time IS ? AND condition=? AND completion_check=?
                   AND priority=0 AND lead_days=0 AND anchor_task IS NULL AND anchor_event IS NULL)))
               AND NOT EXISTS(SELECT 1 FROM recurrence_occurrences WHERE task_id=t.id)
               AND NOT EXISTS(SELECT 1 FROM notification_snoozes WHERE task_id=t.id)
               AND NOT EXISTS(SELECT 1 FROM missed_reminders WHERE task_id=t.id)""",
-                 (ident, completion_question(row["title"]))).fetchone()
+                 (ident, expected[2], expected[0], expected[1], completion_question(row["title"]))).fetchone()
             if not valid or not auto_schedule_unchanged(db, ident, source, row[1]):
                 raise ValueError("등록 뒤 변경된 업무가 있어 일괄 취소할 수 없습니다.")
         for row in rows:
@@ -385,6 +460,8 @@ def undo_auto(store, source):
             db.execute("DELETE FROM ai_task_sources WHERE task_id=?",(ident,))
             db.execute("DELETE FROM task_deadlines WHERE task_id=?",(ident,))
             db.execute("DELETE FROM tasks WHERE id=?",(ident,))
+            # Cancelling an automatic registration means the task was never registered: no record of it stays.
+            db.execute("DELETE FROM task_history WHERE task_id=?",(ident,))
         if rows:
             db.execute("UPDATE ai_registration_requests SET state='ready' WHERE id=?",(source,))
             db.execute("UPDATE ai_registration_policy SET undone_utc=? WHERE request_id=?",(_utc_now(),source))
@@ -415,7 +492,8 @@ def calendar_entries(store, planning, year, tasks, current_day, *, preview_month
             add(task["estimated_due"], task["title"], "추정 기한", task["id"])
         if task.get("period_start"):
             caption = "일정" if task["period_start"] == task["period_end"] else "기간 시작"
-            add(task["period_start"], task["title"], caption, task["id"])
+            add(task["period_start"], f"{task['start_time']} {task['title']}" if task.get("start_time") else task["title"],
+                caption, task["id"])
             if task["period_end"] != task["period_start"]:
                 add(task["period_end"], task["title"], "기간 끝", task["id"])
         planned = preparation_day(task, calendar)

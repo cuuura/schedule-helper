@@ -304,8 +304,17 @@ class VoiceInputController(QObject):
             action.setText("음성 종료" if self.session is not None else ("음성 입력" if self.opted_in else "음성 입력…"))
 
         self.state.connect(refresh)
+
+        def unlink(*_):
+            # A closed or destroyed dialog must not keep receiving status text through this long-lived controller.
+            try:
+                self.state.disconnect(refresh)
+            except (RuntimeError, TypeError):
+                pass
+
+        widget.destroyed.connect(unlink)
         if parent is not None and hasattr(parent, "finished"):
-            parent.finished.connect(lambda _: self._release(widget))
+            parent.finished.connect(lambda _: (self._release(widget), unlink()))
         refresh(self.status)
         return widget
 

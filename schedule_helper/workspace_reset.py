@@ -14,7 +14,7 @@ _CLEAR = (
     "command_items", "command_receipts", "change_log", "change_transactions", "command_batches", "workspace_chat",
     "history_attachment_files", "history_import_files", "history_import_drafts",
     "source_attachment_files", "source_retention_choices", "source_voice_spans", "source_document_keys",
-    "ai_registration_auto_tasks", "ai_registration_deadline_details", "ai_registration_categories",
+    "ai_registration_auto_tasks", "ai_registration_deadline_details", "ai_registration_categories", "ai_registration_notices",
     "ai_registration_schedules", "work_group_proposals", "ai_registration_items", "ai_registration_policy",
     "ai_registration_receipts", "ai_registration_images", "ai_registration_documents", "ai_document_suggestions",
     "ai_reference_notices", "ai_deleted_sources",

@@ -17,10 +17,14 @@ POLICIES = (
 )
 _MASK = "[민감정보 가림]"
 _SEPARATOR = r"[\s\-‐‑–—−]*"
+_PHONE_GAP = r"[\s\-‐‑–—−./]*"
 _PATTERNS = (
     re.compile(rf"(?<!\d)\d{{6}}{_SEPARATOR}[1-8]\d{{6}}(?!\d)"),
     re.compile(rf"(?<!\d)(?:\+82{_SEPARATOR})?(?:01[016789]|0[2-6]\d?){_SEPARATOR}"
                rf"\d{{3,4}}{_SEPARATOR}\d{{4}}(?!\d)"),
+    # International form without the trunk 0, a parenthesised area code, 070 numbers and dot or slash separators.
+    re.compile(rf"(?<!\d)(?:\+82{_PHONE_GAP}\(?0?(?:1[016789]|[2-6]\d?|70)\)?|\(?0(?:1[016789]|[2-6]\d?|70)\)?)"
+               rf"{_PHONE_GAP}\d{{3,4}}{_PHONE_GAP}\d{{4}}(?!\d)"),
     re.compile(rf"(?P<label>(?:계좌(?:번호)?|account(?: number)?)\s*[:：]?\s*)"
                rf"(?P<number>\d(?:{_SEPARATOR}\d){{8,17}})(?!\d)", re.IGNORECASE),
     re.compile(r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}(?![\w.-])"),

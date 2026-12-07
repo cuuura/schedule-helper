@@ -98,13 +98,22 @@ def proposal_deadline(db, task_id, source_id, item, actual, *, corrected=False, 
                   estimate=candidate if weak_date else None, estimate_status=classification)
 
 
+def inferred_label(task):
+    """"추론한 날짜(근거: …)" for a deadline the app calculated from a relative expression, else None."""
+    day = task.get("due", task.get("due_date"))
+    if (task.get("estimate_status") == "inferred" and day and task.get("estimated_due") == day[:10]):
+        raw = task.get("deadline_raw")
+        return f"추론한 날짜(근거: {raw})" if raw else "추론한 날짜"
+    return None
+
+
 def deadline_note(task, today=None):
     """Read-only deadline line; with `today` dates use the shared 7.2 format, otherwise ISO."""
     from .display_text import schedule_with_relative
 
     day, clock = task.get("due", task.get("due_date")), task.get("due_time")
     if day:
-        label = DEADLINE_LABELS.get(task.get("deadline_source"))
+        label = inferred_label(task) or DEADLINE_LABELS.get(task.get("deadline_source"))
         shown = schedule_with_relative(day[:10], today, clock or (day[11:16] if len(day) > 10 else None)) if today else (
             f"{day} {clock}" if clock else day)
         return " · ".join(part for part in (shown, label) if part)

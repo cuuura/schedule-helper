@@ -3,10 +3,14 @@ from datetime import date, datetime, timedelta
 import re
 
 from .deadline_evidence import _CALENDAR_CUE, _DATE, _flat, _quote
+from . import relative_dates
 
 _PERIOD = ('period_start', 'period_end', 'period_evidence')
 _RECOMMENDED = ('recommended_start', 'recommended_finish')
-_FIELDS = (*_PERIOD, *_RECOMMENDED)
+_TIME = ('start_time', 'start_time_evidence')
+_BASE_FIELDS = (*_PERIOD, *_RECOMMENDED)
+_FIELDS = (*_BASE_FIELDS, *_TIME)
+_CLOCK = re.compile(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]')
 _RELATIVE_WEEK = re.compile(r'금주\s*중|이번\s*주\s*(?:중|까지)|다음\s*주\s*(?:중|까지)')
 _RANGE = re.compile(r'기간|부터.*까지|[~～〜–—]')
 _SHARED_YEAR_END = re.compile(r'\s*(?:부터|[~～〜–—])\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일(?!\d)')
@@ -16,10 +20,27 @@ _AUTO_CONFLICT = re.compile(r'또는|혹은|아니면|대체|변경|정정|연�
 _AUTO_OTHER_TIMING = re.compile(r'기한|마감|[0-9]+\s*일(?:까지|부터)|[0-9]+\s*시(?:\s*[0-9]+\s*분)?|오전|오후')
 _AUTO_HEADER = re.compile(r'^(?:발신(?:처)?|수신(?:처)?|문서\s*번호|공문\s*번호|시행\s*일(?:자)?)\s*[:：]')
 _OPTIONALS = {
-    'ai_registration_schedules': ('request_id','position',*_FIELDS),
-    'task_recommendations': ('task_id','source_id',*_FIELDS),
+    'ai_registration_schedules': ('request_id','position',*_BASE_FIELDS),
+    'task_recommendations': ('task_id','source_id',*_BASE_FIELDS),
 }
 _COLUMNS = ','.join(f'{field} TEXT' for field in _FIELDS)
+
+
+def _columns(db, table):
+    return {row[1] for row in db.execute(f'PRAGMA table_info({table})')}
+
+
+def _ensure_time_columns(db, table):
+    """Schedule tables created before event times existed gain the two columns on the first write."""
+    present = _columns(db, table)
+    for field in _TIME:
+        if present and field not in present:
+            db.execute(f'ALTER TABLE {table} ADD COLUMN {field} TEXT')
+
+
+def _select(db, table, alias=''):
+    present = _columns(db, table)
+    return ','.join((alias + field) if field in present else f'NULL AS {field}' for field in _FIELDS)
 
 
 def normalize_schedule(value):
@@ -31,16 +52,27 @@ def normalize_schedule(value):
     for field in _FIELDS:
         if (raw := value.get(field)) is None:
             continue
-        if field == 'period_evidence':
+        if field in ('period_evidence', 'start_time_evidence'):
             schedule[field] = _quote(raw)
+        elif field == 'start_time':
+            if not isinstance(raw, str) or not _CLOCK.fullmatch(raw):
+                raise ValueError('AI 일정 시각을 확인하세요.')
+            schedule[field] = raw
         elif not isinstance(raw, str) or date.fromisoformat(raw).isoformat() != raw:
             raise ValueError('AI 권장 일정 날짜를 확인하세요.')
         else:
             schedule[field] = raw
+    if ('start_time' in schedule) != ('start_time_evidence' in schedule):
+        raise ValueError('AI 일정 시각과 근거를 함께 확인하세요.')
+    if 'start_time' in schedule and not any(key in schedule for key in _PERIOD):
+        raise ValueError('AI 일정 시각은 기간·일정과 함께 보낼 수 있습니다.')
     if any(key in schedule for key in _PERIOD):
         complete = all(schedule.get(key) for key in _PERIOD) and schedule['period_start'] <= schedule['period_end']
-        relative = not any(key in schedule for key in _PERIOD[:2]) and _RELATIVE_WEEK.search(schedule.get('period_evidence') or '')
-        if not (complete or relative):
+        evidence = schedule.get('period_evidence') or ''
+        relative = not any(key in schedule for key in _PERIOD[:2]) and _RELATIVE_WEEK.search(evidence)
+        # The app, not the model, supplies the dates of a year-less or relative expression.
+        computed = not any(key in schedule for key in _PERIOD[:2]) and relative_dates.could_be_application_period(evidence)
+        if not (complete or relative or computed):
             raise ValueError('AI 기간의 시작일·종료일·원문을 확인하세요.')
     if all(key in schedule for key in _RECOMMENDED) and schedule['recommended_start'] > schedule['recommended_finish']:
         raise ValueError('AI 권장 착수일과 완료일 순서를 확인하세요.')
@@ -50,11 +82,15 @@ def normalize_schedule(value):
 def _verified_period(schedule, title, originals, created, calendar):
     quote = _flat(schedule['period_evidence'])
     terms = set(re.findall(r'[^\W_]+', _flat(title).casefold())) - {'업무', '제출', '접수', '회신', '신청', '마감'}
-    contexts = (_flat(clause) for text in originals for clause in re.split(r'[\n,;；]', text))
+    computed = relative_dates.application_period(quote, created) if created is not None else None
+    # A year-less range is often one sentence for several tasks, so keep the whole line for the title to match.
+    contexts = (_flat(clause) for text in originals for clause in re.split(r'\n' if computed else r'[\n,;；]', text))
     matching = [line for line in contexts if quote in line and not _REVOKED.search(line)
                 and all(term in line.casefold() for term in terms)]
     if not terms or not matching:
         return None
+    if computed and not _RELATIVE_WEEK.search(quote):
+        return tuple(day.isoformat() for day in computed)
     weeks = list(_RELATIVE_WEEK.finditer(quote))
     explicit = list(_DATE.finditer(quote))
     if weeks:
@@ -155,8 +191,11 @@ def store_proposal_schedules(store, db, source_id, rows, originals):
             dates = _verified_period(schedule, title, sources, reference, calendar)
             if dates:
                 schedule = dict(schedule, period_start=dates[0], period_end=dates[1])
+                schedule = _verified_time(schedule, sources)
             else:
                 schedule = {key: value for key, value in schedule.items() if key in _RECOMMENDED}
+        else:
+            schedule = {key: value for key, value in schedule.items() if key not in _TIME}
         if schedule:
             records.append((source_id, position, *(schedule.get(field) for field in _FIELDS)))
     if not records:
@@ -169,7 +208,17 @@ def store_proposal_schedules(store, db, source_id, rows, originals):
     db.execute('''CREATE TRIGGER IF NOT EXISTS redact_extracted_proposal_schedule_quotes AFTER UPDATE OF input ON ai_registration_requests
         WHEN NEW.input='[원본 미보관 · 추출 결과만 저장]' AND NEW.state IN ('approved','dismissed')
         BEGIN UPDATE ai_registration_schedules SET period_evidence=NULL WHERE request_id=NEW.id; END''')
-    db.executemany('INSERT INTO ai_registration_schedules VALUES (?,?,?,?,?,?,?)', records)
+    _ensure_time_columns(db, 'ai_registration_schedules')
+    db.executemany(f'INSERT INTO ai_registration_schedules VALUES (?,?,{",".join("?" * len(_FIELDS))})', records)
+
+
+def _verified_time(schedule, sources):
+    """Keep an event time only when its quotation is in the source; the app reads the clock itself."""
+    quote = _flat(schedule.get('start_time_evidence') or '')
+    clock = relative_dates.clock_from_quote(quote) if quote else None
+    if clock and any(quote in _flat(text) for text in sources if text):
+        return dict(schedule, start_time=clock)
+    return {key: value for key, value in schedule.items() if key not in _TIME}
 
 
 def read_proposal_schedules(db, source_id, proposals):
@@ -179,7 +228,7 @@ def read_proposal_schedules(db, source_id, proposals):
         index = row['position']
         if type(index) is not int or not 0 <= index < len(proposals):
             raise ValueError('AI 권장 일정에 연결된 업무 제안을 확인하세요.')
-        values = {field: row[field] for field in _FIELDS if row[field] is not None}
+        values = {field: row[field] for field in _FIELDS if field in row.keys() and row[field] is not None}
         if row['period_evidence'] is None:
             values = {field: value for field, value in values.items() if field in _RECOMMENDED}
         if schedule := normalize_schedule(values or None):
@@ -212,17 +261,17 @@ def adopt_schedule(db, task_id, source_id, proposal, actual_due):
     db.execute('''CREATE TRIGGER IF NOT EXISTS redact_extracted_task_schedule_quotes AFTER UPDATE OF input ON ai_registration_requests
         WHEN NEW.input='[원본 미보관 · 추출 결과만 저장]' AND NEW.state IN ('approved','dismissed')
         BEGIN UPDATE task_recommendations SET period_evidence=NULL,source_id=NULL WHERE source_id=NEW.id; END''')
-    db.execute('''INSERT INTO task_recommendations VALUES (?,?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET
-        source_id=excluded.source_id,period_start=excluded.period_start,period_end=excluded.period_end,
-        period_evidence=excluded.period_evidence,recommended_start=excluded.recommended_start,
-        recommended_finish=excluded.recommended_finish''', (task_id, source_id, *(schedule.get(field) for field in _FIELDS)))
+    _ensure_time_columns(db, 'task_recommendations')
+    updates = ','.join(f'{field}=excluded.{field}' for field in ('source_id', *_FIELDS))
+    db.execute(f'''INSERT INTO task_recommendations VALUES (?,?,{",".join("?" * len(_FIELDS))})
+        ON CONFLICT(task_id) DO UPDATE SET {updates}''', (task_id, source_id, *(schedule.get(field) for field in _FIELDS)))
 
 
 def auto_schedule_unchanged(db, task_id, source_id, position):
-    fields = ','.join(_FIELDS)
-    expected = db.execute(f'SELECT {fields} FROM ai_registration_schedules WHERE request_id=? AND position=?',
+    expected = db.execute(f'SELECT {_select(db, "ai_registration_schedules")} FROM ai_registration_schedules '
+                          'WHERE request_id=? AND position=?',
                           (source_id, position)).fetchone() if _has(db, 'ai_registration_schedules') else None
-    actual = db.execute(f'SELECT source_id,{fields} FROM task_recommendations WHERE task_id=?',
+    actual = db.execute(f'SELECT source_id,{_select(db, "task_recommendations")} FROM task_recommendations WHERE task_id=?',
                         (task_id,)).fetchone() if _has(db, 'task_recommendations') else None
     if expected is None:
         return actual is None
@@ -234,7 +283,7 @@ def auto_schedule_unchanged(db, task_id, source_id, position):
 def select_task_schedule(db):
     if not _has(db, 'task_recommendations'):
         return ','.join('NULL AS ' + field for field in _FIELDS), ''
-    return ','.join('tr.' + field for field in _FIELDS), ' LEFT JOIN task_recommendations tr ON tr.task_id=t.id'
+    return _select(db, 'task_recommendations', 'tr.'), ' LEFT JOIN task_recommendations tr ON tr.task_id=t.id'
 
 
 def preparation_day(task, calendar):
@@ -259,7 +308,7 @@ def schedule_labels(task, today=None):
 
     if task.get('period_start') and task.get('period_end'):
         if task['period_start'] == task['period_end']:
-            yield f"일정 {shown(task['period_start'], False)}"
+            yield f"일정 {shown(task['period_start'], False)}" + (f" {task['start_time']}" if task.get('start_time') else "")
         else:
             yield f"기간 {shown(task['period_start'], False)} ~ {shown(task['period_end'], False)}"
     due = task.get('due')
@@ -276,8 +325,9 @@ def validate_task_schedules(db):
             continue
         if objects[table] != 'table' or not set(fields) <= {row[1] for row in db.execute(f'PRAGMA table_info({table})')}:
             raise ValueError('AI 권장 일정 저장 구조를 읽을 수 없습니다.')
-        for row in db.execute(f'SELECT {",".join(_FIELDS)} FROM {table}'):
-            values = {field: value for field, value in zip(_FIELDS, row) if value is not None}
+        present = [field for field in _FIELDS if field in _columns(db, table)]
+        for row in db.execute(f'SELECT {",".join(present)} FROM {table}'):
+            values = {field: value for field, value in zip(present, row) if value is not None}
             if not values.get('period_evidence') and all(key in values for key in _PERIOD[:2]):
                 values['period_evidence'] = '보존된 기간'
             normalize_schedule(values or None)

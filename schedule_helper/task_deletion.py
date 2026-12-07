@@ -118,7 +118,7 @@ def _forget_history(db, task, instance, current_batch):
 def _forget_source(db, source, now):
     for table in ("ai_registration_images", "ai_registration_documents", "source_attachment_files", "source_retention_choices",
                   "source_voice_spans", "ai_registration_auto_tasks", "ai_registration_policy", "ai_registration_items",
-                  "ai_registration_receipts", "ai_document_suggestions", "ai_reference_notices"):
+                  "ai_registration_receipts", "ai_document_suggestions", "ai_reference_notices", "ai_registration_notices"):
         if _table(db, table):
             db.execute(f"DELETE FROM {table} WHERE request_id=?", (source,))
     db.execute("UPDATE ai_registration_requests SET input='',memo='',failed=0 WHERE id=?", (source,))

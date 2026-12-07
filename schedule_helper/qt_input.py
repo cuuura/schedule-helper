@@ -408,6 +408,10 @@ class QuickInput(QDialog):
         result_layout.setContentsMargins(0, 0, 0, 0)
         result_layout.addWidget(self.results)
         self.reference_notice = self._source_label(result_layout, "quickSourceMeta")
+        self.auto_detail = self._source_label(result_layout, "quickSourceMeta")
+        self.dropped_notice = self._source_label(result_layout, "quickNotice")
+        self.auto_detail.hide()
+        self.dropped_notice.hide()
         result_layout.addStretch()
         result_layout.setStretch(0, 1)
         layout.addWidget(self.result_area, 1)
@@ -693,7 +697,10 @@ class QuickInput(QDialog):
                 state = "본문 일치" if proposal.get("category_grounded") else "캡처 원본 확인 필요"
                 details.append((f"분류 제안 · {proposal['category']} · {state}", False))
                 details.append(("분류 근거 · " + proposal["category_evidence"], True))
-            if proposal.get("details_need_review") and not (proposal.get("due_time") or proposal.get("condition")):
+            if proposal.get("dropped_time"):
+                details.append((f"마감 시각 {proposal['dropped_time']}은 원문에서 확인되지 않아 제외했습니다 · 근거 "
+                                f"{proposal.get('dropped_time_evidence') or ''}", True))
+            elif proposal.get("details_need_review") and not (proposal.get("due_time") or proposal.get("condition")):
                 details.append(("본문에서 시각·조건을 확인할 수 없어 제외했습니다.", True))
             item = QListWidgetItem("\n".join([proposal["title"], deadline, *(line for line, _ in details)]))
             item.setData(Qt.ItemDataRole.UserRole, (pos, proposal["date_status"], due))
@@ -709,6 +716,10 @@ class QuickInput(QDialog):
         self.results.setVisible(count > 0)
         self.reference_notice.setText(reference)
         self.reference_notice.setVisible(bool(reference))
+        self.dropped_notice.setText((record or {}).get("dropped_notice") or "")
+        self.dropped_notice.setVisible(bool(self.dropped_notice.text()))
+        self.auto_detail.setText("\n".join(self._auto_lines()) if can_undo else "")
+        self.auto_detail.setVisible(bool(self.auto_detail.text()))
         self.analyze_button.setVisible(pending)
         self.include_analysis_context.setVisible(pending and record is not None)
         self.include_analysis_context.setEnabled(self.cancel is None)
@@ -1049,12 +1060,29 @@ class QuickInput(QDialog):
         self.message.setText("\n".join([summary, *job.notices]))
         job.deleteLater()
 
+    def _auto_lines(self):
+        """One line per automatically registered task: title, date and, for a calculated date, its basis."""
+        from .operations import auto_summary
+        from .task_semantics import inferred_label
+
+        lines = []
+        for task in auto_summary(self.store, self.source_id):
+            due = schedule_from_iso(task["due"][:10], current_day()) if task.get("due") else "기한 없음"
+            lines.append(" · ".join(part for part in (task["title"], due, inferred_label(task)) if part))
+        return lines
+
     def undo_registration(self):
         from .operations import undo_auto
-        if QMessageBox.question(self,"자동 등록 취소","방금 자동으로 등록된 업무를 취소하고 확인함으로 돌려보낼까요?") == QMessageBox.Yes:
+        lines = self._auto_lines()
+        question = "방금 자동으로 등록된 업무를 취소하고 확인함으로 돌려보낼까요?"
+        if lines:
+            question = "자동으로 등록된 다음 업무를 취소하고 확인함으로 돌려보낼까요?\n" + "\n".join(lines)
+        if QMessageBox.question(self,"자동 등록 취소",question) == QMessageBox.Yes:
             try:
                 undo_auto(self.store, self.source_id)
                 self.reload()
+                self.message.setText(f"자동 등록 {len(lines)}건을 취소했습니다. 업무 제안은 확인함에 남아 있습니다." if lines
+                                     else "자동 등록을 취소했습니다. 업무 제안은 확인함에 남아 있습니다.")
                 self.updated.emit()
             except ValueError as exc:
                 self.message.setText(str(exc))
@@ -1606,6 +1634,13 @@ class QuickInput(QDialog):
         clock = QCheckBox()
         condition = QCheckBox()
         category = QCheckBox()
+        if proposal.get("dropped_time"):
+            dropped = QLabel()
+            dropped.setWordWrap(True)
+            dropped.setTextFormat(Qt.PlainText)
+            dropped.setText(f"마감 시각 {proposal['dropped_time']}은 원문에서 확인되지 않아 제외했습니다.\n"
+                            f"근거 · {proposal.get('dropped_time_evidence') or ''}")
+            layout.addWidget(dropped)
         if proposal.get("due_time"):
             clock.setText("시각 "+proposal["due_time"]+" 사용")
             clock.setEnabled(reviewed_day is not None and reviewed_day == proposal["due_date"])

@@ -145,7 +145,11 @@ def show_task(parent,store,task):
         annotations.append("추정 기한 " + task["estimated_due"])
     if task.get("estimate_status") == "unreadable":
         annotations.append("원문 날짜 판독 불가")
-    if task.get("deadline_raw"):
+    from .task_semantics import inferred_label
+
+    if inferred := inferred_label(task):
+        annotations.append(inferred)
+    elif task.get("deadline_raw"):
         annotations.append(task["deadline_raw"])
     if annotations:
         evidence = QLabel(" · ".join(annotations))

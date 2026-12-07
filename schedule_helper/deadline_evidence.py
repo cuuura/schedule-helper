@@ -233,9 +233,13 @@ def ground_details(details, due, originals, has_images, *, title=None):
     time_plausible = due_time is not None and _time_supported(due, due_time, evidence)
     time_grounded = time_plausible and date_grounded(due, evidence, originals, title=title)
     condition_grounded = condition is not None and any(condition in source for source in normalized_sources)
+    dropped = (None, None)
     if not (time_grounded or (has_images and time_plausible)):
+        dropped = (due_time, evidence)
         due_time = evidence = None
     if not (condition_grounded or has_images):
         condition = None
+    # A discarded time stays visible to the reviewer instead of vanishing silently.
     return dict(due_time=due_time, due_time_evidence=evidence, condition=condition,
-                time_grounded=time_grounded, condition_grounded=condition_grounded, details_need_review=True)
+                time_grounded=time_grounded, condition_grounded=condition_grounded, details_need_review=True,
+                dropped_time=dropped[0], dropped_time_evidence=dropped[1])

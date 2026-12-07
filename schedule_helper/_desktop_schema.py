@@ -19,6 +19,13 @@ AFTER INSERT ON ai_deleted_sources
 BEGIN DELETE FROM ai_registration_deadline_details WHERE request_id=NEW.request_id; END
 """
 
+DROPPED_NOTICE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ai_registration_notices (
+    request_id INTEGER PRIMARY KEY REFERENCES ai_registration_requests(id) ON DELETE CASCADE,
+    notice TEXT NOT NULL CHECK(length(notice) BETWEEN 1 AND 300)
+)
+"""
+
 PROPOSAL_CATEGORIES_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ai_registration_categories (
     request_id INTEGER NOT NULL, position INTEGER NOT NULL,

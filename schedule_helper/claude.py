@@ -83,7 +83,11 @@ date_evidence=null. Quote the original date expression exactly for period_eviden
 the app uses its reference day and work calendar to calculate the week. Period is separate
 from an external deadline. Add recommended_start for preparation, or recommended_finish as a proposed
 processing day for work with no confirmed deadline, such as 조속히. These are proposals, never due_date.
-All schedule dates use YYYY-MM-DD. Omit unknown fields and do not guess unstated source dates.
+All schedule dates use YYYY-MM-DD. When a range or day has no year (12.21~12.23, 12.28 하루만, 담주 수요일),
+quote it exactly as period_evidence; period_start and period_end may then be null because the application fills the year
+from its reference day. When a meeting or event states its start time, add start_time (Korean local HH:MM) and
+start_time_evidence (the exact words such as 3시 or 오후 3시) inside the schedule; never use start_time for a deadline.
+Omit unknown fields and do not guess unstated source dates.
 Do not invent dates, times or conditions or use other files and tools.
 Optionally include document with exactly number, sender, issued and evidence. A field may be null if unreadable
 or missing (issued is YYYY-MM-DD or null). Give a short evidence quote or omit the entire document object.
@@ -294,73 +298,123 @@ def build_source_prompt(user_instruction, materials, candidate_categories=(), *,
     return body
 
 
-def parse_receipt(raw):
-    """Validate a saved receipt before adding application proposals."""
+def _guarded(lenient, dropped, reason, build, *, default=None):
+    """Run one optional part of a response. A lenient parse drops just that part and notes why."""
+    try:
+        return build()
+    except (ClaudeError, ValueError):
+        if not lenient:
+            raise ClaudeError("invalid_response") from None
+        dropped.append(reason)
+        return default
+
+
+def parse_receipt(raw, *, lenient=False):
+    """Validate a saved receipt before adding application proposals.
+
+    A strict parse rejects the whole response for any mismatch. A lenient parse (used when the application replays a
+    receipt it already holds) keeps every valid task and drops only the invalid task or field, listing the reasons under
+    "dropped". A response that is not a JSON object of the expected shape is still rejected whole.
+    """
     from .task_recommendations import normalize_schedule
     reply = _read_object(raw, MAX_RECEIPT_BYTES)
     tasks = reply.get("tasks")
-    if set(reply) - {"tasks", "document", "no_action_required"} or not isinstance(tasks, list) or len(tasks) > 20:
+    if (set(reply) - {"tasks", "document", "no_action_required"} or not isinstance(tasks, list)
+            or (len(tasks) > 20 and not lenient)):
         raise ClaudeError("invalid_response")
+    dropped = []
+    if len(tasks) > 20:
+        dropped.append("20건 초과")
+        tasks = tasks[:20]
     proposals, seen = [], set()
     for task in tasks:
         required = {"title", "due_date", "date_status", "date_evidence"}
-        if not isinstance(task, dict) or not required <= set(task) <= required | DETAIL_KEYS | CATEGORY_KEYS | GROUP_KEYS | {"schedule"}:
-            raise ClaudeError("invalid_response")
-        title = _text(task["title"], 200)
-        due = _date(task["due_date"])
         try:
-            evidence = _quote(task["date_evidence"])
-        except ValueError:
-            raise ClaudeError("invalid_response") from None
-        status = task["date_status"]
-        dated = status in ("explicit", "inferred")
-        key = (title.casefold(), due)
-        if (status not in ("none", "explicit", "inferred", "unreadable") or (due is not None) != dated
-            or (dated and evidence is None) or (status == "none" and evidence is not None) or key in seen):
-            raise ClaudeError("invalid_response")
+            if not isinstance(task, dict) or not required <= set(task) <= required | DETAIL_KEYS | CATEGORY_KEYS | GROUP_KEYS | {"schedule"}:
+                raise ClaudeError("invalid_response")
+            title = _text(task["title"], 200)
+            due = _date(task["due_date"])
+            try:
+                evidence = _quote(task["date_evidence"])
+            except ValueError:
+                raise ClaudeError("invalid_response") from None
+            status = task["date_status"]
+            dated = status in ("explicit", "inferred")
+            key = (title.casefold(), due)
+            if (status not in ("none", "explicit", "inferred", "unreadable") or (due is not None) != dated
+                or (dated and evidence is None) or (status == "none" and evidence is not None) or key in seen):
+                raise ClaudeError("invalid_response")
+        except (ClaudeError, ValueError):
+            if not lenient:
+                raise ClaudeError("invalid_response") from None
+            dropped.append("형식이 맞지 않는 업무 제안")
+            continue
         seen.add(key)
         proposal = dict(title=title, due_date=due, date_status=status, date_evidence=evidence)
-        try:
-            details = normalize_details(dict(task, due_date=due, date_status=status))
-            schedule = normalize_schedule(task.get("schedule"))
-        except ValueError:
-            raise ClaudeError("invalid_response") from None
+        details = _guarded(lenient, dropped, "마감 시각·조건",
+                           lambda: normalize_details(dict(task, due_date=due, date_status=status)))
         if details is not None:
             proposal.update(details)
+
+        def schedule_of():
+            try:
+                return normalize_schedule(task.get("schedule"))
+            except ValueError:
+                # An event time that does not fit is dropped alone; the period itself may still be sound.
+                value = task.get("schedule")
+                if lenient and isinstance(value, dict) and ({"start_time", "start_time_evidence"} & set(value)):
+                    return normalize_schedule({k: v for k, v in value.items() if not k.startswith("start_time")})
+                raise
+        schedule = _guarded(lenient, dropped, "기간·일정", schedule_of)
         if schedule is not None:
             proposal["schedule"] = schedule
-        category = _text(task.get("category"), MAX_CATEGORY_CHARS, nullable=True)
-        try:
-            category_evidence = _quote(task.get("category_evidence"))
-        except ValueError:
-            raise ClaudeError("invalid_response") from None
-        if (category is None) != (category_evidence is None):
-            raise ClaudeError("invalid_response")
+
+        def category_of():
+            category = _text(task.get("category"), MAX_CATEGORY_CHARS, nullable=True)
+            try:
+                category_evidence = _quote(task.get("category_evidence"))
+            except ValueError:
+                raise ClaudeError("invalid_response") from None
+            if (category is None) != (category_evidence is None):
+                raise ClaudeError("invalid_response")
+            return None if category is None else (category, category_evidence)
+
+        category = _guarded(lenient, dropped, "분류 근거", category_of)
         if category is not None:
-            proposal.update(category=category, category_evidence=category_evidence)
-        try:
-            section = group_proposal_fields(task.get("group_label"), task.get("group_evidence"))
-        except ValueError:
-            raise ClaudeError("invalid_response") from None
+            proposal.update(category=category[0], category_evidence=category[1])
+        section = _guarded(lenient, dropped, "업무 묶음",
+                           lambda: group_proposal_fields(task.get("group_label"), task.get("group_evidence")))
         if section is not None:
             proposal.update(group_label=section[0], group_evidence=section[1])
         proposals.append(proposal)
+    if lenient and tasks and not proposals:
+        raise ClaudeError("invalid_response")
     result = {"tasks": proposals}
     if "document" in reply:
-        document = reply["document"]
-        if not isinstance(document, dict) or set(document) != {"number", "sender", "issued", "evidence"}:
-            raise ClaudeError("invalid_response")
-        number = _text(document["number"], 160, nullable=True)
-        sender = _text(document["sender"], 160, nullable=True)
-        issued = _date(document["issued"])
-        evidence = _text(document["evidence"], 300)
-        if number is None and sender is None and issued is None:
-            raise ClaudeError("invalid_response")
-        result["document"] = dict(number=number, sender=sender, issued=issued, evidence=evidence)
+        def document_of():
+            document = reply["document"]
+            if not isinstance(document, dict) or set(document) != {"number", "sender", "issued", "evidence"}:
+                raise ClaudeError("invalid_response")
+            number = _text(document["number"], 160, nullable=True)
+            sender = _text(document["sender"], 160, nullable=True)
+            issued = _date(document["issued"])
+            evidence = _text(document["evidence"], 300)
+            if number is None and sender is None and issued is None:
+                raise ClaudeError("invalid_response")
+            return dict(number=number, sender=sender, issued=issued, evidence=evidence)
+
+        document = _guarded(lenient, dropped, "공문 정보", document_of)
+        if document is not None:
+            result["document"] = document
     if "no_action_required" in reply:
         if proposals:
-            raise ClaudeError("invalid_response")
-        result["no_action_required"] = _text(reply["no_action_required"], 300)
+            if not lenient:
+                raise ClaudeError("invalid_response")
+            dropped.append("참고용 안내")
+        else:
+            result["no_action_required"] = _text(reply["no_action_required"], 300)
+    if dropped:
+        result["dropped"] = list(dict.fromkeys(dropped))
     return result
 
 
