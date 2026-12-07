@@ -156,11 +156,16 @@ class _SessionPolicy:
         self._lock = Lock()
         self._reason = None
 
-    def record_failure(self, code, *, isolation_check=None):
+    def record_failure(self, code, *, isolation_check=None, engine=None):
         if code in ("isolation", "invalid_response"):
             with self._lock:
                 if self._reason is None:
-                    detail = ClaudeError(code, isolation_check=isolation_check)
+                    if engine == "codex":
+                        from .codex_registration import CodexRegistrationError
+
+                        detail = CodexRegistrationError(code, isolation_check=isolation_check)
+                    else:
+                        detail = ClaudeError(code, isolation_check=isolation_check)
                     self._reason = f"{detail} 앱을 다시 열기까지 AI 분석은 중단되며 업무는 수동으로 처리할 수 있습니다."
 
     def reason(self):
@@ -171,9 +176,9 @@ class _SessionPolicy:
 _SESSION = _SessionPolicy()
 
 
-def disable_ai_for_session(code, *, isolation_check=None):
+def disable_ai_for_session(code, *, isolation_check=None, engine=None):
     """Stop AI requests after an active response or isolation check fails."""
-    _SESSION.record_failure(code, isolation_check=isolation_check)
+    _SESSION.record_failure(code, isolation_check=isolation_check, engine=engine)
 
 
 def session_block_reason():

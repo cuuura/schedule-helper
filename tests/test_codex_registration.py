@@ -132,6 +132,84 @@ class CodexRegistrationTests(unittest.TestCase):
                                         phase='final_answer')])
         self.assertEqual(adapter._analyze_synthetic(ScriptedPipe(commentary, delta, terminal), TEXT), adapter._fixture_wire_receipt(RECEIPT))
 
+    def test_native_display_notifications_wait_for_current_turn_receipt(self):
+        from schedule_helper import codex_registration as adapter
+
+        notices = (
+            notice('turn/moderationMetadata', threadId=THREAD, turnId=TURN, metadata={'presentation': 'inline'}),
+            notice('turn/moderationMetadata', threadId=THREAD, turnId=TURN,
+                   metadata={'final_answer_moderation': {'item_id': ITEM, 'moderated': False}}),
+            notice('model/verification', threadId=THREAD, turnId=TURN, verifications=['trustedAccessForCyber']),
+            notice('model/verification', threadId=THREAD, turnId=TURN, verifications=[]),
+            notice('model/safetyBuffering/updated', threadId=THREAD, turnId=TURN, model='fixture-model',
+                   useCases=['fixture'], reasons=['fixture'], showBufferingUi=True, fasterModel=None),
+            notice('model/safetyBuffering/updated', threadId=THREAD, turnId=TURN, model='fixture-model',
+                   useCases=[], reasons=['fixture'], showBufferingUi=False),
+        )
+        for event in notices:
+            for placement in ('before_ack', 'after_ack', 'before_completed'):
+                with self.subTest(method=event['method'], placement=placement):
+                    pipe = ScriptedPipe(event, item(), complete(), thread_already_open=True)
+                    if placement == 'before_ack':
+                        ack = next(pipe.events)
+                        pipe.events = iter((event, ack, item(), complete()))
+                    elif placement == 'before_completed':
+                        ack = next(pipe.events)
+                        pipe.events = iter((ack, item(), event, complete()))
+                    raw = adapter._read_source_receipt(adapter._JsonLines(pipe, adapter._RegistrationDeadline(3, None)),
+                                                       THREAD, 3, adapter._input_parts(TEXT, ()), lambda: None)
+                    self.assertEqual(raw, adapter._fixture_wire_receipt(RECEIPT))
+                    self.assertEqual([request['method'] for request in pipe.sent], ['turn/start'])
+
+    def test_only_expected_response_metadata_can_be_passive(self):
+        from schedule_helper import codex_registration as adapter
+
+        cases = (
+            (notice('turn/moderationMetadata', threadId=THREAD, turnId=TURN,
+                    metadata={'presentation': 'inline', 'unexpected': 'fixture-private'}), 'response_notification'),
+            (notice('model/verification', threadId=THREAD, turnId='foreign-turn',
+                    verifications=['trustedAccessForCyber']), 'response_turn'),
+            (notice('model/rerouted', threadId=THREAD, turnId=TURN, model='fixture-private'), 'response_model_route'),
+            (notice('thread/settings/updated', threadId=THREAD, threadSettings={}), 'response_thread_settings'),
+            (dict(id=44, method='attestation/generate', params={}), 'response_attestation'),
+            (dict(id=44, method='item/commandExecution/requestApproval', params={}), 'response_command'),
+            (notice('item/started', threadId=THREAD, turnId=TURN,
+                    item=dict(type='fileChange', id='fixture-private')), 'response_file'),
+            (notice('item/started', threadId=THREAD, turnId=TURN,
+                    item=dict(type='mcpToolCall', id='fixture-private')), 'response_mcp'),
+            (dict(id=44, method='fixture-private', params={}), 'response_server_request'),
+            (notice('fixture-private', threadId=THREAD, turnId=TURN), 'response_notification'),
+        )
+        for event, check in cases:
+            pipe = ScriptedPipe(event, item(), complete())
+            with self.subTest(check=check), self.assertRaises(adapter.CodexRegistrationError) as failure:
+                adapter._analyze_synthetic(pipe, TEXT)
+            self.assertEqual((failure.exception.code, failure.exception.isolation_check), ('isolation', check))
+            self.assertNotIn('fixture-private', str(failure.exception))
+            self.assertFalse(any(frame.get('id') == 44 for frame in pipe.sent))
+
+    def test_moderation_blocks_unusable_final_items_and_does_not_pass_through_provider_details(self):
+        from schedule_helper import codex_registration as adapter
+
+        for moderation in (None, {'moderated': False, 'display': None}):
+            self.assertEqual(adapter._analyze_synthetic(ScriptedPipe(item(moderation=moderation), complete()), TEXT),
+                             adapter._fixture_wire_receipt(RECEIPT))
+        cases = (
+            notice('turn/moderationMetadata', threadId=THREAD, turnId=TURN,
+                   metadata={'safety_block': {'observed': 'fixture-private'}}),
+            notice('turn/moderationMetadata', threadId=THREAD, turnId=TURN,
+                   metadata={'safety_recourse': {'observed': 'fixture-private'}}),
+            notice('turn/moderationMetadata', threadId=THREAD, turnId=TURN,
+                   metadata={'final_answer_moderation': {'item_id': ITEM, 'moderated': True}}),
+            item(moderation={'moderated': True}),
+            item(moderation={'moderated': False, 'display': {'show': 'fixture-private'}}),
+        )
+        for event in cases:
+            with self.subTest(event=event['method']), self.assertRaises(adapter.CodexRegistrationError) as failure:
+                adapter._analyze_synthetic(ScriptedPipe(event, item(), complete()), TEXT)
+            self.assertEqual((failure.exception.code, failure.exception.isolation_check), ('isolation', 'response_moderation'))
+            self.assertNotIn('fixture-private', str(failure.exception))
+
     def test_tool_requests_and_tool_items_never_become_a_receipt(self):
         from schedule_helper import codex_registration as adapter
 
@@ -195,7 +273,7 @@ class CodexRegistrationTests(unittest.TestCase):
                             adapter.analyze_receipt(TEXT, transmission_guard=lambda: None,
                                                     on_source_attempt=attempted.set)
                         self.assertEqual((failure.exception.code, failure.exception.isolation_check),
-                                         ('isolation', 'protocol_account'))
+                                         ('isolation', 'response_account'))
                 self.assertTrue(attempted.is_set())
                 self.assertEqual([frame['method'] for frame in pipe.sent], ['turn/start'])
 

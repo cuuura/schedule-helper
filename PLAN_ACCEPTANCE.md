@@ -6,6 +6,10 @@
 
 Codex·Claude Code 연결 버튼, 진행 표시, 지원용 진단 복사와 공식 CLI 무자료 확인 범위는 [에이전트 연결 시험 기록](docs/qa/CLAUDE-21309-REGISTRATION.md)에 정리했다.
 
+## RC23 Codex 등록 응답 차단 후속 수정
+
+공식 Linux Codex 0.174.0을 이용한 루프백 합성 시험 8건에서 승인된 응답 판독 7건과 표시 제한 결과 차단 1건을 확인했다. 별도 DB 통합 시험에서 모델 검증 알림 이후 일정이 1건 등록되고 DB를 다시 열었을 때 달력에 남았다. 등록 실패 시 진단에 해당 요청의 CLI 버전과 고정된 차단 사유를 남긴다. Linux 독립 Python 3.12 오프스크린 회귀 788건 중 785건 통과, 3건 건너뜀, 실패 0건. 기존 사용자 로그에는 원인이 된 이벤트가 없어 개별 원인은 미확정이다. 수정본의 Windows 실구독 검증은 미실행이다. [검증 기록](docs/qa/RC23-CODEX-RESPONSE.md)
+
 ## Windows RC23 배포 확인
 
 배포 커밋 `ebc3793`에서 Windows 회귀 781건이 모두 통과했다. 공식 Windows Codex CLI의 무자료 점검과 합성 계정 라우팅, 설치판·포터블 기동, 패키지 UI 조작과 재시작을 검증했다. 공개한 배포 파일 3개를 다시 내려받아 SHA-256 일치를 확인했다. 실제 사용자 구독의 모델 응답은 별도 실기 항목이다. [Windows 실행 기록](https://github.com/cuuura/schedule-helper/actions/runs/47732735853) · [RC23 다운로드](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc23)

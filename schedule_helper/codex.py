@@ -64,8 +64,9 @@ def open_registration_session(deadline, *, max_line, base_instructions, required
             if profile is None or not profile.is_dir():
                 raise ProcessInterrupted("auth")
             with restricted_session(path, profile, work, deadline, require_subscription=True, handoff=True,
-                                    base_instructions=base_instructions, max_line=max_line) as session:
-                yield session
+                                    base_instructions=base_instructions, max_line=max_line) as (pipe, thread, next_id):
+                pipe.verified_cli_version = version
+                yield pipe, thread, next_id
 
 
 def _candidates():

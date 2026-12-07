@@ -266,6 +266,60 @@ class CodexQuickInputTests(TestCase):
         self.assertEqual(self.store.source(self.dialog.source_id)["input"], TYPED_PERIOD)
         self.assertFalse(self.store.tasks())
 
+    def test_response_isolation_and_cli_failure_are_distinct_in_quick_input_and_copied_report(self):
+        from schedule_helper import claude, codex
+        from schedule_helper._claude_process import ProcessInterrupted
+        from test_codex_registration import THREAD, ScriptedPipe
+
+        private = "fixture-private-account-or-path"
+        clipboard = QApplication.clipboard()
+        self.addCleanup(clipboard.setText, clipboard.text())
+        raw_request = {"id": 9, "method": "item/commandExecution/requestApproval", "params": {"cwd": private}}
+        for failure, detail, status in ((False, "셸 명령 실행 또는 승인 요청", "isolation"),
+                                        (True, "Codex 등록 요청을 완료하지 못했습니다", "cli_error")):
+            with self.subTest(status=status), patch.object(claude, "_SESSION", claude._SessionPolicy()):
+                self._open_typed_period()
+
+                def before_read(_):
+                    if failure:
+                        raise ProcessInterrupted("cli_error")
+
+                pipe = ScriptedPipe(raw_request, before_read=before_read, thread_already_open=True)
+
+                @contextmanager
+                def verified(deadline, *, max_line, base_instructions):
+                    yield pipe, THREAD, 3
+
+                with (self._synthetic_capability(),
+                      patch.object(codex, "open_registration_session", side_effect=verified) as gateway):
+                    self._analyze()
+                    if not failure:
+                        self.dialog.start()
+                        self.assertIsNone(self.dialog.attempt)
+                    gateway.assert_called_once()
+                self.assertEqual([frame["method"] for frame in pipe.sent], ["turn/start"])
+                self.assertIn(detail, self.dialog.message.text())
+                self.assertNotIn(private, self.dialog.message.text())
+                self.assertEqual(bool(claude.session_block_reason()), not failure)
+                self.dialog.copy_diagnostics.click()
+                copied = clipboard.text()
+                self.assertIn(f"[{status}]", copied)
+                self.assertIn("[response]", copied)
+                self.assertIn("CLI 자료 전송 시도 · 있음", copied)
+                self.assertIn("등록 응답 수신 · 없음", copied)
+                if not failure:
+                    self.assertIn("Codex 분석 응답 차단 [isolation]", copied)
+                    self.assertIn("응답 차단 사유 ·", copied)
+                    self.assertIn("[response_command]", copied)
+                    self.assertNotIn("로그인", self.dialog.message.text())
+                    self.assertFalse(self.dialog.connection_button.isVisible())
+                    self.assertFalse(self.dialog.analyze_button.isEnabled())
+                    self.assertTrue(self.dialog.manual.isEnabled())
+                self.assertNotIn(private, copied)
+                self.assertNotIn(TYPED_PERIOD, copied)
+                self.assertEqual(self.store.source(self.dialog.source_id)["input"], TYPED_PERIOD)
+                self.assertFalse(self.store.tasks())
+
     def _check_codex_from(self, control):
         settings = self.window.ai_settings
         loop = QEventLoop()

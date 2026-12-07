@@ -55,6 +55,18 @@ CAPABILITY_CHECKS = {
     "protocol_plugins": "Codex 설치 플러그인 조회 응답이 예상 형식과 다릅니다.",
     "protocol_snapshot": "Codex 분석 스레드의 실효 설정 확인 응답이 예상 형식과 다릅니다.",
     "protocol_shutdown": "Codex 진단 세션을 닫는 동안 예상과 다른 응답이 도착했습니다.",
+    "response_server_request": "응답 중 앱이 허용하지 않은 서버 요청이 도착했습니다.",
+    "response_model_route": "응답 중 Codex가 모델 변경을 보고해 등록을 중단했습니다.",
+    "response_notification": "응답 중 앱이 확인하지 못한 종류의 서버 알림이 도착했습니다.",
+    "response_item": "응답 중 앱이 허용하지 않은 작업 항목이 도착했습니다.",
+    "response_turn": "응답을 현재 Codex 분석 요청과 연결하지 못했습니다.",
+    "response_attestation": "응답 중 Codex 실행 환경 검증 요청(attestation/generate)이 도착했습니다.",
+    "response_thread_settings": "응답 중 분석 세션 설정 변경 알림(thread/settings/updated)이 도착했습니다.",
+    "response_command": "응답 중 셸 명령 실행 또는 승인 요청을 나타내는 이벤트가 도착했습니다.",
+    "response_file": "응답 중 파일 변경 또는 승인 요청을 나타내는 이벤트가 도착했습니다.",
+    "response_mcp": "응답 중 외부 도구 호출 또는 입력 요청을 나타내는 이벤트가 도착했습니다.",
+    "response_account": "응답 중 이 분석에서 허용하지 않은 Codex 계정 상태 이벤트가 도착했습니다.",
+    "response_moderation": "공급자가 응답의 표시를 제한해 등록을 중단했습니다.",
     "version": "검증된 공식 Codex CLI 버전이 필요합니다.",
 }
 

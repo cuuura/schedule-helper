@@ -470,7 +470,7 @@ class QuickInput(QDialog):
         self.include_analysis_context.setEnabled(not blocked and self.cancel is None)
         checking_codex = engine == CODEX and problem is not None
         self.connection_button.setText("Codex 연결 확인…" if checking_codex else "AI 연결 설정 열기")
-        self.connection_button.setVisible(bool(blocked and self.parentWidget() is not None))
+        self.connection_button.setVisible(bool(problem and self.parentWidget() is not None))
         self.copy_diagnostics.setVisible(bool(blocked and engine))
         if blocked:
             self.message.setText(f"{blocked}\n{codex_diagnostic_notice(self.store)}" if checking_codex else blocked)
@@ -1223,12 +1223,13 @@ class QuickInput(QDialog):
             if error:
                 from .codex_registration import CodexRegistrationError
                 if isinstance(error, CodexRegistrationError):
-                    disable_ai_for_session(error.code)
+                    disable_ai_for_session(error.code, isolation_check=error.isolation_check, engine=CODEX)
                 self._report_analysis(attempt, getattr(error, "code", "failed"), error=error)
                 self.store.mark_analysis_failed(attempt.source_id, attempt.revision)
                 self.reload()
-                self.message.setText(session_block_reason() or str(error))
-                self.connection_button.setVisible(self.parentWidget() is not None)
+                blocked = session_block_reason()
+                self.message.setText(blocked or str(error))
+                self.connection_button.setVisible(not blocked and self.parentWidget() is not None)
                 self.copy_diagnostics.show()
                 return
             source = attempt.source_id

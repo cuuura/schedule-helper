@@ -211,12 +211,15 @@ def _yes_no(value):
     return {True: "있음", False: "없음", None: _UNOBSERVED}[value]
 
 
-def _describe(provider, label, record, connection_version):
+def _describe(provider, operation, label, record, connection_version):
     if record is None:
         return [f"{label} · {_UNOBSERVED}"]
     status = record["status"]
     summary = _CODEX_STATUSES.get(status, _STATUSES[status]) if provider == CODEX else _STATUSES[status]
     phase = record.get("phase")
+    response_blocked = provider == CODEX and phase == "response" and status == "isolation"
+    if response_blocked:
+        summary = "Codex 분석 응답 차단"
     version = record.get("cli_version")
     lines = [f"{label} · {summary} [{status}] · {record['utc']} (UTC)",
              f"  단계 · {_PHASES[phase] + ' [' + phase + ']' if phase else _UNOBSERVED}",
@@ -224,7 +227,8 @@ def _describe(provider, label, record, connection_version):
     if not version and connection_version:
         lines.append(f"  최근 연결 확인에 기록된 버전 · {connection_version}")
     if (check := record.get("isolation_check")):
-        lines.append(f"  격리 확인 · {_isolation_checks(provider)[check]} [{check}]")
+        label = "응답 차단 사유" if response_blocked else "격리 확인"
+        lines.append(f"  {label} · {_isolation_checks(provider)[check]} [{check}]")
     if (metadata := record.get("metadata_status")):
         lines.append(f"  Codex 연결 진단 · {_METADATA[metadata]} [{metadata}]")
     if "custom_config_ignored" in record:
@@ -232,8 +236,9 @@ def _describe(provider, label, record, connection_version):
     if (mismatches := record.get("mismatch_fields")):
         codes = ", ".join(f"{_MISMATCHES[field]} [{field}]" for field in mismatches)
         lines.append(f"  불일치 항목 · {codes}")
+    receipt_label = "응답 수신" if operation == "connection" else "등록 응답 수신"
     lines.extend((f"  CLI 자료 전송 시도 · {_yes_no(record.get('source_attempted'))}",
-                  f"  응답 수신 · {_yes_no(record.get('receipt_received'))}"))
+                  f"  {receipt_label} · {_yes_no(record.get('receipt_received'))}"))
     if "registered_count" in record:
         lines.append(f"  등록한 업무 · {record['registered_count']}건")
     return lines
@@ -241,9 +246,9 @@ def _describe(provider, label, record, connection_version):
 
 def _operation_report(provider, operation, record, connection_version=None):
     label = _OPERATIONS[operation]
-    lines = _describe(provider, label, record, connection_version)
+    lines = _describe(provider, operation, label, record, connection_version)
     if record and (failure := record.get("last_failure")):
-        lines.extend(_describe(provider, f"이전 {label} 실패", failure, failure.get("previous_cli_version")))
+        lines.extend(_describe(provider, operation, f"이전 {label} 실패", failure, failure.get("previous_cli_version")))
     return lines
 
 

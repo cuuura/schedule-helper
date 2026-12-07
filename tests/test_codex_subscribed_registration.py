@@ -31,6 +31,8 @@ class SubscribedFixture(MetadataFixture):
         answer = registration._fixture_wire_receipt(json.dumps({"tasks": [task]}))
         self.output.extend([
             {"id": frame["id"], "result": {"turn": {"id": "test-turn", "status": "inProgress", "items": []}}},
+            {"method": "model/verification", "params": {"threadId": "thread-one", "turnId": "test-turn",
+                                                           "verifications": ["trustedAccessForCyber"]}},
             {"method": "turn/completed", "params": {"threadId": "thread-one", "turn": {
                 "id": "test-turn", "status": "completed", "error": None,
                 "items": [{"id": "answer", "type": "agentMessage", "phase": "final_answer", "text": answer}]}}},
@@ -38,7 +40,25 @@ class SubscribedFixture(MetadataFixture):
 
 
 class SubscribedRegistrationTests(TestCase):
-    def test_account_routing_event_during_both_checks_allows_one_persisted_calendar_event(self):
+    def test_response_failure_carries_the_version_of_its_own_verified_process(self):
+        from test_codex_registration import ScriptedPipe
+
+        with TemporaryDirectory() as directory:
+            pipe = ScriptedPipe({"method": "unrecognized", "params": {}}, thread_already_open=True)
+            session = (pipe, "synthetic-thread", 3)
+            sent = Mock()
+            with (patch.object(codex, "_signed_installation", return_value=nullcontext(Path(directory) / "codex.exe")),
+                  patch.object(codex, "_installed_version", return_value=capability.SUPPORTED_VERSION),
+                  patch.object(codex, "registration_transport_available", return_value=True),
+                  patch("schedule_helper.codex_login.integration_profile", return_value=Path(directory)),
+                  patch.object(codex, "restricted_session", return_value=nullcontext(session)),
+                  self.assertRaises(registration.CodexRegistrationError) as failure):
+                registration.analyze_receipt("합성 일정", transmission_guard=lambda: None, on_source_attempt=sent)
+            sent.assert_called_once_with()
+            self.assertEqual(failure.exception.code, "isolation")
+            self.assertEqual(getattr(failure.exception, "cli_version", None), capability.SUPPORTED_VERSION)
+
+    def test_account_routing_and_model_verification_allow_one_persisted_calendar_event(self):
         original = "2027년 1월 29일 학과 회의 등록해줘"
         body = build_source_prompt("", [original])
         with TemporaryDirectory() as directory:

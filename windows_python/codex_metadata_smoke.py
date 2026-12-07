@@ -222,7 +222,7 @@ def inspect_registration(binary, root, *, synthetic_routing=False):
     return result
 
 
-def run(report_path, *, registration=False, synthetic_routing=False):
+def run(report_path, *, registration=False, synthetic_routing=False, synthetic_turns=False):
     _require(sys.platform == "win32", "Windows is required to verify the official CLI publisher")
     with TemporaryDirectory(prefix="ScheduleHelper-Codex-Metadata-", ignore_cleanup_errors=True) as directory:
         root = Path(directory)
@@ -243,6 +243,9 @@ def run(report_path, *, registration=False, synthetic_routing=False):
                 with report_path.open("x", encoding="utf-8") as report:
                     json.dump(result, report, indent=2)
                 print(json.dumps(result, indent=2))
+                if synthetic_turns:
+                    from . import codex_turn_contract_smoke
+                    codex_turn_contract_smoke.run(binary)
                 return
             schemas = {name: _schema(binary, clean, clean_env, root / name, option)
                        for name, option in (("public", False), ("experimental", True))}
@@ -268,7 +271,10 @@ if __name__ == "__main__":
                         help="Test the production registration restrictions with a signed-out profile")
     parser.add_argument("--synthetic-account-routing", action="store_true",
                         help="Also check account routing with a disposable synthetic account and loopback responder")
+    parser.add_argument("--synthetic-turns", action="store_true",
+                        help="Run separate text, image and response diagnostics against loopback after the preflight")
     args = parser.parse_args()
-    if args.synthetic_account_routing and not args.registration_capabilities:
-        parser.error("--synthetic-account-routing requires --registration-capabilities")
-    run(args.report, registration=args.registration_capabilities, synthetic_routing=args.synthetic_account_routing)
+    if (args.synthetic_account_routing or args.synthetic_turns) and not args.registration_capabilities:
+        parser.error("Synthetic registration checks require --registration-capabilities")
+    run(args.report, registration=args.registration_capabilities, synthetic_routing=args.synthetic_account_routing,
+        synthetic_turns=args.synthetic_turns)

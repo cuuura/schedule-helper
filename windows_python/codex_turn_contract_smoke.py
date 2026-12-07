@@ -27,6 +27,16 @@ _MODEL = "gpt-6.2-sol"
 _SOURCE = "1학기 예비수강신청 안내 2027년 1월 28일부터 1월 29일까지임 등록해줘"
 _SCHEDULE = {"period_start": "2027-01-28", "period_end": "2027-01-29",
              "period_evidence": "2027년 1월 28일부터 1월 29일까지"}
+_METADATA_FIXTURES = {
+    "moderation": ("turn/moderationMetadata", {"openai_chatgpt_moderation_metadata": {"presentation": "inline"}}),
+    "moderation_clear": ("turn/moderationMetadata", {"openai_chatgpt_moderation_metadata": {
+        "final_answer_moderation": {"item_id": "msg_fixture", "moderated": False}}}),
+    "moderation_blocked": ("turn/moderationMetadata", {"openai_chatgpt_moderation_metadata": {
+        "final_answer_moderation": {"item_id": "msg_fixture", "moderated": True}}}),
+    "verification": ("model/verification", {"openai_verification_recommendation": ["trusted_access_for_cyber"]}),
+    "buffering": ("model/safetyBuffering/updated", {"type": "safety_buffering", "use_cases": ["fixture"],
+                                                   "reasons": ["fixture"]}),
+}
 
 
 def _png():
@@ -39,14 +49,17 @@ def _png():
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raster)) + chunk(b"IEND", b"")
 
 
-def _answer_stream():
+def _answer_stream(name):
     receipt = adapter._fixture_wire_receipt(json.dumps({"tasks": [{
         "title": "1학기 예비수강신청", "due_date": None, "date_status": "none", "date_evidence": None,
         "schedule": _SCHEDULE,
     }]}, ensure_ascii=False))
     item = {"type": "message", "role": "assistant", "id": "msg_fixture", "phase": "final_answer"}
+    metadata = _METADATA_FIXTURES.get(name)
     events = (
         {"type": "response.created", "response": {"id": "resp_fixture"}},
+        *([{"type": "response.metadata", "response_id": "resp_fixture", "sequence_number": 1,
+            "metadata": metadata[1]}] if metadata else []),
         {"type": "response.output_item.added", "item": dict(item, content=[])},
         {"type": "response.output_text.delta", "item_id": item["id"], "output_index": 0, "content_index": 0,
          "delta": receipt},
@@ -85,7 +98,7 @@ class _Responder(BaseHTTPRequestHandler):
         if self.server.reconnect and len(self.server.payloads) == 1:
             self._reply(503, "application/json", b'{"error":{"message":"fixture 503","type":"server_error"}}')
             return
-        self._reply(200, "text/event-stream", _answer_stream())
+        self._reply(200, "text/event-stream", _answer_stream(self.server.scenario))
 
 
 def _thread(process, project, config):
@@ -122,6 +135,7 @@ def _case(binary, path, name):
     images = (("image/png", image),) if image else ()
     with ThreadingHTTPServer(("127.0.0.1", 0), _Responder) as server:
         server.payloads = []
+        server.scenario = name
         server.reconnect = name == "reconnect"
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -140,14 +154,35 @@ def _case(binary, path, name):
                        *_cli_overrides(config)]
             deadline = Deadline(30, None)
             source_attempts = []
+            observed = []
+            outcome = "receipt_parsed"
             with CliProcess(command, str(binary), str(project), env, deadline) as process:
                 thread, identifier = _thread(process, project, config)
-                raw = adapter._read_source_receipt(
-                    adapter._JsonLines(process, deadline), thread, identifier, adapter._input_parts(_SOURCE, images),
-                    lambda: None, lambda: source_attempts.append(1),
-                )
-            assert adapter.parse_saved_receipt(raw)["tasks"][0]["schedule"] == _SCHEDULE
+                if metadata := _METADATA_FIXTURES.get(name):
+                    read = process.read
+
+                    def capture():
+                        raw = read()
+                        if raw is not None and json.loads(raw).get("method") == metadata[0]:
+                            observed.append(name)
+                        return raw
+
+                    process.read = capture
+                try:
+                    raw = adapter._read_source_receipt(
+                        adapter._JsonLines(process, deadline), thread, identifier, adapter._input_parts(_SOURCE, images),
+                        lambda: None, lambda: source_attempts.append(1),
+                    )
+                except adapter.CodexRegistrationError as failure:
+                    if name != "moderation_blocked" or failure.isolation_check != "response_moderation":
+                        raise
+                    outcome = "moderation_blocked"
+                else:
+                    assert name != "moderation_blocked", "A moderated answer was accepted"
+                    assert adapter.parse_saved_receipt(raw)["tasks"][0]["schedule"] == _SCHEDULE
             assert source_attempts == [1]
+            if name in _METADATA_FIXTURES:
+                assert observed == [name], "Expected native display-only notification"
             assert len(server.payloads) == (2 if server.reconnect else 1)
             for payload in server.payloads:
                 assert payload.get("tools", []) == []
@@ -162,13 +197,13 @@ def _case(binary, path, name):
                     mime, encoded = image_parts[0]["image_url"].split(",", 1)
                     assert mime == "data:image/png;base64" and b64decode(encoded, validate=True) == image
             return {"scenario": name, "turn_starts": len(source_attempts), "loopback_requests": len(server.payloads),
-                    "tool_declarations": 0, "routine": "receipt_parsed"}
+                    "tool_declarations": 0, "routine": outcome}
         finally:
             server.shutdown()
             worker.join()
 
 
-def run(binary):
+def run(binary, scenarios=None):
     with binary.open("rb") as data:
         assert file_digest(data, "sha256").hexdigest() == _SHA256.get(sys.platform), "Unexpected CLI release or platform"
     with TemporaryDirectory(prefix="codex-local-turn-") as temporary:
@@ -179,11 +214,13 @@ def run(binary):
         if os.name == "nt":
             assert verify_publisher(binary, "OpenAI OpCo, LLC", root, env, Deadline(30, None))
         assert _installed_version(binary, root, env, Deadline(15, None)) == SUPPORTED_VERSION
-        cases = [_case(binary, root / name, name) for name in ("text", "image", "reconnect")]
+        cases = [_case(binary, root / name, name) for name in (scenarios or ("text", "image", "reconnect", *_METADATA_FIXTURES))]
     print(json.dumps({"cli_version": SUPPORTED_VERSION, "provider": "loopback_synthetic", "cases": cases}))
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--binary", required=True, type=lambda value: Path(value).resolve(strict=True))
-    run(cli.parse_args().binary)
+    cli.add_argument("--scenario", action="append", choices=("text", "image", "reconnect", *_METADATA_FIXTURES))
+    options = cli.parse_args()
+    run(options.binary, options.scenario)

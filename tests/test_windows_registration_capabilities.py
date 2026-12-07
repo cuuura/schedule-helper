@@ -38,6 +38,24 @@ class WindowsRegistrationCapabilitiesTests(TestCase):
             with self.assertRaisesRegex(RuntimeError, 'routing rejected'):
                 smoke.inspect_registration(binary, Path(folder), synthetic_routing=True)
 
+    def test_release_uses_same_signed_binary_for_optional_loopback_turns(self):
+        from contextlib import nullcontext
+        from windows_python import codex_turn_contract_smoke
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder)
+            binary = path / 'codex.exe'
+            with (patch.object(smoke.sys, 'platform', 'win32'), patch.object(smoke, '_download', return_value=binary),
+                  patch.object(smoke, '_profile', return_value=(path, {})),
+                  patch.object(smoke, 'open_executable', return_value=nullcontext()),
+                  patch.object(smoke, 'verify_publisher', return_value=True),
+                  patch.object(smoke, '_run_cli', side_effect=[(0, [f'codex-cli {smoke.VERSION}']), (1, ['Not logged in'])]),
+                  patch.object(smoke, 'inspect_registration', return_value={}),
+                  patch.object(codex_turn_contract_smoke, 'run', side_effect=RuntimeError('turn rejected')) as turns):
+                with self.assertRaisesRegex(RuntimeError, 'turn rejected'):
+                    smoke.run(path / 'report.json', registration=True, synthetic_turns=True)
+                turns.assert_called_once_with(binary)
+
     def test_success_is_source_free_and_distinct_from_actual_registration(self):
         with TemporaryDirectory() as folder, patch.object(smoke, 'inspect_restricted_session') as check:
             result = smoke.inspect_registration(Path(folder) / 'codex.exe', Path(folder))
