@@ -57,7 +57,7 @@
 ## 실행 기록 (묶음 2)
 
 - 기준: 8631a5d. 시험은 구현 전에 `tests/test_deferred_batch2.py`(21건)와 `tests/test_ui_identifiers.py`(1건)에 먼저 썼다. "전"은 같은 시험을 8631a5d 트리에 그대로 돌린 결과(21건 중 20건 실패·오류, 통과 1건은 "다른 마감이면 묻지 않음")이고, "후"는 구현 뒤 같은 시험이다. 시계는 `desktop.today`·`desktop.datetime`·`display_text._override`로 주입했다.
-- 전체 회귀 **1240건 통과**(기준 1218 + 새 22), `windows_python.smoke` 통과, `verify_workspace_reset.py` Python 단계 seed·cancelled 통과(requested·approved·restarted는 패키지 앱이 초기화를 요청·승인해야 하므로 미실행. 시드에 `task_memo` 1건을 넣어 초기화 뒤 0건 확인 항목에 포함했다. 같은 확인을 `test_di08_memo_survives_reset_and_deletion`이 `workspace_reset.clear`로 직접 한다).
+- 전체 회귀 **1288건 통과**(묶음 2 단독 8631a5d 위 1240 = 1218 + 새 22, 이후 RC42 main 위로 옮긴 뒤 합계), `windows_python.smoke` 통과, `verify_workspace_reset.py` Python 단계 seed·cancelled 통과(requested·approved·restarted는 패키지 앱이 초기화를 요청·승인해야 하므로 미실행. 시드에 `task_memo` 1건을 넣어 초기화 뒤 0건 확인 항목에 포함했다. 같은 확인을 `test_di08_memo_survives_reset_and_deletion`이 `workspace_reset.clear`로 직접 한다).
 
 | ID | 전 (8631a5d) | 후 | 구현 |
 |---|---|---|---|
