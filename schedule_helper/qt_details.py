@@ -5,7 +5,7 @@ from PySide6.QtCore import QIODevice, QSaveFile, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QScrollArea, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
-from .operations import deadline_change, save_details, task_plan
+from .operations import FieldError, check_details, reminder_value, save_details, task_plan
 from .qt_input import button, heading
 from .waiting import WAIT_MODES, auto_return_enabled
 
@@ -122,10 +122,21 @@ def show_task(parent,store,task):
 
         form.addRow(button("업무 묶음 보기…", lambda: show_work_groups(dialog, store, [task["group_id"]])))
     plan=task_plan(store,task["id"])
-    def entry(label,value="",hint=""):
+    problems={}
+    def entry(label,value="",hint="",key=None):
         field=QLineEdit(value or "")
         field.setPlaceholderText(hint)
         form.addRow(label,field)
+        if key:
+            note=QLabel()
+            note.setObjectName("task.detail.error."+key)
+            note.setAccessibleName(label+" 오류")
+            note.setStyleSheet("color:#B42318")
+            note.setWordWrap(True)
+            note.setTextFormat(Qt.TextFormat.PlainText)
+            note.hide()
+            form.addRow(note)
+            problems[key]=(field,note)
         return field
     name=entry("업무명",task["title"])
     category=QComboBox()
@@ -137,7 +148,7 @@ def show_task(parent,store,task):
         category.addItem(task["category"] + " · 보관", task["category"])
     category.setCurrentIndex(max(0, category.findData(task["category"])))
     form.addRow("구분", category)
-    due=entry("실제 마감",task["due"],"YYYY-MM-DD")
+    due=entry("실제 마감",task["due"],"YYYY-MM-DD","due")
     annotations = []
     if label := DEADLINE_LABELS.get(task.get("deadline_source")):
         annotations.append(label + (" · 날짜·시각" if task.get("deadline_precision") == "datetime" else " · 날짜만"))
@@ -168,8 +179,8 @@ def show_task(parent,store,task):
         plans.setWordWrap(True)
         plans.setTextFormat(Qt.TextFormat.PlainText)
         form.addRow("기간·권장 처리일", plans)
-    cutoff=entry("명시 마감 시각",plan.get("due_time"),"HH:MM")
-    internal=entry("내부 취합 마감",plan.get("internal_due"),"YYYY-MM-DD")
+    cutoff=entry("명시 마감 시각",plan.get("due_time"),"HH:MM","cutoff")
+    internal=entry("내부 취합 마감",plan.get("internal_due"),"YYYY-MM-DD","internal")
     condition=entry("마감 조건",plan.get("condition"))
     completion=entry("완료 확인 문구",plan.get("completion_check"))
     habits = QWidget()
@@ -188,7 +199,7 @@ def show_task(parent,store,task):
     habit_split.setCurrentIndex(max(0, habit_split.findData(task.get("habit_split"))))
     habit_form.addRow("유사 자료의 업무 분리 기준", habit_split)
     tabs.addTab(habits, "습관 교정")
-    reminder=entry("알림 (한국 시각)",None,"YYYY-MM-DD HH:MM")
+    reminder=entry("알림 (한국 시각)",None,"YYYY-MM-DD HH:MM","reminder")
     kst=timezone(timedelta(hours=9))
     if task["reminder_utc"]:
         reminder.setText(datetime.fromisoformat(task["reminder_utc"]).astimezone(kst).strftime("%Y-%m-%d %H:%M"))
@@ -223,9 +234,9 @@ def show_task(parent,store,task):
     status.addItems(["할 일","하는 중","기다리는 중","끝남"])
     status.setCurrentText(task["status"])
     form.addRow("상태",status)
-    recheck=entry("대기 재확인 날짜",task["recheck_date"],"YYYY-MM-DD")
+    recheck=entry("대기 재확인 날짜",task["recheck_date"],"YYYY-MM-DD","recheck")
     recheck.setAccessibleName("대기 재확인 날짜")
-    check_clock=entry("재확인 시각 (한국 시각)",task.get("recheck_time"),"HH:MM · 선택")
+    check_clock=entry("재확인 시각 (한국 시각)",task.get("recheck_time"),"HH:MM · 선택","recheck_time")
     wait_mode=QComboBox()
     wait_mode.setAccessibleName("대기 방식")
     wait_mode.addItems(WAIT_MODES)
@@ -246,10 +257,10 @@ def show_task(parent,store,task):
         if record: originals.addTab(source_view(record, store),src.get("number") or f"자료 {src['id']}")
     tabs.addTab(originals if originals.count() else QLabel("연결된 원본이 없습니다."),"연결 원본·근거")
     def save():
+        for _, note in problems.values():
+            note.hide()
         try:
-            now=reminder.text().strip()
-            rtc=datetime.strptime(now,"%Y-%m-%d %H:%M").replace(tzinfo=kst).astimezone(timezone.utc) if now else None
-            instant=rtc.strftime("%Y-%m-%dT%H:%M:%S.%f")+"0Z" if rtc else None
+            instant=reminder_value(task,reminder.text())
             anchor_value=anchor.currentData()
             academic_id = int(anchor_value.split(":", 1)[1]) if isinstance(anchor_value,str) and anchor_value.startswith("academic:") else None
             legacy_name = anchor_value.split(":", 1)[1] if isinstance(anchor_value,str) and anchor_value.startswith("legacy:") else None
@@ -258,10 +269,11 @@ def show_task(parent,store,task):
                      "importance":priority.currentIndex(),"lead_days":days.value(),
                      "anchor_task":anchor_value if isinstance(anchor_value,int) else None,
                      "anchor_event":legacy_name,"anchor_event_id":academic_id}
+            change = check_details(task, due.text(), updated, recheck.text(), status.currentText(),
+                                   check_clock.text().strip())
             if (status.currentText() == "끝남" and task["status"] != "끝남"
                     and not confirm_completion(dialog, completion.text())):
                 return
-            _, _, change = deadline_change(task, due.text().strip(), cutoff.text().strip())
             if change and QMessageBox.question(
                     dialog, "실제 마감 변경", f"{change}\n실제 마감을 변경할까요?",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
@@ -276,6 +288,11 @@ def show_task(parent,store,task):
             if transaction and hasattr(owner, "offer_task_undo"):
                 owner.offer_task_undo(transaction)
             dialog.accept()
+        except FieldError as exc:
+            field, note = problems[exc.field]
+            note.setText(str(exc))
+            note.show()
+            field.setFocus()
         except (ValueError,RuntimeError) as exc:
             QMessageBox.warning(dialog,"입력 확인",str(exc))
     def cancel_task():

@@ -1,11 +1,11 @@
 """Local task details, document identity and creation-only review policy."""
-from datetime import date, time
+from datetime import date, datetime, time, timedelta, timezone
 import re
 import unicodedata
 
 from .desktop_store import _utc_now, completion_question
 from .deadline_evidence import _time_supported, requires_date_confirmation
-from .waiting import auto_return_enabled, recheck_clock, set_auto_return, set_recheck_clock
+from .waiting import auto_return_enabled, close_waiting, recheck_clock, set_auto_return, set_recheck_clock
 from .workspace_metadata import attach_work_group
 from .habit_learning import record_task_habit_corrections
 
@@ -46,12 +46,74 @@ def iso_day(value):
     return date.fromisoformat(value).isoformat() if value else None
 
 
+class FieldError(ValueError):
+    """A detail-form input problem that belongs under one field (`field` names it)."""
+
+    def __init__(self, field, message):
+        super().__init__(message)
+        self.field = field
+
+
+_KST = timezone(timedelta(hours=9))
+
+
+def field_day(value, field, label):
+    """A YYYY-MM-DD day or None for an empty field; Korean errors that name the field."""
+    text = (value or "").strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        raise FieldError(field, f"{label}는 YYYY-MM-DD로 입력하세요. 예: 2026-12-10")
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        raise FieldError(field, f"{label}가 달력에 없는 날짜입니다. 날짜를 확인하세요.") from None
+
+
+def field_clock(value, field, label):
+    text = (value or "").strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", text):
+        raise FieldError(field, f"{label}은 HH:MM(24시간)으로 입력하세요. 예: 09:30")
+    return text
+
+
+def reminder_value(original, text):
+    """The stored reminder instant for the typed Korean time; the original string when the minute is unchanged."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    try:
+        moment = datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=_KST)
+    except ValueError:
+        raise FieldError("reminder", "알림은 YYYY-MM-DD HH:MM 형식(한국 시각)으로 입력하세요. 예: 2026-12-25 09:00") from None
+    current = original.get("reminder_utc")
+    if current and datetime.fromisoformat(current).astimezone(_KST).strftime("%Y-%m-%d %H:%M") == text:
+        return current
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "0Z"
+
+
+def check_details(original, due, details, recheck, status, recheck_time):
+    """Validate every typed field in form order before any confirmation; returns the deadline change caption."""
+    _, _, change = deadline_change(original, due, details.get("due_time"))
+    field_day(details.get("internal_due"), "internal", "내부 취합 마감 날짜")
+    if (status or original["status"]) == "기다리는 중":
+        if not field_day(recheck, "recheck", "재확인 날짜"):
+            raise FieldError("recheck", "기다리는 중 상태에는 재확인 날짜가 필요합니다.")
+        try:
+            recheck_clock(recheck_time)
+        except ValueError as error:
+            raise FieldError("recheck_time", str(error)) from None
+    return change
+
+
 def deadline_change(original, due, cutoff):
     """Compare the effective day and clock used by the detail view and history."""
-    due = iso_day(due)
-    cutoff = time.fromisoformat(cutoff).strftime("%H:%M") if cutoff else None
+    due = field_day(due, "due", "실제 마감 날짜")
+    cutoff = field_clock(cutoff, "cutoff", "명시 마감 시각")
     if cutoff and not due:
-        raise ValueError("마감 시각과 함께 마감 날짜를 지정하세요.")
+        raise FieldError("cutoff", "마감 시각과 함께 마감 날짜를 지정하세요.")
     before = (original["due"], original.get("due_time") or None)
     after = (due, cutoff)
     def caption(value):
@@ -59,6 +121,32 @@ def deadline_change(original, due, cutoff):
         return f"{day} {clock or '(시각 미지정)'}" if day else "없음"
     change = f"{caption(before)} → {caption(after)}" if before != after else None
     return due, cutoff, change
+
+
+def _unchanged(store, original, title, due, cutoff, internal, details, category, check_day, clock, status, reminder,
+               auto_return):
+    """True when saving would write the values the task already has (no history, no reminder rewrite)."""
+    plan = task_plan(store, original["id"])
+    waiting = (status or original["status"]) == "기다리는 중"
+    if (title, due, category, status or original["status"], reminder) != (
+            original["title"], original["due"], original["category"], original["status"], original.get("reminder_utc")):
+        return False
+    if (cutoff, internal) != (plan.get("due_time") or None, plan.get("internal_due") or None):
+        return False
+    if waiting and (check_day, clock) != (original["recheck_date"], original.get("recheck_time")):
+        return False
+    if waiting and auto_return is not None and bool(auto_return) != auto_return_enabled(store._connection, original["id"]):
+        return False
+    if any(key.startswith("habit_") for key in details):
+        return False
+    if (details["condition"], details["completion_check"], details["priority"], details["lead_days"],
+        details.get("anchor_task"), details.get("anchor_event")) != (
+            plan.get("condition", ""), plan.get("completion_check", ""), plan.get("priority", 0),
+            plan.get("lead_days", 0), plan.get("anchor_task"), plan.get("anchor_event")):
+        return False
+    if "anchor_event_id" in details and details["anchor_event_id"] != plan.get("anchor_event_id"):
+        return False
+    return details.get("importance", original.get("importance")) == original.get("importance")
 
 
 def save_details(store,original,title,due,details,category,recheck=None,reminder=None,status=None, *, recheck_time=None, auto_return=None):
@@ -69,14 +157,15 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
     title=title.strip()
     if not title or len(title)>200 or len(category)>100 or any(ord(c)<32 for c in title):
         raise ValueError("업무명과 분류 길이를 확인하세요.")
+    check_details(original, due, details, recheck, status, recheck_time)
     due, cutoff, change = deadline_change(original, due, details.get("due_time"))
-    internal=iso_day(details.get("internal_due"))
+    internal=field_day(details.get("internal_due"), "internal", "내부 취합 마감 날짜")
     waiting = (status or original["status"]) == "기다리는 중"
-    check_day = iso_day(recheck) if waiting else None
-    if waiting and not check_day:
-        raise ValueError("기다리는 중 상태에는 재확인 날짜가 필요합니다.")
+    check_day = field_day(recheck, "recheck", "재확인 날짜") if waiting else None
     clock = recheck_clock(recheck_time) if waiting else None
     task_id=original["id"]
+    if _unchanged(store, original, title, due, cutoff, internal, details, category, check_day, clock, status, reminder, auto_return):
+        return None
     with store._write() as db:
         actual=next((t for t in store.tasks() if t["id"]==task_id),None)
         if actual != original:
@@ -92,6 +181,7 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
         if status and status != original["status"]:
             if status == "끝남":
                 db.execute("UPDATE tasks SET completed_at=? WHERE id=?",(_utc_now(),task_id))
+                close_waiting(db, task_id)
             else:
                 if original["completed_utc"]:
                     db.execute("INSERT INTO task_history(task_id,title,event,at_utc) VALUES(?,?,?,?)",

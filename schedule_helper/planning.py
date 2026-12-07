@@ -24,7 +24,7 @@ from .annual_preparation import has_annual_preparations, save_annual_preparation
 from .desktop_store import DesktopStore, _date, _documents, _title, _utc_now
 from .desktop_timing import read_workday_calendar
 from . import recurrence_schedule as repeats
-from .waiting import recheck_clock, recheck_moment, recheck_text, set_recheck_clock, waiting_join
+from .waiting import recheck_clock, recheck_moment, recheck_text, set_recheck_clock, sync_auto_return, waiting_join
 from .working_database import validate_workspace_snapshot
 
 KST = timezone(timedelta(hours=9))
@@ -329,6 +329,7 @@ class PlanningStore:
         elif cancel:
             db.execute("INSERT INTO workspace_cancelled(task_id,at_utc) VALUES (?,?)", (task_id, _utc_now()))
         db.execute("UPDATE missed_reminders SET acknowledged=1 WHERE task_id=? AND acknowledged=0", (task_id,))
+        sync_auto_return(db, task_id)
         _event(db, task_id, "연간 전환 업무 취소" if annual else "업무 취소" if cancel else "보관")
         return True
 
@@ -346,6 +347,7 @@ class PlanningStore:
             if not db.execute("DELETE FROM task_archive WHERE task_id=? AND annual_cancellation=0", (task_id,)).rowcount:
                 return False
             db.execute("DELETE FROM workspace_cancelled WHERE task_id=?", (task_id,))
+            sync_auto_return(db, task_id)
             _event(db, task_id, "보관 해제")
             record_task_change(db, task_id, before, "restore")
             return True

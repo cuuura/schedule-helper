@@ -25,7 +25,7 @@ from .workspace_metadata import (
 )
 from .habit_learning import has_habit_learning
 from .task_recommendations import adopt_schedule, normalize_schedule, read_proposal_schedules, store_proposal_schedules
-from .waiting import waiting_join
+from .waiting import close_waiting, waiting_join
 from . import voice_transcripts
 
 MAX_IMAGES = 5
@@ -382,6 +382,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 connection.execute(
                     "UPDATE tasks SET completed_at=COALESCE(completed_at,?) WHERE id=?", (_utc_now(), task_id)
                 )
+                close_waiting(connection, task_id)
                 record_task_change(connection, task_id, before, "status")
                 return True
             if task["completed_at"] is not None:

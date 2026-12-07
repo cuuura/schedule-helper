@@ -9,7 +9,7 @@ from threading import Thread
 
 from PySide6.QtCore import QDate, QDateTime, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
+    QAbstractItemView, QCheckBox, QMenu, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
     QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -125,24 +125,52 @@ def ask_first_reminder(parent, title, evidence):
     return None
 
 
-def ask_wait_settings(parent, default_text):
-    """Recheck date/time text and whether the task returns by itself at that time; None on cancel."""
+def ask_wait_settings(parent, default_text, *, clock="", auto_return=False):
+    """Recheck "date[ time]" text and whether the task returns by itself at that time; None on cancel.
+
+    The date and clock are checked inside the dialog, which stays open with the problem shown under the field.
+    """
+    from .waiting import WAIT_MODES, parse_recheck
+
     dialog = QDialog(parent)
     dialog.setWindowTitle("대기 재확인")
     layout = QFormLayout(dialog)
-    text = QLineEdit(default_text)
-    text.setAccessibleName("재확인 날짜와 선택 시각")
+    day = QLineEdit(default_text)
+    day.setAccessibleName("재확인 날짜")
+    day.setPlaceholderText("YYYY-MM-DD")
+    time_text = QLineEdit(clock or "")
+    time_text.setAccessibleName("재확인 시각")
+    time_text.setPlaceholderText("HH:MM · 선택")
     kind = QComboBox()
     kind.setAccessibleName("대기 방식")
-    from .waiting import WAIT_MODES
     kind.addItems(WAIT_MODES)
+    kind.setCurrentIndex(1 if auto_return else 0)
+    problem = QLabel()
+    problem.setObjectName("wait.error")
+    problem.setAccessibleName("대기 재확인 오류")
+    problem.setStyleSheet("color:#B42318")
+    problem.setWordWrap(True)
+    problem.hide()
     layout.addRow("대기 방식", kind)
-    layout.addRow("재확인 날짜와 선택 시각 (YYYY-MM-DD HH:MM, 한국 시각)", text)
+    layout.addRow("재확인 날짜 (YYYY-MM-DD)", day)
+    layout.addRow("재확인 시각 (HH:MM, 한국 시각 · 선택)", time_text)
+    layout.addRow(problem)
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-    buttons.accepted.connect(dialog.accept)
+
+    def accept():
+        try:
+            parse_recheck(day.text(), time_text.text())
+        except ValueError as error:
+            problem.setText(str(error))
+            problem.show()
+            (time_text if "시각" in str(error) else day).setFocus()
+            return
+        dialog.accept()
+
+    buttons.accepted.connect(accept)
     buttons.rejected.connect(dialog.reject)
     layout.addRow(buttons)
-    return (text.text(), kind.currentIndex() == 1) if dialog.exec() else None
+    return (" ".join(filter(None, (day.text().strip(), time_text.text().strip()))), kind.currentIndex() == 1) if dialog.exec() else None
 
 
 class PlanningPanel(QWidget):
@@ -328,9 +356,13 @@ class PlanningPanel(QWidget):
         archive_layout = QVBoxLayout(self.archive_view)
         archive_layout.setContentsMargins(0, 0, 0, 0)
         self.archive = _table(["업무", "보관 시각 (한국 시각)", "처리"], "보관 업무")
+        self.archive.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.archive.customContextMenuRequested.connect(self._show_archive_menu)
+        self.archive.currentCellChanged.connect(self._sync_restore_label)
         archive_layout.addWidget(self.archive, 1)
+        self.restore_button = _button("선택 업무 보관 해제", self._restore_task, "records.archiveRestore")
         archive_layout.addLayout(_row(_button("업무 보관…", self._choose_archive, "records.archiveTask"),
-                                      _button("선택 업무 보관 해제", self._restore_task, "records.archiveRestore"),
+                                      self.restore_button,
                                       _button("연결 원본 삭제…", self._delete_archive_sources,
                                               "records.archiveDeleteSources")))
         layout.addWidget(self.archive_view, 1)
@@ -676,8 +708,54 @@ class PlanningPanel(QWidget):
 
     def _restore_task(self):
         item = _selected(self.archive)
-        if item:
+        if item and item.get("annual_cancellation"):
+            self.feedback.setText("연간 전환 업무의 취소는 연간 업무의 취소 확인에서 처리합니다.")
+        elif item:
             self._run(lambda: self.planning.restore_task(item["id"]))
+
+    @staticmethod
+    def _restore_text(item):
+        return "선택 업무 취소 해제" if item and item.get("status") == "취소" else "선택 업무 보관 해제"
+
+    def _sync_restore_label(self, *_):
+        self.restore_button.setText(self._restore_text(_selected(self.archive)))
+
+    def archive_menu(self, item):
+        """The row menu of the archive list: restore, delete linked sources, delete the task for good."""
+        menu = QMenu(self.archive)
+        menu.addAction(self._restore_text(item), self._restore_task).setObjectName("records.archiveRestoreAction")
+        menu.addAction("연결 원본 삭제…", self._delete_archive_sources).setObjectName("records.archiveDeleteSourcesAction")
+        menu.addAction("영구 삭제…", self._delete_archived_task).setObjectName("records.archiveDeleteTask")
+        return menu
+
+    def _show_archive_menu(self, position):
+        row = self.archive.rowAt(position.y())
+        if row < 0:
+            return
+        self.archive.selectRow(row)
+        self.archive_menu(_selected(self.archive)).exec(self.archive.viewport().mapToGlobal(position))
+
+    def _delete_archived_task(self):
+        from . import task_deletion
+        from .desktop_store import _utc_now
+
+        item = _selected(self.archive)
+        if not item:
+            return
+        try:
+            review = task_deletion.review_archived(self.store, item["id"])
+        except (ValueError, DatabaseError) as exc:
+            self.feedback.setText(str(exc))
+            return
+        box = QMessageBox(QMessageBox.Icon.Warning, "업무 영구 삭제 확인", review["caption"],
+                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        box.button(QMessageBox.StandardButton.Yes).setText("영구 삭제")
+        box.button(QMessageBox.StandardButton.No).setText("취소")
+        if box.exec() == QMessageBox.StandardButton.Yes:
+            self._run(lambda: task_deletion.delete_archived(self.store, item["id"], review["sources"], _utc_now()) or True,
+                      "업무 1건을 영구 삭제했습니다.")
 
     def _delete_archive_sources(self):
         item = _selected(self.archive)
@@ -733,11 +811,14 @@ class PlanningPanel(QWidget):
             self.records.setHorizontalHeaderLabels(["한국 시각", "업무", "변경 전후", "복구"])
             changes = CommandService(self.store).task_change_history(self.term.text())
             _fill(self.records, changes, (lambda row: kst_minutes(row["at_utc"]), "title",
-                                   lambda row: format_change_summary(row["event"], _today()), lambda row: "처리됨" if row["closed"] else "복구…"))
+                                   lambda row: format_change_summary(row["event"], _today()), lambda row: "처리됨" if row["closed"] else "복구…" if row["restorable"] else "되돌릴 수 없음"))
+            for index, row in enumerate(changes):
+                if not row["closed"] and not row["restorable"]:
+                    self.records.item(index, 3).setToolTip(row["reason"])
         elif kind == "업무 기록":
             self.records.setHorizontalHeaderLabels(["한국 시각", "업무", "기록", "업무 번호"])
             _fill(self.records, self.planning.history(self.term.text()), (lambda row: kst_minutes(row["at_utc"]), "title",
-                                                 lambda row: localize_dates(row["event"], _today()), "task_id"))
+                                                 lambda row: localize_dates("끝남" if row["event"] == "완료" else row["event"], _today()), "task_id"))
         else:
             self.records.setHorizontalHeaderLabels(["종류", "제목", "내용", "한국 시각"])
             first = last = None
@@ -843,7 +924,9 @@ class PlanningPanel(QWidget):
         if "transaction" in item:
             from .command_store import CommandService
 
-            if not item["closed"] and self._confirm("업무 변경 복구", f"{item['title']}\n{item['event']}\n\n이 변경을 되돌릴까요?"):
+            if not item["closed"] and not item["restorable"]:
+                self.feedback.setText(item["reason"])
+            elif not item["closed"] and self._confirm("업무 변경 복구", f"{item['title']}\n{item['event']}\n\n이 변경을 되돌릴까요?"):
                 self._run(lambda: CommandService(self.store).restore_transaction(item["transaction"]), "업무 변경을 복구했습니다.")
             return
         if item.get("kind") in ("업무", "기록"):

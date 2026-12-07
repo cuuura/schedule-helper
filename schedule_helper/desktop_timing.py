@@ -346,7 +346,7 @@ def decorate_tasks(tasks: Iterable[Mapping[str, Any]], calendar: WorkdayCalendar
             if day_delta <= 0:
                 label = "처리 지연" if day_delta < 0 else "오늘 권장 완료"
         if label:
-            task["status"] = label + (" · 대기" if status == "기다리는 중" else "")
+            task["status"] = label + (" · 기다리는 중" if status == "기다리는 중" else "")
         if day and exact:
             task["due"] = datetime.combine(day, exact).isoformat()
     return result

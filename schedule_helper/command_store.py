@@ -17,7 +17,7 @@ from .command_intent import direct_user_input, explicit_user_text, explicitly_co
 from .task_chat import requested_deadlines
 from . import task_deletion
 from .task_semantics import save_deadline
-from .waiting import recheck_moment, set_recheck_clock
+from .waiting import close_waiting, recheck_moment, set_recheck_clock
 from .workspace_habit_commands import HABIT_COMMANDS, habit_command_explicit
 from .workspace_settings import TASK_NOTIFICATION_PREFIX, settings_table, write_setting
 
@@ -1178,8 +1178,11 @@ class CommandService:
             if term and _plain(term) not in _plain(title):
                 continue
             event = row["summary"] or _describe_task_change(before, after)
+            restorable = not row["closed"] and _matches_current(db, "task", row["entity_id"], row["id"], after)
             results.append(dict(transaction=row["id"], task_id=row["entity_id"], title=title,
-                                at_utc=row["occurred_utc"], event=event, closed=bool(row["closed"])))
+                                at_utc=row["occurred_utc"], event=event, closed=bool(row["closed"]),
+                                restorable=restorable,
+                                reason="" if restorable or row["closed"] else NOT_RESTORABLE))
         return results
 
     def recent_task_change(self, task_id):
@@ -1203,6 +1206,45 @@ class CommandService:
             return len(rows)
 
 
+def _recheck(snapshot):
+    state = snapshot["state"]
+    board = state["task_board"] or {}
+    if board.get("state") != "기다리는 중" or not board.get("recheck_date"):
+        return None
+    clock = (state.get("waiting_recheck_times") or {}).get("local_time")
+    return f"{board['recheck_date']} {clock}" if clock else board["recheck_date"]
+
+
+def _wait_mode(snapshot):
+    state = snapshot["state"]
+    board = state["task_board"] or {}
+    if board.get("state") != "기다리는 중":
+        return None
+    auto = state.get("waiting_auto_returns")
+    return "지정 시각까지 대기(자동 복귀)" if auto and auto.get("revision") == board.get("waiting_revision") else "회신·결재 대기"
+
+
+def _plan_changes(before, after):
+    """History lines for importance, lead days, recheck and wait mode, which the snapshots already hold."""
+    from .task_semantics import IMPORTANCE_LABELS
+
+    lines = []
+    levels = [(snapshot["state"].get("task_importance") or {}).get(
+        "level", (snapshot["state"]["task_plan"] or {}).get("priority", 0)) for snapshot in (before, after)]
+    if levels[0] != levels[1]:
+        lines.append(f"중요도 {IMPORTANCE_LABELS[levels[0]]} → {IMPORTANCE_LABELS[levels[1]]}")
+    lead = [(snapshot["state"]["task_plan"] or {}).get("lead_days", 0) for snapshot in (before, after)]
+    if lead[0] != lead[1]:
+        lines.append(f"권장 착수 {lead[0]}근무일 전 → {lead[1]}근무일 전")
+    old, new = _recheck(before), _recheck(after)
+    if old != new:
+        lines.append(f"재확인 {old or '없음'} → {new or '없음'}")
+    old, new = _wait_mode(before), _wait_mode(after)
+    if old != new and (old or new):
+        lines.append(f"대기 방식 {old or '없음'} → {new or '없음'}")
+    return lines
+
+
 def _describe_task_change(before, after):
     if before is None:
         return "업무 등록"
@@ -1219,6 +1261,7 @@ def _describe_task_change(before, after):
         new = (after["state"][table] or {}).get(field)
         if old != new:
             lines.append(f"{label} {old or '없음'} → {new or '없음'}")
+    lines.extend(_plan_changes(before, after))
     old, new = (snapshot["state"].get("notification_override") for snapshot in (before, after))
     if old != new:
         from .desktop_timing import MODE_LABELS
@@ -1228,9 +1271,26 @@ def _describe_task_change(before, after):
     return " · ".join(lines) or "업무 상세 변경"
 
 
+NOT_RESTORABLE = "이후 변경이 있어 되돌릴 수 없습니다. 더 최근 변경을 먼저 되돌리세요."
+
+
+def _matches_current(db, kind, entity_id, transaction, after):
+    """The entity still looks as this change left it; versions are ignored once later logged changes were all undone."""
+    actual = _entity_snapshot(db, kind, entity_id)
+    if _matches_snapshot(kind, actual, after):
+        return True
+    if kind != "task" or not actual or not after or db.execute(
+            """SELECT 1 FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id
+            WHERE l.entity_kind=? AND l.entity_id=? AND t.id>? AND t.undo_of IS NULL
+            AND NOT EXISTS(SELECT 1 FROM change_transactions u WHERE u.undo_of=t.id) LIMIT 1""",
+            (kind, entity_id, transaction)).fetchone():
+        return False
+    return _matches_snapshot(kind, {**actual, "version": after["version"]}, after)
+
+
 def _reverse_rows(db, rows, batch):
-    if not rows or any(not _matches_snapshot(row["entity_kind"], _entity_snapshot(db, row["entity_kind"], row["entity_id"]),
-                                              json.loads(row["after_json"])) for row in rows):
+    if not rows or any(not _matches_current(db, row["entity_kind"], row["entity_id"], row["txn"],
+                                             json.loads(row["after_json"])) for row in rows):
         raise ValueError("이후 변경이 있거나 되돌릴 수 있는 기록이 없습니다.")
     for row in rows:
         _restore_entity(db, row["entity_kind"], row["entity_id"], json.loads(row["before_json"]), json.loads(row["after_json"]))
@@ -1293,6 +1353,7 @@ def _set_status(db, task_id, status):
     state = TIMELINE_STATUS[status]
     if status == "DONE":
         db.execute("UPDATE tasks SET completed_at=COALESCE(completed_at,?) WHERE id=?", (_stamp(), task_id))
+        close_waiting(db, task_id)
     elif status == "CANCELLED":
         from .planning import PlanningStore
 

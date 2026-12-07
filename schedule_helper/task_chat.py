@@ -7,6 +7,7 @@ from uuid import uuid4
 from .command_intent import explicitly_completed
 
 from .workspace_settings import settings_table
+from .waiting import close_waiting
 
 CONTEXT_TURNS = 6
 CONTEXT_CHARS = 2400
@@ -211,6 +212,7 @@ class TaskChatStore:
                 if not explicitly_completed(chat["question"]):
                     raise ValueError("요청에서 명시한 완료를 확인할 수 없습니다.")
                 connection.execute("UPDATE tasks SET completed_at=? WHERE id=?", (now, chat["task_id"]))
+                close_waiting(connection, chat["task_id"])
                 event = "대화에서 완료 확인"
             else:
                 if day not in requested_deadlines(chat["question"], chat["original_due"]):

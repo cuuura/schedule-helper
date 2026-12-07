@@ -257,6 +257,8 @@ def _task_caption(task, state, current, zone, overdue):
         group = f"묶음 {done}/{total}" if total else "묶음 취소"
         if cancelled:
             group += f" · 취소 {cancelled}건"
+        if task.get("group_archived"):
+            group += f" · 보관 {task['group_archived']}건"
     ink = None
     if state == "끝남":
         done = datetime.fromisoformat(task["completed_utc"]).astimezone(zone).date()

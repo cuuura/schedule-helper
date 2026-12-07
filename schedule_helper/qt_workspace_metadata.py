@@ -42,6 +42,10 @@ def _choice(values):
     return field
 
 
+class _Declined(Exception):
+    """The user answered no to a confirmation inside a save dialog; the dialog stays open."""
+
+
 def _save_dialog(dialog, layout, operation):
     status = _label()
     layout.addWidget(status)
@@ -53,6 +57,8 @@ def _save_dialog(dialog, layout, operation):
     def accept():
         try:
             operation()
+        except _Declined:
+            return
         except (ValueError, DatabaseError) as error:
             status.setText(str(error))
             return
@@ -276,7 +282,9 @@ class WorkspaceMetadataPanel(QWidget):
     def _run(self, operation, notice=None):
         notice = notice or self.notice
         try:
-            operation()
+            if operation() is False:
+                notice.setText("바뀐 것이 없습니다.")
+                return
             notice.setText("저장했습니다.")
             self.refresh()
             self.changed()
@@ -318,7 +326,21 @@ class WorkspaceMetadataPanel(QWidget):
         choices = _choice((item["name"], item["id"]) for item in self.store.categories() if item["id"] != row["id"])
         choices.setAccessibleName("이동 대상 업무 구분")
         layout.addWidget(choices)
-        if _save_dialog(dialog, layout, lambda: self.store.move_category_tasks(row["id"], choices.currentData())):
+        moved = []
+
+        def move():
+            count = self.store.category_task_count(row["id"])
+            if not count:
+                raise ValueError("옮길 업무가 없습니다.")
+            if QMessageBox.question(
+                    dialog, "소속 업무 이동", f"‘{row['name']}’ 구분의 업무 {count}건을 ‘{choices.currentText()}’ 구분으로 "
+                    "옮길까요?\n업무 기록 › 변경 이력에서 업무별로 되돌릴 수 있습니다.",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                raise _Declined
+            moved.append((self.store.move_category_tasks(row["id"], choices.currentData()), choices.currentText()))
+
+        if _save_dialog(dialog, layout, move):
+            self.category_notice.setText(f"{moved[0][0]}건을 ‘{moved[0][1]}’ 구분으로 옮겼습니다.")
             self.refresh()
             self.changed()
 
@@ -408,7 +430,8 @@ def show_work_groups(parent, store, identifiers):
     def refresh():
         group = next(item for item in groups if choices.currentData() == item["id"])
         done, opened, cancelled = group["progress"]
-        progress.setText(f"{group['state']} · 완료 {done}/{done + opened}건 · 취소 {cancelled}건 · 연결 원본 {len(group['sources'])}건")
+        archived = f" · 보관 {group['archived']}건" if group.get("archived") else ""
+        progress.setText(f"{group['state']} · 끝남 {done}/{done + opened}건 · 취소 {cancelled}건{archived} · 연결 원본 {len(group['sources'])}건")
         tasks.clear()
         for task in group["tasks"]:
             tasks.addItem(" · ".join(filter(None, (task["title"], task["status"], task["due"]))))

@@ -154,3 +154,40 @@ def remove(db, task, instance, sources, current_batch, now):
         db.execute("""DELETE FROM work_groups WHERE id=?
             AND NOT EXISTS(SELECT 1 FROM task_work_groups WHERE group_id=work_groups.id)
             AND NOT EXISTS(SELECT 1 FROM work_group_sources WHERE group_id=work_groups.id)""", (group,))
+
+
+def _archived_label(db, task):
+    row = db.execute("""SELECT t.title,d.due_date,a.annual_cancellation,c.task_id IS NOT NULL AS cancelled,
+        COALESCE(b.category,'') AS category FROM task_archive a JOIN tasks t ON t.id=a.task_id
+        LEFT JOIN task_deadlines d ON d.task_id=t.id LEFT JOIN workspace_cancelled c ON c.task_id=t.id
+        LEFT JOIN task_board b ON b.task_id=t.id WHERE a.task_id=?""", (task,)).fetchone()
+    if row is None:
+        raise ValueError("보관 목록에 없는 업무는 여기서 영구 삭제할 수 없습니다.")
+    status = "취소" if row["cancelled"] or row["annual_cancellation"] else "보관"
+    return f"‘{row['title']}’ · 업무 #{task} · 마감 {row['due_date'] or '없음'} · {row['category'] or '미분류'} · {status}"
+
+
+def review_archived(store, task):
+    """The confirmation text and source scope for deleting one archived task from the archive list."""
+    from .command_store import _ensure
+
+    with store._write() as db:
+        _ensure(db)
+        label = _archived_label(db, task)
+        sources = examine(db, task)
+    return dict(sources=sources, caption=caption(label, sources))
+
+
+def delete_archived(store, task, expected_sources, now):
+    """Delete one archived task after the same scope check the chat-reviewed deletion makes."""
+    from .command_store import _ensure
+
+    with store._write() as db:
+        _ensure(db)
+        _archived_label(db, task)
+        sources = examine(db, task)
+        if sources != expected_sources:
+            raise ValueError("업무나 원본 연결이 변경되었습니다. 삭제 범위를 다시 확인하세요.")
+        instance = db.execute("SELECT instance FROM task_instances WHERE task_id=?", (task,)).fetchone()[0]
+        remove(db, task, instance, sources, -1, now)
+    store.collect_attachment_objects()

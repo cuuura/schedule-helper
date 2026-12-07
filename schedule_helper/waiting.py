@@ -109,3 +109,34 @@ def wake_timed_tasks(db, now):
         db.execute("DELETE FROM waiting_auto_returns WHERE task_id=?", (ident,))
         db.execute("""INSERT INTO task_history(task_id,title,event,at_utc)
                    VALUES(?,?,'지정 시각에 대기에서 복귀',strftime('%Y-%m-%dT%H:%M:%fZ','now'))""", (ident,title))
+
+
+def sync_auto_return(db, task_id):
+    """Keep the auto-return row on the task's current waiting revision after archive or restore."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='waiting_auto_returns'").fetchone():
+        db.execute("""UPDATE waiting_auto_returns SET revision=(SELECT waiting_revision FROM task_board WHERE task_id=?)
+            WHERE task_id=? AND EXISTS(SELECT 1 FROM task_board WHERE task_id=? AND state='기다리는 중'
+                AND waiting_revision IS NOT NULL)""", (task_id, task_id, task_id))
+
+
+def close_waiting(db, task_id):
+    """A completed task no longer waits: clear the recheck date, clock and auto return kept on its board row."""
+    row = db.execute("SELECT state,waiting_prior_state FROM task_board WHERE task_id=?", (task_id,)).fetchone()
+    if row is None or row[0] != "기다리는 중":
+        return
+    db.execute("""UPDATE task_board SET state=?,recheck_date=NULL,waiting_prior_state=NULL,waiting_revision=NULL
+        WHERE task_id=?""", (row[1] or "할 일", task_id))
+    set_auto_return(db, task_id, False)
+    set_recheck_clock(db, task_id, None)
+
+
+def parse_recheck(day_text, clock_text=""):
+    """Validate a typed recheck date and optional clock; Korean messages, returns (date, clock or None)."""
+    day_text, clock_text = (day_text or "").strip(), (clock_text or "").strip()
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day_text):
+            raise ValueError
+        day = date.fromisoformat(day_text)
+    except ValueError:
+        raise ValueError("재확인 날짜는 YYYY-MM-DD로 입력하세요. 예: 2026-12-10") from None
+    return day, recheck_clock(clock_text or None)

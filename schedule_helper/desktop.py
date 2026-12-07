@@ -832,6 +832,8 @@ class Workspace(QMainWindow):
         self.stamp.setText(f"{now.month}월 {now.day}일({'월화수목금토일'[now.weekday()]}) {now:%H:%M}")
         self.title.setText(self.section)
         summary = f"미완료 {len(active)}건  ·  확인할 항목 {review_count}건" if self.section == "통합 현황" else ""
+        if summary and (hidden_on_board := sum(not t.get("category_board", True) for t in active)):
+            summary += f"  ·  진행판에서 숨긴 구분 {hidden_on_board}건"
         from .workspace_reset import cleanup_pending
 
         reset_cleanup_waiting = cleanup_pending(self.store)
@@ -1000,7 +1002,8 @@ class Workspace(QMainWindow):
         self._dashboard_board_rows = {}
         reset(self.board_grid)
         progress = self.store.work_group_progress()
-        tasks = [dict(task, group_progress=progress.get(task.get("group_id")))
+        archived = self.store.work_group_archived()
+        tasks = [dict(task, group_progress=progress.get(task.get("group_id")), group_archived=archived.get(task.get("group_id"), 0))
                  for task in tasks if task.get("category_board", True)]
         for state in STATES:
             group = [task for task in tasks if ("끝남" if task["status"] == "완료" else task["status"]) == state]
@@ -1235,13 +1238,18 @@ class Workspace(QMainWindow):
 
     def wait_task(self, ident):
         from . import planning_ui
-        answer = planning_ui.ask_wait_settings(self, (today()+timedelta(days=1)).isoformat())
+        from .waiting import auto_return_enabled, parse_recheck
+        current = next((task for task in self.store.tasks() if task["id"] == ident), None)
+        waiting = current is not None and current["status"] == "기다리는 중" and current["recheck_date"]
+        answer = planning_ui.ask_wait_settings(
+            self, current["recheck_date"] if waiting else (today()+timedelta(days=1)).isoformat(),
+            clock=(current.get("recheck_time") or "") if waiting else "",
+            auto_return=bool(waiting and auto_return_enabled(self.store._connection, ident)))
         if answer:
             value, auto_return = answer
             try:
-                day, _, clock = value.strip().partition(" ")
-                if not self.planning.set_waiting(ident, date.fromisoformat(day), recheck_time=clock.strip(),
-                                                 auto_return=auto_return):
+                day, clock = parse_recheck(*value.strip().partition(" ")[::2])
+                if not self.planning.set_waiting(ident, day, recheck_time=clock, auto_return=auto_return):
                     QMessageBox.information(self, "대기 재확인", "완료했거나 보관한 업무는 대기로 전환할 수 없습니다.")
                 self.refresh()
             except ValueError as error:

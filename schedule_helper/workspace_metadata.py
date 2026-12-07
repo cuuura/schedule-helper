@@ -240,8 +240,9 @@ def set_task_category(db, task_id, category_id):
     if db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
         raise ValueError("업무를 찾을 수 없습니다.")
     name = _category(db, category_id)["name"] if category_id is not None else ""
-    db.execute("""INSERT INTO task_board(task_id,state,category) VALUES (?,'할 일',?)
-        ON CONFLICT(task_id) DO UPDATE SET category=excluded.category""", (task_id, name))
+    # An upsert makes the category-sync trigger inherit ABORT, so an existing row is updated on its own.
+    if not db.execute("UPDATE task_board SET category=? WHERE task_id=?", (name, task_id)).rowcount:
+        db.execute("INSERT INTO task_board(task_id,state,category) VALUES (?,'할 일',?)", (task_id, name))
 
 
 def _fold(value):
@@ -475,8 +476,8 @@ class WorkspaceMetadata(HabitLearning):
             if row is None:
                 return False
             if archive:
-                db.execute("UPDATE work_categories SET archived=1 WHERE id=?", (category_id,))
-                return True
+                return db.execute("UPDATE work_categories SET archived=1 WHERE id=? AND archived=0",
+                                  (category_id,)).rowcount == 1
             used = any(db.execute(f"SELECT 1 FROM {table} WHERE category=? LIMIT 1", (row[0],)).fetchone()
                        for table in ("annual_observations", "annual_decisions", "habit_proposals"))
             used |= db.execute("""SELECT 1 FROM work_category_tasks WHERE category_id=?
@@ -504,8 +505,25 @@ class WorkspaceMetadata(HabitLearning):
             if not db.execute("SELECT 1 FROM work_categories WHERE id=?", (source_id,)).fetchone():
                 raise ValueError("업무 구분을 찾을 수 없습니다.")
             name = _category(db, target_id)["name"]
-            return db.execute("""UPDATE task_board SET category=? WHERE task_id IN (
-                SELECT task_id FROM work_category_tasks WHERE category_id=?)""", (name, source_id)).rowcount
+            from .command_store import record_task_change, task_change_before
+            from .desktop_store import _utc_now
+
+            moved = [row[0] for row in db.execute("""SELECT task_id FROM work_category_tasks WHERE category_id=?
+                ORDER BY task_id""", (source_id,))]
+            for task_id in moved:
+                before = task_change_before(db, task_id)
+                db.execute("UPDATE task_board SET category=? WHERE task_id=?", (name, task_id))
+                db.execute("INSERT INTO task_history(task_id,title,event,at_utc) SELECT id,title,?,? FROM tasks WHERE id=?",
+                           ("구분 이동 · " + (before["state"]["task_board"] or {}).get("category", "") + " → " + name,
+                            _utc_now(), task_id))
+                record_task_change(db, task_id, before, "category-move")
+            return len(moved)
+
+    def category_task_count(self, category_id):
+        if not has_workspace_metadata(self._connection):
+            return 0
+        return self._connection.execute("SELECT COUNT(*) FROM work_category_tasks WHERE category_id=?",
+                                        (category_id,)).fetchone()[0]
 
     def work_group_for_source(self, source_id):
         groups = self.work_groups_for_source(source_id)
@@ -526,31 +544,44 @@ class WorkspaceMetadata(HabitLearning):
         if not group:
             return None
         tasks = [dict(row) for row in db.execute("""SELECT t.id,t.title,d.due_date AS due,
-            CASE WHEN x.task_id IS NOT NULL OR a.annual_cancellation=1 THEN '취소' WHEN t.completed_at IS NOT NULL THEN '끝남'
-            ELSE COALESCE(b.state,'할 일') END AS status
+            CASE WHEN x.task_id IS NOT NULL OR a.annual_cancellation=1 THEN '취소' WHEN a.task_id IS NOT NULL THEN '보관'
+            WHEN t.completed_at IS NOT NULL THEN '끝남' ELSE COALESCE(b.state,'할 일') END AS status
             FROM task_work_groups g JOIN tasks t ON t.id=g.task_id LEFT JOIN task_board b ON b.task_id=t.id
             LEFT JOIN task_deadlines d ON d.task_id=t.id LEFT JOIN workspace_cancelled x ON x.task_id=t.id
             LEFT JOIN task_archive a ON a.task_id=t.id
             WHERE g.group_id=? ORDER BY t.id""", (group_id,))]
         done = sum(row["status"] == "끝남" for row in tasks)
         cancelled = sum(row["status"] == "취소" for row in tasks)
-        opened = len(tasks) - done - cancelled
+        archived = sum(row["status"] == "보관" for row in tasks)
+        opened = len(tasks) - done - cancelled - archived
         sources = [row[0] for row in db.execute("""SELECT DISTINCT g.request_id FROM work_group_sources g
             WHERE g.group_id=? AND NOT EXISTS (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=g.request_id)
             ORDER BY g.request_id""", (group_id,))]
-        state = "진행 중" if opened else "끝남" if done else "취소" if cancelled else "등록 전"
-        return {**dict(group), "tasks": tasks, "sources": sources, "state": state, "progress": (done, opened, cancelled)}
+        state = ("진행 중" if opened else "끝남" if done else "취소" if cancelled else "보관" if archived else "등록 전")
+        return {**dict(group), "tasks": tasks, "sources": sources, "state": state, "progress": (done, opened, cancelled),
+                "archived": archived}
 
     def work_group_progress(self):
         if not has_workspace_metadata(self._connection):
             return {}
-        return {group: (done, count - cancelled, cancelled) for group, done, count, cancelled in self._connection.execute(
-            """SELECT g.group_id,SUM(t.completed_at IS NOT NULL AND x.task_id IS NULL AND COALESCE(a.annual_cancellation,0)=0),
-                COUNT(*),SUM(x.task_id IS NOT NULL OR COALESCE(a.annual_cancellation,0)=1)
+        return {group: (done, count - cancelled - archived, cancelled)
+                for group, done, count, cancelled, archived in self._connection.execute(
+            """SELECT g.group_id,SUM(t.completed_at IS NOT NULL AND a.task_id IS NULL),
+                COUNT(*),SUM(x.task_id IS NOT NULL OR COALESCE(a.annual_cancellation,0)=1),
+                SUM(a.task_id IS NOT NULL AND x.task_id IS NULL AND a.annual_cancellation=0)
                 FROM task_work_groups g JOIN tasks t ON t.id=g.task_id
                 LEFT JOIN task_archive a ON a.task_id=t.id
                 LEFT JOIN workspace_cancelled x ON x.task_id=t.id GROUP BY g.group_id""",
         )}
+
+    def work_group_archived(self):
+        """Archived (not cancelled) task counts per group; the progress counts leave them out."""
+        if not has_workspace_metadata(self._connection):
+            return {}
+        return dict(self._connection.execute(
+            """SELECT g.group_id,COUNT(*) FROM task_work_groups g JOIN task_archive a ON a.task_id=g.task_id
+                LEFT JOIN workspace_cancelled x ON x.task_id=g.task_id
+                WHERE x.task_id IS NULL AND a.annual_cancellation=0 GROUP BY g.group_id"""))
 
     def work_habits(self):
         self.initialize_metadata()
