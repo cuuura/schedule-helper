@@ -12,7 +12,7 @@ except ImportError:
     QApplication = None
 
 
-from ui_ids import preset_option
+from ui_ids import nav_action, preset_option
 
 
 @unittest.skipIf(QApplication is None, "Qt requires PySide6")
@@ -58,47 +58,69 @@ class GeneralPreferencesTests(unittest.TestCase):
     def test_narrow_settings_show_a_field_error_under_the_field_when_scrolled(self):
         from schedule_helper.desktop import Workspace, apply_theme
         from schedule_helper.desktop_store import DesktopStore
-        from PySide6.QtWidgets import QLineEdit, QScrollArea
+        from PySide6.QtWidgets import QScrollArea
 
         app = QApplication.instance() or QApplication(["general-feedback", "-platform", "offscreen"])
         apply_theme(app)
         with TemporaryDirectory() as folder, DesktopStore(Path(folder) / "settings.sqlite") as store:
             workspace = Workspace(store)
-            workspace.resize(680, 760)  # the page footer (change line, undo scope) takes about 50 px; the AI가 바꿀 때 effect line about 40 px
-            workspace.navigate("설정")
+            workspace.clock.stop()
+            workspace.resize(680, 760)
             workspace.show()
-            app.processEvents()
-            panel = workspace.preferences_panel
-            scroll = workspace.findChild(QScrollArea, "preferencesScroll")
-            disclosure = panel.findChild(QToolButton, "prefs.sectionToggle.notify")
-            self.assertTrue(scroll.viewport().rect().contains(disclosure.mapTo(scroll.viewport(), disclosure.rect().center())))
-            QTest.keyClick(disclosure, Qt.Key_Space)
-            # Wait for the newly visible group to update the scroll range, and
-            # constrain the viewport independently of platform font metrics.
-            scroll.setMaximumHeight(240)
-            app.processEvents()
-            stages = next(field for field in panel.findChildren(QLineEdit) if field.accessibleName() == "적극적 알림 마감 전 분")
-            self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
-            scroll.ensureWidgetVisible(stages)
-            self.assertGreater(scroll.verticalScrollBar().value(), 0)
-            self.assertTrue(scroll.viewport().rect().contains(stages.mapTo(scroll.viewport(), stages.rect().center())))
-            stages.setText("X")
-            stages.editingFinished.emit()
-            app.processEvents()
-            error = panel.findChild(QLabel, "prefs.error.stages")
-            self.assertTrue(error.isVisible())
-            self.assertIn("쉼표", error.text())
-            # The error sits directly under its field, so it scrolls into view with the field.
-            self.assertEqual(error.parentWidget(), stages.parentWidget())
-            self.assertGreater(error.mapTo(stages.parentWidget(), error.rect().topLeft()).y(), 0)
-            scroll.ensureWidgetVisible(error)
-            self.assertTrue(scroll.viewport().rect().contains(error.mapTo(scroll.viewport(), error.rect().center())))
-            self.assertEqual(stages.text(), "X")
-            self.assertIsNone(store.get_setting("notification_aggressive_minutes"))
-            self.assertGreater(scroll.verticalScrollBar().value(), 0)
-            workspace.close()
-            workspace.deleteLater()
-            QCoreApplication.sendPostedEvents(workspace, QEvent.Type.DeferredDelete)
+            try:
+                nav_action(workspace, "settings").trigger()
+                app.processEvents()
+                panel = workspace.preferences_panel
+                scroll = workspace.findChild(QScrollArea, "preferencesScroll")
+                viewport = scroll.viewport()
+                scrollbar = scroll.verticalScrollBar()
+
+                def bounds(widget):
+                    return widget.rect().translated(widget.mapTo(viewport, widget.rect().topLeft()))
+
+                disclosure = panel.findChild(QToolButton, "prefs.sectionToggle.notify")
+                for _ in range(4):
+                    if viewport.rect().contains(bounds(disclosure).center()):
+                        break
+                    QTest.keyClick(scrollbar, Qt.Key_PageDown)
+                    app.processEvents()
+                self.assertTrue(viewport.rect().contains(bounds(disclosure).center()))
+                QTest.mouseClick(disclosure, Qt.MouseButton.LeftButton)
+                app.processEvents()
+                stages = panel.findChild(QLineEdit, "prefs.stages")
+                self.assertTrue(stages.isVisible())
+                stages.setFocus()
+                app.processEvents()
+                # Scroll so the field is visible at the bottom of the actual viewport.
+                scrollbar.setValue(scrollbar.value() + bounds(stages).bottom() - viewport.rect().bottom() + 1)
+                self.assertTrue(viewport.rect().contains(bounds(stages)))
+                QTest.keyClick(stages, Qt.Key_A, Qt.KeyboardModifier.ControlModifier)
+                QTest.keyClicks(stages, "X")
+                QTest.keyClick(stages, Qt.Key_Return)
+                QTest.qWait(20)
+                error = panel.findChild(QLabel, "prefs.error.stages")
+                self.assertTrue(error.isVisible())
+                self.assertIn("쉼표", error.text())
+                self.assertEqual(error.parentWidget(), stages.parentWidget())
+                self.assertGreater(bounds(error).top(), bounds(stages).bottom())
+                self.assertTrue(viewport.rect().contains(bounds(stages)))
+                self.assertTrue(viewport.rect().contains(bounds(error)), (bounds(error), viewport.rect()))
+                work_end_hint = panel.findChild(QLabel, "prefs.workEndHint")
+                self.assertTrue(work_end_hint.isVisible())
+                self.assertGreaterEqual(work_end_hint.height(), work_end_hint.heightForWidth(work_end_hint.width()))
+                self.assertEqual(stages.accessibleDescription(), error.text())
+                self.assertEqual(stages.text(), "X")
+                self.assertIsNone(store.get_setting("notification_aggressive_minutes"))
+
+                QTest.keyClick(stages, Qt.Key_A, Qt.KeyboardModifier.ControlModifier)
+                QTest.keyClicks(stages, "240,90,15")
+                QTest.keyClick(stages, Qt.Key_Return)
+                self.assertTrue(error.isHidden())
+                self.assertEqual(store.get_setting("notification_aggressive_minutes"), "240,90,15")
+            finally:
+                workspace.close()
+                workspace.deleteLater()
+                QCoreApplication.sendPostedEvents(workspace, QEvent.Type.DeferredDelete)
 
     def test_updates_from_the_setup_wizard_and_new_tasks_show_in_the_existing_settings_panel(self):
         from unittest.mock import patch

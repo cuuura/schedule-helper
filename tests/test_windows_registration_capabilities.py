@@ -23,6 +23,21 @@ class WindowsRegistrationCapabilitiesTests(TestCase):
                 with self.assertRaisesRegex(ValueError, 'capability profile rejected'):
                     smoke.inspect_registration(binary, Path(folder))
 
+    def test_release_probe_runs_synthetic_account_routing_on_the_same_binary(self):
+        from windows_python import codex_preflight_auth_smoke
+
+        evidence = {"routing_notifications": 1, "source_sends": 0, "model_turns": 0}
+        with (TemporaryDirectory() as folder, patch.object(smoke, 'inspect_restricted_session'),
+              patch.object(codex_preflight_auth_smoke, 'run', return_value=evidence) as routing):
+            binary = Path(folder) / 'codex.exe'
+            result = smoke.inspect_registration(binary, Path(folder), synthetic_routing=True)
+            routing.assert_called_once_with(binary)
+            self.assertEqual(result['synthetic_account_routing'], evidence)
+            self.assertFalse(result['live_registration_verified'])
+            routing.side_effect = RuntimeError('routing rejected')
+            with self.assertRaisesRegex(RuntimeError, 'routing rejected'):
+                smoke.inspect_registration(binary, Path(folder), synthetic_routing=True)
+
     def test_success_is_source_free_and_distinct_from_actual_registration(self):
         with TemporaryDirectory() as folder, patch.object(smoke, 'inspect_restricted_session') as check:
             result = smoke.inspect_registration(Path(folder) / 'codex.exe', Path(folder))

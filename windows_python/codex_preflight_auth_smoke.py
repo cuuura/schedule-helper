@@ -123,8 +123,8 @@ def run(binary):
                                                       require_subscription=True)
             assert "account/read" in methods and "thread/settings/update" in methods and notices
             assert backend.routing_requests and backend.unexpected_posts == 0
-            print(json.dumps({"cli_version": capability.SUPPORTED_VERSION, "synthetic_preflight_verified": True,
-                              "routing_notifications": len(notices), "model_turns": 0, "source_sends": 0}))
+            return {"cli_version": capability.SUPPORTED_VERSION, "synthetic_preflight_verified": True,
+                    "routing_notifications": len(notices), "model_turns": 0, "source_sends": 0}
         finally:
             backend.shutdown()
             worker.join()
@@ -133,4 +133,4 @@ def run(binary):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--binary", required=True, type=lambda value: Path(value).resolve(strict=True))
-    run(cli.parse_args().binary)
+    print(json.dumps(run(cli.parse_args().binary)))

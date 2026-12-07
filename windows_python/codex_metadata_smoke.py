@@ -207,18 +207,22 @@ def _inspect_profile(binary, project, env):
     }
 
 
-def inspect_registration(binary, root):
+def inspect_registration(binary, root, *, synthetic_routing=False):
     """Exercise the production restrictions without credentials, material or a model turn."""
     with TemporaryDirectory(dir=root) as location:
         work = Path(location)
         profile = work / "registration-profile"
         profile.mkdir()
         inspect_restricted_session(binary, profile, work, Deadline(90, None))
-    return {"outcome": "signed_out_capability_check", "version": VERSION, "binary_sha256": BINARY_DIGEST,
-            "source_payloads_sent": 0, "model_turns_requested": 0, "live_registration_verified": False}
+    result = {"outcome": "signed_out_capability_check", "version": VERSION, "binary_sha256": BINARY_DIGEST,
+              "source_payloads_sent": 0, "model_turns_requested": 0, "live_registration_verified": False}
+    if synthetic_routing:
+        from . import codex_preflight_auth_smoke
+        result["synthetic_account_routing"] = codex_preflight_auth_smoke.run(binary)
+    return result
 
 
-def run(report_path, *, registration=False):
+def run(report_path, *, registration=False, synthetic_routing=False):
     _require(sys.platform == "win32", "Windows is required to verify the official CLI publisher")
     with TemporaryDirectory(prefix="ScheduleHelper-Codex-Metadata-", ignore_cleanup_errors=True) as directory:
         root = Path(directory)
@@ -235,7 +239,7 @@ def run(report_path, *, registration=False):
             _require(login_code == 1 and "Not logged in" in {line.strip() for line in login_lines},
                      "Isolated CLI signed-out state was not confirmed")
             if registration:
-                result = inspect_registration(binary, root)
+                result = inspect_registration(binary, root, synthetic_routing=synthetic_routing)
                 with report_path.open("x", encoding="utf-8") as report:
                     json.dump(result, report, indent=2)
                 print(json.dumps(result, indent=2))
@@ -262,5 +266,9 @@ if __name__ == "__main__":
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--registration-capabilities", action="store_true",
                         help="Test the production registration restrictions with a signed-out profile")
+    parser.add_argument("--synthetic-account-routing", action="store_true",
+                        help="Also check account routing with a disposable synthetic account and loopback responder")
     args = parser.parse_args()
-    run(args.report, registration=args.registration_capabilities)
+    if args.synthetic_account_routing and not args.registration_capabilities:
+        parser.error("--synthetic-account-routing requires --registration-capabilities")
+    run(args.report, registration=args.registration_capabilities, synthetic_routing=args.synthetic_account_routing)

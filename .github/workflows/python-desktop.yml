@@ -46,8 +46,8 @@ jobs:
           if ($LASTEXITCODE -or $languages -notcontains 'eng' -or $languages -notcontains 'kor') {
             throw 'Offline OCR did not expose both English and Korean'
           }
-      - name: Verify the signed Windows Codex registration capability profile without a model turn
-        run: python -m windows_python.codex_metadata_smoke --registration-capabilities --report "$env:RUNNER_TEMP/codex-registration-capabilities.json"
+      - name: Verify signed-out and synthetic account routing with the official Windows Codex CLI
+        run: python -m windows_python.codex_metadata_smoke --registration-capabilities --synthetic-account-routing --report "$env:RUNNER_TEMP/codex-registration-capabilities.json"
       - name: Verify Python data, CLI and UI regression suite
         env:
           SCHEDULEHELPER_REQUIRE_TESSERACT: '1'

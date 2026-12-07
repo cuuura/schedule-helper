@@ -6,6 +6,10 @@
 
 Codex·Claude Code 연결 버튼, 진행 표시, 지원용 진단 복사와 공식 CLI 무자료 확인 범위는 [에이전트 연결 시험 기록](docs/qa/CLAUDE-21309-REGISTRATION.md)에 정리했다.
 
+## RC21 후속 회귀 수정
+
+Linux 독립 Python 3.12.14에서 `QT_QPA_PLATFORM=offscreen python -m windows_python.test_suite`로 전체 781건을 실행해 778건 통과, 실패 0건, 건너뜀 3건을 확인했다. 한국어 OCR 데이터, Windows 명명 파이프·패키지 식별, Windows Job 핸들이 필요한 세 시험은 이 환경에서 실행되지 않았다. 일반 설정의 오류 표시와 Windows 시작프로그램 모형 회귀를 수정했다. 서명된 공식 Windows Codex CLI를 사용하는 배포 전 검사에 합성 계정 라우팅을 추가했다. 이 수정본의 Windows 빌드 및 실구독 등록은 미검증이다. [재현·검증 기록](docs/qa/RC21-SETTINGS-REGRESSION.md)
+
 ## RC21 Codex 로그인 후 빠른 입력 미전송 수정
 
 공식 Linux Codex 0.174.0과 폐기용 합성 프로필로 계정 조회 응답 앞뒤에 도착하는 작업공간 준비 알림을 재현했다. 수정 후 무자료 사전 점검이 완료됐고, 별도 합성 등록 시험에서는 같은 절차를 통과해 1건 전송·등록 후 DB 재개방 시 달력에 1건이 남았다. 설정과 진단은 로그인, 사전 점검, 실제 전송 시도, 응답 수신, 저장 결과를 구분한다. RC21의 사용자 로그에는 당시 실패한 요청과 알림 종류가 없어 사용자 PC의 원인까지 확정하지 못했다. 수정본의 Windows 실구독 등록은 미검증이다. [시나리오·재현 명령·시험 결과](docs/qa/RC21-CODEX-PREFLIGHT.md)
