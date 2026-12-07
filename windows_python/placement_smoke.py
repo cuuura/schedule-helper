@@ -921,13 +921,19 @@ def mode_drag_probe(root: Path, mode: str) -> dict:
                 result["header_after_drop"] = list(header)
                 if native.work_area() != baseline:
                     raise AssertionError("edge-fold dragging changed the work area")
-                native.move_to(header[0] + 60, header[1] + 14)  # unfold over the tab, fold away from it
-                native.until(overlay.body.isVisible, "the body did not unfold over the tab")
+                # PV-02: the pointer is still over the tab after the drop, so the body stays folded; far away it
+                # unfolds after the delay, flush under the tab; back over the panel it folds again.
+                native.pump(0.6)
+                if overlay.body.isVisible():
+                    raise AssertionError("the body unfolded while the pointer was still over the tab")
+                native.move_to(screen_right - 100, native.top + 60)
+                native.until(overlay.body.isVisible, "the body did not unfold away from the tab")
+                header = native.rect(header_hwnd)
                 body = native.rect(body_hwnd)
                 if abs(body[0] - header[0]) > 1 or abs(body[1] - header[3]) > 1:
                     raise AssertionError(f"unfolded body is not under the tab: {header} {body}")
-                native.move_to(screen_right - 100, native.top + 60)
-                native.until(lambda: not overlay.body.isVisible(), "the body did not fold away")
+                native.move_to(header[0] + 60, header[1] + 14)
+                native.until(lambda: not overlay.body.isVisible(), "the body did not fold over the panel")
                 result["fold_unfold"] = True
                 native.pump(0.3)
                 before = native.rect(header_hwnd)  # Esc restores the tab
