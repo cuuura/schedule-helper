@@ -256,7 +256,7 @@ def parse_typed_date(text, reference):
     """A date typed by hand as (date, year_assumed), or None when it is not a recognised form.
 
     Accepts 2027-01-05, 2027/1/5, 2027.1.5, "2027년 1월 5일" and, without a year, 1/5, 1.5, "1월 5일" (the year of
-    ``reference``). A date that does not exist (2027-02-30) is None.
+    ``reference``, or the next year when that day has already passed). A date that does not exist (2027-02-30) is None.
     """
     import unicodedata
 
@@ -267,7 +267,13 @@ def parse_typed_date(text, reference):
             return date(*map(int, match.groups())), False
         match = _TYPED_YEARLESS.fullmatch(value)
         if match:
-            return date(reference.year, int(match[1]), int(match[2])), True
+            day = date(reference.year, int(match[1]), int(match[2]))
+            if day < reference:  # 1월 5일 said in December means next January (same rule as the chat, CH-01)
+                try:
+                    day = day.replace(year=day.year + 1)
+                except ValueError:
+                    pass
+            return day, True
     except ValueError:
         return None
     return None

@@ -28,8 +28,9 @@ class TypedDateTests(TestCase):
     def test_di06_accepted_forms(self):
         for text, expected in (("2027-01-05", (date(2027, 1, 5), False)), ("2027/1/5", (date(2027, 1, 5), False)),
                                ("2027.1.5", (date(2027, 1, 5), False)), ("2027년 1월 5일", (date(2027, 1, 5), False)),
-                               ("2027년1월5일", (date(2027, 1, 5), False)), ("1/5", (date(2026, 1, 5), True)),
-                               ("12월 25일", (date(2026, 12, 25), True)), ("１／５", (date(2026, 1, 5), True))):
+                               ("2027년1월5일", (date(2027, 1, 5), False)), ("1/5", (date(2027, 1, 5), True)),
+                               ("12월 25일", (date(2026, 12, 25), True)), ("12/8", (date(2026, 12, 8), True)),
+                               ("１／５", (date(2027, 1, 5), True)), ("2025-01-05", (date(2025, 1, 5), False))):
             self.assertEqual(parse_typed_date(text, self.ref), expected, text)
 
     def test_di06_refused_forms(self):
@@ -99,14 +100,13 @@ class ManualDialogTests(QtBase):
         self.assertEqual(tuple(seen["result"]), ("올해 일", "2026-12-25"))
         self.assertEqual(seen["asked"], [])
 
-    def test_di06_a_yearless_past_day_asks_first(self):
-        seen = self._drive("지난 일", "1/5", answers=[False])
-        self.assertIsNone(seen["result"])
-        self.assertEqual(len(seen["asked"]), 1)
-        self.assertIn("이미 지난 날짜", seen["asked"][0])
-        self.assertIn("2026", seen["asked"][0])
-        again = self._drive("지난 일", "1/5", answers=[True])
-        self.assertEqual(tuple(again["result"]), ("지난 일", "2026-01-05"))
+    def test_di06_a_yearless_past_day_means_next_year_without_asking(self):
+        seen = self._drive("내년 일", "1/5")
+        self.assertEqual(tuple(seen["result"]), ("내년 일", "2027-01-05"))
+        self.assertEqual(seen["asked"], [])
+        full = self._drive("지난 일", "2026-01-05", answers=[False])
+        self.assertIsNone(full["result"])
+        self.assertEqual(full["asked"], ["이미 지난 날짜입니다. 이대로 등록할까요?"])
 
     def test_di06_bad_input_stays_in_the_form(self):
         for due, clock, fragment in (("내일", "", "YYYY-MM-DD"), ("2027-02-30", "", "YYYY-MM-DD"),
@@ -166,6 +166,9 @@ class ManualDialogTests(QtBase):
         self.assertEqual(next(t for t in self.store.tasks() if t["id"] == task)["memo"], "담당자 김OO\n연락처 확인")
         hits = self.plan.search("연락처")
         self.assertIn(task, [row["id"] for row in hits if row["kind"] == "업무"])
+        self.assertTrue(all(row["detail"].endswith("· 메모에서 찾음") for row in hits if row["kind"] == "업무" and row["id"] == task))
+        by_title = [row for row in self.plan.search("행사") if row["kind"] == "업무" and row["id"] == task]
+        self.assertTrue(by_title and not any("메모에서" in row["detail"] for row in by_title))
         from schedule_helper.command_store import CommandService
         commands = CommandService(self.store)
         self.assertIn("메모 추가", next(row for row in commands.task_change_history() if row["transaction"] == transaction)["event"])

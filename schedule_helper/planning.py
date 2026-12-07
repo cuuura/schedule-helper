@@ -959,7 +959,9 @@ class PlanningStore:
                     )
             )
             SELECT * FROM (
-                SELECT '업무' kind,id,title,category || ' · ' || status detail,created_at at FROM scoped
+                SELECT '업무' kind,id,title,category || ' · ' || status || CASE WHEN :term<>'' AND NOT kmatch(
+                    COALESCE(title,'')||' '||COALESCE(category,''),:tokens) THEN ' · 메모에서 찾음' ELSE '' END detail,
+                    created_at at FROM scoped
                 WHERE :term='' OR kmatch(COALESCE(title,'')||' '||COALESCE(category,'')||' '||COALESCE(memo,''),:tokens)
                 UNION ALL SELECT '기록',h.task_id,h.title,h.event,h.at_utc FROM task_history h
                     WHERE (NOT :filtered OR EXISTS (SELECT 1 FROM scoped s WHERE s.id=h.task_id))
