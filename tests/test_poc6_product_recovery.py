@@ -193,48 +193,6 @@ class ProductCrashRecoveryTests(unittest.TestCase):
         self.assertEqual(record["memo"], MEMO)
         self.assertEqual(record["images"], [CAPTURE])
 
-    @unittest.skipUnless(HAS_QT, "requires PySide6 for production quick input")
-    def test_kill_with_provider_pending_preserves_source_without_invented_proposals(self):
-        self.interrupt("before-receipt")
-        self.assertEqual(self.restart(), {})
-        with DesktopStore(self.db) as store:
-            record = store.source(self.source_id)
-            self.assert_original(record)
-            self.assertEqual(record["state"], "pending")
-            self.assertFalse(record["has_receipt"])
-            self.assertEqual(record["proposals"], [])
-            self.assertEqual(store.tasks(), [])
-        self.assertEqual((self.folder / "engine.log").read_text(encoding="utf-8").splitlines(), ["initial-analysis"])
-
-    @unittest.skipUnless(HAS_QT, "requires PySide6 for production quick input")
-    def test_kill_after_raw_receipt_replays_on_restart_and_approves_once(self):
-        self.interrupt("after-receipt")
-        with DesktopStore(self.db) as store:
-            record = store.source(self.source_id)
-            self.assert_original(record)
-            self.assertTrue(record["has_receipt"])
-            self.assertEqual(record["state"], "pending")
-            self.assertEqual(store.tasks(), [])
-        self.assertEqual(self.restart(), {str(self.source_id): "applied"})
-        self.assertEqual(self.restart(), {})
-        with DesktopStore(self.db) as store:
-            record = store.source(self.source_id)
-            self.assert_original(record)
-            self.assertEqual(record["state"], "ready")
-            self.assertFalse(record["has_receipt"])
-            self.assertEqual([item["title"] for item in record["proposals"]], [item["title"] for item in PROPOSALS])
-            self.assertTrue(record["proposals"][0]["date_grounded"])
-            self.assertTrue(record["proposals"][1]["deadline_omitted"])
-            self.assertEqual(store.tasks(), [])
-            self.assertEqual(store.approve(self.source_id, [0, 1], CONFIRMED_DATES), 2)
-        self.assertEqual(self.restart(), {})
-        with DesktopStore(self.db) as store:
-            self.assert_original(store.source(self.source_id))
-            self.assertEqual(store.approve(self.source_id, [0, 1], CONFIRMED_DATES), 0)
-            self.assertEqual([item["title"] for item in store.tasks()], [item["title"] for item in PROPOSALS])
-            self.assertEqual([item["due"] for item in store.tasks()], ["2028-02-29", None])
-            self.assertTrue(all(store.linked_sources(item["id"])[0]["id"] == self.source_id for item in store.tasks()))
-        self.assertEqual((self.folder / "engine.log").read_text(encoding="utf-8").splitlines(), ["initial-analysis"])
 
     def test_kill_inside_real_approval_transaction_rolls_back_tasks_links_and_markers(self):
         with DesktopStore(self.db) as store:

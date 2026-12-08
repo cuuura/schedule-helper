@@ -233,26 +233,6 @@ class InputAttachFixesTests(unittest.TestCase):
         self.assertEqual(len(self.record(dialog)["documents"]), 1)
 
     # IA-05 -----------------------------------------------------------------------------------------------------
-    def test_ia05_adding_during_analysis_gives_the_same_notice(self):
-        dialog = self.quick()
-        dialog.cancel = threading.Event()
-        self.addCleanup(setattr, dialog, "cancel", None)
-        notice = "분석이 끝난 뒤 자료를 추가하세요."
-        with patch("schedule_helper.qt_input.QFileDialog.getOpenFileNames", return_value=([], "")) as chooser:
-            dialog.message.setText("")
-            dialog.attach()
-            self.assertEqual(dialog.message.text(), notice)
-            chooser.assert_not_called()
-        dialog.message.setText("")
-        self.clipboard.setText("붙여넣는 글")
-        self.paste(dialog)
-        self.assertEqual(dialog.message.text(), notice)
-        dialog.message.setText("")
-        mime = QMimeData()
-        mime.setUrls([QUrl.fromLocalFile(str(self.write("a.txt", "본문")))])
-        self.clipboard.setMimeData(mime)
-        self.paste(dialog)
-        self.assertEqual(dialog.message.text(), notice)
 
     # IA-06 -----------------------------------------------------------------------------------------------------
     def _drag(self, widget, mime, kind="enter"):
@@ -303,18 +283,6 @@ class InputAttachFixesTests(unittest.TestCase):
         self.assertIn("지원하지 않는 형식", dialog.message.text())
         self.assertIn(".docx", dialog.message.text())
 
-    def test_ia06_dropped_text_becomes_the_source_and_analysis_blocks_drops(self):
-        dialog = self.quick()
-        mime = QMimeData()
-        mime.setText("끌어 놓은 글")
-        self._drag(dialog.original.viewport(), mime, "drop")
-        self.assertEqual(self.record(dialog)["input"], "끌어 놓은 글")
-        dialog.cancel = threading.Event()
-        self.addCleanup(setattr, dialog, "cancel", None)
-        dialog.message.setText("")
-        self._drag(dialog, self._urls(self.write("분석 중.txt", "본문")), "drop")
-        self.assertEqual(dialog.message.text(), "분석이 끝난 뒤 자료를 추가하세요.")
-        self.assertEqual(len(self.record(dialog)["documents"]), 0)
 
     # IA-07 -----------------------------------------------------------------------------------------------------
     def test_ia07_a_failed_file_does_not_stop_the_rest(self):
@@ -564,11 +532,6 @@ class InputAttachFixesTests(unittest.TestCase):
         healthy = self.store.create_source("연결 없는 자료")
         self.assertFalse(self.quick(healthy).findChild(QLabel, "quick.brokenSources").isVisible())
 
-    def test_ia18_changed_original_blocks_analysis_with_the_way_out(self):
-        source = self._linked()
-        dialog = self.quick(source)
-        dialog.start()
-        self.assertIn("원래 파일로 되돌리거나, 이 자료를 처리 제외한 뒤 파일을 다시 추가하세요.", dialog.message.text())
 
     def test_ia19_stored_original_views_offer_the_relink_and_copy_buttons(self):
         from schedule_helper import qt_details

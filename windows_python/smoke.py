@@ -5,95 +5,67 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication, QCheckBox, QDialogButtonBox, QMessageBox
+from PySide6.QtWidgets import QApplication
 from schedule_helper.desktop import Workspace, STYLE, today
 from schedule_helper.desktop_store import DesktopStore
+from schedule_helper.qt_common import ManualFields
 from schedule_helper.qt_input import QuickInput
 
 def main(folder):
     folder.mkdir(parents=True, exist_ok=False)
     app = QApplication([])
     app.setStyleSheet(STYLE)
-    from time import monotonic, sleep
-    from schedule_helper.command_store import set_review_mode
     quote = "성적 입력 점검표를 2027-03-15 17:00까지 제출 · 도착분만 인정"
-    payload = {"tasks":[{"title":"성적 입력 점검표 제출","due_date":"2027-03-15","date_status":"explicit",
-                         "date_evidence":quote, "category":"교무", "category_evidence":"교무처 공문", "due_time":"17:00", "due_time_evidence":quote, "condition":"도착분만 인정"}]}
-
-    def analyze(store):
-        store.set_setting("notification_category:교무", "2")
-        store.set_setting("ai_engine", "claude-code")
-        ui = QuickInput(store)
-        ui.show()
-        QApplication.clipboard().setText("교무처 공문 · "+quote)
-        ui.paste()
-        ui.engine = lambda *a,**kw: json.dumps(payload, ensure_ascii=False)
-        ui.start()
-        cutoff=monotonic()+10
-        while ui.cancel and monotonic()<cutoff:
-            app.processEvents()
-            sleep(.01)
-        return ui
 
     with TemporaryDirectory() as temp:
-        # "중요한 것만 확인": a dated, quoted notice registers by itself and shows the automatic registration.
-        with DesktopStore(Path(temp)/"automatic.sqlite3") as automatic:
-            ui = analyze(automatic)
-            assert ui.message.text()=="자동 등록 1건", ui.message.text()
-            assert len(automatic.tasks())==1 and automatic.tasks()[0]["due"]=="2027-03-15"
-            ui.close()
-        # The desktop path: [AI 분석] closes Quick Input and the analysis registers in the background (BG-01..BG-03, BG-07).
-        for mode, kind, title in ((None, "registered", "자동 등록 1건"), ("confirm", "review", "확인할 제안 1건")):
-            with DesktopStore(Path(temp)/f"background-{kind}.sqlite3") as background:
-                set_review_mode(background, mode)
-                background.set_setting("ai_engine", "claude-code")
-                window = Workspace(background)
-                window.clock.stop()
-                window.show()
-                window.open_input()
-                quick = window.dialog
-                quick.add("교무처 공문 · "+quote)
-                quick.engine = lambda *a, **kw: json.dumps(payload, ensure_ascii=False)
-                quick.analyze_button.click()
-                assert not quick.isVisible(), "Quick Input stayed open after [AI 분석]"
-                cutoff = monotonic()+10
-                while (window.analyses.running() or not window.result_notices) and monotonic() < cutoff:
-                    app.processEvents()
-                    sleep(.01)
-                notice = window.result_notices[-1]
-                assert (notice.kind, notice.title) == (kind, title), (notice.kind, notice.title)
-                assert len(background.tasks()) == (1 if kind == "registered" else 0)
-                if kind == "review":  # review stays possible: the source reopens from the review queue
-                    window.open_input(notice.source_id)
-                    assert window.dialog.results.count() == 1
-                window.close()
-        db = Path(temp)/"registration.sqlite3"
-        with DesktopStore(db) as store:
-            # The manual approval flow (time, condition and category dialog) is what this check exercises.
-            set_review_mode(store, "confirm")
-            ui = analyze(store)
-            assert ui.results.count()==1, ui.message.text()
-            ui.results.item(0).setCheckState(Qt.Checked)
-            def confirm_time_and_condition():
-                dialog = app.activeModalWidget()
-                if dialog is None or dialog.windowTitle() != "마감 시각·조건·분류 확인":
-                    app.exit(2)
-                    return
-                for box in dialog.findChildren(QCheckBox):
-                    box.setChecked(True)
-                dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Save).click()
-            with patch.object(QMessageBox,"question",return_value=QMessageBox.Yes):
-                QTimer.singleShot(30,confirm_time_and_condition)
-                ui.approve()
-        with DesktopStore(db) as store:
-            assert len(store.tasks())==1 and store.tasks()[0]["due"]=="2027-03-15"
-            assert store.tasks()[0]["category"] == "교무"
+        # Quick Input keeps pasted text in the inbox ("입력함에 보관"); nothing is analysed inside the app.
+        with DesktopStore(Path(temp)/"inbox.sqlite3") as store:
+            ui = QuickInput(store)
+            ui.show()
+            QApplication.clipboard().setText("교무처 공문 · "+quote)
+            ui.paste()
+            assert ui.source_id and store.source(ui.source_id)["state"] == "pending"
+            assert ui.store_button.text() == "입력함에 보관" and not hasattr(ui, "analyze_button")
+            assert ui.store_in_inbox() and not ui.isVisible()
+            assert [r["id"] for r in store.sources()] == [ui.source_id] and not store.tasks()
+            # Direct registration from a saved source: the source is linked and leaves the inbox.
+            manual = QuickInput(store, source_id=ui.source_id)
+            fields = ManualFields(("성적 입력 점검표 제출", "2027-03-15"))
+            fields.extra = {"due_time": "17:00", "category": None, "importance": 1}
+            import schedule_helper.qt_input as qt_input
+            original, qt_input.manual_fields = qt_input.manual_fields, lambda *a, **k: fields
+            try:
+                manual.manual_task()
+            finally:
+                qt_input.manual_fields = original
+            assert len(store.tasks()) == 1 and store.tasks()[0]["due"] == "2027-03-15"
             assert store.linked_sources(store.tasks()[0]["id"])
-            from schedule_helper.operations import task_plan
-            details = task_plan(store,store.tasks()[0]["id"])
-            assert details["due_time"]=="17:00" and details["condition"]=="도착분만 인정"
-            assert store.approve(ui.source_id,[0])==0
+        # An AI app's change (through the MCP server) shows once as "Claude가 N건 등록함" and undoes by batch.
+        db = Path(temp)/"agent.sqlite3"
+        DesktopStore(db, product_profile=True).close()
+        from schedule_helper.mcp_server import McpServer
+        server = McpServer(db, notify=lambda: None)
+        server.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                       "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-ai", "version": "1"}}})
+        with DesktopStore(db, product_profile=True) as store:
+            window = Workspace(store)
+            window.clock.stop()
+            window.show()
+            server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "add_tasks", "arguments": {"tasks": [{"title": "성적 입력 점검표 제출", "due": "2027-03-15"},
+                                                              {"title": "예산서 제출", "due": "2027-03-20"}]}}})
+            window.refresh()
+            notice = window.result_notices[-1]
+            assert notice.title == "Claude가 2건 등록함" and notice.action_labels == ["보기", "되돌리기"], notice.title
+            window.refresh()
+            assert len(window.result_notices) == 1, "the same batch was announced twice"
+            assert "연결됨" in window.agent_chip.text()
+            from unittest.mock import patch
+            from PySide6.QtWidgets import QMessageBox
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                notice.run("되돌리기")
+            assert not [t for t in store.tasks() if t["title"] in ("성적 입력 점검표 제출", "예산서 제출")]
+            window.close()
     with DesktopStore(folder/"sample.sqlite3") as store:
         from schedule_helper.planning import PlanningStore
         planning = PlanningStore(store)
@@ -130,15 +102,6 @@ def main(folder):
             if status == "하는 중":
                 store.set_setting(f"notification_task:{task}", "3")
                 store._connection.execute("UPDATE task_plan SET lead_days=? WHERE task_id=?", (2, task))
-                next_due = (today()+timedelta(days=4)).isoformat()
-                from schedule_helper.command_store import CommandService
-                commands = CommandService(store)
-                chat = commands.begin(f"{title} 마감을 {next_due}로 변경해 줘.", [task])
-                commands.save(chat["id"], {
-                    "schema_version": 1, "request_id": chat["request_key"], "operations": [
-                        {"id": "deadline", "action": "RESCHEDULE_TASK", "target": "t1",
-                         "payload": {"date": next_due}}]})
-                assert commands.review(chat["id"])
         # A waiting task whose recheck time has already passed: the 확인함 shows a "대기 재확인" row for it.
         overdue = store.add_manual("장비 납품 회신 확인", (today()+timedelta(days=3)).isoformat())
         store.assign_category(overdue, categories["시설/서무"])
@@ -149,39 +112,15 @@ def main(folder):
         from schedule_helper.operations import confirm_key
         confirm_key(store, prior, "교무-137", "교무처", "2027-03-01")
         store.register_source_manually(prior, "교재 개발 보고서 서식 확인")
-        source=store.create_source(header+"\n교무 · 교재 개발 사업 안내\n제출 항목  결과보고서\n"+evidence)
-        store.save_receipt(source,json.dumps({"document":{"number":"교무-137","sender":"교무처","issued":"2027-03-01","evidence":"공문번호: 교무-137"},
-            "tasks":[{"title":"교재 개발 결과보고서 제출","due_date":"2027-03-15",
-            "date_status":"explicit","date_evidence":evidence,"category":"교무","category_evidence":"교무 · 교재 개발 사업 안내","due_time":"17:00","due_time_evidence":evidence,"condition":"도착분"}]},ensure_ascii=False))
-        assert store.replay_receipt(source)=="applied"
+        store.create_source(header+"\n교무 · 교재 개발 사업 안내\n제출 항목  결과보고서\n"+evidence)
         store.create_source("학과 운영비 집행 계획 제출 안내\n담당자에게 제출 일정을 확인해 주세요.",
             images=[("image/png", (Path(__file__).resolve().parents[1]/"poc2_fixtures"/"table.png").read_bytes())])
-        unverified = store.create_source("기한은 추후 안내합니다. 시설 점검표를 준비하세요.")
-        store.save_receipt(unverified, json.dumps({"tasks":[{
-            "title":"시설 점검표 준비", "due_date":"2030-12-31", "date_status":"explicit",
-            "date_evidence":"2030년 12월 31일까지 제출"}]}, ensure_ascii=False))
-        assert store.replay_receipt(unverified) == "applied"
-        assert store.source(unverified)["proposals"][0]["date_grounded"] is False
-        omitted = store.create_source("예산서 제출 안내\n제출 기한은 수신 후 3영업일 이내입니다.")
-        store.save_receipt(omitted, json.dumps({"tasks": [{
-            "title": "예산서 제출", "due_date": None, "date_status": "none", "date_evidence": None,
-        }]}, ensure_ascii=False), review_mode=2)
-        assert store.replay_receipt(omitted) == "applied"
-        assert store.source(omitted)["proposals"][0]["deadline_omitted"]
+        store.create_source("기한은 추후 안내합니다. 시설 점검표를 준비하세요.")
         excluded = store.create_source("학과 회람 · 참고용 행사 안내")
         assert store.dismiss_source(excluded)
-        retry = store.create_source("교과목 변경 신청서 제출")
-        store.mark_analysis_failed(retry, store.source(retry)["revision"])
         from schedule_helper.command_store import CommandService
-        commands = CommandService(store)
-        task = store.add_manual("시험 회의실 예약")
-        deletion = commands.begin("시험 회의실 예약 업무를 영구 삭제해 줘", [task])
-        result = commands.save(deletion["id"], {
-            "schema_version": 1, "request_id": deletion["request_key"],
-            "operations": [{"id": "remove", "action": "DELETE_TASK", "target": "t1", "payload": {}}],
-        })
-        assert (result["pending"], result["applied"]) == (1, 0)
-    print("PASS Qt paste, local receipt, selected approval, durable linked task after restart")
+        CommandService(store).request_workspace_reset()  # the 확인함 keeps the data-reset confirmation row
+    print("PASS Qt paste, inbox keep, manual registration, agent notice and undo, sample seed")
 if __name__=="__main__":
     errors = []
     def report_exception(kind, value, traceback):

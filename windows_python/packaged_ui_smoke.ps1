@@ -2,19 +2,10 @@
     [Parameter(Mandatory = $true)][string]$Executable,
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
     [Parameter(Mandatory = $true)][string]$IsolatedProfile,
-    [ValidateSet('Capture', 'Reset', 'CodexPeriod')][string]$Scenario = 'Capture',
-    [switch]$AllowSyntheticTransmission,
-    [ValidatePattern('^[0-9a-fA-F]{7,40}$')][string]$BuildCommit
+    [ValidateSet('Capture', 'Reset')][string]$Scenario = 'Capture'
 )
 
 $ErrorActionPreference = 'Stop'
-if ($Scenario -eq 'CodexPeriod') {
-    if (-not $AllowSyntheticTransmission) { throw 'CodexPeriod requires explicit permission to send one fixed synthetic example' }
-    if (-not $BuildCommit) { throw 'Specify the commit used to build the Windows executable' }
-    $IsolatedProfile = [IO.Path]::GetFullPath($IsolatedProfile)
-} elseif ($AllowSyntheticTransmission) {
-    throw 'The transmission switch is only valid with CodexPeriod'
-}
 foreach ($assembly in @('UIAutomationClient', 'UIAutomationTypes', 'System.Drawing', 'System.Windows.Forms')) {
     Add-Type -AssemblyName $assembly
 }
@@ -79,7 +70,7 @@ New-Item -ItemType Directory -Path $IsolatedProfile, $local, $roaming | Out-Null
 $script:child = $null
 $script:stage = 'start'
 $script:caption = '업무 비서 · ScheduleHelper'
-$script:intro = '첫 실행 · 자료 처리 안내'
+$script:intro = '첫 실행 · 시작 안내'
 $script:quickCaption = '빠른 입력 · 업무 비서'
 $any = [System.Windows.Automation.Condition]::TrueCondition
 $automation = [System.Windows.Automation.AutomationElement]
@@ -315,7 +306,7 @@ function Confirm-Capture($Window, [switch]$Mixed) {
     if ($Mixed) {
         [void](Wait-Control $Window '원문 미리보기' $null)
         [void](Wait-For 'The typed original remains readable with both captures' {
-            $original = Find-Control $Window '분석할 원문' $null
+            $original = Find-Control $Window '보관할 원문' $null
             $original -and (Read-Control $original).Trim() -eq $captureText
         })
     } else {
@@ -323,28 +314,6 @@ function Confirm-Capture($Window, [switch]$Mixed) {
             -not (Find-Control $Window '원문 미리보기' $null)
         })
     }
-}
-
-function Read-Chat($Window, [string]$Expected, [string]$After = '') {
-    Wait-For "Chat reply [$Expected]" {
-        $history = Find-Control $Window '공유 업무 대화 기록' $null
-        if ($history) {
-            $text = Read-Control $history
-            $index = if ($After) { $text.LastIndexOf($After, [StringComparison]::Ordinal) } else { 0 }
-            if ($index -ge 0 -and $text.Substring($index).Contains($Expected)) { return $text }
-        }
-    }
-}
-
-function Ask-Chat($Window, [string]$Prompt, [string]$Reply) {
-    $entry = Wait-Control $Window '업무 대화 입력' $null
-    Enter-Text $Window $entry $Prompt -Keyboard
-    Press-Control $Window '보내기' $button
-    $text = Read-Chat $Window $Reply $Prompt
-    if (-not $text.Contains($Prompt) -or -not $text.Contains('로컬 조회')) {
-        throw "Read reply did not record the prompt and local lookup: $text"
-    }
-    Write-Host "Local chat reply confirmed: $Reply"
 }
 
 function Save-Window($Owner, [string]$Name) {
@@ -383,7 +352,6 @@ function Save-Window($Owner, [string]$Name) {
             $canvas.CopyFromScreen($rectangle.Left, $rectangle.Top, 0, 0, $image.Size)
             $prefix = switch ($Scenario) {
                 'Reset' { 'ScheduleHelper-ui-reset' }
-                'CodexPeriod' { 'ScheduleHelper-ui-codex-period' }
                 default { 'ScheduleHelper-ui-smoke' }
             }
             $path = Join-Path $results "$prefix-$Name.png"
@@ -439,113 +407,6 @@ function Stop-Application {
 function Check-ResetDatabase([string]$Phase) {
     python -m windows_python.verify_workspace_reset $IsolatedProfile $Phase
     if ($LASTEXITCODE) { throw "Isolated reset database check failed at phase $Phase" }
-}
-
-function Check-CodexPeriodDatabase([string]$Phase, [string]$Database) {
-    $output = python -m windows_python.verify_codex_period_ui $Phase $Database
-    if ($LASTEXITCODE) { throw "Codex period database verification failed at phase $Phase" }
-    if ($output) { return ($output | ConvertFrom-Json) }
-}
-
-function Open-CodexPeriodCalendar($Window) {
-    Open-Section $Window 'nav.calendar' '달력'
-    $caption = Wait-Control $Window '^\d{4}년 \d{1,2}월$' $null -Regex
-    $parts = [regex]::Match($caption.Current.Name, '^(\d{4})년 (\d{1,2})월$')
-    $current = [datetime]::new([int]$parts.Groups[1].Value, [int]$parts.Groups[2].Value, 1)
-    $target = [datetime]::new(2027, 1, 1)
-    while ($current -ne $target) {
-        $direction = if ($current -lt $target) { 1 } else { -1 }
-        $arrow = if ($direction -gt 0) { '다음 달' } else { '이전 달' }
-        Press-Control $Window $arrow $button
-        $current = $current.AddMonths($direction)
-        [void](Wait-Control $Window ("{0}년 {1}월" -f $current.Year, $current.Month) $null)
-    }
-}
-
-function Test-CodexPeriod {
-    $database = Join-Path $IsolatedProfile 'codex-period\schedule.db'
-    $report = Join-Path $results 'ScheduleHelper-ui-codex-period.json'
-    if ((Test-Path -LiteralPath $report) -or (Get-ChildItem -LiteralPath $results -Filter 'ScheduleHelper-ui-codex-period-*.png')) {
-        throw 'Use a fresh evidence directory for the live Codex test'
-    }
-    $original = (Get-Content -LiteralPath (Join-Path $captureFixtures 'codex-period-ui.txt') -Raw -Encoding UTF8).Trim()
-    $hash = (Get-FileHash -LiteralPath $application -Algorithm SHA256).Hash.ToLowerInvariant()
-    $script:stage = 'open and bind the packaged EXE to a fresh disposable database'
-    Check-CodexPeriodDatabase 'create' $database
-    Start-Application -Database $database
-    $window = Wait-Window $script:caption
-    [void](Check-CodexPeriodDatabase 'opened' $database)
-
-    $script:stage = 'select Codex and verify its installation and default login without source material'
-    Open-Section $window 'nav.settings' '설정'
-    Open-SettingsCategory $window 'ai' 'AI 연결'
-    Press-ControlById $window 'ai.useCodex' $button '^Codex 사용$'
-    Press-ControlById $window 'ai.codexCheck' $button '^Codex 연결 확인$'
-    [void](Wait-For 'Codex connection check finishes with a recorded result' {
-        Find-Control $window '^\d\d:\d\d · ' $null -Regex
-    } 95)
-    [void](Check-CodexPeriodDatabase 'preflight' $database)
-    [void](Wait-Control $window 'ChatGPT 구독 로그인 확인' $null -Regex)
-    Save-Window $window '01-connection-preflight'
-
-    $script:stage = 'type the fixed notice and use the Codex primary registration control once'
-    Click-Control $window (Wait-ControlById $window 'masthead.quickInput' $button '^[+＋]\s*빠른 입력$')
-    $quick = Wait-Window $script:quickCaption
-    Enter-Text $quick (Wait-ControlById $quick 'quick.originalInput' $edit '^직접 입력할 원문$') $original -Keyboard
-    $submit = Wait-ControlById $quick 'quick.submit' $button '^Codex로 등록$'
-    Save-Window $quick '02-fixed-input'
-    Click-Control $quick $submit
-    # [Codex로 등록] hands the work to the background: Quick Input closes at once and a result notice reports the outcome.
-    [void](Wait-For 'Quick input closes at once after the registration action' { -not (Get-Window $script:quickCaption) } 15)
-    [void](Wait-For 'One Codex registration action automatically saves one verified task' {
-        if (Get-Window '날짜 확인') { throw 'The exact period requested a separate date confirmation' }
-        foreach ($root in (Process-Windows)) {
-            if (Find-Control $root '분석하지 못했습니다' $null) { throw 'The live provider returned an analysis error' }
-            if (Find-Control $root '^확인할 제안 \d+건$' $null -Regex) { throw 'The exact period required a second registration action' }
-            if (Find-Control $root '자동 등록 1건' $null) { $root; break }
-        }
-    } 185)
-    $before = Check-CodexPeriodDatabase 'registered' $database
-    $window = Wait-Window $script:caption
-    Save-Window $window '03-automatic-registration'
-
-    $script:stage = 'restart the same EXE and inspect both calendar dates'
-    Stop-Application
-    if ((Get-FileHash -LiteralPath $application -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) {
-        throw 'The tested executable changed before restart'
-    }
-    Start-Application -Database $database
-    $window = Wait-Window $script:caption
-    $after = Check-CodexPeriodDatabase 'restarted' $database
-    if ($after.task_id -ne $before.task_id -or $after.source_id -ne $before.source_id) {
-        throw 'The original task/source identity changed after restart'
-    }
-    Open-CodexPeriodCalendar $window
-    Save-Window $window '04-restarted-calendar'
-    foreach ($event in @(@{ Day = '28'; Kind = '기간 시작'; Capture = '05-period-start' },
-            @{ Day = '29'; Kind = '기간 끝'; Capture = '06-period-end' })) {
-        Click-Control $window (Wait-Control $window ("^2027년 1월 $($event.Day)일 .+요일$") $button -Regex)
-        $pattern = '1\s*학기\s*예비\s*수강\s*신청[\s\S]*' + $event.Kind
-        [void](Wait-Control $window $pattern $listItem -Regex)
-        Save-Window $window $event.Capture
-        if ($event.Day -eq '28') { Open-CodexPeriodCalendar $window }
-    }
-    $summary = [ordered]@{
-        outcome = 'verified'; engine = $after.engine; cli_version = $after.cli_version
-        build_commit = $BuildCommit.ToLowerInvariant(); executable_sha256 = $hash
-        windows_version = [Environment]::OSVersion.Version.ToString()
-        connection_metadata = $after.connection_metadata
-        registration_clicks = 1; fresh_process_relaunch = $true; auto_registered = $after.auto_registered
-        tasks = $after.tasks; sources = $after.sources; original_link_verified = $after.original_link_verified
-        period_start = $after.period_start; period_end = $after.period_end; actual_due = $null
-        native_calendar_start_visible = $true; native_calendar_end_visible = $true
-    }
-    $stream = [IO.FileStream]::new($report, [IO.FileMode]::CreateNew)
-    try {
-        $encoded = [Text.Encoding]::UTF8.GetBytes(($summary | ConvertTo-Json) + "`n")
-        $stream.Write($encoded, 0, $encoded.Length)
-    } finally { $stream.Dispose() }
-    Write-Host 'Verified one real Codex period registration, disposable DB persistence, and both native calendar dates.'
 }
 
 function Find-ResetPreference($Window, [string]$Id) {
@@ -666,8 +527,7 @@ function Test-WorkspaceReset {
     Start-Application
     $window = Wait-Window $script:caption
     if (Get-Window $script:intro) { throw 'Completed onboarding reopened after workspace reset' }
-    Press-ControlById $window 'masthead.chat' $button '^AI 대화$'
-    Ask-Chat $window '오늘 할 일 알려줘' '찾은 업무가 없습니다.'
+    [void](Wait-ControlById $window 'masthead.agent' $button '^AI 연결 안 됨$')
     Save-Window $window '05-restarted-empty-workspace'
     Open-Section $window 'nav.settings' '설정'
     [void](Wait-Control $window '근무 종료 시각' $null)
@@ -688,19 +548,16 @@ $listItem = [System.Windows.Automation.ControlType]::ListItem
 $clipboard = [Windows.Forms.Clipboard]::GetDataObject()
 $cursor = [Windows.Forms.Cursor]::Position
 try {
-    if ($Scenario -eq 'CodexPeriod') {
-        Test-CodexPeriod
-        return
-    }
     if ($Scenario -eq 'Reset') {
         Test-WorkspaceReset
         return
     }
-    $script:stage = 'complete first-run setup without a subscription'
+    $script:stage = 'complete first-run setup without an AI app'
     Start-Application
     $setup = Wait-Window $script:intro
     Press-Control $setup '다음' $button
-    [void](Wait-Control $setup 'Claude Code 연결 확인' $button)
+    # The AI app page is optional: it is skipped here (the guide button exists once the connection screen ships).
+    [void](Wait-Control $setup '^AI 앱 연결' $null -Regex)
     Press-Control $setup '다음' $button
     [void](Wait-Control $setup '음성 입력 확인' $null)
     Press-Control $setup '다음' $button
@@ -712,72 +569,28 @@ try {
     [void](Wait-For 'First-run setup closes' { -not (Get-Window $script:intro) })
     $window = Wait-Window $script:caption
 
-    $script:stage = 'empty local lookup'
-    Press-ControlById $window 'masthead.chat' $button '^AI 대화$'
-    Ask-Chat $window '오늘 할 일 알려줘' '찾은 업무가 없습니다.'
-    Save-Window $window '01-empty-local-query'
+    $script:stage = 'title bar shows the AI connection state and has no chat'
+    [void](Wait-ControlById $window 'masthead.agent' $button '^AI 연결 안 됨$')
+    Save-Window $window '01-no-ai-connection'
 
-    $script:stage = 'navigate settings and preserve the shared chat'
+    $script:stage = 'navigate settings: AI 연결 category, 업무 습관, troubleshooting without AI tools'
     Open-Section $window 'nav.settings' '설정'
     [void](Wait-Control $window '근무 종료 시각' $null)
     Open-SettingsCategory $window 'ai' 'AI 연결'
-    [void](Wait-ControlById $window 'ai.claudeCheck' $button '^Claude Code 연결 확인$')
-    [void](Wait-Control $window '선택 안 함' $null)
-    [void](Wait-ControlById $window 'ai.codexCheck' $button '^Codex 연결 확인$')
     Save-Window $window '02-connection-settings'
-    # With no AI selected the Claude diagnostic tool lives on the troubleshooting page, never on the connection page.
-    if (Find-ControlById $window 'ai.diagnosticTools' $button) { throw 'The Claude diagnostic tool is shown on the AI connection page' }
-    Open-SettingsCategory $window 'troubleshoot' '문제 해결'
-    [void](Wait-ControlById $window 'ai.diagnosticTools' $button '^Claude 진단 도구')
-    if (Find-ControlById $window 'ai.registrationCheck' $button) { throw 'The Claude registration trial is shown with no AI selected' }
-    Open-SettingsCategory $window 'ai' 'AI 연결'
-    Press-ControlById $window 'ai.useCodex' $button '^Codex 사용$'
-    # The selected engine's button is disabled (UI Automation lookups skip disabled controls); its row title says so.
-    [void](Wait-Control $window 'Codex · 사용 중' $null)
-    [void](Wait-Control $window '현재 Codex는 빠른 입력 등록만 지원합니다.' $null)
-    [void](Wait-ControlById $window 'ai.codexLogin' $button '^Codex 구독 로그인')
-    Save-Window $window '05-codex-selected'
-    [void](Wait-For 'Codex settings hide Claude checks and trial' {
-        -not (Find-ControlById $window 'ai.diagnosticTools' $button) -and
-        -not (Find-ControlById $window 'ai.registrationCheck' $button) -and
-        -not (Find-ControlById $window 'ai.claudeCheck' $button)
-    })
-    # The same hiding rule must hold on the troubleshooting page that now hosts the Claude tools.
+    foreach ($removed in @('ai.claudeCheck', 'ai.codexCheck', 'ai.useClaude', 'ai.useCodex', 'ai.diagnosticTools', 'ai.registrationCheck')) {
+        if (Find-ControlById $window $removed $null) { throw "The removed AI control [$removed] is still shown" }
+    }
+    Open-SettingsCategory $window 'habits' '업무 습관'
     Open-SettingsCategory $window 'troubleshoot' '문제 해결'
     [void](Wait-ControlById $window 'prefs.diagnose' $button)
-    [void](Wait-For 'Codex troubleshooting hides the Claude tools' {
-        -not (Find-ControlById $window 'ai.diagnosticTools' $button) -and
-        -not (Find-ControlById $window 'ai.registrationCheck' $button) -and
-        -not (Find-ControlById $window 'ai.claudeCheck' $button)
-    })
-    Open-SettingsCategory $window 'ai' 'AI 연결'
-    Press-ControlById $window 'ai.codexCheck' $button '^Codex 연결 확인$'
-    [void](Wait-Control $window '설치된 Codex CLI를 찾지 못했습니다\.' $null -Regex)
-    [void](Wait-Control $window '설치 필요' $null -Regex)
-    if (Get-Window 'Claude 등록 시험') { throw 'The Codex diagnostic opened a Claude trial' }
-    Save-Window $window '10-codex-diagnostic-guard'
-    Press-ControlById $window 'ai.useClaude' $button '^Claude Code 사용$'
-    Open-SettingsCategory $window 'troubleshoot' '문제 해결'
-    [void](Wait-ControlById $window 'ai.registrationCheck' $button '^합성 공문 등록 시험')
+    foreach ($removed in @('ai.diagnosticTools', 'ai.registrationCheck')) {
+        if (Find-ControlById $window $removed $null) { throw "The removed AI tool [$removed] is on the troubleshooting page" }
+    }
     Open-Section $window 'nav.records' '업무 기록'
     # 업무 기록 is a single page, so its sub-tab bar (and the '검색·기록·보고' tab item) is hidden. Wait for the view selector instead.
     [void](Wait-ControlById $window 'records.kind' $null '^업무 기록 보기$')
     Open-Section $window 'nav.dashboard' '통합 현황'
-    [void](Read-Chat $window '찾은 업무가 없습니다.')
-
-    $script:stage = 'failed AI message, connection test and draft recovery'
-    $draft = '업무를 작게 나누면 어떤 장점이 있어?'
-    Enter-Text $window (Wait-Control $window '업무 대화 입력' $null) $draft -Keyboard
-    Press-Control $window '보내기' $button
-    [void](Wait-Control $window '공식 Claude Code CLI를 찾지 못했습니다.' $null)
-    Press-Control $window 'AI 연결 설정…' $button
-    Press-ControlById $window 'ai.claudeCheck' $button '^Claude Code 연결 확인$'
-    [void](Wait-Control $window 'Claude Code를 실행하지 못했습니다\.' $null -Regex)
-    if (Get-Window 'Claude 등록 시험') { throw 'The primary Claude connection check opened a registration trial' }
-    Save-Window $window '04-signed-out-test-guidance'
-    Press-Control $window '작성하던 대화로 돌아가기' $button
-    $restored = Read-Control (Wait-Control $window '업무 대화 입력' $null)
-    if ($restored.Trim() -ne $draft) { throw 'Connection settings lost the original unsent draft' }
 
     $script:stage = 'paste two synthetic captures and save the memo'
     Click-Control $window (Wait-ControlById $window 'masthead.quickInput' $button '^[+＋]\s*빠른 입력$')
@@ -787,39 +600,21 @@ try {
     }
     Enter-Text $quick (Wait-Control $quick '자료 메모' $edit) $captureMemo
     Confirm-Capture $quick
-    Click-Control $quick (Wait-Control $quick 'Claude Code로 분석' $button) -VerifyOnly
+    Click-Control $quick (Wait-ControlById $quick 'quick.submit' $button '^입력함에 보관$') -VerifyOnly
+    foreach ($removed in @('AI 분석', '분석 취소', '날짜 확인', '선택 업무 등록', 'AI 대화')) {
+        if (Find-Control $quick $removed $button) { throw "The removed Quick Input button [$removed] is shown" }
+    }
     Save-Window $quick '06-capture-preview'
 
-    $script:stage = 'submit mixed material with Enter and preserve the source when analysis is unavailable'
-    $captureBounds = $quick.Current.BoundingRectangle
-    $chatInputName = [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, '업무 대화 입력')
+    $script:stage = 'keep mixed material in the inbox with Enter'
     $descendants = [System.Windows.Automation.TreeScope]::Descendants
-    if ($quick.FindFirst($descendants, $chatInputName)) { throw 'Quick Input unexpectedly starts with chat docked' }
     Enter-Text $quick (Wait-Control $quick '직접 입력할 원문' $edit) $captureText
-    [void](Wait-ControlById $quick 'quick.submit' $button '^Claude Code로 등록$')
     [Windows.Forms.SendKeys]::SendWait('{ENTER}')
-    [void](Wait-Control $quick '공식 Claude Code CLI를 찾지 못했습니다.' $null)
-    Confirm-Capture $quick -Mixed
-    $afterEnter = $quick.Current.BoundingRectangle
-    if ($afterEnter.Width -ne $captureBounds.Width -or $afterEnter.Height -ne $captureBounds.Height) {
-        throw "Saving original text with Enter resized Quick Input: $captureBounds -> $afterEnter"
-    }
-    if ($quick.FindFirst($descendants, $chatInputName)) { throw 'Saving original text with Enter docked chat' }
-    Write-Host "Quick Input Enter saved the original with chat closed and window bounds unchanged in size: $afterEnter"
-    Click-Control $quick (Wait-Control $quick 'Claude Code로 분석' $button) -VerifyOnly
-    Save-Window $quick '10-capture-mixed-preview'
-    Save-Window $quick '07-capture-service-unavailable'
-    Press-Control $quick 'AI 연결 설정 열기' $button
-    [void](Wait-For 'Quick input closes while connection settings are visible' { -not (Get-Window $script:quickCaption) })
+    [void](Wait-For 'Quick Input closes after the source is kept in the inbox' { -not (Get-Window $script:quickCaption) })
     $window = Wait-Window $script:caption
-    [void](Wait-ControlById $window 'ai.claudeCheck' $button '^Claude Code 연결 확인$')
-    Press-Control $window '입력하던 일정으로 돌아가기' $button
-    $quick = Wait-Window $script:quickCaption
-    Confirm-Capture $quick -Mixed
-    Save-Window $quick '08-capture-returned-from-settings'
-    [Windows.Forms.SendKeys]::SendWait('{ESC}')
-    [void](Wait-For 'Quick input closes without deleting the source' { -not (Get-Window $script:quickCaption) })
-    $window = Wait-Window $script:caption
+    Open-Section $window 'nav.materials' '미처리 자료함' '^미처리 자료함, 1건$'
+    [void](Wait-Control $window '^AI 앱에서' $null -Regex)
+    Save-Window $window '07-capture-kept-in-inbox'
 
     $script:stage = 'direct registration through the packaged dialog'
     # Direct registration lives in the quick-input split button's menu (PHASE 2). Verify the item is exposed, then
@@ -836,18 +631,18 @@ try {
     Enter-Text $manual (Wait-Control $manual '' $edit) '합성 시설점검'
     Press-Control $manual '등록' $button
     [void](Wait-For 'Direct registration closes' { -not (Get-Window '직접 등록') })
-    Ask-Chat $window '합성 시설점검 업무 목록 보여줘' '합성 시설점검 · 할 일 · 기한 없음'
+    Open-Section $window 'nav.dashboard' '통합 현황'
+    [void](Wait-Control $window '합성 시설점검' $null -Regex)
 
-    $script:stage = 'restart and verify persisted task by a new local query'
+    $script:stage = 'restart and verify the persisted task'
     Stop-Application
     Start-Application
     $window = Wait-Window $script:caption
-    Press-ControlById $window 'masthead.chat' $button '^AI 대화$'
-    Ask-Chat $window '합성 시설점검 찾아줘' '합성 시설점검 · 할 일 · 기한 없음'
+    [void](Wait-Control $window '합성 시설점검' $null -Regex)
     if (Get-Window $script:intro) { throw 'Completed setup unexpectedly reopened after restart' }
-    Save-Window $window '03-restarted-local-query'
+    Save-Window $window '03-restarted-task-kept'
 
-    $script:stage = 'reopen the failed capture draft from the materials inbox after restart'
+    $script:stage = 'reopen the kept capture source from the materials inbox after restart'
     Open-Section $window 'nav.materials' '미처리 자료함' '^미처리 자료함, 1건$'
     $inbox = Wait-Control $window '저장한 자료 목록' $null
     Click-Control $window (Wait-Control $inbox $captureText $listItem)
@@ -855,14 +650,10 @@ try {
     $quick = Wait-Window $script:quickCaption
     Confirm-Capture $quick -Mixed
     Save-Window $quick '09-capture-reopened-after-restart'
-    $script:stage = 'open capture chat through its explicit button'
-    Press-ControlById $quick 'quick.chat' $button '^AI 대화$'
-    [void](Wait-For 'Only an explicit click docks the chat input' { $quick.FindFirst($descendants, $chatInputName) })
-    Save-Window $quick '11-capture-chat-opened-explicitly'
-    Write-Host 'Packaged GUI smoke passed: first setup, local lookup, settings, direct registration, two-page capture and draft recovery.'
+    Write-Host 'Packaged GUI smoke passed: first setup, AI chip, settings, inbox keep, direct registration, two-page capture and reopen.'
 } catch {
     Write-Host "Packaged GUI smoke failed during '$script:stage': $_"
-    if ($Scenario -ne 'CodexPeriod' -and $script:child -and -not $script:child.HasExited) {
+    if ($script:child -and -not $script:child.HasExited) {
         foreach ($window in (Process-Windows)) {
             Write-Host "Window [$($window.Current.Name)] visible=$(-not $window.Current.IsOffscreen)"
             if ($window.Current.IsOffscreen) { continue }

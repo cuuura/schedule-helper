@@ -26,20 +26,11 @@ ALLOWED_NAMES = {
     "": "empty name means 'any control of this type' (the only Edit of the dialog)",
     "초기화 시험 구분": "category seeded by windows_python/verify_workspace_reset.py, not product text",
     "합성 시설점검": "task title typed by the script itself (direct registration), not product text",
-    "합성 시설점검 업무 목록 보여줘": "chat prompt typed by the script",
-    "합성 시설점검 찾아줘": "chat prompt typed by the script",
-    "합성 시설점검 · 할 일 · 기한 없음": "chat reply composed as '{title} · {status} · {due or 기한 없음}' (command_store)",
-    "오늘 할 일 알려줘": "chat prompt typed by the script",
     "두 페이지를 한 공문으로 등록": "memo text typed by the script",
     "교육자료 배부 대상은 2학년입니다": "original text typed by the script",
     "원본 보관됨 · 캡처 2장": "' · '.join(['원본 보관됨', '캡처 2장']) in qt_input (checked separately below)",
     "원본 캡처 1": "f'원본 캡처 {idx}' in qt_input (checked separately below)",
     "원본 캡처 2": "f'원본 캡처 {idx}' in qt_input (checked separately below)",
-    "Claude Code로 분석": "engine label with the no-typed-text analysis action in qt_input",
-    "Claude Code로 등록": "engine label with the typed registration action in qt_input",
-    "Codex로 등록": "engine label with the typed registration action in qt_input",
-    "Codex · 사용 중": "f\"{...}\" + \" · 사용 중\" row title of the selected engine in qt_ai_settings (checked separately below)",
-    "자동 등록 1건": "f'자동 등록 {outcome.added}건' title of the result notice (background_analysis.describe_outcome); the dialog message in qt_input",
     "미처리 자료함, 1건": "f'{name}, {count}건' in qt_navigation._update_names (checked separately below)",
     "원본 캡처 $Number": "f'원본 캡처 {idx}' in qt_input (checked separately below)",
 }
@@ -49,7 +40,6 @@ HIDDEN_TAB_TITLES = ("검색·기록·보고",)
 
 LOOKUP_CALL = re.compile(r"(?:Find|Wait|Press)-Control\s+\$\w+\s+(?P<name>'(?:[^']|'')*'|\"[^\"]*\")(?P<rest>[^\r\n]*)")
 WINDOW_CALL = re.compile(r"(?:Get|Wait)-Window\s+(?P<name>'[^']*')")
-READ_CHAT = re.compile(r"Read-Chat\s+\$\w+\s+(?P<name>'[^']*')")
 BY_ID_CALL = re.compile(r"(?:Find|Wait|Press)-ControlById\s+\$\w+\s+(?P<id>'[^']*'|\"[^\"]*\")(?P<rest>[^\r\n]*)")
 SECTION_CALL = re.compile(r"Open-Section\s+\$\w+\s+(?P<id>'[^']*')\s+(?P<name>'[^']*')(?:\s+(?P<regex>'[^']*'))?")
 CATEGORY_CALL = re.compile(r"Open-SettingsCategory\s+\$\w+\s+(?P<key>'[^']*')\s+(?P<name>'[^']*')")
@@ -95,7 +85,7 @@ class PackagedSmokeStringTests(unittest.TestCase):
         found = []
         for match in LOOKUP_CALL.finditer(self.text):
             found.append(("Control", unquote(match["name"])))
-        for pattern in (WINDOW_CALL, READ_CHAT):
+        for pattern in (WINDOW_CALL,):
             found += [("Window/Chat", unquote(m["name"])) for m in pattern.finditer(self.text)]
         for match in BY_ID_CALL.finditer(self.text):
             # Syntax: <id> <ControlType variable> [<Name regex>]; the regex is the quoted token right after the type.
@@ -112,11 +102,11 @@ class PackagedSmokeStringTests(unittest.TestCase):
 
     def test_the_parser_finds_the_expected_calls(self):
         names = {name for _, name in self.names()}
-        for expected in ("근무 종료 시각", "ChatGPT 구독 로그인 확인", "현재 Codex는 빠른 입력 등록만 지원합니다.", "찾은 업무가 없습니다.",
-                         "업무 기록", "^업무 기록 보기$", "문제 해결", "AI 연결"):
+        for expected in ("근무 종료 시각", "^AI 연결 안 됨$", "^입력함에 보관$", "^AI 앱에서",
+                         "업무 기록", "^업무 기록 보기$", "문제 해결", "AI 연결", "업무 습관"):
             self.assertIn(expected, names)
-        self.assertGreater(len(names), 40)
-        self.assertGreater(len(BY_ID_CALL.findall(self.text)), 20)
+        self.assertGreater(len(names), 25)
+        self.assertGreater(len(BY_ID_CALL.findall(self.text)), 8)
 
     def test_every_literal_name_exists_in_product_source(self):
         missing = []
@@ -130,26 +120,24 @@ class PackagedSmokeStringTests(unittest.TestCase):
         self.assertEqual(missing, [], "UI Automation name no longer present in schedule_helper/*.py")
 
     def test_dynamic_names_still_have_their_producers(self):
-        self.assertIn("로 분석", self.source)
-        self.assertIn("로 등록", self.source)
         self.assertIn('f"{name}, {count}건"', self.source)
         self.assertIn('f"원본 캡처 {idx}"', self.source)
         self.assertIn('" · ".join(["원본 보관됨", *amounts])', self.source)
-        self.assertIn('f"자동 등록 {added}건{review}"', self.source)
-        self.assertIn('" · 사용 중" if engine == selected', self.source)
         self.assertIn('f"{self.view_month.year}년 {self.view_month.month}월"', self.source)
-        for name in ("Claude Code로 분석", "Claude Code로 등록", "Codex로 등록", "자동 등록 1건",
-                     "미처리 자료함, 1건", "원본 캡처 $Number"):
+        for name in ("미처리 자료함, 1건", "원본 캡처 $Number"):
             self.assertIn(name, ALLOWED_NAMES)
 
-    def test_live_codex_scenario_requires_opt_in_and_is_not_invoked_by_ci(self):
-        start = self.text.index("if ($Scenario -eq 'CodexPeriod')")
-        guard = self.text.index("if (-not $AllowSyntheticTransmission)", start)
-        self.assertLess(guard, self.text.index("Add-Type"))
+    def test_the_script_no_longer_drives_any_ai_surface(self):
+        """M4 removed chat, analysis and the engine settings; the packaged smoke must not look for them (no live Codex scenario)."""
+        for gone in ("masthead.chat", "Ask-Chat", "Read-Chat", "CodexPeriod", "AllowSyntheticTransmission",
+                     "Claude Code로", "Codex로", "quick.chat", "ai.useCodex", "ai.claudeCheck"):
+            used = [line for line in self.text.splitlines() if gone in line and "throw" not in line and "foreach" not in line
+                    and "removed" not in line]
+            self.assertEqual(used, [], gone)
         for workflow in (ROOT / ".github" / "workflows").glob("*.yml"):
             body = workflow.read_text(encoding="utf-8")
             self.assertNotIn("-Scenario CodexPeriod", body)
-            self.assertNotIn("-AllowSyntheticTransmission", body)
+            self.assertNotIn("subscription_smoke", body)
 
     def test_allowlist_entries_are_actually_used(self):
         used = {name.removeprefix("^").removesuffix("$") for name in re.findall(r"'([^']*)'", self.text)}
@@ -182,41 +170,31 @@ class PackagedSmokeStringTests(unittest.TestCase):
         for key in re.findall(r"'(\w+)'", " ".join(re.findall(r"@\(([^)]*)\)", self.text.split("function Open-Section")[1].split("}")[0]))):
             self.assertIn(key, NAV)
 
-    def test_ai_connection_controls_the_smoke_presses_are_enabled_when_it_looks_for_them(self):
+    def test_quick_input_and_title_controls_the_smoke_presses_exist_and_are_enabled(self):
         """UI Automation lookups in the smoke skip disabled controls, so only enabled ones may be pressed or awaited."""
-        import os
         import tempfile
 
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
         from schedule_helper.desktop_store import DesktopStore
-        from schedule_helper.qt_ai_settings import AiSettings
+        from schedule_helper.qt_input import QuickInput
 
         app = QApplication.instance() or QApplication([])
-        with tempfile.TemporaryDirectory() as folder, DesktopStore(Path(folder) / "ai.sqlite3") as store:
-            settings = AiSettings(store, lambda: None)
-            settings.show()
+        with tempfile.TemporaryDirectory() as folder, DesktopStore(Path(folder) / "q.sqlite3") as store:
+            store.create_source("공문 원문")
+            dialog = QuickInput(store, source_id=1)
+            dialog.show()
             app.processEvents()
             try:
-                for selected in (None, "claude-code"):
-                    settings.choose_engine(selected)
-                    app.processEvents()
-                    for name, label in (("use_codex_button", "Codex 사용"), ("codex_check", "연결 확인")):
-                        control = getattr(settings, name)
-                        self.assertTrue(control.isVisible() and control.isEnabled(), (selected, name))
-                        self.assertEqual(control.text(), label)
-                    self.assertEqual(settings.use_codex_button.objectName(), "ai.useCodex")
-                settings.choose_engine("codex")
-                app.processEvents()
-                # The selected engine's own button is disabled by design; the row title carries "사용 중" instead.
-                self.assertFalse(settings.use_codex_button.isEnabled())
-                self.assertEqual(settings.use_codex_button.text(), "사용 중")
-                self.assertEqual(settings._engine_titles["codex"].text(), "Codex · 사용 중")
-                self.assertTrue(settings.use_claude_button.isEnabled())
+                self.assertEqual(dialog.store_button.objectName(), "quick.submit")
+                self.assertEqual(dialog.store_button.text(), "입력함에 보관")
+                self.assertTrue(dialog.store_button.isEnabled())
+                self.assertEqual(dialog.typed.objectName(), "quick.originalInput")
+                self.assertEqual(dialog.typed.accessibleName(), "직접 입력할 원문")
+                self.assertEqual(dialog.memo.accessibleName(), "자료 메모")
+                self.assertEqual(dialog.original.accessibleName(), "보관할 원문")
             finally:
-                settings.close()
-                settings.deleteLater()
-        self.assertNotRegex(self.text, r"ControlById \$window 'ai\.use(?:Codex|Claude)' \$button '\^사용 중\$'")
+                dialog.close()
+                dialog.deleteLater()
 
     def test_open_section_menu_order_matches_the_navigation_groups(self):
         from schedule_helper.desktop import NAV_KEYS
@@ -264,27 +242,6 @@ class PackagedSmokeStringTests(unittest.TestCase):
         self.assertRegex(match["rest"], r"\$tab\b")
         removed = self.source.replace("검색·기록·보고", "")
         self.assertNotIn("검색·기록·보고", removed)  # a removed title also fails test_every_literal_name_exists_in_product_source
-
-    def test_background_registration_flow_matches_the_result_notice(self):
-        """BG-01/02: the packaged Codex flow waits for Quick Input to close and reads the result notice, not the dialog."""
-        text = smoke_text()
-        section = text[text.index("function Test-CodexPeriod"):text.index("$before = Check-CodexPeriodDatabase 'registered'")]
-        self.assertIn("-not (Get-Window $script:quickCaption)", section)
-        self.assertNotIn("Find-Control $quick '자동 등록 1건'", section)
-        notices = (SOURCE_DIR / "background_analysis.py").read_text(encoding="utf-8")
-        for literal in ("분석하지 못했습니다", "확인할 제안", "자동 등록 {outcome.added}건"):
-            self.assertIn(literal, notices)
-
-    def test_missing_cli_message_is_read_in_the_dialog_and_preflight_exists(self):
-        """RC45: with no Claude CLI, Enter keeps Quick Input open with the message the smoke waits for in the dialog."""
-        import types
-        from schedule_helper import claude
-
-        text = smoke_text()
-        self.assertIn("Wait-Control $quick '공식 Claude Code CLI를 찾지 못했습니다.' $null", text)
-        self.assertIs(type(claude.analyze_receipt.preflight), types.FunctionType)
-        self.assertEqual(str(claude.ClaudeError("unavailable")), "공식 Claude Code CLI를 찾지 못했습니다.")
-
 
 if __name__ == "__main__":
     unittest.main()

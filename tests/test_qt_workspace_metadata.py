@@ -60,48 +60,6 @@ class WorkspaceMetadataUiTests(unittest.TestCase):
             finally:
                 self.delete_widget(window)
 
-    def test_quick_input_uses_only_matched_habits_and_reviewed_group(self):
-        from schedule_helper.desktop_store import DesktopStore
-        from schedule_helper.qt_input import QuickInput
-
-        original = "제목: 교재 사업\n교재 보고서 제출 마감 2030-12-31"
-        task = dict(title="교재 보고서 제출", due_date="2030-12-31", date_status="explicit",
-                    date_evidence="마감 2030-12-31", group_label="교재 사업", group_evidence="제목: 교재 사업 교재 보고서 제출")
-        with TemporaryDirectory() as directory, DesktopStore(Path(directory) / "analysis.sqlite") as store:
-            store.set_setting("ai_engine", "claude-code")
-            store.set_setting("ai_review_mode", "0")
-            store.save_habit("split", "무관한 국제 행사", "separate")
-            store.save_habit("reminder_start", "교재 사업", "2")
-            store.save_habit("default_clock", "교재 사업", "09:30")
-            source = store.create_source(original)
-            bodies = []
-
-            def engine(body, _images, **_):
-                bodies.append(json.loads(body))
-                return json.dumps({"tasks": [task]}, ensure_ascii=False)
-
-            dialog = QuickInput(store, source_id=source, analyze=engine)
-            dialog.include_analysis_context.setChecked(False)  # the box is on by default now (CH-12); this checks it off
-            try:
-                if True:
-                    dialog.show()
-                    dialog.analyze_button.click()
-                    until = monotonic() + 3
-                    while dialog.attempt is not None and monotonic() < until:
-                        QTest.qWait(10)
-                    self.assertIsNone(dialog.attempt)
-                self.assertNotIn("application_habits", bodies[0])
-                self.assertNotIn("candidate_categories", bodies[0])
-                self.assertIn("업무 묶음 · 교재 사업", dialog.results.item(0).text())
-                dialog.results.item(0).setCheckState(Qt.Checked)
-                with patch.object(dialog, "_confirm_registration", return_value=True):
-                    dialog.approve()
-                saved = store.tasks()[0]
-                self.assertEqual((saved["due"], saved["due_time"], saved["habit_start_days"], saved["habit_clock"]),
-                                 ("2030-12-31", None, 2, "09:30"))
-                self.assertEqual(store.work_group(saved["group_id"])["title"], "교재 사업")
-            finally:
-                self.delete_widget(dialog)
 
     def test_learned_suggestion_refreshes_on_reopen_and_can_be_approved_and_undone(self):
         from schedule_helper.desktop_store import DesktopStore

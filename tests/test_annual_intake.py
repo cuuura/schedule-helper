@@ -98,11 +98,14 @@ class AnnualIntakeTests(TestCase):
         with self.assertRaisesRegex(ValueError, "후보"):
             self.store.approve(source, [0])
         self.assertEqual(self.store.tasks(), [])
+        from schedule_helper.qt_common import ManualFields
         popup = QuickInput(self.store, source_id=source)
-        popup.results.item(0).setCheckState(Qt.CheckState.Checked)
-        with patch.object(popup, "_confirm_registration", return_value=True):
+        fields = ManualFields((title, None))
+        fields.extra = {"due_time": None, "category": None, "importance": 0}
+        with patch("schedule_helper.qt_input.manual_fields", return_value=fields), \
+                patch.object(popup, "_confirm_registration", return_value=True):
             with patch("PySide6.QtWidgets.QInputDialog.getItem", return_value=("", False)):
-                popup.approve()
+                popup.manual_task()
             self.assertEqual(self.store.tasks(), [])
             self.assertEqual(self.store.source(source)["state"], "ready")
 
@@ -110,7 +113,7 @@ class AnnualIntakeTests(TestCase):
                 return arguments[3][2], True
 
             with patch("PySide6.QtWidgets.QInputDialog.getItem", side_effect=select):
-                popup.approve()
+                popup.manual_task()
         self.assertEqual(len(self.store.tasks()), 1)
         states = {item["state"] for item in self.planning.annual_candidates(2026)}
         self.assertEqual(states, {"올해도 진행", "확인 대기"})

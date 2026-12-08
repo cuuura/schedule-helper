@@ -195,11 +195,11 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(action.text(), "직접 등록")
         self.assertIn(action, arrow.menu().actions())
         self.assertIsNone(self.window.findChild(QPushButton, "masthead.manual"))
-        with mock.patch("schedule_helper.qt_input.manual_fields", return_value=("메뉴로 등록한 업무", None)):
+        with mock.patch("schedule_helper.qt_common.manual_fields", return_value=("메뉴로 등록한 업무", None)):
             action.trigger()
         self.assertIn("메뉴로 등록한 업무", [t["title"] for t in self.store.tasks()])
         before = len(self.store.tasks())
-        with mock.patch("schedule_helper.qt_input.manual_fields", return_value=None):
+        with mock.patch("schedule_helper.qt_common.manual_fields", return_value=None):
             action.trigger()
         self.assertEqual(len(self.store.tasks()), before)
 
@@ -208,15 +208,10 @@ class NavigationTests(unittest.TestCase):
             self.window.findChild(QPushButton, "masthead.quickInput").click()
         opened.assert_called_once()
 
-    def test_chat_toggle_text_shows_state_and_accessible_name_stays(self):
-        toggle = self.window.findChild(QPushButton, "masthead.chat")
-        self.assertEqual((toggle.text(), toggle.accessibleName()), ("AI 대화 ▸", "AI 대화"))
-        toggle.click()
-        self.app.processEvents()
-        self.assertEqual((toggle.text(), toggle.accessibleName()), ("AI 대화 ◂", "AI 대화"))
-        toggle.click()
-        self.app.processEvents()
-        self.assertEqual((toggle.text(), toggle.accessibleName()), ("AI 대화 ▸", "AI 대화"))
+    def test_agent_chip_replaces_the_chat_toggle(self):
+        chip = self.window.findChild(QPushButton, "masthead.agent")
+        self.assertEqual((chip.text(), chip.accessibleName()), ("AI 연결 안 됨", "AI 연결 상태"))
+        self.assertIsNone(self.window.findChild(QPushButton, "masthead.chat"))
 
     def test_date_stamp_format(self):
         self.assertRegex(self.window.stamp.text(), r"^\d{1,2}월 \d{1,2}일\([월화수목금토일]\) \d{2}:\d{2}$")

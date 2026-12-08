@@ -82,27 +82,3 @@ class LocalCommandQueryTests(TestCase):
         self.assertEqual((result["applied"], result["pending"]), (0, 0))
         self.assertEqual(self.store.tasks()[0]["status"], "할 일")
 
-    @skipUnless(QApplication, "Qt desktop is unavailable")
-    def test_workspace_today_query_runs_while_provider_is_unavailable(self):
-        from schedule_helper.desktop import Workspace
-
-        app = QApplication.instance() or QApplication(["command-query", "-platform", "offscreen"])
-        self.store.add_manual("시설 점검", today().isoformat())
-        window = Workspace(self.store)
-        window.clock.stop()
-        try:
-            window.toggle_chat()
-            with mock.patch("schedule_helper.qt_chat.engine_problem", return_value="AI 연결이 끊겼습니다."), \
-                    mock.patch("schedule_helper.qt_chat.propose_task_commands") as provider, \
-                    mock.patch("schedule_helper.transmission.authorize") as authorize:
-                window.chat.question.setText("오늘 일정 알려줘")
-                self.assertTrue(window.chat.send_button.isEnabled())
-                window.chat.send_button.click()
-                provider.assert_not_called()
-                authorize.assert_not_called()
-            self.assertIn("시설 점검", window.chat.history.toPlainText())
-            self.assertIn("오늘 일정 알려줘", window.chat.history.toPlainText())
-            self.assertEqual(self.store.tasks()[0]["status"], "할 일")
-        finally:
-            window.close()
-            app.processEvents()

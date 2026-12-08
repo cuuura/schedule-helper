@@ -15,9 +15,9 @@ from ui_ids import NAV, PLAN_TABS, SETTINGS_CATEGORIES, nav_action, plan_tab, pr
 NAV_TEXT = {"dashboard": "통합 현황", "calendar": "달력", "board": "업무 진행판", "daily": "일자별 업무",
             "briefing": "브리핑", "annual": "연간 업무", "records": "업무 기록", "review": "확인함",
             "materials": "미처리 자료함", "settings": "설정"}
-# (visible text, accessible name). The chat toggle shows its state in the text; the menu entry is a QAction (PHASE 2).
-MASTHEAD = {"masthead.chat": ("AI 대화 ▸", "AI 대화"), "masthead.quickInput": ("＋  빠른 입력", "＋  빠른 입력")}
-SETTINGS_TEXT = {"general": "일반", "categories": "업무 구분", "habits": "AI 업무 습관", "ai": "AI 연결", "backup": "백업·복구", "troubleshoot": "문제 해결"}
+# (visible text, accessible name). The AI chip shows the connection state in its text; the menu entry is a QAction (PHASE 2).
+MASTHEAD = {"masthead.agent": ("AI 연결 안 됨", "AI 연결 상태"), "masthead.quickInput": ("＋  빠른 입력", "＋  빠른 입력")}
+SETTINGS_TEXT = {"general": "일반", "categories": "업무 구분", "habits": "업무 습관", "ai": "AI 연결", "backup": "백업·복구", "troubleshoot": "문제 해결"}
 PLAN_TEXT = {"annual": "연간 업무", "repeat": "반복 업무",
              "records": "검색·기록·보고"}
 
@@ -102,17 +102,18 @@ class UiIdentifierTests(unittest.TestCase):
                      "prefs.error.workEnd", "prefs.error.hotkey", "prefs.error.stages", "prefs.error.quiet",
                      "prefs.quickHotkey", "prefs.error.quickHotkey", "prefs.warn.quickHotkey",
                      "prefs.error.login", "prefs.error.screenRule", "prefs.error.heightStep", "prefs.error.widthStep",
-                     "prefs.monitorMap", "prefs.screenMonitor", "prefs.returnOriginal", "prefs.error.transmissionPolicy",
-                     "settings.resetDefaults.general",
-                     "settings.resetDefaults.backup", "settings.resetDefaults.ai",
-                     "prefs.setup", "prefs.diagnose", "ai.claudeCheck", "ai.codexCheck", "ai.useClaude",
-                     "ai.useCodex", "ai.diagnosticTools", "ai.registrationCheck", "ai.copyDiagnostics",
-                     "ai.openTroubleshoot", "ai.openConnection", "ai.autoUndo", "ai.ocrGuide",
+                     "prefs.monitorMap", "prefs.screenMonitor", "prefs.returnOriginal",
+                     "settings.resetDefaults.general", "settings.resetDefaults.backup",
+                     "prefs.setup", "prefs.diagnose",
                      "meta.categoryAdd", "meta.habitAdd", "meta.suggestionApprove",
-                     "settings.inputReturn", "settings.chatReturn", "settingsPages", "prefs.sectionBody.panel"):
+                     "settingsPages", "prefs.sectionBody.panel"):
             self.unique(name)
+        for removed in ("masthead.chat", "settings.inputReturn", "settings.chatReturn", "ai.claudeCheck", "ai.codexCheck",
+                        "ai.useClaude", "ai.useCodex", "ai.diagnosticTools", "ai.registrationCheck", "ai.autoUndo",
+                        "ai.ocrGuide", "settings.resetDefaults.ai", "quick.chat"):
+            self.assertEqual(self.window.findChildren(QWidget, removed), [], removed)
         self.assertEqual(self.window.findChildren(QWidget, "ai.advancedToggle"), [])  # only the first-run wizard has it
-        for key, count in (("notificationMode", 4), ("panelPlacement", None), ("panelContent", None), ("reviewMode", 3)):
+        for key, count in (("notificationMode", 4), ("panelPlacement", None), ("panelContent", None)):
             self.assertTrue(preset_option(self.window.preferences_panel, key, 0))
             if count:
                 self.assertTrue(preset_option(self.window.preferences_panel, key, count - 1))

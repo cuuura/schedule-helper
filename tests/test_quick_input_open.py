@@ -104,76 +104,10 @@ class QuickInputOpenTests(unittest.TestCase):
         return [record["id"] for record in self.store.sources(include_dismissed=True)]
 
     # QI-01 ----------------------------------------------------------------------------------------------------
-    def test_qi01_every_path_reopens_the_parked_source_and_clears_the_banner(self):
-        from schedule_helper.desktop import install_tray
-        window, overlay, fake = self.start()
-        tray = install_tray(window, self.app)
-        self.addCleanup(tray.hide)
-        quick_item = window.tray_quick_action
-        paths = (("global key", lambda: overlay._hotkeys[0x245]()), ("masthead button", window.quick_button.click),
-                 ("panel button", overlay._visit_quick), ("tray menu", quick_item.trigger))
-        for name, open_quick in paths:
-            source = self.park(window)
-            open_quick()
-            self.app.processEvents()
-            dialog = window.dialog
-            self.assertTrue(dialog.isVisible(), name)
-            self.assertEqual(dialog.source_id, source, name)
-            self.assertTrue(window.input_return.isHidden(), name)
-            self.assertEqual(self.sources().count(source), 1, name)
-            dialog.reject()
-        self.assertEqual(len(self.sources()), len(paths))  # no blank source was ever created
 
     # QI-02 ----------------------------------------------------------------------------------------------------
-    def test_qi02_an_empty_open_window_is_replaced_by_the_parked_source(self):
-        from schedule_helper.qt_input import QuickInput
-        window, _, _ = self.start()
-        source = self.park(window)
-        blank = window.dialog = QuickInput(self.store, window)
-        blank.show()
-        self.assertFalse(blank.has_work())
-        window.input_return.click()
-        self.app.processEvents()
-        self.assertIsNot(window.dialog, blank)
-        self.assertFalse(blank.isVisible())
-        self.assertTrue(window.dialog.isVisible())
-        self.assertEqual(window.dialog.source_id, source)
-        self.assertTrue(window.input_return.isHidden())
-        window.dialog.reject()
 
     # QI-03 ----------------------------------------------------------------------------------------------------
-    def test_qi03_a_window_with_work_is_kept_and_the_banner_stays(self):
-        from schedule_helper.qt_input import QuickInput
-        window, _, _ = self.start()
-        source = self.park(window)
-
-        def kept(name, prepare, undo=lambda dialog: None):
-            dialog = window.dialog = QuickInput(self.store, window)
-            dialog.show()
-            prepare(dialog)
-            window.input_return.click()
-            self.app.processEvents()
-            self.assertIs(window.dialog, dialog, name)
-            self.assertTrue(dialog.isVisible(), name)
-            self.assertFalse(window.input_return.isHidden(), name)
-            self.assertNotEqual(dialog.source_id, source, name)
-            self.assertEqual(self.store.source(source)["state"], "pending", name)
-            undo(dialog)
-            dialog.reject()
-
-        kept("typed text", lambda dialog: dialog.typed.setText("내일 회의"))
-        kept("memo", lambda dialog: dialog.memo.setText("메모"))
-        kept("another source", lambda dialog: dialog.add(text="다른 공문"))
-
-        def analyzing(dialog):
-            dialog.attempt = SimpleNamespace(source_id=None)
-
-        kept("analysis in progress", analyzing, lambda dialog: setattr(dialog, "attempt", None))
-        self.assertIn(source, self.sources())
-        window.dialog = None
-        window.input_return.click()  # nothing open now: the parked source comes back
-        self.assertEqual(window.dialog.source_id, source)
-        window.dialog.reject()
 
     # QI-04 ----------------------------------------------------------------------------------------------------
     def commit_quick(self, window, sequence):
@@ -338,16 +272,6 @@ class QuickInputOpenTests(unittest.TestCase):
         self.assertGreater(dialog.scroll.verticalScrollBar().maximum(), 0)
 
     # QI-09 ----------------------------------------------------------------------------------------------------
-    def test_qi09_the_chat_button_is_called_ai_chat_and_the_chat_panel_names_are_unchanged(self):
-        from schedule_helper.qt_input import QuickInput
-        dialog = QuickInput(self.store, open_chat=lambda: None)
-        self.addCleanup(dialog.close)
-        chat = dialog.findChild(QPushButton, "quick.chat")
-        self.assertEqual(chat.text(), "AI 대화")
-        self.assertEqual([b for b in dialog.findChildren(QPushButton) if "업무 대화" in b.text()], [])
-        chat_source = (Path(__file__).resolve().parents[1] / "schedule_helper" / "qt_chat.py").read_text(encoding="utf-8")
-        for name in ("업무 대화 입력", "공유 업무 대화 기록"):
-            self.assertIn(name, chat_source)  # packaged_ui_smoke.ps1 finds the chat panel by these
 
     # QI-10 ----------------------------------------------------------------------------------------------------
     def test_qi10_the_tray_shows_the_key_and_a_single_click_opens_the_dashboard_once(self):

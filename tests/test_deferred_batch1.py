@@ -148,21 +148,6 @@ class DeferredBatch1Tests(unittest.TestCase):
         self.assertEqual(self.store.source(source)["state"], "pending")
         self.assertIn("뺐습니다", dialog.message.text())
 
-    def test_di01_remove_is_disabled_with_a_reason_while_analyzing_or_after_results(self):
-        source = self.store.create_source("", documents=[document("a.txt")])
-        dialog = self.quick(source)
-        dialog.cancel = threading.Event()
-        dialog.reload()
-        button = self.remove_buttons(dialog)[0]
-        self.assertFalse(button.isEnabled())
-        self.assertIn("분석 중", button.toolTip())
-        dialog.cancel = None
-        self.store._connection.execute("UPDATE ai_registration_requests SET state='ready' WHERE id=?", (source,))
-        self.store._connection.commit()
-        dialog.reload()
-        button = self.remove_buttons(dialog)[0]
-        self.assertFalse(button.isEnabled())
-        self.assertIn("분석 결과", button.toolTip())
 
     # DI-02 -----------------------------------------------------------------------------------------------------
     def test_di02_store_refuses_the_same_text_after_whitespace_normalisation(self):

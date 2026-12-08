@@ -189,31 +189,3 @@ class RecordScreenTests(_Clock):
         self.assertIn("현재 재확인  12/5(토) 09:00 · 1일 지남", detail)
         self.assertRegex(detail, r"대기 시작  \d{4}-\d\d-\d\d \d\d:\d\d\n")
 
-    def test_chat_change_text_uses_schedule_format(self):
-        from schedule_helper.qt_chat import TaskChat
-
-        row = dict(action="DEADLINE", title="시설 안전 점검", original_due="2028-05-11", new_due="2028-05-12")
-        self.assertEqual(TaskChat._change_text(row), "시설 안전 점검\n마감일 변경: 2028/5/11(목) → 2028/5/12(금)")
-
-
-class ReviewCardTests(_Clock):
-    def test_registration_review_card_shows_the_deadline_in_schedule_format(self):
-        from schedule_helper.qt_input import QuickInput
-
-        quote = "최종본 제출 마감 2030-12-31"
-        with TemporaryDirectory() as directory, DesktopStore(Path(directory) / "p10.sqlite") as store:
-            store.set_setting("ai_review_mode", "1")
-            source = store.create_source(quote)
-            store.save_receipt(source, json.dumps({"tasks": [{
-                "title": "최종본 제출", "due_date": "2030-12-31", "date_status": "explicit", "date_evidence": quote}]},
-                ensure_ascii=False), review_mode=1)
-            store.replay_receipt(source)
-            dialog = QuickInput(store, source_id=source)
-            try:
-                dialog.show()
-                self.app.processEvents()
-                self.assertEqual(dialog.results.count(), 1)
-                days = (date(2030, 12, 31) - TODAY).days
-                self.assertIn(f"마감 2030/12/31(화) · 원문 명시", dialog.results.item(0).text())
-            finally:
-                dialog.close()

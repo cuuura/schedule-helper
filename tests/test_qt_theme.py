@@ -24,7 +24,6 @@ class DesktopThemeTests(unittest.TestCase):
         from schedule_helper.desktop import apply_theme
         from schedule_helper.desktop_store import DesktopStore
         from schedule_helper.qt_preferences import PreferencesPanel
-        from schedule_helper.qt_subscription_probe import SubscriptionProbeDialog
 
         app = QApplication.instance() or QApplication(["theme-test", "-platform", "offscreen"])
         previous = app.palette(), app.styleSheet(), app.style().objectName(), app.styleHints().colorScheme()
@@ -57,13 +56,13 @@ class DesktopThemeTests(unittest.TestCase):
                         app.setPalette(host)
                         apply_theme(app)
                         panel = PreferencesPanel(store, lambda: None, ordinary_workspace=False)
-                        diagnostics = SubscriptionProbeDialog(panel)
+                        diagnostics = QPlainTextEdit(panel)
                         menu = QMenu(panel)
                         table = QTableWidget(1, 1, panel)
                         try:
                             combo = panel.findChild(QComboBox)
                             spin = panel.findChild(QSpinBox)
-                            ink = diagnostics.findChild(QPlainTextEdit)
+                            ink = diagnostics
                             popup = combo.view()
                             for widget in (combo, spin, ink, popup, menu, table):
                                 widget.ensurePolished()

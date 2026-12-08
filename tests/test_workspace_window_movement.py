@@ -35,20 +35,6 @@ class WindowMovementTests(unittest.TestCase):
         self.assertEqual(self.window.view_month, month)
         self.assertEqual(self.window.pos(), QPoint(5, 7))
 
-    def test_settings_link_tracks_visible_page_and_lookup_has_one_answer(self):
-        self.window.toggle_chat()
-        chat = self.window.chat
-        chat.question.setText("오늘 할 일 알려줘")
-        chat.send_button.click()
-        self.assertIn("찾은 업무가 없습니다", chat.history.toPlainText())
-        self.assertNotIn("찾은 업무가 없습니다", chat.notice.text())
-        self.window.navigate("설정")
-        show_settings_category(self.window, "ai")
-        self.assertTrue(chat.connection_button.isHidden())
-        show_settings_category(self.window, "general")
-        self.assertFalse(chat.connection_button.isHidden())
-        self.window.navigate("통합 현황")
-        self.assertFalse(chat.connection_button.isHidden())
 
     def test_new_workspace_fits_screen(self):
         area = self.window.screen().availableGeometry()
@@ -58,26 +44,9 @@ class WindowMovementTests(unittest.TestCase):
 
     def test_move_to_smaller_work_area_preserves_draft_and_fits_negative_origin(self):
         from unittest.mock import Mock
-        self.window.toggle_chat()
-        self.window.chat.question.setText("옮기는 중인 초안")
         self.window.resize(1240, 820)
         screen = Mock()
         screen.availableGeometry.return_value = QRect(-800, 0, 800, 600)
         self.window._on_screen_changed(screen)
         self.assertTrue(screen.availableGeometry().contains(self.window.frameGeometry()))
-        self.assertEqual(self.window.chat.question.text(), "옮기는 중인 초안")
 
-    def test_chat_dock_reflows_and_restores_draft_and_visibility(self):
-        self.window.open_input()
-        dialog = self.window.dialog
-        self.window._chat_in_quick_input()
-        chat = self.window.chat
-        chat.question.setText("작성 중인 요청")
-        dialog.resize(670, 560)
-        self.app.processEvents()
-        self.assertEqual(dialog.workspace.direction(), QBoxLayout.TopToBottom)
-        self.assertEqual(dialog.scroll.horizontalScrollBar().maximum(), 0)
-        dialog.reject()
-        self.assertTrue(chat.isHidden())
-        self.window.toggle_chat()
-        self.assertEqual(chat.question.text(), "작성 중인 요청")

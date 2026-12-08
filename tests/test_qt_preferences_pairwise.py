@@ -1,4 +1,4 @@
-"""Exercise the four general-settings controls across every pair of choices."""
+"""Exercise the three general-settings controls across every pair of choices."""
 import json
 from contextlib import contextmanager
 from itertools import combinations, product
@@ -16,13 +16,11 @@ except ImportError:
     QApplication = None
 
 
-AXES = ("알림 강도", "패널 표시 방식", "패널에 표시할 업무", "AI가 바꿀 때")
-LEVELS = (range(4), range(3), range(4), range(3))
-# Two orthogonal Latin squares over four values; fold the fourth option away
-# for the two three-choice controls. This meets the 4×4 lower bound of 16 rows.
-TIMES_TWO = (0, 2, 3, 1)
-CASES = tuple((notice, (notice ^ content) % 3, content, (notice ^ TIMES_TWO[content]) % 3)
-              for notice, content in product(range(4), repeat=2))
+AXES = ("알림 강도", "패널 표시 방식", "패널에 표시할 업무")
+LEVELS = (range(4), range(3), range(4))
+# A Latin square over four values; fold the fourth option away for the three-choice control.
+# This meets the 4×4 lower bound of 16 rows.
+CASES = tuple((notice, (notice ^ content) % 3, content) for notice, content in product(range(4), repeat=2))
 
 
 class PairwiseCoverageTests(unittest.TestCase):
@@ -54,24 +52,13 @@ class PreferencesIntegrationTests(unittest.TestCase):
             widget.deleteLater()
             QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
 
-    def test_controls_persist_and_drive_the_review_after_restart(self):
+    def test_controls_persist_after_restart(self):
         from schedule_helper.desktop_store import DesktopStore
         from schedule_helper.desktop_timing import MODES, NotificationPreferences, read_workday_calendar
         from schedule_helper.overlay_placement import OverlaySettings, select_tasks
-        from schedule_helper.qt_input import QuickInput
         from schedule_helper.qt_preferences import PreferencesPanel
 
-        dated, undated, ambiguous = "결과보고서 제출", "회의록 작성", "최종본 점검"
         date = "2030-12-31"
-        examples = (
-            (f"{dated} 마감 {date}\n{ambiguous} 기한은 추후 안내합니다.", [
-                dict(title=dated, due_date=date, date_status="explicit", date_evidence=f"마감 {date}"),
-                dict(title=ambiguous, due_date=date, date_status="inferred", date_evidence="추후 안내"),
-            ]),
-            (f"{undated} · 기한 없음", [
-                dict(title=undated, due_date=None, date_status="none", date_evidence=None),
-            ]),
-        )
         tasks = ((1, "마감", date, "할 일", 0), (2, "중요", "", "할 일", 1),
                  *((index, "일반 업무", "", "할 일", 0) for index in range(3, 10)))
         visible_ids = [{1}, set(range(1, 10)), {1, 2}, set(range(1, 7))]
@@ -79,7 +66,7 @@ class PreferencesIntegrationTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             for number, values in enumerate(CASES):
                 with self.subTest(values=values):
-                    notice, placement, content, review = values
+                    notice, placement, content = values
                     path = Path(directory) / f"case-{number}.sqlite"
                     with DesktopStore(path) as store, self.widget_lifetime(PreferencesPanel(store, lambda: None)) as panel:
                         fields = self.fields(panel)
@@ -91,7 +78,6 @@ class PreferencesIntegrationTests(unittest.TestCase):
                         clock.setText("17:30")
                         clock.editingFinished.emit()
                     with DesktopStore(path) as store, self.widget_lifetime(PreferencesPanel(store, lambda: None)) as panel:
-                        store.set_setting("ai_engine", "claude-code")
                         self.assertEqual(tuple(next(i for i, option in enumerate(field) if option.isChecked())
                                                for field in self.fields(panel)), values)
                         settings = OverlaySettings.read(store)
@@ -100,19 +86,3 @@ class PreferencesIntegrationTests(unittest.TestCase):
                         selected = select_tasks(tasks, settings.content, lambda due, _status: 1 if due else 4)
                         self.assertEqual({row[0] for row in selected}, visible_ids[content])
                         self.assertEqual(read_workday_calendar(store).normal_end.isoformat(timespec="minutes"), "17:30")
-                        waiting = set()
-                        for original, proposals in examples:
-                            source = store.create_source(original)
-                            raw = json.dumps({"tasks": proposals}, ensure_ascii=False)
-                            with self.widget_lifetime(QuickInput(
-                                store, source_id=source, analyze=lambda *_a, **_kw: raw,
-                            )) as popup:
-                                popup.analyze_button.click()
-                                deadline = monotonic() + 3
-                                while popup.attempt is not None and monotonic() < deadline:
-                                    QTest.qWait(5)
-                                self.assertIsNone(popup.attempt)
-                            waiting.update(item["title"] for item in store.source(source)["proposals"] if not item["approved"])
-                        expected = [[], [dated], [dated, undated]][review]  # 항상 확인, 중요한 것만 확인, 자동 처리
-                        self.assertEqual([task["title"] for task in store.tasks()], expected)
-                        self.assertEqual(waiting, {dated, undated, ambiguous} - set(expected))

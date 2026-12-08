@@ -30,9 +30,9 @@ class GeneralPreferencesTests(unittest.TestCase):
             panel.show()
             app.processEvents()
             radios = panel.findChildren(QRadioButton, "preferenceOption")  # the 표시할 화면 radios sit in a folded section
-            self.assertEqual(len(radios), 14)
+            self.assertEqual(len(radios), 11)
             self.assertTrue(all(option.isVisible() for option in radios))
-            self.assertEqual(sum(option.isChecked() for option in radios), 4)
+            self.assertEqual(sum(option.isChecked() for option in radios), 3)
             normal = preset_option(panel, "notificationMode", 1)
             normal.setFocus()
             QTest.keyClick(normal, Qt.Key_Left)

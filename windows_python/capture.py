@@ -12,7 +12,7 @@ def main(executable: Path, database: Path, destination: Path) -> None:
     if not database.is_file():
         raise FileNotFoundError(database)
     destination.mkdir(parents=True, exist_ok=True)
-    for screen in ("dashboard", "review", "capture", "overlay", "settings", "advanced", "planning", "chat", "inbox", "reminder", "connection", "subscription", "duplicate", "materials", "unverified", "omitted", "history", "setup", "records", "deletion", "backup", "troubleshoot", "review-actions", "compact"):
+    for screen in ("dashboard", "capture", "overlay", "settings", "advanced", "planning", "inbox", "reminder", "connection", "agent-notice", "materials", "history", "setup", "setup-ai", "records", "backup", "troubleshoot", "review-actions", "compact"):
         png = destination / f"ScheduleHelper-{screen}.png"
         log = database.parent / f"capture-{screen}.log"
         png.unlink(missing_ok=True)
@@ -33,7 +33,7 @@ def main(executable: Path, database: Path, destination: Path) -> None:
             raise RuntimeError(f"{screen}: packaged GUI exited {run.returncode} (0x{run.returncode & 0xffffffff:08x})")
         if screen == "advanced" and "advanced-contrast dark-input controls=5" not in diagnostic:
             raise RuntimeError("advanced: packaged settings did not produce text contrast measurements")
-        if screen == "settings" and "general-contrast presets=14 selected=4" not in diagnostic:
+        if screen == "settings" and "general-contrast presets=11 selected=3" not in diagnostic:
             raise RuntimeError("settings: packaged presets did not produce text contrast measurements")
         with png.open("rb") as image:
             header = image.read(24)

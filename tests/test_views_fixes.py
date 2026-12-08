@@ -31,8 +31,6 @@ class DateWordingTests(TestCase):
     def test_vw17_check_time_is_korean_time(self):
         utc = datetime(2026, 12, 7, 1, 5, tzinfo=timezone.utc)
         self.assertEqual(display_text.check_time_text(utc), "10:05 (한국 시각)")
-        source = (Path(__file__).parent.parent / "schedule_helper" / "qt_ai_settings.py").read_text(encoding="utf-8")
-        self.assertNotIn("datetime.now():%H:%M", source)
 
     def test_vw07_units_break_only_at_separators(self):
         wrapped = display_text.unit_wrap("마감 초과 · 12/4(금) 15:30 · 3일 지남")

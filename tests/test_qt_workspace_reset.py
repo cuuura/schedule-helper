@@ -204,8 +204,6 @@ class WorkspaceResetQtTests(TestCase):
         self.assertNotEqual(self.window.review_items[new_index]["target"], old_id)
 
     def test_success_exits_old_session_without_restoring_editor_drafts(self):
-        self.window.toggle_chat()
-        self.window.chat.question.setText("이전 세션 대화 초안")
         self.window.open_input()
         original_editor = self.window.dialog
         original_editor.typed.setText("저장하지 않은 이전 세션 초안")
@@ -227,7 +225,6 @@ class WorkspaceResetQtTests(TestCase):
         self.app.processEvents()
         self.assertFalse(self.window.isVisible())
         self.assertIsNone(self.window.dialog)
-        self.assertIsNone(self.window.chat)
         self.assertEqual(self.store.tasks(), [])
         self.assertEqual(self.store.sources(), [])
         self.assertEqual(self.store.get_setting("work_end"), "17:15")
@@ -248,23 +245,6 @@ class WorkspaceResetQtTests(TestCase):
         self.assertFalse(self.window.isVisible())
         self.assertEqual(self.store.sources(), [])
 
-    def test_only_a_direct_chat_request_enters_the_same_confirmation_queue(self):
-        self.window.toggle_chat()
-        chat = self.window.chat
-        self.app.clipboard().setText("업무 데이터 초기화")
-        try:
-            QTest.keyClick(chat.question, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
-            chat.send_button.click()
-            self.assertFalse(any(row["kind"] == "workspace_reset" for row in self.window.review_items))
-            self.assertIn("설정", chat.notice.text())
-        finally:
-            self.app.clipboard().clear()
-        chat.question.setText("업무 데이터 초기화")
-        chat.send_button.click()
-        self.assertEqual(self.window.section, "확인함")
-        self.assertEqual(sum(row["kind"] == "workspace_reset" for row in self.window.review_items), 1)
-        self.assertFalse(chat.review.isVisible())
-        self.assertEqual(len(self.store.tasks()), 1)
 
     def test_locked_original_is_reported_on_exit_and_retryable_after_restart(self):
         from schedule_helper.desktop import Workspace

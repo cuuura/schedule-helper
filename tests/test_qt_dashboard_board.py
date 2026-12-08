@@ -31,13 +31,11 @@ class DashboardCalendarBoardTests(TestCase):
         today.start()
         self.addCleanup(today.stop)
 
-    def workspace(self, *, chat=False):
+    def workspace(self):
         window = Workspace(self.store)
         window.clock.stop()
         self.addCleanup(window.close)
         window.resize(1024, 768)
-        if chat:
-            window.toggle_chat()
         window.show()
         self.app.processEvents()
         return window
@@ -66,7 +64,7 @@ class DashboardCalendarBoardTests(TestCase):
     def test_compact_calendar_keeps_all_events_and_opens_focused_day(self):
         for title in ("보고서 1차 제출", "보고서 2차 제출", "수강 내용 <온라인> 확인", "참여자 명단 제출"):
             self.store.add_manual(title, self.current.isoformat())
-        window = self.workspace(chat=True)
+        window = self.workspace()
         self.assertEqual((window.width(), window.height()), (1024, 768))
         self.assertEqual(window.grid.count(), 49)
         cell = self.day_cell(window, self.current)
@@ -100,7 +98,7 @@ class DashboardCalendarBoardTests(TestCase):
         self.store.set_status(waiting, "기다리는 중")
         completed = self.store.add_manual("지난달에 완료한 업무")
         self.store._connection.execute("UPDATE tasks SET completed_at=? WHERE id=?", ("2026-07-01T12:00:00+00:00", completed))
-        window = self.workspace(chat=True)
+        window = self.workspace()
         self.assertEqual(tuple(window._dashboard_board_rows), ("할 일", "하는 중", "기다리는 중", "끝남"))
         rows = window._dashboard_board_rows["할 일"]
         self.assertEqual(rows.item(0).data(Qt.ItemDataRole.UserRole), ident)
@@ -121,12 +119,11 @@ class DashboardCalendarBoardTests(TestCase):
         self.app.setStyleSheet(STYLE.replace("font-size:10pt", "font-size:14pt")
                               .replace("font-size:9pt", "font-size:14pt"))
         self.addCleanup(self.app.setStyleSheet, STYLE)
-        window = self.workspace(chat=True)
+        window = self.workspace()
         window.backup_failure = "자동 백업을 완료하지 못했습니다. 설정에서 저장 위치를 확인하세요."
         window.refresh()
         self.app.processEvents()
         self.assertEqual((window.width(), window.height()), (1024, 768))
-        self.assertTrue(window.chat.isVisible())
         self.assertIn(window.backup_failure, window.summary.text())
         self.assertGreaterEqual(window.summary.height(), window.summary.heightForWidth(window.summary.width()))
         self.assertEqual(sum(rows.isVisible() for rows in window._dashboard_board_rows.values()), 4)

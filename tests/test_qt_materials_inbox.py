@@ -96,8 +96,8 @@ class MaterialsInboxTests(TestCase):
         window = self.open_inbox()
         inbox = window.inbox
         self.assertEqual(inbox.filters.tabText(0), "처리 대기 1")
-        self.assertEqual(inbox.filters.tabText(3), "제외함 1")
-        inbox.filters.setCurrentIndex(3)
+        self.assertEqual(inbox.filters.tabText(1), "제외함 1")
+        inbox.filters.setCurrentIndex(1)
         self.assertEqual(inbox.rows.count(), 1)
         item = inbox.rows.item(0)
         self.assertEqual(item.data(Qt.ItemDataRole.UserRole), excluded)
@@ -136,90 +136,5 @@ class MaterialsInboxTests(TestCase):
         self.addCleanup(window.dialog.close)
         self.assertEqual(window.dialog.source_id, ordinary)
         self.assertEqual(window.dialog.original.toPlainText(), "새로 붙여넣은 자료")
-        self.assertIsNone(window.dialog.attempt)
 
-    def test_running_and_retry_filters_follow_real_analysis_and_keep_selection(self):
-        self.store.set_setting("ai_engine", "claude-code")
-        ident = self.store.create_source("재시도할 공문")
-        self.store.create_source("다른 자료")
-        window = self.open_inbox()
-        inbox = window.inbox
-        inbox.rows.setCurrentRow(1)
-        inbox.process.click()
-        quick = window.dialog
-        self.addCleanup(quick.close)
-        self.assertEqual(quick.source_id, ident)
-        self.assertEqual(inbox.filters.tabText(1), "분석 중 0")
-        started, release = Event(), Event()
 
-        def engine(text, images, *, cancel):
-            started.set()
-            release.wait(5)
-            raise ValueError("분석 실패")
-
-        quick.engine = engine
-        if True:
-            try:
-                quick.analyze_button.click()
-                self.wait_for_analysis(started.is_set)
-                self.assertEqual(inbox.filters.tabText(0), "처리 대기 1")
-                self.assertEqual(inbox.filters.tabText(1), "분석 중 1")
-                inbox.filters.setCurrentIndex(1)
-                self.assertEqual(inbox.rows.count(), 1)
-                self.assertEqual(inbox.selected_id(), ident)
-                self.assertIn("분석 중", inbox.rows.currentItem().text())
-            finally:
-                release.set()
-            self.wait_for_analysis(lambda: quick.attempt is None)
-
-            self.assertEqual(inbox.filters.tabText(1), "분석 중 0")
-            self.assertEqual(inbox.filters.tabText(2), "재시도 대기 1")
-            self.assertEqual(inbox.rows.count(), 0)
-            inbox.filters.setCurrentIndex(2)
-            self.assertEqual(inbox.rows.count(), 1)
-            self.assertEqual(inbox.rows.item(0).data(Qt.ItemDataRole.UserRole), ident)
-
-            started.clear()
-            release.clear()
-            try:
-                quick.analyze_button.click()
-                self.wait_for_analysis(started.is_set)
-                self.assertEqual(inbox.filters.tabText(1), "분석 중 1")
-                self.assertEqual(inbox.filters.tabText(2), "재시도 대기 0")
-                quick.cancel_button.click()
-                self.assertEqual(inbox.filters.tabText(1), "분석 중 1")
-            finally:
-                release.set()
-            self.wait_for_analysis(lambda: quick.attempt is None)
-
-        self.assertEqual(inbox.filters.tabText(1), "분석 중 0")
-        self.assertEqual(inbox.filters.tabText(2), "재시도 대기 1")
-        self.assertEqual(self.store.source(ident)["state"], "pending")
-        self.assertEqual(self.store.tasks(), [])
-
-    def test_empty_analysis_keeps_retry_available_and_reference_success_separate(self):
-        self.store.set_setting("ai_engine", "claude-code")
-        from schedule_helper import claude
-
-        original = "다시 읽을 공문"
-        ident = self.store.create_source(original, memo="확인 메모")
-        window = self.open_inbox()
-        window.open_input(ident)
-        quick = window.dialog
-        self.addCleanup(quick.close)
-        quick.engine = mock.Mock(side_effect=['{"tasks":[]}',
-                                             '{"tasks":[],"no_action_required":"참고용 일정입니다."}'])
-        quick.analyze_button.click()
-        self.wait_for_analysis(lambda: quick.attempt is None)
-        self.assertIn("업무를 추출하지 못했습니다", quick.message.text())
-        self.assertEqual(quick.original.toPlainText(), original)
-        self.assertTrue(quick.analyze_button.isEnabled() and quick.manual.isEnabled())
-        self.assertEqual(window.inbox.filters.tabText(2), "재시도 대기 1")
-        self.assertEqual(self.store.source(ident)["memo"], "확인 메모")
-        quick.analyze_button.click()
-        self.wait_for_analysis(lambda: quick.attempt is None)
-        self.assertEqual(quick.engine.call_count, 2)
-        self.assertEqual(window.inbox.filters.tabText(2), "재시도 대기 0")
-        self.assertEqual(self.store.source(ident)["state"], "ready")
-        self.assertEqual(quick.reference_notice.text(), "참고용 일정입니다.")
-        self.assertEqual(self.store.tasks(), [])

@@ -187,7 +187,7 @@ class WorkspaceActions(TestCase):
         from schedule_helper.confirmations import entries, install
         install(self.store)
         source = self.candidate()
-        self.assertEqual([(r["kind"],r["target"],r["title"]) for r in entries(self.store)],
-                         [("source",source,"확인서 취합")])
+        # An old AI proposal is no longer a 확인함 row: the source waits in the inbox instead.
+        self.assertFalse(entries(self.store))
         self.store.approve(source,[0])
         self.assertFalse(entries(self.store))

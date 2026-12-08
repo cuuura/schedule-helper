@@ -33,39 +33,6 @@ class PermanentTaskDeletionTests(TestCase):
         ]))
         return request["id"], result
 
-    def test_all_modes_require_a_separate_one_time_approval_and_preserve_shared_sources_and_backup(self):
-        from schedule_helper.operations import link_source
-
-        for mode in ("confirm", "risk", "auto"):
-            with self.subTest(mode=mode):
-                self.store.set_setting("command_review_mode", mode)
-                shared = self.store.create_source(f"공유 원본 {mode}")
-                exclusive = self.store.create_source(f"단독 원본 {mode}")
-                self.store.register_source_manually(shared, "회의실 예약")
-                task = self.store.tasks()[-1]["id"]
-                link_source(self.store, exclusive, task, None)
-                partner = self.store.add_manual("공유 연결 업무")
-                # Keep distinct shared and exclusive link sets for the deletion.
-                self.store._connection.execute("INSERT INTO ai_task_sources VALUES (?,?)", (partner, shared))
-                backup = Path(self.directory.name) / f"manual-{mode}.sqlite3"
-                PlanningStore(self.store).backup(backup)
-                previous = backup.read_bytes()
-                ident, result = self.propose(task)
-                self.assertEqual((result["applied"], result["pending"]), (0, 1))
-                approval = self.commands.review(ident)
-                entry = next(row for row in confirmations.entries(self.store) if row["target"] == ident and row["kind"] == "command")
-                self.assertEqual(entry["caption"], "업무 영구 삭제 확인")
-                self.assertIn("30일", approval["summary"])
-                self.assertIn("공유 원본 1건", approval["summary"])
-                with self.assertRaises(ValueError):
-                    self.commands.apply(ident, approval["fingerprint"])
-                self.assertEqual(self.commands.apply(ident, approval["fingerprint"], permanent=True), 1)
-                self.assertEqual(self.commands.apply(ident, approval["fingerprint"], permanent=True), 0)
-                self.assertFalse(any(row["id"] == task for row in self.store.tasks()))
-                self.assertEqual(self.store.linked_sources(partner)[0]["id"], shared)
-                self.assertIsNone(self.store.source(exclusive))
-                self.assertEqual(backup.read_bytes(), previous)
-                self.assertFalse(self.store._connection.execute("PRAGMA foreign_key_check").fetchall())
 
     def test_declined_and_stale_scope_and_wrong_name_leave_work_intact(self):
         task = self.store.add_manual("회의실 예약")
@@ -161,57 +128,3 @@ class PermanentTaskDeletionTests(TestCase):
         self.assertEqual(self.commands.conversation(1)[0]["answer"], "업무 1건을 영구 삭제했습니다.")
         self.assertIsNone(self.commands.last_applied())
 
-    @skipUnless(QApplication, "Qt desktop is unavailable")
-    def test_dashboard_confirmation_button_requires_an_explicit_delete(self):
-        from schedule_helper import claude
-        from schedule_helper.desktop import Workspace
-
-        app = QApplication.instance() or QApplication(["task-delete", "-platform", "offscreen"])
-        self.store.set_setting("ai_engine", "claude-code")
-        task = self.store.add_manual("회의실 예약")
-        window = Workspace(self.store)
-        window.clock.stop()
-        window.toggle_chat()
-        window.chat.set_task(task)
-
-        def fixture(request, **_):
-            return dict(schema_version=1, request_id=request["request_key"], operations=[
-                dict(id="delete", action="DELETE_TASK", target="t1", payload={}),
-            ])
-
-        def open_review():
-            window.chat.question.setText("회의실 예약 업무를 영구 삭제해 줘")
-            window.chat.send()
-            until = monotonic() + 4
-            while window.chat.job is not None and monotonic() < until:
-                QTest.qWait(10)
-            self.assertIsNone(window.chat.job)
-            window.navigate("확인함")
-            row = next((window.entries.item(i) for i in range(window.entries.count())
-                        if "업무 영구 삭제 확인" in window.entries.item(i).text()), None)
-            self.assertIsNotNone(row, window.chat.notice.text())
-            window.open_row(row)
-
-        def outcome(accept):
-            def inspect(prompt):
-                self.assertEqual(prompt.windowTitle(), "업무 영구 삭제 확인")
-                self.assertEqual(prompt.defaultButton().text(), "취소")
-                self.assertIn("백업에는 최대 30일 남습니다", prompt.text())
-                self.assertEqual(prompt.button(QMessageBox.Yes).text(), "영구 삭제")
-                return QMessageBox.Yes if accept else QMessageBox.No
-            return inspect
-
-        try:
-            with mock.patch("schedule_helper.qt_chat.propose_task_commands", side_effect=fixture):
-                open_review()
-                with mock.patch.object(QMessageBox, "exec", outcome(False)):
-                    window.chat.confirm()
-                self.assertTrue(self.store.tasks())
-                self.assertFalse(self.commands.pending())
-                open_review()
-                with mock.patch.object(QMessageBox, "exec", outcome(True)):
-                    window.chat.confirm()
-                self.assertFalse(self.store.tasks())
-        finally:
-            window.close()
-            app.processEvents()

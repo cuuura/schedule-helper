@@ -148,97 +148,6 @@ class RestoreAdoptionTests(Base):
             self.assertEqual(selected.path, default)
 
 
-class CodexVersionTests(Base):
-    @skipIf(QApplication is None, "Qt requires PySide6")
-    def test_sa05_an_older_codex_is_not_blocked_by_its_version(self):
-        from schedule_helper import codex
-        from schedule_helper.qt_ai_settings import AiSettings
-
-        app()
-        settings = AiSettings(self.store, lambda: None, log=SettingsChangeLog())
-        settings.show()
-        report = codex.CodexStatus(True, True, "0.165.0", "ChatGPT 구독 로그인을 확인했습니다.")
-        with mock.patch("schedule_helper.codex.check_subscription", return_value=report):
-            settings.choose_engine("codex")
-            settings.diagnose("codex")
-            end = time.monotonic() + 10
-            while settings._connection_mask is not None and time.monotonic() < end:
-                pump(0.05)
-        text = settings.codex_status.text()
-        self.assertIn("Codex 0.165.0 · ChatGPT 구독 로그인 확인", text)
-        self.assertNotIn("버전", text)
-        self.assertIsNotNone(self.store.get_setting("codex_login_verified_utc"))
-        self.assertIn("로그인 확인", settings.status_summary())
-        self.assertIn("① 설치 완료 · ② 로그인 완료", settings.codex_steps.text())
-        self.assertNotIn("③", settings.codex_steps.text())
-
-
-class EngineStepTests(Base):
-    def test_op04_steps_and_the_one_blocked_action(self):
-        from schedule_helper.qt_ai_settings import connection_steps, steps_text
-
-        self.assertEqual(connection_steps(None, False), (("todo", "todo"), "check"))
-        self.assertEqual(connection_steps("unavailable", False)[1], "install")
-        self.assertEqual(connection_steps("unsupported_cli", True)[1], "install")
-        self.assertEqual(connection_steps("auth", False), (("ok", "fail"), "login"))
-        self.assertEqual(connection_steps("verified", True), (("ok", "ok"), "done"))
-        self.assertEqual(steps_text(("ok", "fail")), "① 설치 완료 · ② 로그인 필요")
-
-    @skipIf(QApplication is None, "Qt requires PySide6")
-    def test_op04_engine_choice_is_logged_and_can_be_undone(self):
-        from schedule_helper.ai_selection import selected_engine
-        from schedule_helper.qt_ai_settings import AiSettings
-
-        app()
-        log = SettingsChangeLog()
-        settings = AiSettings(self.store, lambda: None, log=log)
-        self.assertIn("설치", settings.claude_steps.text())
-        settings.choose_engine("claude-code")
-        self.assertEqual(selected_engine(self.store), "claude-code")
-        self.assertTrue(log.undo("ai").ok)
-        self.assertIsNone(selected_engine(self.store))
-
-
-@skipIf(QApplication is None, "Qt requires PySide6")
-class EngineRowTests(Base):
-    def visible_texts(self, settings, *names):
-        return [getattr(settings, name).text() for name in names if getattr(settings, name).isVisibleTo(settings)]
-
-    def test_op04_each_action_is_shown_once_and_the_selected_engine_reads_as_in_use(self):
-        from schedule_helper.qt_ai_settings import AiSettings
-
-        app()
-        settings = AiSettings(self.store, lambda: None, log=SettingsChangeLog())
-        settings.show()
-        pump()
-        # Nothing checked yet: "연결 확인" is the next step, so it is the row's own button (highlighted), not a second one.
-        self.assertFalse(settings.claude_next.isVisibleTo(settings))
-        self.assertFalse(settings.codex_next.isVisibleTo(settings))
-        self.assertTrue(settings.codex_check.property("primary"))
-        self.assertEqual(self.visible_texts(settings, "use_claude_button", "claude_next").count("Claude Code 사용"), 1)
-        settings.choose_engine("claude-code")
-        pump()
-        self.assertEqual(settings.use_claude_button.text(), "사용 중")
-        self.assertFalse(settings.use_claude_button.isEnabled())
-        self.assertIn("사용 중", settings._engine_titles["claude-code"].text())
-        self.assertNotIn("사용 중", settings._engine_titles["codex"].text())
-        self.assertEqual(settings.use_codex_button.text(), "Codex 사용")
-        settings.choose_engine("codex")
-        pump()
-        self.assertEqual(settings.use_codex_button.text(), "사용 중")
-        self.assertEqual(settings.use_claude_button.text(), "Claude Code 사용")
-        # A next step that has no button of its own in the row stays as the single highlighted button.
-        settings._outcomes["codex"] = "unsupported_cli"
-        settings.codex_setup.show()
-        settings._refresh_steps()
-        self.assertFalse(settings.codex_next.isVisibleTo(settings))
-        self.assertTrue(settings.codex_setup.property("primary"))
-        settings.codex_setup.hide()
-        settings._refresh_steps()
-        self.assertTrue(settings.codex_next.isVisibleTo(settings))
-        self.assertEqual(settings.codex_next.text(), "설치 안내…")
-
-
 @skipIf(QApplication is None, "Qt requires PySide6")
 class BackupStatusTests(Base):
     def test_op05_category_status_follows_the_backup_files(self):
@@ -414,7 +323,7 @@ class FirstRunTests(Base):
         self.addCleanup(window.close)
         first = SetupWizard(window)
         reopened = SetupWizard(window, reopened=True)
-        self.assertEqual(first.windowTitle(), "첫 실행 · 자료 처리 안내")
+        self.assertEqual(first.windowTitle(), "첫 실행 · 시작 안내")
         self.assertIn("다시 열기", reopened.windowTitle())
         reopened.end_time.setText("")
         self.assertTrue(reopened.finish_setup())
@@ -501,14 +410,12 @@ class InboxTests(Base):
         window.navigate("미처리 자료함")
         window.show()
         pump()
-        tabs = [window.inbox.filters.tabText(i) for i in range(4)]
-        self.assertEqual(tabs, ["처리 대기 1", "분석 중 0", "재시도 대기 1", "제외함 1"])
+        tabs = [window.inbox.filters.tabText(i) for i in range(window.inbox.filters.count())]
+        self.assertEqual(tabs, ["처리 대기 2", "제외함 1"])
         self.assertEqual(window.navbar.buttons["미처리 자료함"].badge.text(), "2")
-        self.assertEqual(window.inbox.selected_id(), waiting)
-        window.inbox.filters.setCurrentIndex(2)
-        self.assertIn("AI 연결을 확인", window.inbox.rows.item(0).text())
+        self.assertIn(window.inbox.selected_id(), (waiting, failed))
         self.assertIn("(한국 시각)", window.inbox.rows.item(0).text())
-        window.inbox.filters.setCurrentIndex(3)
+        window.inbox.filters.setCurrentIndex(1)
         self.assertTrue(window.inbox.restore.isVisibleTo(window.inbox) and window.inbox.purge.isVisibleTo(window.inbox))
         window.inbox.restore_selected()
         pump()
@@ -517,27 +424,6 @@ class InboxTests(Base):
         self.assertTrue(self.store.delete_dismissed_source(gone))
         self.assertEqual(self.store.source(gone), None)
         self.assertFalse(self.store.delete_dismissed_source(waiting))
-
-
-@skipIf(QApplication is None, "Qt requires PySide6")
-class InboxFirstTabTests(Base):
-    def test_op13_a_lone_failed_draft_is_shown_without_picking_the_retry_tab(self):
-        app()
-        failed = self.store.create_source("실패한 캡처 초안")
-        self.store._connection.execute("UPDATE ai_registration_requests SET failed=1 WHERE id=?", (failed,))
-        window = Workspace(self.store)
-        window.clock.stop()
-        self.addCleanup(window.close)
-        window.navigate("미처리 자료함")
-        window.show()
-        pump()
-        inbox = window.inbox
-        self.assertEqual(inbox.filters.currentIndex(), 2)
-        self.assertTrue(inbox.rows.isVisibleTo(inbox))
-        self.assertEqual(inbox.selected_id(), failed)
-        inbox.filters.setCurrentIndex(0)  # a tab the user picked is not overridden later
-        window.refresh()
-        self.assertEqual(inbox.filters.currentIndex(), 0)
 
 
 @skipIf(QApplication is None, "Qt requires PySide6")
@@ -586,19 +472,11 @@ class TrayAndDiagnosisTests(Base):
 
 @skipIf(QApplication is None, "Qt requires PySide6")
 class DefaultsTests(Base):
-    def test_op16_review_default_is_the_unset_state_and_other_pages_have_defaults(self):
-        from schedule_helper.command_store import set_review_mode
-
+    def test_op16_other_pages_have_defaults(self):
         app()
         window = Workspace(self.store)
         window.clock.stop()
         self.addCleanup(window.close)
-        set_review_mode(self.store, "auto")
-        with mock.patch("schedule_helper.qt_preferences.confirm_reset", return_value=True):
-            window.preferences_panel.reset_defaults()
-        self.assertIsNone(self.store.get_setting("command_review_mode"))
-        self.assertTrue(window.settings_log.undo("general").ok)
-        self.assertEqual(self.store.get_setting("command_review_mode"), "auto")
         self.store.set_setting("completion_learning", "1")
         with mock.patch("schedule_helper.qt_settings_nav.confirm_reset", return_value=True):
             self.assertTrue(window.metadata_settings.reset_habit_defaults())

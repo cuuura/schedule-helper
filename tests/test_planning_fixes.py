@@ -397,15 +397,6 @@ class LogDialogTests(QtBase):
         dialog.save_draft()
         self.assertFalse(dialog.isVisible())
 
-    def test_pl09_dialog_reports_the_excluded_rows(self):
-        ident, dialog = self.dialog(LOG)
-        text = draft_to_tsv(LOG, json.dumps({"observations": [BAD, *GOOD]}, ensure_ascii=False))
-        dialog.attempt = object.__new__(type("E", (), {"is_set": lambda self: False}))
-        dialog.attempt_selection = __import__("schedule_helper.ai_selection", fromlist=["x"]).selection_snapshot(self.store)
-        dialog.receive(text, None)
-        self.assertIn("1행을 확인할 수 없어 제외했습니다", dialog.notice.text())
-        self.assertIn("2행", dialog.notice.text())
-
 
 class HabitSwitchTests(_Base):
     def complete(self, title, days_ago):

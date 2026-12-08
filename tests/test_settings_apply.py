@@ -14,7 +14,7 @@ try:
     from PySide6.QtGui import QKeySequence
     from PySide6.QtWidgets import (
         QApplication, QCheckBox, QComboBox, QDateEdit, QKeySequenceEdit, QLabel, QLineEdit, QMessageBox,
-        QPushButton, QSpinBox, QTimeEdit, QWidget,
+        QPushButton, QRadioButton, QSpinBox, QTimeEdit, QWidget,
     )
 except ImportError:
     QApplication = None
@@ -211,9 +211,9 @@ class ImmediateApplyTests(AppliedSettingsBase):
         self.assertEqual(self.live.calls[-1].placement, 2)
         preset_option(panel, "panelContent", 1).click()
         self.assertEqual(self.store.get_setting("overlay_content"), "1")
-        preset_option(panel, "reviewMode", 0).click()
-        self.assertEqual(self.store.get_setting("command_review_mode"), "confirm")
-        self.assertEqual(self.log.latest("general").label, "AI가 바꿀 때")
+        self.assertEqual(self.log.latest("general").label, "패널에 표시할 업무")
+        self.assertFalse([o for o in panel.findChildren(QRadioButton, "preferenceOption")
+                          if o.property("presetKey") == "reviewMode"])  # "AI가 바꿀 때" is gone
 
     def test_combo_and_spin_apply_when_committed(self):
         panel = self.panel()
@@ -263,18 +263,6 @@ class ImmediateApplyTests(AppliedSettingsBase):
         reopened = self.panel()
         self.assertEqual(self.field(reopened, "prefs.transparency", QSpinBox).value(), 30)
 
-    def test_review_mode_options_use_the_mockup_order_and_keep_stored_values(self):
-        panel = self.panel()
-        shown = [preset_option(panel, "reviewMode", index) for index in range(3)]
-        self.assertEqual([option.text() for option in shown], ["항상 확인", "중요한 것만 확인", "자동 처리"])
-        self.assertTrue(shown[1].isChecked())  # new installs: stored "risk"
-        for index, stored in enumerate(("confirm", "risk", "auto")):
-            shown[index].click()
-            self.assertEqual(self.store.get_setting("command_review_mode"), stored)
-            self.assertTrue(all(shown[i].isChecked() == (i == index) for i in range(3)))
-            self.assertEqual(shown[index].toolTip(), shown[index].accessibleDescription())
-        self.assertEqual([preset_option(panel, "panelPlacement", i).text() for i in range(3)],
-                         ["화면 위에 띄우기", "가장자리로 비키기", "자리 확보"])
 
     def test_unchanged_values_write_and_log_nothing(self):
         panel = self.panel()
@@ -568,12 +556,6 @@ class UndoTests(AppliedSettingsBase):
         self.assertTrue(self.log.undo("general").ok)
         self.assertIsNone(self.store.get_setting("overlay_height"))
 
-    def test_undoing_the_review_mode_restores_the_mode(self):
-        panel = self.panel()
-        preset_option(panel, "reviewMode", 2).click()
-        self.assertEqual(self.store.get_setting("command_review_mode"), "auto")
-        self.assertTrue(self.log.undo("general").ok)
-        self.assertTrue(preset_option(panel, "reviewMode", 1).isChecked())
 
     def test_undoing_the_work_end_clears_or_restores_it(self):
         panel = self.panel()
@@ -760,7 +742,7 @@ class WorkspaceFooterTests(AppliedSettingsBase):
 
     def test_reset_buttons_exist_only_where_a_default_exists(self):
         window = self.window()
-        for key, expected in (("general", True), ("categories", True), ("habits", True), ("ai", True),
+        for key, expected in (("general", True), ("categories", True), ("habits", True), ("ai", False),
                               ("backup", True), ("troubleshoot", False)):
             show_settings_category(window, key)
             found = window.settings_page.currentWidget().findChild(QPushButton, f"settings.resetDefaults.{key}")
@@ -797,33 +779,6 @@ class WorkspaceFooterTests(AppliedSettingsBase):
         self.assertEqual(automatic.currentIndex(), 0)
         self.assertIn("적용하지 못했습니다", window.backup_settings.feedback.text())
         self.assertEqual(window.settings_log.entries, ())
-
-    def test_ai_reset_only_touches_the_transmission_policy(self):
-        window = self.window()
-        self.store.set_setting("ai_engine", "claude-code")
-        window.ai_settings.transmission_policy.setCurrentIndex(
-            window.ai_settings.transmission_policy.findData("blocked"))
-        self.assertEqual(self.store.get_setting("transmission_policy"), "blocked")
-        show_settings_category(window, "ai")
-        self.assertIn("‘AI 전송 정책’ 적용됨", self.footer(window, "settings.changeLine").text())
-        with reset_answer(True) as asked:
-            self.footer(window, "settings.resetDefaults.ai").click()
-        self.assertEqual((asked["buttons"], asked["default"]), (["기본값으로 되돌리기", "취소"], "취소"))
-        self.assertEqual(self.store.get_setting("transmission_policy", "plain"), "plain")
-        self.assertEqual(self.store.get_setting("ai_engine"), "claude-code")
-        self.footer(window, "settings.undo").click()
-        self.assertEqual(self.store.get_setting("transmission_policy"), "blocked")
-        self.assertEqual(window.ai_settings.transmission_policy.currentData(), "blocked")
-
-    def test_ai_policy_failure_restores_the_combo_with_an_error_line(self):
-        window = self.window()
-        combo = window.ai_settings.transmission_policy
-        with patch("schedule_helper.qt_ai_settings.set_policy", side_effect=OperationalError("locked")):
-            combo.setCurrentIndex(combo.findData("blocked"))
-        self.assertEqual(combo.currentData(), "plain")
-        self.assertEqual(window.settings_log.entries, ())
-        show_settings_category(window, "ai")
-        self.assertTrue(self.footer(window, "prefs.error.transmissionPolicy").isVisible())
 
 
 if __name__ == "__main__":

@@ -105,8 +105,6 @@ jobs:
           $profile = Join-Path $env:RUNNER_TEMP ("ScheduleHelper-reset-" + [Guid]::NewGuid().ToString('N'))
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -File windows_python/packaged_ui_smoke.ps1 -Executable dist/ScheduleHelper/ScheduleHelper.exe -EvidenceDirectory release -IsolatedProfile $profile -Scenario Reset
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Verify packaged subscription diagnostics with official Windows CLI
-        run: python -m windows_python.subscription_smoke dist/ScheduleHelper/ScheduleHelper.exe
       - name: Build and verify the optional self-signed WinRT voice kit
         run: ./windows_python/voice-kit.ps1 -ReleaseDirectory release
       - name: Verify clean installer and portable startup with the packaged PDF worker
