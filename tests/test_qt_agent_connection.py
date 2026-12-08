@@ -66,6 +66,7 @@ class Base(unittest.TestCase):
         backend = backend or self.m.PreviewBackend(detection or self.det())
         store = store or MemStore()
         kw.setdefault("runner", self.m.InlineRunner())
+        kw.setdefault("entry_check_ms", 0)
         wiz = self.m.AgentSetupWizard(store, target, backend=backend, detection=backend.detection, **kw)
         self.cleanup.append(wiz)
         return wiz, backend, store
@@ -643,37 +644,77 @@ class WizardRegisterTests(Base):
         wiz.connection_changed.connect(lambda: changed.append(1))
         backend.calls.clear()
         wiz.register_rows[0].button.click()
-        names = [c[0] for c in backend.calls if c[0] in ("quit", "register", "launch")]
-        self.assertEqual(names, ["quit", "register", "launch"])
+        names = [c[0] for c in backend.calls if c[0] in ("quit", "register", "launch", "entry_check")]
+        self.assertEqual(names, ["quit", "register", "launch", "entry_check"])
         self.assertEqual(backend.calls[backend.calls.index(("quit", False))], ("quit", False))
         self.assertNotIn(("quit", True), backend.calls)
         self.assertEqual(wiz.step, self.m.STEP_VERIFY)
         self.assertEqual(changed, [1])
 
-    def test_force_quit_only_after_second_confirmation(self):
+    def test_graceful_failure_goes_straight_to_force_without_a_second_question(self):
         wiz, backend, _ = self.at_register()
         backend.quit_results = [False, True]
+        backend.calls.clear()
         wiz.register_rows[0].button.click()
-        self.assertTrue(wiz.force_box.isVisibleTo(wiz))
-        self.assertNotIn(("quit", True), backend.calls)
-        self.assertFalse([c for c in backend.calls if c[0] == "register"])
-        self.child(wiz, "forceCancel").click()
-        self.assertFalse(wiz.force_box.isVisibleTo(wiz))
-        self.assertNotIn(("quit", True), backend.calls)
-        wiz.register_rows[0].button.click()
-        self.child(wiz, "forceQuit").click()
-        self.assertIn(("quit", True), backend.calls)
-        self.assertTrue([c for c in backend.calls if c[0] == "register"])
+        names = [c for c in backend.calls if c[0] in ("quit", "register", "launch", "entry_check")]
+        self.assertEqual(names, [("quit", False), ("quit", True), ("register", "claude_desktop", "json", "approve"),
+                                 ("launch", "claude_desktop"), ("entry_check",)])
+        self.assertTrue(wiz._quit_by_us)
         self.assertEqual(wiz.step, self.m.STEP_VERIFY)
 
-    def test_force_quit_failure_falls_to_next_method(self):
+    def test_restart_hint_mentions_the_restart_and_a_lost_unsent_message(self):
+        wiz, _, _ = self.at_register()
+        self.assertIn("보내지 않은 메시지", wiz.register_hint.text())
+
+    def test_force_quit_failure_shows_a_message_and_falls_to_next_method(self):
         wiz, backend, _ = self.at_register()
         backend.quit_results = [False, False]
+        backend.calls.clear()
         wiz.register_rows[0].button.click()
-        self.child(wiz, "forceQuit").click()
         self.assertEqual(wiz.register_rows[0].state, "failed")
+        self.assertIn("종료하지 못했습니다", wiz.register_rows[0].reason.text())
         self.assertEqual(wiz._register_cursor, 1)
-        self.assertFalse([c for c in backend.calls if c[0] == "register"])
+        self.assertTrue(wiz.register_rows[1].button.property("primary"))
+        self.assertFalse([c for c in backend.calls if c[0] in ("register", "launch")])
+
+    def test_entry_missing_after_relaunch_falls_to_next_method(self):
+        wiz, backend, _ = self.at_register()
+        backend.entry_results = [False]
+        wiz.register_rows[0].button.click()
+        self.assertIn(("launch", "claude_desktop"), backend.calls)
+        self.assertEqual(wiz.register_rows[0].state, "failed")
+        self.assertIn("지웠습니다", wiz.register_rows[0].reason.text())
+        self.assertEqual(wiz.step, self.m.STEP_REGISTER)
+        self.assertEqual(wiz._register_cursor, 1)
+        self.assertNotIn(self.m.STEP_REGISTER, wiz.done_steps)
+
+    def test_unreadable_config_after_relaunch_does_not_block_verification(self):
+        wiz, backend, _ = self.at_register()
+        backend.entry_results = [None]
+        wiz.register_rows[0].button.click()
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+
+    def test_entry_is_rechecked_after_the_configured_delay(self):
+        det = self.det(claude=dict(installed=True, running=True))
+        wiz, backend, _ = self.wizard(detection=det, entry_check_ms=50)
+        self.to_register(wiz)
+        wiz.register_rows[0].button.click()
+        self.assertNotIn(("entry_check",), backend.calls)
+        self.assertEqual(wiz.step, self.m.STEP_REGISTER)
+        self.assertTrue(self.wait_for(lambda: wiz.step == self.m.STEP_VERIFY))
+        self.assertIn(("entry_check",), backend.calls)
+
+    def test_claude_log_line_shows_the_loaded_note_before_any_tool_call(self):
+        wiz, backend, _ = self.at_register()
+        wiz.register_rows[0].button.click()
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+        self.wait_for(lambda: wiz._wait_t0 is not None)
+        wiz.tick_verify()
+        self.assertNotIn("불러왔습니다", wiz.wait_label.text())
+        backend.log_connected = True
+        wiz.tick_verify()
+        self.assertEqual(wiz.wait_label.text(), self.m.LOADED_NOTE)
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)  # only a real tool call (last_client) completes the step
 
     def test_claude_not_running_registers_without_quitting(self):
         det = self.det(claude=dict(installed=True, running=False))

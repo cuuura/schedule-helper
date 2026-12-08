@@ -583,5 +583,49 @@ class RepairOnStartTests(Isolated):
         ar._restart_pending = False
 
 
+class QuitAndLogTests(Isolated):
+    def test_force_polls_until_the_processes_are_gone(self):
+        alive = [[{"ProcessId": 5}], [{"ProcessId": 5}], [{"ProcessId": 5}], [{"ProcessId": 5}], [], []]
+        calls = []
+        with mock.patch.object(ar, "claude_desktop_processes", side_effect=lambda: alive.pop(0) if len(alive) > 1 else []), \
+             mock.patch.object(ar, "_run", side_effect=lambda cmd, timeout=30, env=None: calls.append(list(cmd)) or ar.RunResult(0)), \
+             mock.patch.object(ar.time, "sleep"):
+            self.assertTrue(ar.quit_claude_desktop(timeout=0, force=True, settle=15))
+        self.assertIn(["taskkill", "/F", "/T", "/PID", "5"], calls)
+
+    def test_force_gives_up_after_the_settle_time(self):
+        clock = iter(range(0, 1000))
+        with mock.patch.object(ar, "claude_desktop_processes", return_value=[{"ProcessId": 5}]), \
+             mock.patch.object(ar, "_run", return_value=ar.RunResult(0)), mock.patch.object(ar.time, "sleep"), \
+             mock.patch.object(ar.time, "monotonic", side_effect=lambda: next(clock)):
+            self.assertFalse(ar.quit_claude_desktop(timeout=0, force=True, settle=3))
+
+    def test_entry_present_reads_the_config(self):
+        self.assertIsNone(ar.claude_entry_present(self.json_path)) if self.json_path.exists() else None
+        ar.register_claude_desktop_json(config=self.json_path, command_args=ENTRY)
+        self.assertTrue(ar.claude_entry_present(self.json_path))
+        self.json_path.write_text(json.dumps({"mcpServers": {}}), "utf-8")
+        self.assertFalse(ar.claude_entry_present(self.json_path))
+        self.json_path.write_text("{broken", "utf-8")
+        self.assertIsNone(ar.claude_entry_present(self.json_path))
+
+    def test_claude_log_signal_needs_a_start_line_after_the_wizard_began(self):
+        from datetime import datetime, timezone
+        logs = self.root / "logs"
+        logs.mkdir()
+        log = logs / "mcp-server-schedule-helper.log"
+        since = datetime(2026, 12, 8, 10, 0, 0, tzinfo=timezone.utc)
+        self.assertFalse(ar.claude_log_connected(since, [logs]))  # no file
+        log.write_text("2026-12-08T09:00:00.000Z [schedule-helper] [info] Server started and connected successfully\n"
+                       "2026-12-08T09:00:01.000Z [schedule-helper] [info] Message from client: tools/list\n", "utf-8")
+        self.assertFalse(ar.claude_log_connected(since, [logs]))  # an older session
+        with open(log, "a", encoding="utf-8") as handle:
+            handle.write("2026-12-08T10:00:05.000Z [schedule-helper] [info] Server started and connected successfully\n")
+        self.assertTrue(ar.claude_log_connected(since, [logs]))
+        before = log.read_bytes()
+        ar.claude_log_connected(since, [logs])
+        self.assertEqual(log.read_bytes(), before)  # read only
+
+
 if __name__ == "__main__":
     unittest.main()

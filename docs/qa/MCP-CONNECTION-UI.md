@@ -26,7 +26,9 @@
 | UI-15 밖에서 설치 | 감지 폴링·`설치했어요` | 설치 전 폴링 / 설치 후 폴링 / 버튼 | 폴링이 설치를 알아차리면 로그인 단계로. 버튼은 아직이면 안내 문구. 설치 중에는 폴링하지 않음 | 합성 |
 | UI-16 취소 | 진행 중 취소 | `설치 취소` / 창 닫기 | 취소 이벤트로 하위 프로세스를 끝내고(`agent_registration._run`이 프로세스 트리 종료) 줄이 `실패(취소했습니다)`, 다음 대안 강조. 창 닫기도 같은 신호 | 합성(스레드)+`_run` 단위 |
 | UI-17 로그인 | 안내·감지 | Claude / Codex | 창을 연다(한 번). 문구: 로그인, Codex는 `앱에서 Codex를 선택하세요`. `로그인 했어요`로 진행. Codex는 `auth.json`이 생기면 자동 진행, Claude는 자동 진행 없음 | 합성 |
-| UI-18 Claude 등록 | 재시작 → 등록 → 재실행 | 실행 중: `다시 시작하고 연결` / 종료가 안 됨 / 강제 종료 확인 / 실행 중 아님 | 순서 quit(정상) → register(json) → launch → 확인 단계. 정상 종료가 안 되면 창 안에서 `강제 종료하고 연결` 확인을 한 번 더 묻고, 확인 없이는 `force` 호출 0회. 취소하면 아무 일도 없음. 실행 중이 아니면 종료 없이 등록 | 합성 |
+| UI-18 Claude 등록 | 재시작 → 등록 → 재실행 → 설정 재확인 | 실행 중: `다시 시작하고 연결` / 정상 종료가 안 됨 / 강제 종료도 안 됨 / 재실행 뒤 항목이 사라짐 / 실행 중 아님 | 버튼 한 번이 확인이다(안내문에 "보내지 않은 메시지는 사라질 수 있다"). 순서 quit(정상, 3초) → 안 되면 두 번째 확인 없이 quit(강제, 종료까지 최대 15초) → register(json) → launch → 5초 뒤 설정 파일을 다시 읽어 항목이 있으면 확인 단계로. 강제도 실패하면 이유 문구와 함께 다음 방법(.mcpb)이 강조되고 register 호출 0회. 재실행 뒤 항목이 없으면(Claude가 설정을 덮어씀) 첫 방법을 실패로 표시하고 다음 방법. 설정을 읽지 못하면(None) 막지 않음. 실행 중이 아니면 종료 없이 등록 | 합성 |
+| UI-28 확인 단계 보조 신호 | Claude 로그 | `%LOCALAPPDATA%\Claude\logs\mcp-server-schedule-helper.log`(없으면 APPDATA)의 끝부분에 마법사 시작 뒤의 `Server started and connected successfully` | 읽기 전용. 있으면 대기 문구가 `Claude가 업무 비서를 불러왔습니다 — 이제 대화창에서 말해 보세요`로 바뀌지만 단계 완료는 `agent.last_client`(실제 도구 호출)만 | 합성 |
+| UI-29 포터블·끊긴 경로 | 앱 시작 복구와 안내 | 포터블 빌드 / 등록된 exe가 사라짐 / Claude 실행 중 경로 복구 | 포터블(frozen이고 `%LOCALAPPDATA%\Programs\ScheduleHelperPython` 밖)이면 한 줄 안내가 보인다. 등록된 exe가 없으면 칩 `연결 끊김`, 이유 문구, `다시 등록`과 `연결 해제`가 보인다. Claude가 실행 중이라 경로를 못 고쳤으면 카드에 `Claude를 다시 시작하면 새 위치로 연결됩니다` | 합성 |
 | UI-19 Claude 대안 | ②③ 확장·직접 | JSON 실패(파일 깨짐) → ② → ③ | ①이 `실패`+사유, ②가 강조. ② `.mcpb`를 만들고 폴더를 열고 `설정 > 데스크톱 앱 > 확장 프로그램 관리 > 고급 설정 > 확장 설치…` 안내와 경로 복사. ③ 병합된 JSON 전체 복사·폴더 열기. `등록했어요`로 확인 단계. **Claude Code CLI는 Desktop 대안으로 나오지 않는다**(`claude_code` 대상일 때만) | 합성 |
 | UI-20 Codex 등록 | ①~④ | toml 실패 → command 실패 → 값 보기 → TOML | 이름·명령·인수 복사 버튼(3개), TOML 블록 전체 복사·폴더 열기. 승인 방식 선택이 등록 호출에 전달(`prompt`). 확인 단계 문구에 `완전히 종료` | 합성 |
 | UI-21 정책 차단 | 회사 PC | 둘 다 0 / JSON만 0 | 둘 다 0이면 정책 문구만(단계 표시줄·버튼 없음, 닫기만), 설치·등록 호출 0회. JSON만 0이면 ①을 `실패(회사 정책)`로 두고 ②부터 | 합성 |
@@ -56,3 +58,9 @@
 | 2026-12-08 | Windows 11, py312direct, 임시 LOCALAPPDATA/APPDATA/USERPROFILE/HOME/CODEX_HOME, 오프스크린 | `python -m unittest tests.test_qt_agent_connection tests.test_agent_registration` | 121개 통과(M3 66 + M2 55) |
 | 2026-12-08 | 같음, `QT_QPA_FONTDIR=C:\Windows\Fonts` | `python -m schedule_helper.qt_agent_connection <폴더>` | PNG 14장 저장. 기본 폭·760px에서 잘림·겹침 없음 확인 |
 | 2026-12-08 | 같음 | `python -m windows_python.test_suite` | 125개 모듈, 1378개 시험, 실패·오류 0, 건너뜀 2 |
+| 2026-12-08 | 같음, 수정 3건(재시작 흐름·로그 신호·포터블 복구) 뒤 | `python -m unittest discover -s tests -p test_qt_agent_connection.py` / `test_agent_registration.py` | 74개 / 66개 통과. 새 시험: 정상 종료 실패 → 강제 → 성공, 강제 실패 → 문구와 다음 방법, 재실행 뒤 항목 없음 → 다음 방법, 설정 읽기 실패는 통과, 5초 지연 재확인, 로그 신호 문구, 포터블 한 줄, 끊긴 경로 카드, 재시작 안내, `repair_on_start` 6개, 로그 신호·항목 확인·강제 종료 대기 4개 |
+| 2026-12-08 | 같음 | `python -m windows_python.test_suite` | 모듈 85개 실행, `Ran` 합계 976개(M5 961), 실패·오류 0 |
+
+
+**남은 경우(문서화):** 포터블 폴더를 지운 뒤 앱을 다시 실행하지 않으면 등록 항목이 없는 exe를 가리킨 채 남는다. 이때 Claude는 서버 오류를 보여 준다. 복구는 (1) 다른 사본이나 새 위치의 앱을 한 번 실행하면 앱 시작 때 `repair_on_start`가 고친다(Claude가 실행 중이면 설정 파일은 건드리지 않고 AI 연결 화면이 `Claude를 다시 시작하면 …`을 보여 준다), (2) 삭제 전에 AI 연결 화면의 `연결 해제`를 누르면 깔끔하다. 앱을 다시 실행할 수 없으면 사용자가 Claude 설정의 `schedule-helper` 항목을 직접 지워야 한다. 설치 버전은 제거 프로그램이 `--mcp-unregister`로 지운다.
+**수정 사항 3 한계:** 설치본과 포터블을 번갈아 실행하면 항목이 마지막으로 실행한 쪽을 가리킨다(다른 ScheduleHelper exe를 항상 현재 exe로 바꾸는 사양). Claude Desktop JSON의 자동 복구는 Claude가 실행 중이 아닐 때만 한다.

@@ -24,7 +24,7 @@ import time
 import tomllib
 import zipfile
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
@@ -398,10 +398,12 @@ def claude_desktop_running() -> bool:
     return bool(claude_desktop_processes())
 
 
-def quit_claude_desktop(timeout: float = 15, force: bool = False) -> bool:
+def quit_claude_desktop(timeout: float = 15, force: bool = False, settle: float = 1) -> bool:
     """Ask Claude Desktop to close (taskkill without /F); with ``force`` finish stragglers with /F.  True when gone.
 
-    The caller must have asked the user first.
+    Claude Desktop usually hides to the tray instead of exiting on a plain close, so callers that must restart it
+    use ``force``.  After /F the processes are polled for up to ``settle`` seconds.  The caller must have asked the
+    user first.
     """
     def pids() -> list[int]:
         return [int(p["ProcessId"]) for p in claude_desktop_processes() if str(p.get("ProcessId", "")).isdigit()]
@@ -419,8 +421,12 @@ def quit_claude_desktop(timeout: float = 15, force: bool = False) -> bool:
     if force:
         for pid in pids():
             _run(["taskkill", "/F", "/T", "/PID", str(pid)], 10)
-        time.sleep(1)
-        gone = not pids()
+        end = time.monotonic() + settle
+        while True:
+            time.sleep(0.5 if settle > 1 else 1)
+            gone = not pids()
+            if gone or time.monotonic() >= end:
+                break
         _log("quit_claude_desktop", gone, "forced")
         return gone
     _log("quit_claude_desktop", False, "still running after graceful close")
@@ -1133,6 +1139,49 @@ def repair_paths(db_path: str | None = None, *, claude_config: Path | None = Non
             if registered and command is not None and not _same_server(command, args, *want):
                 results.append(register_claude_code(cli=found, command_args=merged(args)))
     return results
+
+
+def claude_entry_present(config: Path | None = None) -> bool | None:
+    """Our entry is in Claude Desktop's config right now (None when the file cannot be read)."""
+    data, _ = _read_json_config(config or claude_desktop_config_path())
+    if data is None:
+        return None
+    return isinstance((data.get("mcpServers") or {}).get(SERVER_NAME), dict)
+
+
+_SERVER_UP = "Server started and connected successfully"
+
+
+def claude_log_connected(since: datetime, log_dirs: Sequence[Path] | None = None, tail_bytes: int = 65536) -> bool:
+    """Read-only: Claude Desktop's own log for our server shows a successful start after ``since`` (tail only).
+
+    ``since`` must be timezone-aware.  Each line starts with an ISO UTC time; when it cannot be parsed the file's
+    modification time stands in.
+    """
+    dirs = list(log_dirs) if log_dirs is not None else [_local_appdata() / "Claude" / "logs", _appdata() / "Claude" / "logs"]
+    for folder in dirs:
+        path = folder / f"mcp-server-{SERVER_NAME}.log"
+        try:
+            with open(path, "rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                handle.seek(max(0, handle.tell() - tail_bytes))
+                lines = handle.read().decode("utf-8", "replace").splitlines()
+            modified = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+        except OSError:
+            continue
+        for line in reversed(lines):
+            if _SERVER_UP not in line:
+                continue
+            try:
+                stamp = datetime.fromisoformat(line.split(" ", 1)[0].replace("Z", "+00:00"))
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+            except ValueError:
+                stamp = modified
+            if stamp >= since:
+                return True
+            break
+    return False
 
 
 _restart_pending = False

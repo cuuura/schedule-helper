@@ -161,6 +161,7 @@ def format_last_used(at: datetime | None, now: datetime | None = None) -> str:
 MISSING_DETAIL = "등록된 업무 비서 파일을 찾을 수 없습니다(폴더를 옮기거나 지웠을 수 있음). 다시 등록하거나 연결을 해제하세요"
 PORTABLE_NOTE = ("포터블 버전입니다. 폴더를 옮기면 업무 비서를 한 번 실행해야 AI 연결이 새 위치로 바뀝니다. "
                  "폴더를 지우기 전에는 여기서 연결 해제를 눌러 주세요.")
+LOADED_NOTE = "Claude가 업무 비서를 불러왔습니다 — 이제 대화창에서 말해 보세요"
 RESTART_NOTE = "Claude를 다시 시작하면 새 위치로 연결됩니다. 지금 바꾸려면 [다시 등록]을 누르세요."
 
 
@@ -408,7 +409,16 @@ class Backend:
         return run_self_check(command, args, db_path=self.explicit_db)
 
     def quit_claude(self, force: bool = False) -> bool:
-        return reg.quit_claude_desktop(force=force)
+        """Graceful: a plain close for at most 3 s (Claude often just hides to the tray).  Force: kill it and wait up to 15 s."""
+        if force:
+            return reg.quit_claude_desktop(timeout=0.5, force=True, settle=15)
+        return reg.quit_claude_desktop(timeout=3, force=False)
+
+    def claude_entry_present(self) -> bool | None:
+        return reg.claude_entry_present()
+
+    def claude_log_connected(self, since: datetime) -> bool:
+        return reg.claude_log_connected(since)
 
     def launch(self, target: str) -> bool:
         if target == CLAUDE:
@@ -516,6 +526,8 @@ class PreviewBackend(Backend):
         self.unregister_result = reg.RegResult(True, "x", "연결을 지웠습니다", changed=True)
         self.self_check_result = SelfCheck(True, "", "정상 (도구 11개)", EXPECTED_TOOLS)
         self.quit_results: list[bool] = [True]
+        self.entry_results: list[bool | None] = []  # what the post-relaunch config check finds (default: our entry is there)
+        self.log_connected = False  # Claude Desktop's own log shows our server started
         self.launch_ok = True
         self.after_install: reg.Detection | None = None  # detection returned once an install call has happened
         self.log_lines: list[tuple] = []
@@ -551,6 +563,13 @@ class PreviewBackend(Backend):
     def quit_claude(self, force=False):
         self.calls.append(("quit", force))
         return self.quit_results.pop(0) if self.quit_results else True
+
+    def claude_entry_present(self):
+        self.calls.append(("entry_check",))
+        return self.entry_results.pop(0) if self.entry_results else True
+
+    def claude_log_connected(self, since):
+        return self.log_connected
 
     def launch(self, target):
         self.calls.append(("launch", target))
@@ -1243,7 +1262,7 @@ class AgentSetupWizard(QDialog):
                  explicit_db: str | os.PathLike | None = None, parent: QWidget | None = None,
                  detection: reg.Detection | None = None, poll_ms: int = 4000, verify_poll_ms: int = 2000,
                  verify_timeout_s: float = 180.0, clock: Callable[[], float] = time.monotonic,
-                 now: Callable[[], datetime] | None = None, auto_start: bool = True):
+                 now: Callable[[], datetime] | None = None, auto_start: bool = True, entry_check_ms: int = 5000):
         super().__init__(parent)
         if target not in (CLAUDE, CODEX, CLAUDE_CODE):
             raise ValueError(f"unknown target {target!r}")
@@ -1252,6 +1271,7 @@ class AgentSetupWizard(QDialog):
         self.backend = backend or Backend(explicit_db)
         self.runner = runner or ThreadRunner(self)
         self._clock = clock
+        self.entry_check_ms = entry_check_ms  # Claude rewrites its config at start: re-read it this long after the relaunch
         self._now = now or (lambda: datetime.now(timezone.utc))
         self.started_at = self._now()
         self.verify_timeout_s = verify_timeout_s
@@ -1268,6 +1288,7 @@ class AgentSetupWizard(QDialog):
         self._register_busy = False
         self._launched = False
         self._quit_by_us = False
+        self._server_loaded = False
         self._verified = False
         self._wait_t0: float | None = None
         self._self_ok = False
@@ -1587,22 +1608,6 @@ class AgentSetupWizard(QDialog):
             row.clicked.connect(self._register_action)
             layout.addWidget(row)
             self.register_rows.append(row)
-        self.force_box = QFrame()
-        self.force_box.setObjectName("acPanel")
-        fl = QVBoxLayout(self.force_box)
-        self.force_text = _label("Claude가 아직 종료되지 않았습니다. 강제로 종료하면 저장하지 않은 내용이 사라질 수 있습니다. 계속할까요?", "acWarn")
-        fl.addWidget(self.force_text)
-        frow = QHBoxLayout()
-        self.force_yes = button("강제 종료하고 연결", self._force_quit, True)
-        self.force_yes.setObjectName("forceQuit")
-        self.force_no = button("취소", lambda: self.force_box.hide())
-        self.force_no.setObjectName("forceCancel")
-        frow.addWidget(self.force_yes)
-        frow.addWidget(self.force_no)
-        frow.addStretch(1)
-        fl.addLayout(frow)
-        self.force_box.hide()
-        layout.addWidget(self.force_box)
         if self.target == CODEX:
             panel = QFrame()
             panel.setObjectName("acPanel")
@@ -1652,7 +1657,6 @@ class AgentSetupWizard(QDialog):
 
     def _enter_register(self, from_verify: bool = False) -> None:
         self.poll_timer.stop()
-        self.force_box.hide()
         self.guide_box.hide()
         self.registered_button.hide()
         det = self.detection
@@ -1672,7 +1676,8 @@ class AgentSetupWizard(QDialog):
         if self.target == CLAUDE:
             self.register_specs[0]["button"] = "다시 시작하고 연결" if running else "연결하기"
             self.register_rows[0].button_label = self.register_specs[0]["button"]
-            self.register_hint.setText("Claude를 다시 시작해야 연결됩니다. 저장하지 않은 대화가 있으면 먼저 저장하세요." if running
+            self.register_hint.setText("Claude를 다시 시작해야 연결됩니다. [다시 시작하고 연결]을 누르면 Claude를 닫았다가 다시 엽니다. "
+                                       "Claude에서 보내지 않은 메시지는 사라질 수 있으니 먼저 보내거나 저장하세요." if running
                                        else "설정 파일에 연결을 추가하고 Claude를 시작합니다.")
         elif self.target == CODEX:
             self.register_hint.setText("설정 파일에 연결을 추가합니다. 등록 뒤에는 ChatGPT 앱을 완전히 종료했다가 다시 열어야 적용됩니다.")
@@ -1740,13 +1745,39 @@ class AgentSetupWizard(QDialog):
             self._register_finished(result)
 
     def _register_finished(self, result: Any) -> None:
-        if self.target == CLAUDE:
-            self._run(lambda: self.backend.launch(CLAUDE),
-                      lambda ok, err: self._goto(STEP_VERIFY))
-        else:
+        if self.target != CLAUDE:
             self._goto(STEP_VERIFY)
+            return
+        index = self._register_cursor
+        wrote_json = self.register_specs[index]["kind"] == "json"
+        self._run(lambda: self.backend.launch(CLAUDE), lambda ok, err: self._after_launch(index, wrote_json))
 
-    # Claude Desktop JSON: ask -> quit (graceful) -> [force after a second confirmation] -> write -> relaunch
+    def _after_launch(self, index: int, wrote_json: bool) -> None:
+        """Claude Desktop rewrites its own config while starting: look again before trusting what we wrote."""
+        if not wrote_json:
+            self._goto(STEP_VERIFY)
+            return
+        self._say("Claude가 시작되는 동안 연결 설정을 확인하는 중…")
+        if self.entry_check_ms <= 0:
+            self._check_entry(index)
+        else:
+            QTimer.singleShot(self.entry_check_ms, lambda: self._check_entry(index) if self._alive else None)
+
+    def _check_entry(self, index: int) -> None:
+        self._run(self.backend.claude_entry_present, lambda present, err: self._after_entry_check(index, present, err))
+
+    def _after_entry_check(self, index: int, present: Any, error: BaseException | None) -> None:
+        self._say("")
+        if error is None and present is False:  # unreadable (None) is not proof of a lost entry
+            self._log("entry_check", False, "entry missing after relaunch")
+            self.done_steps.discard(STEP_REGISTER)
+            self._register_failed(index, "Claude가 시작하면서 연결 설정을 지웠습니다")
+            return
+        self._log("entry_check", True, "")
+        self._goto(STEP_VERIFY)
+
+    # Claude Desktop JSON: one confirmation ([다시 시작하고 연결]) -> quit (graceful <= 3 s, else force, wait <= 15 s)
+    # -> write -> relaunch -> look at the config again -> verify
     def _claude_json_begin(self, index: int) -> None:
         self._json_index = index
         det = self.detection
@@ -1758,37 +1789,24 @@ class AgentSetupWizard(QDialog):
         self.register_rows[index].set_state("running")
         self._refresh_register_rows()
         self._say("Claude를 종료하는 중…")
-        self._log("quit_claude", None, "graceful")
-        self._run(lambda: self.backend.quit_claude(False), lambda ok, err: self._after_graceful_quit(index, ok, err))
+        self._log("quit_claude", None, "graceful then force (confirmed by the restart button)")
 
-    def _after_graceful_quit(self, index: int, ok: Any, error: BaseException | None) -> None:
+        def quit_claude() -> str | None:
+            # Claude usually only hides to the tray on a plain close, so a failed graceful close is not asked about again.
+            if self.backend.quit_claude(False):
+                return "graceful"
+            return "force" if self.backend.quit_claude(True) else None
+        self._run(quit_claude, lambda how, err: self._after_quit(index, how, err))
+
+    def _after_quit(self, index: int, how: Any, error: BaseException | None) -> None:
         self._register_busy = False
-        self._say("")
-        if error is None and ok:
-            self._quit_by_us = True
-            self._claude_json_write(index)
-            return
-        self.register_rows[index].set_state("pending")
-        self._refresh_register_rows()
-        self.force_box.show()
-
-    def _force_quit(self) -> None:
-        index = getattr(self, "_json_index", 0)
-        self.force_box.hide()
-        self._register_busy = True
-        self.register_rows[index].set_state("running")
-        self._refresh_register_rows()
-        self._say("Claude를 강제로 종료하는 중…")
-        self._log("quit_claude", None, "force (user confirmed)")
-        self._run(lambda: self.backend.quit_claude(True), lambda ok, err: self._after_force_quit(index, ok, err))
-
-    def _after_force_quit(self, index: int, ok: Any, error: BaseException | None) -> None:
-        self._register_busy = False
-        if error is None and ok:
+        if error is None and how:
+            self._log("quit_claude", True, str(how))
             self._quit_by_us = True
             self._claude_json_write(index)
         else:
-            self._register_failed(index, "Claude를 종료하지 못했습니다")
+            self._log("quit_claude", False, "still running")
+            self._register_failed(index, "Claude를 종료하지 못했습니다. Claude를 직접 종료한 뒤 다시 시도하거나 다음 방법을 쓰세요")
 
     def _claude_json_write(self, index: int) -> None:
         self._register_call(index, "json")
@@ -1955,6 +1973,7 @@ class AgentSetupWizard(QDialog):
 
     def _start_wait(self) -> None:
         self._wait_t0 = self._clock()
+        self._server_loaded = False
         self.timeout_box.hide()
         self._update_wait_label(0.0)
         self.verify_timer.start()
@@ -1997,6 +2016,9 @@ class AgentSetupWizard(QDialog):
         if self.matching_client() is not None:
             self._verify_success()
             return
+        if self.target == CLAUDE and not self._server_loaded and self._log_connected():
+            self._server_loaded = True  # Claude Desktop's own log: it started our server (no tool call yet)
+            self._log("verify", None, "claude log: server started")
         elapsed = self._clock() - self._wait_t0
         if elapsed >= self.verify_timeout_s:
             self.verify_timer.stop()
@@ -2005,6 +2027,14 @@ class AgentSetupWizard(QDialog):
             self._log("verify_timeout", False, "no last_client within timeout")
             return
         self._update_wait_label(elapsed)
+        if self._server_loaded:
+            self.wait_label.setText(LOADED_NOTE)
+
+    def _log_connected(self) -> bool:
+        try:
+            return bool(self.backend.claude_log_connected(self.started_at))
+        except Exception:  # noqa: BLE001 - an extra hint must never break the wait
+            return False
 
     def _verify_success(self) -> None:
         self._verified = True
