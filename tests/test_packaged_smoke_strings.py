@@ -237,6 +237,16 @@ class PackagedSmokeStringTests(unittest.TestCase):
         for literal in ("분석하지 못했습니다", "확인할 제안", "자동 등록 {outcome.added}건"):
             self.assertIn(literal, notices)
 
+    def test_missing_cli_message_is_read_in_the_dialog_and_preflight_exists(self):
+        """RC45: with no Claude CLI, Enter keeps Quick Input open with the message the smoke waits for in the dialog."""
+        import types
+        from schedule_helper import claude
+
+        text = smoke_text()
+        self.assertIn("Wait-Control $quick '공식 Claude Code CLI를 찾지 못했습니다.' $null", text)
+        self.assertIs(type(claude.analyze_receipt.preflight), types.FunctionType)
+        self.assertEqual(str(claude.ClaudeError("unavailable")), "공식 Claude Code CLI를 찾지 못했습니다.")
+
 
 if __name__ == "__main__":
     unittest.main()

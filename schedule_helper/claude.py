@@ -866,6 +866,28 @@ def analyze_receipt(text, images=(), *, timeout=150.0, cancel=None, required_ver
                         transmission_guard=transmission_guard, on_source_attempt=on_source_attempt)
 
 
+def _preflight():
+    """Cheap check on the calling thread: is any Claude Code CLI installed? Returns an error code or None.
+
+    Only existence is looked at; signature, version and login are verified by the analysis itself."""
+    arch = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine().lower())
+    if not BINARIES.get((sys.platform, arch)):
+        return "unsupported_cli"
+    windows = sys.platform == "win32"
+    try:
+        directories = tuple(dict.fromkeys(_cli_directories(windows)))
+        if any((folder / ("claude.exe" if windows else "claude")).is_file() for folder in directories):
+            return None
+        if windows and any((folder / name).is_file() for folder in directories for name in ("claude.cmd", "claude.bat")):
+            return "native_required"
+    except OSError:
+        return None
+    return "unavailable"
+
+
+analyze_receipt.preflight = _preflight  # the dialog asks before it closes and hands the work to the background
+
+
 def parse_task_update(raw):
     reply = _read_object(raw, MAX_RECEIPT_BYTES) if isinstance(raw, (str, bytes)) else raw
     if not isinstance(reply, dict) or set(reply) != {"action", "date", "answer"}:

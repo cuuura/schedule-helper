@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import types
 import json
 from dataclasses import dataclass, field
 from html import escape
@@ -1564,6 +1565,10 @@ class QuickInput(QDialog):
         self.typed.setReadOnly(True)
         self.memo.setReadOnly(True)
         self.message.setText("등록 중 · 원본을 저장했습니다. 구독과 실행 권한을 확인한 뒤 분석합니다.")
+        if (code := self._known_before_sending(attempt)) is not None:
+            # Knowable without sending anything: report it in this window, exactly like a failed analysis, and stay open.
+            self._apply_outcome(finish_analysis(self.store, attempt, None, ClaudeError(code)))
+            return
 
         def started():
             attempt.source_attempt.set()
@@ -1607,6 +1612,15 @@ class QuickInput(QDialog):
         if (self.attempt is attempt and not attempt.cancel.is_set() and not self.store.closed
                 and selection_snapshot(self.store) == attempt.selection):
             self.message.setText("등록 중 · 자료 전송 시도 · 모델 응답을 기다리고 있습니다.")
+
+    def _known_before_sending(self, attempt):
+        """Error code of a failure that is certain before the window closes (no CLI installed), else None."""
+        if self.engine is not None or attempt.selection[0] != CLAUDE:
+            return None
+        from .claude import analyze_receipt
+
+        check = getattr(analyze_receipt, "preflight", None)
+        return check() if type(check) is types.FunctionType else None
 
     def _adopt_running_analysis(self):
         """Reopening a source whose analysis is still running shows its progress instead of offering a second one."""

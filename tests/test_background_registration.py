@@ -189,3 +189,34 @@ class BackgroundRegistration(unittest.TestCase):
         self.assertIn("분석 중", self.window._workspace_reset_blocker())
         self.finish()
         self.assertEqual(self.window._workspace_reset_blocker(), "")
+
+    def _without_cli(self, press):
+        """packaged_ui_smoke step: no Claude CLI installed, submit mixed material; the message must appear in the dialog."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        empty = Path(self.database.parent) / "no-cli"
+        empty.mkdir()
+        self.window.open_input()
+        dialog = self.window.dialog
+        dialog.typed.setText(QUOTE)
+        with patch.object(claude, "_cli_directories", return_value=iter([empty])):
+            press(dialog, QTest, Qt)
+            self.wait(lambda: dialog.attempt is None)
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(dialog.message.text(), "공식 Claude Code CLI를 찾지 못했습니다.")
+        self.assertTrue(dialog.connection_button.isVisible())
+        self.assertTrue(dialog.copy_diagnostics.isVisible())
+        self.assertEqual(self.window.analyses.running(), [])
+        self.assertEqual(self.window.result_notices, [])
+        record = self.store.source(dialog.source_id)
+        self.assertEqual((record["state"], record["input"]), ("pending", QUOTE))
+        self.assertTrue(record["failed"] if "failed" in record else True)
+
+    def test_no_cli_enter_keeps_the_dialog_and_the_message(self):
+        self._without_cli(lambda dialog, QTest, Qt: QTest.keyClick(dialog.typed, Qt.Key.Key_Return))
+
+    def test_no_cli_button_keeps_the_dialog_and_the_message(self):
+        def click(dialog, QTest, Qt):
+            dialog.commit_typed()
+            dialog.analyze_button.click()
+        self._without_cli(click)
