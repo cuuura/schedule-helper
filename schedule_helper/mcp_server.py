@@ -33,7 +33,11 @@ INSTRUCTIONS = (
     "YYYY-MM-DD로 넘기세요. 공문은 '제출기한'을 마감(due)으로 등록하고, 시각이 있으면 due_time(HH:MM)에 넣으세요(제목에 넣지 마세요). "
     "원문에 없는 날짜는 지어내지 말고 due를 비워 두세요. 등록 전에 list_tasks로 비슷한 업무가 있는지 볼 필요는 없습니다. "
     "같은 제목·마감의 업무는 서버가 중복으로 판단해 등록하지 않습니다. 삭제 도구는 없으며, 잘못 바꾼 것은 undo_last로 되돌립니다. "
-    "사용자의 빠른 입력함 정리 요청에는 list_inbox, read_inbox_item, file_inbox_item을 쓰세요."
+    "사용자의 빠른 입력함 정리 요청에는 list_inbox, read_inbox_item, file_inbox_item을 쓰세요. "
+    "예전 앱 안 AI 분석이 남긴 항목은 read_inbox_item의 previous_ai_proposals에 이전 제안이 있으니 참고만 하고 원문을 보고 직접 판단하세요. "
+    "사용자의 업무 습관(today_briefing의 habits)은 서버가 등록 때 자동으로 적용합니다: 분류(category)를 생략하면 습관의 분류가, "
+    "알림 시작일과 기본 알림 시각이 있으면 알림 기본값이 들어갑니다. 습관과 다르게 하려면 category를 직접 지정하세요. "
+    "결과의 [습관 …]은 적용된 습관입니다."
 )
 
 
@@ -72,7 +76,8 @@ def _tool(name, description, schema, **annotations):
 
 
 TOOLS = [
-    _tool("today_briefing", "오늘 날짜(한국 시간)와 요일, 기한이 지난 미완료 업무, 오늘 마감, 이번 주(내일~일요일) 마감 업무, 선택 가능한 분류 목록을 돌려줍니다. "
+    _tool("today_briefing", "오늘 날짜(한국 시간)와 요일, 기한이 지난 미완료 업무, 오늘 마감, 이번 주(내일~일요일) 마감 업무, 선택 가능한 분류 목록, "
+          "사용자의 업무 습관(habits, 읽기 전용: 어떤 글자가 있으면 분류·알림이 어떻게 자동 적용되는지)을 돌려줍니다. "
           "날짜를 계산해야 할 때 가장 먼저 부르세요.", _schema(), readOnlyHint=True),
     _tool("list_tasks", "업무 목록을 돌려줍니다. status를 생략하면 완료되지 않은 업무만 나옵니다. status는 할 일, 하는 중, 기다리는 중, 완료, 전체 중 하나입니다. "
           "due_from, due_to(YYYY-MM-DD)로 마감 범위를, query로 제목·분류·메모 검색어를 좁힐 수 있습니다.",
@@ -94,7 +99,8 @@ TOOLS = [
     _tool("undo_last", "이 도구들로 마지막에 한 변경(등록, 수정, 상태 변경 한 번의 호출)을 되돌립니다. 사용자가 앱에서 직접 한 변경은 건드리지 않습니다. "
           "그 업무를 이후에 다른 곳에서 또 바꿨다면 되돌리지 못합니다.", _schema()),
     _tool("list_inbox", "빠른 입력함에 쌓인, 아직 업무로 정리하지 않은 원문 목록을 돌려줍니다.", _schema(), readOnlyHint=True),
-    _tool("read_inbox_item", "입력함 항목의 원문 텍스트와 첨부 이미지(캡처)를 돌려줍니다. 이미지는 합계 약 4MB까지만 포함합니다.",
+    _tool("read_inbox_item", "입력함 항목의 원문 텍스트와 첨부 이미지(캡처)를 돌려줍니다. 이미지는 합계 약 4MB까지만 포함합니다. "
+          "예전 앱 안 AI 분석이 남긴 제안이 있으면 previous_ai_proposals로 함께 보여 줍니다(참고용).",
           _schema({"source_id": {"type": "integer"}}, ["source_id"]), readOnlyHint=True),
     _tool("file_inbox_item", "입력함 항목을 업무로 정리합니다. tasks의 업무를 등록하고 그 원문과 연결한 뒤 항목을 처리 완료로 표시합니다. "
           "원문을 읽은 뒤(read_inbox_item) 날짜를 직접 계산해 넘기세요. 한 번만 호출할 수 있고, 업무마다 add_task와 같은 규칙(due, due_time)을 따릅니다.",
@@ -194,6 +200,16 @@ def _view(task):
     return view
 
 
+def _habit_effect(kind, effect, category_name):
+    if kind == "category":
+        return f"분류 {category_name}"
+    if kind == "reminder_start":
+        return f"알림을 마감 {effect}일 전부터"
+    if kind == "default_clock":
+        return f"기본 알림 시각 {effect}"
+    return {"combine": "한 업무로 묶기", "separate": "업무를 나누기"}.get(effect, effect)
+
+
 def _text(text):
     return {"content": [{"type": "text", "text": text}]}
 
@@ -210,6 +226,7 @@ class McpServer:
         self._today = today or (lambda: datetime.now(KST).date())
         self._notify = notify if notify is not None else self._notify_app
         self._wrote = False
+        self._habit_notes = {}
 
     # -- workspace file and app notification
     def database_path(self) -> Path:
@@ -357,6 +374,42 @@ class McpServer:
         self._wrote = True
         return True
 
+    # -- work habits (the user's own text -> category / reminder rules; the server applies them like a manual registration)
+    @staticmethod
+    def _habit_list(store):
+        from .workspace_metadata import HABIT_LABELS, has_workspace_metadata
+
+        db = store._connection
+        if not has_workspace_metadata(db):
+            return []
+        rows = db.execute("""SELECT h.kind,h.match_text,h.effect,c.name AS category_name FROM work_habits h
+            LEFT JOIN work_categories c ON c.id=h.category_id WHERE h.enabled=1 AND (h.category_id IS NULL OR c.archived=0)
+            ORDER BY h.priority DESC,h.id""").fetchall()
+        return [{"when_text_contains": r["match_text"], "kind": HABIT_LABELS.get(r["kind"], r["kind"]),
+                 "effect": _habit_effect(r["kind"], r["effect"], r["category_name"])} for r in rows]
+
+    def _habit_plan(self, store, item, extra=""):
+        """Defaults from the user's habits for fields the AI left out: (category or None, (days, clock) or None, notes)."""
+        material = "\n".join(part for part in (item["title"], item.get("note"), item.get("source_text"), extra) if part)
+        found = store.habits_for(material)
+        effects, patterns, notes = found["effects"], found["patterns"], []
+        category = None
+        if item["category"] is None:
+            name = next((r["effect"] for r in found["rules"] if r["kind"] == "category"), None)
+            if name and name in [row["name"] for row in store.categories()]:
+                category = name
+                notes.append(f"습관 '{patterns['category']}' → 분류 {name} 적용")
+        reminder = None
+        if item["due"]:
+            days, clock = effects.get("reminder_start"), effects.get("default_clock")
+            if days is not None:
+                notes.append(f"습관 '{patterns['reminder_start']}' → 알림 시작 마감 {int(days)}일 전")
+            if clock is not None:
+                notes.append(f"습관 '{patterns['default_clock']}' → 기본 알림 시각 {clock}")
+            if days is not None or clock is not None:
+                reminder = (int(days) if days is not None else None, clock)
+        return category, reminder, notes
+
     # -- reads
     def _tasks(self, store):
         return store.tasks()
@@ -367,6 +420,7 @@ class McpServer:
         with self._open() as store:
             tasks = [t for t in self._tasks(store) if t["status"] != "끝남"]
             categories = [row["name"] for row in store.categories()]
+            habits = self._habit_list(store)
         key = lambda t: (t["due"] or "", t.get("due_time") or "99:99", t["id"])  # noqa: E731
         iso = today.isoformat()
         overdue = sorted((t for t in tasks if t["due"] and t["due"] < iso), key=key)
@@ -375,7 +429,8 @@ class McpServer:
         return _json({"today": iso, "weekday": WEEKDAYS[today.weekday()] + "요일", "timezone": "Asia/Seoul",
                       "overdue": [_view(t) for t in overdue], "due_today": [_view(t) for t in due_today],
                       "due_this_week": [_view(t) for t in this_week], "this_week_ends": week_end.isoformat(),
-                      "open_without_due_count": sum(1 for t in tasks if not t["due"]), "categories": categories})
+                      "open_without_due_count": sum(1 for t in tasks if not t["due"]), "categories": categories,
+                      "habits": habits})
 
     def tool_list_tasks(self, args):
         status = args.get("status")
@@ -438,8 +493,20 @@ class McpServer:
         except ToolError as error:
             raise ToolError(f"{where}: {error}" if where else str(error)) from None
 
-    def _insert(self, store, item, *, source_id=None, finish=True):
-        """Register one validated task; returns its task id."""
+    def _insert(self, store, item, *, source_id=None, finish=True, material=""):
+        """Register one validated task (habit defaults for the fields the AI left out included); returns its task id."""
+        category, reminder, notes = self._habit_plan(store, item, material)
+        if category:
+            item = {**item, "category": category}
+        task_id = self._insert_plain(store, item, source_id=source_id, finish=finish)
+        if reminder:  # a row that disappears with the task, so undo_last reverts it with the registration
+            with store._write() as db:
+                db.execute("INSERT OR REPLACE INTO work_habit_task_defaults(task_id,start_days,clock) VALUES (?,?,?)", (task_id, *reminder))
+        if notes:
+            self._habit_notes[task_id] = notes
+        return task_id
+
+    def _insert_plain(self, store, item, *, source_id=None, finish=True):
         extras = dict(due_time=item["due_time"], category=item["category"], importance=item["importance"], memo=item["note"],
                       actor=ACTOR)
         if item["source_text"] and source_id is None:
@@ -460,8 +527,13 @@ class McpServer:
             raise ToolError(f"입력함 항목 #{source_id}은(는) 이미 처리되었거나 정리할 수 없는 상태입니다.")
         return next(row["id"] for row in store.tasks() if row["id"] not in before)
 
+    def _tagged(self, task):
+        notes = self._habit_notes.get(task["id"])
+        return _line(task) + (" [" + "; ".join(notes) + "]" if notes else "")
+
     def _add_many(self, items):
         created, existing, failure = [], [], None
+        self._habit_notes = {}
         with self._open() as store:
             clean = [self._normalize(store, item, f"tasks[{i}]" if len(items) > 1 else "") for i, item in enumerate(items)]
             before = self._last_transaction(store)
@@ -478,7 +550,7 @@ class McpServer:
                 self._commit_batch(store, before, f"AI 앱: 업무 {len(created)}건 등록")
         lines = []
         if created:
-            lines.append(f"등록함 {len(created)}건: " + " · ".join(_line(t) for t in created))
+            lines.append(f"등록함 {len(created)}건: " + " · ".join(self._tagged(t) for t in created))
         if existing:
             lines.append("이미 있어 등록하지 않음: " + " · ".join(_line(t) for t in existing) + " (같은 제목·마감의 기존 업무)")
         ids = [t["id"] for t in created + existing]
@@ -572,13 +644,15 @@ class McpServer:
     def tool_list_inbox(self, _):
         with self._open() as store:
             rows = [s for s in store.sources() if s["state"] == "pending"]
-        items = [{"source_id": s["id"], "created": s["created_utc"], "preview": (s["input"] or "").strip()[:120],
-                  "images": s["image_count"], "documents": s["document_count"]} for s in rows]
+            items = [{"source_id": s["id"], "created": s["created_utc"], "preview": (s["input"] or "").strip()[:120],
+                      "images": s["image_count"], "documents": s["document_count"],
+                      **({"has_previous_ai_proposals": True} if store.legacy_ai_note(s["id"]) else {})} for s in rows]
         return _json({"count": len(items), "items": items})
 
     def tool_read_inbox_item(self, args):
         with self._open() as store:
             source = store.source(args["source_id"])
+            previous = store.legacy_ai_note(args["source_id"]) if source is not None else None
         if source is None or source["state"] not in ("pending", "ready"):
             raise ToolError(f"입력함 항목 #{args['source_id']}을(를) 찾을 수 없습니다. list_inbox로 번호를 확인해 주세요.")
         images, used, skipped = [], 0, 0
@@ -591,6 +665,8 @@ class McpServer:
         info = {"source_id": source["id"], "text": source["input"], "memo": source["memo"] or None,
                 "documents": [{"file_name": d["file_name"], "text": (d["extracted_text"] or "")[:6000]} for d in source["documents"]],
                 "image_count": len(source["images"])}
+        if previous:
+            info["previous_ai_proposals"] = previous
         if skipped:
             info["note"] = f"이미지 {skipped}장은 크기 제한(약 4MB)으로 생략했습니다."
         return {"content": [{"type": "text", "text": json.dumps(info, ensure_ascii=False, indent=1)}, *images]}
@@ -599,22 +675,25 @@ class McpServer:
         source_id = args["source_id"]
         with self._open() as store:
             source = store.source(source_id)
-            if source is None or source["state"] != "pending" or source["proposals"]:
+            if source is None or source["state"] != "pending":
                 raise ToolError(f"입력함 항목 #{source_id}은(는) 정리할 수 없습니다(없거나 이미 처리됨). list_inbox로 확인해 주세요.")
             clean = [self._normalize(store, item, f"tasks[{i}]") for i, item in enumerate(args["tasks"])]
             before, created, failure = self._last_transaction(store), [], None
+            self._habit_notes = {}
+            material = "\n".join([source["input"] or "", *(d["extracted_text"] or "" for d in source["documents"])]) if len(clean) == 1 else ""
             try:
                 for index, item in enumerate(clean):
-                    created.append(self._added(store, self._insert(store, item, source_id=source_id, finish=index == len(clean) - 1)))
+                    created.append(self._added(store, self._insert(store, item, source_id=source_id, finish=index == len(clean) - 1,
+                                                                   material=material)))
             except (ToolError, ValueError) as error:
                 failure = error
             if created:
                 self._commit_batch(store, before, f"AI 앱: 입력함 #{source_id}에서 업무 {len(created)}건 등록", inbox=[source_id])
         ids = [t["id"] for t in created]
         if failure is not None:
-            tail = f" 먼저 등록된 {len(created)}건: " + " · ".join(_line(t) for t in created) + f"\ntask_ids: {ids}" if created else ""
+            tail = f" 먼저 등록된 {len(created)}건: " + " · ".join(self._tagged(t) for t in created) + f"\ntask_ids: {ids}" if created else ""
             return {"content": [{"type": "text", "text": f"정리하지 못했습니다: {failure}{tail}"}], "isError": True}
-        return _text(f"입력함 #{source_id}을(를) 정리함, 업무 {len(created)}건 등록: " + " · ".join(_line(t) for t in created) + f"\ntask_ids: {ids}")
+        return _text(f"입력함 #{source_id}을(를) 정리함, 업무 {len(created)}건 등록: " + " · ".join(self._tagged(t) for t in created) + f"\ntask_ids: {ids}")
 
 
 class _ProtocolError(Exception):

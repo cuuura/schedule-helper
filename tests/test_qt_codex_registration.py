@@ -568,7 +568,8 @@ class CodexQuickInputTests(TestCase):
         self._close_window()
         self.store.close()
 
-        with DesktopStore(self.database, product_profile=True, require_existing=True) as store:
+        # legacy_migration=False: a normal open moves a ready source to the inbox (MCP flow); this tests the old review path
+        with DesktopStore(self.database, product_profile=True, require_existing=True, legacy_migration=False) as store:
             resume_analyses(store)
             self.assertEqual(selection_snapshot(store)[0], CODEX)
             self.assertIsNotNone(engine_problem(CODEX))
