@@ -98,7 +98,7 @@ ScheduleHelper.exe --mcp          ← 같은 설치 파일, 창 없이 실행되
 | 대상 | 1차 | 2차 |
 |---|---|---|
 | 빠른 입력 창 | AI 분석 대신 "입력함에 보관"이 기본. 안내 문구: "AI 앱에서 '입력함 정리해줘'라고 말하세요" | 직접 입력과 보관 전용으로 정리 |
-| `claude.py`, `codex.py`, `ai_cli.py`, `codex_registration.py`, `codex_login.py`, `background_analysis.py`, `ai_trace.py` | 유지(설정에서 "앱이 직접 분석"을 켠 경우만 사용) | 제거 검토(약 1,700줄) |
+| `claude.py`, `codex.py`, `ai_cli.py`, `codex_registration.py`, `codex_login.py`, `background_analysis.py`, `ai_trace.py` | 유지(설정에서 "앱이 직접 분석"을 켠 경우만 사용) | 제거 검토(약 1,800줄) |
 | `subscription_probe.py`, `qt_subscription_probe.py`, `registration_probe.py`, `ai_diagnostics.py`, `qt_ai_settings.py` | "AI 연결" 화면으로 교체 | 제거 검토(약 2,400줄) |
 | 채팅 창(`qt_chat.py`, `task_chat.py`) | 유지 | AI 앱 대화로 대체 여부 결정 |
 | `operations.apply_auto`, `relative_dates` | 유지 | 2차에서 함께 판단(자동 등록 규칙이 서버 쪽에 필요 없음) |
