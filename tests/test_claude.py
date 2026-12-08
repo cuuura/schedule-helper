@@ -64,6 +64,9 @@ class ClaudeOneShotTests(unittest.TestCase):
                 raw = self.run_cli(mode)
                 self.assertEqual(claude.parse_receipt(raw)["tasks"][0]["due_date"], "2028-05-12")
             if mode == "noise":
+                # An informational rate_limit_event, system/*, control_* and stream events never fail the request.
+                for kind in ("rate_limit_event", "control_request", "control_response", "stream_event", "system/init"):
+                    self.assertIn(kind, trace.counts)
                 self.assertIn("assistant", trace.counts)
                 self.assertIn("system/fixture-new-event", trace.counts)
                 self.assertIn("fixture progress line", trace.stderr)

@@ -22,6 +22,7 @@
 | SA-08 진단 | 진단 정보 복사 | 시도별 엔진·버전·명령 종류(인자 이름만)·소요 시간·종료 코드·표준 오류 요약(앞 500자, 원문 제외)·JSON 업무 수·거부 항목 수·자동 등록/확인 대기 수. 최근 5회 | 단위 |
 | SA-09 대화 | AI 대화 경로 | 같은 단순화(일회성 실행 + JSON). 명령 계약 검증은 지금처럼 | 단위 |
 | SA-10 정리 | 쓰지 않게 된 코드·시험 | 제거한다. 남은 시험은 새 계약 기준. 패키지 스모크(구독 진단·등록 시험 단계)와 `live_registration_acceptance.py`도 새 방식에 맞춘다 | 회귀 |
+| SA-11 실측(Claude) | 미실행 | 통과: 실제 CLI(Codex 0.174.0 공식 실행 파일, Claude Code 2.1.311 max)로 앱의 엔진 호출 → 저장 → 재적용 → 자동 등록(위험 기반 모드)을 고정한 한국어 입력 7건에 실행. 두 엔진 모두 자동 등록 2/1/1건, 날짜 없는 3건은 확인 대기, 잡담은 업무 없음으로 이전 실측과 같은 수준. `--json-schema`와 `--tools ""`를 함께 써도 Claude가 구조화 출력을 돌려줌 | 실기(Claude) |
 | SA-11 실측 | Claude가 이 PC의 실제 CLI로 고정 공문 7건(`live_messy.py`)을 새 경로로 처리 | Codex: 이 PC의 기본 로그인 0.165.0과 받은 0.174.0 실행 파일 둘 다. 자동 등록 결과가 이전 실측과 같은 수준 | 실기(Claude) |
 
 ## 실행 기록 (SA)
@@ -49,3 +50,9 @@
 | SA-10 정리 | 해당 없음 | 제거: `codex_capabilities.py`, app-server/stream-json 세션·이벤트 허용 목록·도구 목록·계정 검증, 버전 고정·`session_block`, 전용 프로필 로그인, `codex_metadata_smoke`·`codex_preflight_auth_smoke`·`codex_turn_contract_smoke`와 해당 CI 단계. 남은 시험은 새 계약 기준으로 고침 | 전체 회귀 |
 
 회귀: `python -m windows_python.test_suite` 1205건 통과(구현 전 1301건 중 옛 프로토콜 시험을 지우고 일회성 호출 시험을 더함), `python -m windows_python.smoke` 통과. `packaged_ui_smoke.ps1`의 Codex 문구와 `tests/test_packaged_smoke_strings.py`를 새 화면 문구에 맞췄다. 패키지 실행 자체는 이 PC에서 돌리지 않았다.
+
+### RC46 반영 (백그라운드 등록과의 합류)
+
+- 백그라운드 등록(`background_analysis.py`, `finish_analysis`/`report_analysis`)과 RC46의 CLI 설치 사전 확인을 그대로 두고 새 전송 방식을 얹었다. `claude.analyze_receipt.preflight`는 실행 파일 해시 고정표 없이 설치 여부만 보고, Codex도 같은 방식의 `codex_registration.analyze_receipt.preflight`(실행 파일 존재만 확인)를 가진다.
+- 사전 확인은 시험용 가짜 실행 파일이 전송을 대신하면(`_verified_binary`, `codex._signed_installation`·`_launcher` 교체) 실제 PC를 보지 않는다. CI 러너(CLI 없음)와 이 PC(CLI 있음) 모두에서 같은 결과가 나온다. 확인: PATH에서 `.local\bin`·Codex 폴더를 빼고 USERPROFILE·APPDATA·LOCALAPPDATA를 임시 폴더로 바꾼 전체 회귀, 그리고 CLI가 있는 상태의 전체 회귀가 모두 통과(1221건).
+- 응답 읽기: Codex는 `-o` 최종 답 파일(없으면 표준 출력의 JSON 객체)만 읽고 `turn/moderationMetadata`·`model/verification`·`remoteControl/status/changed`·`warning`·서버 요청 줄 등 어떤 알림도 보지 않는다. Claude는 마지막 `result` 줄만 읽고 `rate_limit_event`(`rejected` 포함)·`system/*`·`control_*`·`stream_event`·`api_retry`는 실패 원인이 되지 않는다. 같은 줄을 넣은 시험: `tests/test_claude.py`(noise), `tests/test_codex_registration.py`(events).

@@ -11,6 +11,9 @@ from . import ai_trace
 from ._claude_process import CliProcess, ProcessInterrupted
 
 MAX_STDOUT = 4 * 1024 * 1024
+# Keys of the answers the app asks for; a progress or event object printed beside the answer never wins over one of them.
+ANSWER_KEYS = frozenset({"tasks", "operations", "action", "observations", "intent", "schema_version"})
+EVENT_KEYS = frozenset({"method", "params"})
 STDERR_SUMMARY = 500
 _KEY = re.compile(r"[A-Za-z0-9_.]{1,60}")
 
@@ -150,7 +153,7 @@ def extract_json_object(text):
     except (ValueError, RecursionError):
         pass
     decoder = json.JSONDecoder()
-    found, position = None, 0
+    found, found_answer, position = None, None, 0
     while (start := stripped.find("{", position)) != -1:
         try:
             value, end = decoder.raw_decode(stripped, start)
@@ -159,10 +162,12 @@ def extract_json_object(text):
             continue
         if isinstance(value, dict):
             found = stripped[start:end]
+            if ANSWER_KEYS & value.keys() and not EVENT_KEYS <= value.keys():
+                found_answer = found
             position = end
         else:
             position = start + 1
-    return found
+    return found_answer or found
 
 
 def _windows(text, size=16, step=8):

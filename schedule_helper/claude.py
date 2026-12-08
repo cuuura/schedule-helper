@@ -658,7 +658,10 @@ def login_subscription():
 def _preflight():
     """Cheap check on the calling thread: is any Claude Code CLI installed? Returns an error code or None.
 
-    Only existence is looked at; the publisher signature and the login are checked by the analysis itself."""
+    Only existence is looked at; the publisher signature and the login are checked by the analysis itself.
+    When the transport is replaced (a test double for the executable), the real machine is not consulted."""
+    if _verified_binary is not _REAL_VERIFIED_BINARY:
+        return None
     windows = sys.platform == "win32"
     try:
         directories = tuple(dict.fromkeys(_cli_directories(windows)))
@@ -671,6 +674,7 @@ def _preflight():
     return "unavailable"
 
 
+_REAL_VERIFIED_BINARY = _verified_binary
 analyze_receipt.preflight = _preflight  # the dialog asks before it closes and hands the work to the background
 
 

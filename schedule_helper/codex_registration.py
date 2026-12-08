@@ -250,7 +250,11 @@ def simulate_fixture_receipt(text, images=(), *, response, cancel=None):
 
 
 def _preflight():
-    """Cheap check on the calling thread: is any Codex CLI installed? Returns an error code or None."""
+    """Cheap check on the calling thread: is any Codex CLI installed? Returns an error code or None.
+
+    When the transport is replaced (a test double for the executable), the real machine is not consulted."""
+    if codex._signed_installation is not _REAL_SIGNED_INSTALLATION or codex._launcher is not _REAL_LAUNCHER:
+        return None
     if not codex.registration_transport_available():
         return "unavailable"
     try:
@@ -259,4 +263,5 @@ def _preflight():
         return None
 
 
+_REAL_SIGNED_INSTALLATION, _REAL_LAUNCHER = codex._signed_installation, codex._launcher
 analyze_receipt.preflight = _preflight  # the dialog asks before it closes and hands the work to the background

@@ -67,6 +67,17 @@ def main():
         pass
     elif mode == "fenced":
         answer_path.write_text("결과\n```json\n" + text + "\n```\n", encoding="utf-8")
+    elif mode == "events":
+        # 0.174.0 prints these notifications in its protocol logs; the app reads only the final -o file.
+        for event in ({"method": "remoteControl/status/changed", "params": {"status": "disabled"}},
+                      {"method": "turn/moderationMetadata", "params": {"metadata": {"safety_block": {"x": 1}}}},
+                      {"method": "model/verification", "params": {"verifications": ["unexpected"]}},
+                      {"method": "warning", "params": {"message": "Code Mode is unavailable"}},
+                      {"method": "mcpServer/startupStatus/updated", "params": {"status": "failed"}},
+                      {"id": 7, "method": "item/commandExecution/requestApproval", "params": {}}):
+            print(json.dumps(event))
+            print(json.dumps(event), file=sys.stderr)
+        answer_path.write_text(text, encoding="utf-8")
     elif mode == "stdout_only":
         print(text)
     elif mode == "oversized":

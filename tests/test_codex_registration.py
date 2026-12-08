@@ -75,6 +75,14 @@ class CodexOneShotTests(unittest.TestCase):
                 self.assertNotIn("합성 공문", trace.stderr)
                 self.assertLessEqual(len(trace.stderr), 500)
 
+    def test_only_the_final_answer_file_matters_not_protocol_notifications_or_requests(self):
+        trace = ai_trace.AnalysisTrace("codex")
+        with ai_trace.active(trace):
+            raw = self.call("events")
+        self.assertEqual(adapter.parse_saved_receipt(raw)["tasks"][0]["due_date"], "2028-05-12")
+        self.assertEqual(trace.exit_code, 0)
+        self.assertNotIn("turn/moderationMetadata", repr(vars(trace).get("counts")))
+
     def test_sa04_a_failed_request_fails_alone_and_the_next_one_runs(self):
         cases = (("auth", "auth"), ("limit", "limit"), ("network", "network"), ("crash", "cli_error"),
                  ("malformed", "invalid_response"), ("empty", "invalid_response"), ("oversized", "invalid_response"))

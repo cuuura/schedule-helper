@@ -36,12 +36,7 @@ class BackgroundRegistration(unittest.TestCase):
         self.database = Path(folder.name) / "bg.sqlite3"
         self.store = DesktopStore(self.database)
         self.addCleanup(self.store.close)
-        claude._SESSION._reason = None
-        self.addCleanup(setattr, claude._SESSION, "_reason", None)
         self.store.set_setting("ai_engine", "claude-code")
-        block = patch("schedule_helper.qt_input.session_block_reason", return_value=None)
-        block.start()
-        self.addCleanup(block.stop)
         from schedule_helper.desktop import Workspace
         self.window = Workspace(self.store)
         self.window.clock.stop()
