@@ -13,6 +13,9 @@ ANSWER = dict(tasks=[TASK], document=None, no_action_required=None)
 
 
 def main():
+    # A hosted runner's console code page cannot encode Korean; the fixture always speaks UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     mode, marker, command, *args = sys.argv[1:]
     assert command == "exec"
     assert all(name not in os.environ for name in ("OPENAI_API_KEY", "CODEX_API_KEY", "PYTHONPATH"))

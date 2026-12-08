@@ -38,6 +38,7 @@ ALLOWED_NAMES = {
     "Claude Code로 분석": "engine label with the no-typed-text analysis action in qt_input",
     "Claude Code로 등록": "engine label with the typed registration action in qt_input",
     "Codex로 등록": "engine label with the typed registration action in qt_input",
+    "Codex · 사용 중": "f\"{...}\" + \" · 사용 중\" row title of the selected engine in qt_ai_settings (checked separately below)",
     "자동 등록 1건": "f'자동 등록 {outcome.added}건' title of the result notice (background_analysis.describe_outcome); the dialog message in qt_input",
     "미처리 자료함, 1건": "f'{name}, {count}건' in qt_navigation._update_names (checked separately below)",
     "원본 캡처 $Number": "f'원본 캡처 {idx}' in qt_input (checked separately below)",
@@ -135,6 +136,7 @@ class PackagedSmokeStringTests(unittest.TestCase):
         self.assertIn('f"원본 캡처 {idx}"', self.source)
         self.assertIn('" · ".join(["원본 보관됨", *amounts])', self.source)
         self.assertIn('f"자동 등록 {added}건{review}"', self.source)
+        self.assertIn('" · 사용 중" if engine == selected', self.source)
         self.assertIn('f"{self.view_month.year}년 {self.view_month.month}월"', self.source)
         for name in ("Claude Code로 분석", "Claude Code로 등록", "Codex로 등록", "자동 등록 1건",
                      "미처리 자료함, 1건", "원본 캡처 $Number"):
@@ -179,6 +181,42 @@ class PackagedSmokeStringTests(unittest.TestCase):
         # Open-Section's own key tables (group menus) must list real navigation keys.
         for key in re.findall(r"'(\w+)'", " ".join(re.findall(r"@\(([^)]*)\)", self.text.split("function Open-Section")[1].split("}")[0]))):
             self.assertIn(key, NAV)
+
+    def test_ai_connection_controls_the_smoke_presses_are_enabled_when_it_looks_for_them(self):
+        """UI Automation lookups in the smoke skip disabled controls, so only enabled ones may be pressed or awaited."""
+        import os
+        import tempfile
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from schedule_helper.desktop_store import DesktopStore
+        from schedule_helper.qt_ai_settings import AiSettings
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder, DesktopStore(Path(folder) / "ai.sqlite3") as store:
+            settings = AiSettings(store, lambda: None)
+            settings.show()
+            app.processEvents()
+            try:
+                for selected in (None, "claude-code"):
+                    settings.choose_engine(selected)
+                    app.processEvents()
+                    for name, label in (("use_codex_button", "Codex 사용"), ("codex_check", "연결 확인")):
+                        control = getattr(settings, name)
+                        self.assertTrue(control.isVisible() and control.isEnabled(), (selected, name))
+                        self.assertEqual(control.text(), label)
+                    self.assertEqual(settings.use_codex_button.objectName(), "ai.useCodex")
+                settings.choose_engine("codex")
+                app.processEvents()
+                # The selected engine's own button is disabled by design; the row title carries "사용 중" instead.
+                self.assertFalse(settings.use_codex_button.isEnabled())
+                self.assertEqual(settings.use_codex_button.text(), "사용 중")
+                self.assertEqual(settings._engine_titles["codex"].text(), "Codex · 사용 중")
+                self.assertTrue(settings.use_claude_button.isEnabled())
+            finally:
+                settings.close()
+                settings.deleteLater()
+        self.assertNotRegex(self.text, r"ControlById \$window 'ai\.use(?:Codex|Claude)' \$button '\^사용 중\$'")
 
     def test_open_section_menu_order_matches_the_navigation_groups(self):
         from schedule_helper.desktop import NAV_KEYS

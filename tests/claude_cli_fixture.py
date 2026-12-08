@@ -29,6 +29,9 @@ _VERSIONS = {"old_version": "2.0.1", "new_version": "2.9.9", "auth_profile": "2.
 
 
 def main():
+    # A hosted runner's console code page cannot encode Korean; the fixture always speaks UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     mode, marker, *args = sys.argv[1:]
     assert all(name not in os.environ for name in (
         "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",

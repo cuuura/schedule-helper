@@ -732,7 +732,8 @@ try {
     if (Find-ControlById $window 'ai.registrationCheck' $button) { throw 'The Claude registration trial is shown with no AI selected' }
     Open-SettingsCategory $window 'ai' 'AI 연결'
     Press-ControlById $window 'ai.useCodex' $button '^Codex 사용$'
-    [void](Wait-ControlById $window 'ai.useCodex' $button '^사용 중$')
+    # The selected engine's button is disabled (UI Automation lookups skip disabled controls); its row title says so.
+    [void](Wait-Control $window 'Codex · 사용 중' $null)
     [void](Wait-Control $window '현재 Codex는 빠른 입력 등록만 지원합니다.' $null)
     [void](Wait-ControlById $window 'ai.codexLogin' $button '^Codex 구독 로그인')
     Save-Window $window '05-codex-selected'
