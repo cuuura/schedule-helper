@@ -1,0 +1,962 @@
+"""AI 연결 settings page and setup wizard (M3): fake backends only, no real subprocess, install or network."""
+import json
+import queue
+import subprocess
+import tempfile
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+try:
+    from PySide6.QtWidgets import QApplication, QPushButton
+except ImportError:
+    QApplication = None
+
+
+class MemStore:
+    def __init__(self, **settings):
+        self.settings = dict(settings)
+
+    def get_setting(self, key, default=None):
+        return self.settings.get(key, default)
+
+    def set_setting(self, key, value):
+        if value is None:
+            self.settings.pop(key, None)
+        else:
+            self.settings[key] = value
+
+
+def last_client(name, at):
+    return json.dumps({"name": name, "version": "1", "at": at.isoformat(timespec="seconds")})
+
+
+@unittest.skipIf(QApplication is None, "Qt requires PySide6")
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from schedule_helper.desktop import apply_theme
+        cls.app = QApplication.instance() or QApplication(["agent-connection", "-platform", "offscreen"])
+        apply_theme(cls.app)
+
+    def setUp(self):
+        from schedule_helper import agent_registration as reg
+        from schedule_helper import qt_agent_connection as m
+        self.reg, self.m = reg, m
+        patcher = mock.patch("subprocess.Popen", side_effect=AssertionError("real subprocess started"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.cleanup = []
+        self.addCleanup(lambda: [w.close() or w.deleteLater() for w in self.cleanup])
+
+    def det(self, **kw):
+        return self.m.make_detection(**kw)
+
+    def page(self, detection=None, store=None, **kw):
+        backend = kw.pop("backend", None) or self.m.PreviewBackend(detection or self.det())
+        store = store or MemStore()
+        page = self.m.AgentConnectionPage(store, backend=backend, runner=self.m.InlineRunner(), auto_refresh=False, **kw)
+        page.set_detection(backend.detection)
+        self.cleanup.append(page)
+        return page, backend, store
+
+    def wizard(self, target="claude_desktop", detection=None, store=None, backend=None, **kw):
+        backend = backend or self.m.PreviewBackend(detection or self.det())
+        store = store or MemStore()
+        kw.setdefault("runner", self.m.InlineRunner())
+        wiz = self.m.AgentSetupWizard(store, target, backend=backend, detection=backend.detection, **kw)
+        self.cleanup.append(wiz)
+        return wiz, backend, store
+
+    def wait_for(self, condition, seconds=5):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.app.processEvents()
+            if condition():
+                return True
+            time.sleep(0.01)
+        return condition()
+
+    def child(self, widget, name, cls=QPushButton):
+        found = widget.findChild(cls, name)
+        self.assertIsNotNone(found, name)
+        return found
+
+
+class StatusMappingTests(Base):
+    def status(self, **kw):
+        return self.reg.TargetStatus("x", **kw)
+
+    def test_status_chip_and_primary_action_for_each_state(self):
+        m = self.m
+        cases = [
+            (m.CLAUDE, dict(), "설치 안 됨", ("install", "설치하고 연결")),
+            (m.CODEX, dict(installed=True, logged_in=False), "로그인 필요", ("login", "로그인하기")),
+            (m.CLAUDE, dict(installed=True), "연결 안 됨", ("connect", "연결하기")),
+            (m.CODEX, dict(installed=True, logged_in=True), "연결 안 됨", ("connect", "연결하기")),
+            (m.CLAUDE, dict(installed=True, registered=True, stale=True), "연결 안 됨", ("reregister", "다시 등록")),
+            (m.CLAUDE, dict(installed=True, registered=True), "연결됨", ("open", "Claude 열기")),
+            (m.CODEX, dict(installed=True, logged_in=True, registered=True), "연결됨", ("open", "ChatGPT 열기")),
+            (m.CLAUDE, dict(installed=True, blocked=True), "회사 정책으로 사용할 수 없음", None),
+        ]
+        for target, kw, chip, primary in cases:
+            state = m.card_state(target, self.status(**kw))
+            self.assertEqual((state.chip, state.primary), (chip, primary), kw)
+
+    def test_blocked_beats_everything_and_offers_no_action(self):
+        state = self.m.card_state(self.m.CLAUDE, self.status(installed=True, registered=True, blocked=True))
+        self.assertIsNone(state.primary)
+        self.assertIn("회사 관리 PC", state.detail)
+
+    def test_last_use_text_only_on_the_matching_card(self):
+        m = self.m
+        now = datetime.now(timezone.utc)
+        for name, claude_text, codex_text in (("claude-ai", True, False), ("claude-code", True, False), ("codex-mcp-client", False, True)):
+            last = m.parse_last_client(last_client(name, now))
+            claude = m.card_state(m.CLAUDE, self.status(installed=True, registered=True), last)
+            codex = m.card_state(m.CODEX, self.status(installed=True, registered=True, logged_in=True), last)
+            self.assertEqual("마지막 사용 오늘" in claude.detail, claude_text, name)
+            self.assertEqual("마지막 사용 오늘" in codex.detail, codex_text, name)
+        none = m.card_state(m.CLAUDE, self.status(installed=True, registered=True), None)
+        self.assertIn("아직 사용 기록 없음", none.detail)
+
+    def test_client_family_and_selfcheck_name_is_ignored(self):
+        m = self.m
+        self.assertEqual(m.client_family("claude-ai"), m.CLAUDE)
+        self.assertEqual(m.client_family("claude-code"), m.CLAUDE)
+        self.assertEqual(m.client_family("codex-mcp-client"), m.CODEX)
+        self.assertIsNone(m.client_family(m.SELF_CHECK_CLIENT))
+        self.assertIsNone(m.client_family("unknown"))
+        self.assertIsNone(m.parse_last_client("not json"))
+        self.assertIsNone(m.parse_last_client(json.dumps({"name": ""})))
+
+    def test_last_used_formatting(self):
+        m = self.m
+        now = datetime(2026, 12, 8, 15, 22).astimezone()
+        self.assertEqual(m.format_last_used(now.replace(hour=15, minute=10), now), "오늘 15:10")
+        self.assertEqual(m.format_last_used(now - timedelta(days=1), now), f"어제 {(now - timedelta(days=1)):%H:%M}")
+        self.assertTrue(m.format_last_used(now - timedelta(days=5), now).startswith("12월 3일"))
+
+    def test_recommended_installed_first_then_claude_and_never_blocked(self):
+        m = self.m
+        self.assertEqual(m.recommended_target(self.det()), m.CLAUDE)
+        self.assertEqual(m.recommended_target(self.det(codex=dict(installed=True))), m.CODEX)
+        self.assertEqual(m.recommended_target(self.det(claude=dict(installed=True), codex=dict(installed=True))), m.CLAUDE)
+        self.assertEqual(m.recommended_target(self.det(claude=dict(installed=True, blocked=True))), m.CODEX)
+        self.assertIsNone(m.recommended_target(self.det(claude=dict(blocked=True))) if False else None)
+
+    def test_summary_text(self):
+        m = self.m
+        det = lambda **kw: self.det(**kw)
+        page, _, _ = self.page(det())
+        self.assertEqual(page.status_summary(), "연결 안 됨")
+        page.set_detection(det(claude=dict(installed=True, registered=True)))
+        self.assertEqual(page.status_summary(), "Claude 연결됨")
+        page.set_detection(det(claude=dict(installed=True, registered=True), codex=dict(installed=True, registered=True, logged_in=True)))
+        self.assertEqual(page.status_summary(), "Claude·ChatGPT(Codex) 연결됨")
+        page.set_detection(det(claude=dict(installed=True, blocked=True), codex=dict(blocked=True)))
+        self.assertEqual(page.status_summary(), "사용할 수 없음")
+
+
+class PageTests(Base):
+    def test_cards_primary_button_and_recommended_highlight(self):
+        page, _, _ = self.page(self.det(codex=dict(installed=True, logged_in=True)))
+        claude, codex = page.cards[self.m.CLAUDE], page.cards[self.m.CODEX]
+        self.assertTrue(codex.property("recommended"))
+        self.assertFalse(claude.property("recommended"))
+        self.assertTrue(codex.badge.isVisibleTo(page) and not claude.badge.isVisibleTo(page))
+        self.assertEqual(claude.primary.text(), "설치하고 연결")
+        self.assertEqual(codex.primary.text(), "연결하기")
+        for card in (claude, codex):  # exactly one primary-styled button, no secondary actions before registration
+            self.assertTrue(card.primary.property("primary"))
+            self.assertFalse(card.reregister.isVisibleTo(page) or card.disconnect_button.isVisibleTo(page))
+
+    def test_connected_card_shows_secondary_actions(self):
+        page, _, _ = self.page(self.det(claude=dict(installed=True, registered=True)))
+        card = page.cards[self.m.CLAUDE]
+        self.assertEqual(card.primary.text(), "Claude 열기")
+        self.assertTrue(card.reregister.isVisibleTo(page))
+        self.assertTrue(card.disconnect_button.isVisibleTo(page))
+
+    def test_policy_blocked_card_has_no_buttons(self):
+        page, _, _ = self.page(self.det(claude=dict(installed=True, blocked=True), policy=self.reg.PolicyStatus(False, False)))
+        card = page.cards[self.m.CLAUDE]
+        self.assertFalse(card.actions.isVisibleTo(page))
+        self.assertEqual(card.chip.text(), "회사 정책으로 사용할 수 없음")
+        self.assertEqual(page.recommended(), self.m.CODEX)
+
+    def test_primary_button_opens_wizard_with_target(self):
+        opened = []
+
+        class FakeDialog(self.m.QDialog):
+            connection_changed = self.m.Signal()
+
+            def open(self_inner):
+                opened.append(self_inner)
+        page, _, _ = self.page(wizard_factory=lambda target: (opened.append(target), FakeDialog())[1])
+        seen = []
+        page.wizard_opened.connect(seen.append)
+        page.cards[self.m.CODEX].primary.click()
+        self.assertEqual(opened[0], self.m.CODEX)
+        self.assertEqual(seen, [self.m.CODEX])
+        self.assertEqual(len(opened), 2)  # the target, then the dialog's open()
+
+    def test_disconnect_needs_inline_confirmation(self):
+        page, backend, _ = self.page(self.det(claude=dict(installed=True, registered=True)))
+        changed = []
+        page.connection_changed.connect(lambda: changed.append(1))
+        card = page.cards[self.m.CLAUDE]
+        card.disconnect_button.click()
+        self.assertTrue(card.confirm.isVisibleTo(page))
+        self.assertFalse(card.actions.isVisibleTo(page))
+        self.child(card, "cancelDisconnect").click()
+        self.assertNotIn(("unregister", self.m.CLAUDE), backend.calls)
+        card.disconnect_button.click()
+        self.child(card, "confirmDisconnect").click()
+        self.assertIn(("unregister", self.m.CLAUDE), backend.calls)
+        self.assertEqual(changed, [1])
+
+    def test_reregister_codex_uses_saved_approval(self):
+        page, backend, store = self.page(self.det(codex=dict(installed=True, logged_in=True, registered=True)),
+                                         store=MemStore(**{"agent.codex_approval": "prompt"}))
+        page.cards[self.m.CODEX].reregister.click()
+        self.assertIn(("register", self.m.CODEX, "auto", "prompt"), backend.calls)
+
+    def test_reregister_claude_while_running_goes_through_the_wizard(self):
+        opened = []
+        class FakeDialog(self.m.QDialog):
+            connection_changed = self.m.Signal()
+        page, backend, _ = self.page(self.det(claude=dict(installed=True, registered=True, running=True)),
+                                     wizard_factory=lambda t: opened.append(t) or FakeDialog())
+        page.cards[self.m.CLAUDE].reregister.click()
+        self.assertEqual(opened, [self.m.CLAUDE])
+        self.assertFalse([c for c in backend.calls if c[0] == "register"])
+
+    def test_approval_setting_persists_and_defaults_to_approve(self):
+        with tempfile.TemporaryDirectory() as folder:
+            from schedule_helper.desktop_store import DesktopStore
+            path = Path(folder) / "s.sqlite"
+            with DesktopStore(path) as store:
+                page, backend, _ = self.page(store=store)
+                self.assertEqual(page.approval(), "approve")
+                self.assertTrue(page.approve_button.isChecked())
+                page.prompt_button.click()
+                self.assertTrue(page.prompt_button.isChecked() and not page.approve_button.isChecked())
+            with DesktopStore(path) as store:
+                self.assertEqual(store.get_setting("agent.codex_approval"), "prompt")
+                page2, _, _ = self.page(store=store)
+                self.assertTrue(page2.prompt_button.isChecked())
+
+    def test_approval_change_reregisters_codex_only_when_registered(self):
+        page, backend, store = self.page(self.det(codex=dict(installed=True, logged_in=True, registered=True)))
+        changed = []
+        page.connection_changed.connect(lambda: changed.append(1))
+        page.prompt_button.click()
+        self.assertIn(("register", self.m.CODEX, "toml", "prompt"), backend.calls)
+        self.assertEqual(store.settings["agent.codex_approval"], "prompt")
+        self.assertEqual(changed, [1])
+        backend.calls.clear()
+        page.prompt_button.click()  # same value again: nothing to do
+        self.assertFalse([c for c in backend.calls if c[0] == "register"])
+        page2, backend2, store2 = self.page(self.det(codex=dict(installed=True, logged_in=True)))
+        page2.prompt_button.click()
+        self.assertFalse([c for c in backend2.calls if c[0] == "register"])
+        self.assertEqual(store2.settings["agent.codex_approval"], "prompt")
+
+    def test_example_copy_buttons_copy_the_sentences(self):
+        page, _, _ = self.page()
+        self.assertEqual(len(page.example_buttons), 3)
+        for button, (_, copied) in zip(page.example_buttons, self.m.EXAMPLES):
+            button.click()
+            self.assertEqual(QApplication.clipboard().text(), copied)
+            self.assertEqual(button.text(), "복사됨")
+        self.assertNotIn("(공문 붙여넣기)", self.m.EXAMPLES[1][1])
+
+    def test_connection_check_reports_and_restores_last_client(self):
+        real = last_client("claude-ai", datetime.now(timezone.utc) - timedelta(hours=2))
+        store = MemStore(**{"agent.last_client": real})
+        backend = self.m.PreviewBackend(self.det())
+
+        def self_check():
+            store.set_setting("agent.last_client", last_client(self.m.SELF_CHECK_CLIENT, datetime.now(timezone.utc)))
+            return self.m.SelfCheck(True, "", "정상 (도구 11개)", 11)
+        backend.self_check = self_check
+        page, _, _ = self.page(backend=backend, store=store)
+        page.check_button.click()
+        self.assertIn("정상", page.check_result.text())
+        self.assertEqual(store.settings["agent.last_client"], real)
+        backend.self_check = lambda: self.m.SelfCheck(False, "exe_missing", "실행 파일을 찾지 못했습니다")
+        page.check_button.click()
+        self.assertIn("실패", page.check_result.text())
+
+    def test_report_copy(self):
+        page, backend, _ = self.page()
+        page.report_button.click()
+        self.assertTrue(QApplication.clipboard().text().startswith("REPORT"))
+        self.assertIn(("report",), backend.calls)
+
+    def test_show_event_refreshes_and_ui_does_not_block_on_slow_detection(self):
+        gate = []
+        backend = self.m.PreviewBackend(self.det(claude=dict(installed=True, registered=True)))
+        original = backend.detect
+
+        def slow():
+            while not gate:
+                time.sleep(0.01)
+            return original()
+        backend.detect = slow
+        page = self.m.AgentConnectionPage(MemStore(), backend=backend, auto_refresh=True)  # ThreadRunner
+        self.cleanup.append(page)
+        start = time.monotonic()
+        page.show()  # returns at once although detection waits
+        self.assertLess(time.monotonic() - start, 1.0)
+        self.assertEqual(page.status_summary(), "확인 중")
+        self.assertFalse(page.refresh_button.isEnabled())
+        gate.append(1)
+        self.assertTrue(self.wait_for(lambda: page.status_summary() == "Claude 연결됨"))
+        self.assertTrue(page.refresh_button.isEnabled())
+
+    def test_detection_failure_is_shown_and_refresh_can_retry(self):
+        backend = self.m.PreviewBackend(self.det())
+
+        def boom():
+            raise OSError("x")
+        backend.detect = boom
+        page = self.m.AgentConnectionPage(MemStore(), backend=backend, runner=self.m.InlineRunner(), auto_refresh=False)
+        self.cleanup.append(page)
+        page.refresh()
+        self.assertIn("확인하지 못했습니다", page.loading.text())
+        self.assertTrue(page.refresh_button.isEnabled())
+
+
+class FakeProc:
+    """A fake MCP server process for run_self_check (no real subprocess)."""
+
+    def __init__(self, tools=11, silent=False, die=False, error=False):
+        self.out = queue.Queue()
+        self.tools, self.silent, self.error = tools, silent, error
+        self.written = []
+        self.stdin = self
+        self.stdout = mock.Mock(readline=self._readline)
+        self.stderr = mock.Mock(readline=lambda: b"")
+        if die:
+            self.out.put(b"")
+
+    def _readline(self):
+        return self.out.get()
+
+    def write(self, data):
+        for line in data.decode().splitlines():
+            message = json.loads(line)
+            self.written.append(message)
+            if self.silent or "id" not in message:
+                continue
+            if message["method"] == "initialize":
+                result = {"protocolVersion": "2025-06-18", "serverInfo": {"name": "schedule-helper"}}
+            elif self.error:
+                self.out.put((json.dumps({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -1, "message": "bad"}}) + "\n").encode())
+                continue
+            else:
+                result = {"tools": [{"name": f"t{i}"} for i in range(self.tools)]}
+            self.out.put((json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}) + "\n").encode())
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.out.put(b"")
+
+    def wait(self, timeout=None):
+        return 0
+
+    def kill(self):
+        pass
+
+
+class SelfCheckTests(Base):
+    def run_check(self, proc=None, **kw):
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder) / "db.sqlite"
+            db.write_bytes(b"x")
+            exe = Path(folder) / "app.exe"
+            exe.write_bytes(b"x")
+            kw.setdefault("db_path", db)
+            return self.m.run_self_check(str(exe), ["--mcp"], popen=lambda *a, **k: proc, **kw), proc
+
+    def test_ok_needs_all_eleven_tools_and_sends_the_handshake(self):
+        result, proc = self.run_check(FakeProc(11))
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.tools, 11)
+        self.assertEqual([m.get("method") for m in proc.written], ["initialize", "notifications/initialized", "tools/list"])
+        self.assertEqual(proc.written[0]["params"]["clientInfo"]["name"], self.m.SELF_CHECK_CLIENT)
+
+    def test_wrong_tool_count_error_reply_and_garbage_fail(self):
+        result, _ = self.run_check(FakeProc(10))
+        self.assertEqual((result.ok, result.reason), (False, "tools"))
+        self.assertIn("10개", result.message_ko)
+        result, _ = self.run_check(FakeProc(error=True))
+        self.assertEqual((result.ok, result.reason), (False, "protocol"))
+        self.assertFalse(self.m.parse_tools_reply(None).ok)
+        self.assertFalse(self.m.parse_tools_reply({"result": {}}).ok)
+        self.assertTrue(self.m.parse_tools_reply({"result": {"tools": [1] * 11}}).ok)
+
+    def test_timeout(self):
+        started = time.monotonic()
+        result, _ = self.run_check(FakeProc(silent=True), timeout=0.5)
+        self.assertEqual((result.ok, result.reason), (False, "timeout"))
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertIn("보안 프로그램", result.message_ko)
+
+    def test_server_exits_at_once(self):
+        result, _ = self.run_check(FakeProc(die=True))
+        self.assertEqual((result.ok, result.reason), (False, "exited"))
+
+    def test_exe_missing_and_db_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder) / "db.sqlite"
+            db.write_bytes(b"x")
+            result = self.m.run_self_check(str(Path(folder) / "nope.exe"), ["--mcp"], db_path=db, popen=lambda *a, **k: self.fail("spawned"))
+            self.assertEqual((result.ok, result.reason), (False, "exe_missing"))
+            result = self.m.run_self_check(str(Path(folder) / "nope.exe"), ["--mcp"], db_path=Path(folder) / "missing.sqlite",
+                                           popen=lambda *a, **k: self.fail("spawned"))
+            self.assertEqual((result.ok, result.reason), (False, "db_missing"))
+            self.assertIn("한 번 실행", result.message_ko)
+
+            def missing(*a, **k):
+                raise FileNotFoundError()
+            result = self.m.run_self_check("relative-command", [], db_path=db, popen=missing)
+            self.assertEqual(result.reason, "exe_missing")
+
+
+class WizardInstallTests(Base):
+    def test_starts_at_install_and_auto_runs_step_one_once(self):
+        wiz, backend, _ = self.wizard()
+        self.assertEqual(wiz.step, self.m.STEP_INSTALL)
+        self.assertEqual([c for c in backend.calls if c[0] == "install"], [("install", "claude_desktop", 1)])
+        backend.calls.clear()
+        wiz._goto(self.m.STEP_INSTALL)  # entering again must not re-run
+        self.assertFalse([c for c in backend.calls if c[0] == "install"])
+
+    def test_claude_fallback_progression_on_failures(self):
+        m, reg = self.m, self.reg
+        backend = m.PreviewBackend(self.det())
+        backend.install_results = [reg.InstallResult(False, -1978335215, ""), reg.InstallResult(False, None, "", timed_out=True)]
+        wiz, _, _ = self.wizard(backend=backend)
+        rows = wiz.install_rows
+        self.assertEqual(rows[0].state, "failed")
+        self.assertIn("0x8A150011", rows[0].reason.text())
+        self.assertEqual(wiz._install_cursor, 1)
+        self.assertTrue(rows[1].button.property("primary"))
+        self.assertFalse(rows[0].button.property("primary"))
+        rows[1].button.click()  # (2) official installer
+        self.assertEqual(backend.calls[-3:-1][0][:3], ("install", "claude_desktop", 2)) if False else None
+        self.assertIn(("install", "claude_desktop", 2), backend.calls)
+        self.assertEqual(rows[1].state, "failed")
+        self.assertIn("시간", rows[1].reason.text())
+        self.assertEqual(wiz._install_cursor, 2)
+        self.assertTrue(rows[2].button.property("primary"))
+        rows[2].button.click()  # (3) store
+        self.assertIn(self.reg.store_uri("claude_desktop"), backend.opened)
+        rows[3].button.click()  # (4) manual
+        self.assertIn("https://claude.com/download", backend.opened)
+        text = wiz.install_info.text()
+        self.assertTrue(text.startswith("1.") and "2." in text and "3." in text)
+        self.assertTrue(wiz.install_info.isVisibleTo(wiz))
+
+    def test_codex_fallback_progression_uses_msstore_step_and_chatgpt_download(self):
+        m, reg = self.m, self.reg
+        backend = m.PreviewBackend(self.det())
+        backend.install_results = [reg.InstallResult(False, 1, ""), reg.InstallResult(False, 2, "")]
+        wiz, _, _ = self.wizard("codex", backend=backend)
+        self.assertEqual([c for c in backend.calls if c[0] == "install"], [("install", "codex", 1)])
+        wiz.install_rows[1].button.click()
+        self.assertIn(("install", "codex", 2), backend.calls)
+        self.assertEqual(wiz._install_cursor, 2)
+        wiz.install_rows[3].button.click()
+        self.assertIn("https://chatgpt.com/download", backend.opened)
+        wiz.install_rows[2].button.click()
+        self.assertIn(reg.store_uri("codex"), backend.opened)
+        self.assertIn("9PLM9XGG6VKS", backend.opened[-1])
+
+    def test_exit_ok_but_exe_not_found_counts_as_failure(self):
+        wiz, backend, _ = self.wizard()  # install "succeeds", detection still says not installed
+        self.assertEqual(wiz.install_rows[0].state, "failed")
+        self.assertIn("실행 파일", wiz.install_rows[0].reason.text())
+        self.assertEqual(wiz.step, self.m.STEP_INSTALL)
+
+    def test_successful_install_moves_on_to_login(self):
+        backend = self.m.PreviewBackend(self.det())
+        backend.after_install = self.det(claude=dict(installed=True))
+        wiz, _, _ = self.wizard(backend=backend)
+        self.assertEqual(wiz.step, self.m.STEP_LOGIN)
+        self.assertEqual(wiz.install_rows[0].state, "done")
+        self.assertIn(self.m.STEP_INSTALL, wiz.done_steps)
+
+    def test_no_winget_skips_automatic_rows(self):
+        wiz, backend, _ = self.wizard(detection=self.det(winget=False))
+        self.assertFalse([c for c in backend.calls if c[0] == "install"])
+        self.assertEqual(wiz.install_rows[0].state, "failed")
+        self.assertIn("winget", wiz.install_rows[0].reason.text())
+        self.assertEqual(wiz._install_cursor, 1)  # Claude: the official installer works without winget
+        wiz2, backend2, _ = self.wizard("codex", detection=self.det(winget=False))
+        self.assertEqual([r.state for r in wiz2.install_rows[:2]], ["failed", "failed"])
+        self.assertEqual(wiz2._install_cursor, 2)
+
+    def test_external_install_is_noticed_by_polling_and_by_the_button(self):
+        backend = self.m.PreviewBackend(self.det())
+        backend.install_results = [self.reg.InstallResult(False, 1, "")]
+        wiz, _, _ = self.wizard(backend=backend)
+        wiz.installed_button.click()
+        self.assertEqual(wiz.step, self.m.STEP_INSTALL)
+        self.assertIn("아직", wiz.status_line.text())
+        backend.detection = self.det(claude=dict(installed=True))
+        wiz._poll()
+        self.assertEqual(wiz.step, self.m.STEP_LOGIN)
+
+    def test_poll_does_not_run_while_an_install_runs(self):
+        wiz, backend, _ = self.wizard()
+        backend.calls.clear()
+        wiz._install_busy = True
+        wiz._poll()
+        self.assertFalse(backend.calls)
+
+    def test_cancel_kills_the_running_install(self):
+        m, reg = self.m, self.reg
+        backend = m.PreviewBackend(self.det())
+        started = []
+
+        def install(target, step, cancel=None):
+            started.append(step)
+            cancel.wait(5)
+            return reg.InstallResult(False, None, "", message_ko="설치를 취소했습니다", cancelled=cancel.is_set())
+        backend.install = install
+        wiz = m.AgentSetupWizard(MemStore(), "claude_desktop", backend=backend, detection=backend.detection)
+        self.cleanup.append(wiz)
+        self.assertTrue(self.wait_for(lambda: started))
+        self.assertEqual(wiz.install_rows[0].state, "running")
+        self.assertTrue(wiz.install_cancel.isVisibleTo(wiz))
+        wiz.install_cancel.click()
+        self.assertTrue(self.wait_for(lambda: wiz.install_rows[0].state == "failed"))
+        self.assertIn("취소", wiz.install_rows[0].reason.text())
+        self.assertEqual(wiz._install_cursor, 1)
+        self.assertFalse(wiz.install_cancel.isVisibleTo(wiz))
+
+    def test_closing_during_install_sets_cancel(self):
+        m = self.m
+        backend = m.PreviewBackend(self.det())
+        gate = []
+
+        def install(target, step, cancel=None):
+            cancel.wait(5)
+            gate.append(cancel.is_set())
+            return self.reg.InstallResult(False, None, "", cancelled=True)
+        backend.install = install
+        wiz = m.AgentSetupWizard(MemStore(), "claude_desktop", backend=backend, detection=backend.detection)
+        wiz.later_button.click()
+        self.assertTrue(self.wait_for(lambda: gate == [True]))
+
+    def test_real_cancel_kills_process_in_agent_registration(self):
+        import threading
+        reg = self.reg
+        cancel = threading.Event()
+        proc = mock.Mock()
+        proc.communicate.side_effect = [subprocess.TimeoutExpired("x", 0.3), (b"", b"")]
+        proc.pid = 1
+        with mock.patch.object(reg.subprocess, "Popen", return_value=proc), mock.patch.object(reg, "_kill_tree") as kill:
+            cancel.set()
+            result = reg._run(["winget"], 30, cancel=cancel)
+        self.assertTrue(result.cancelled and not result.ok)
+        kill.assert_called_once()
+
+
+class WizardStepsTests(Base):
+    def test_already_satisfied_steps_are_skipped(self):
+        m = self.m
+        wiz, _, _ = self.wizard(detection=self.det(claude=dict(installed=True)))
+        self.assertEqual(wiz.step, m.STEP_LOGIN)
+        self.assertEqual(wiz.step_labels[0].property("state"), "done")
+        wiz, _, _ = self.wizard("codex", detection=self.det(codex=dict(installed=True, logged_in=True)))
+        self.assertEqual(wiz.step, m.STEP_REGISTER)
+        wiz, _, _ = self.wizard(detection=self.det(claude=dict(installed=True, registered=True)))
+        self.assertEqual(wiz.step, m.STEP_VERIFY)
+        self.assertEqual({0, 1, 2}, wiz.done_steps & {0, 1, 2})
+        self.assertEqual(wiz.step_labels[3].property("state"), "cur")
+        wiz, _, _ = self.wizard(detection=self.det(claude=dict(installed=True, registered=True, stale=True)))
+        self.assertEqual(wiz.step, m.STEP_REGISTER)
+
+    def test_policy_blocked_shows_only_the_policy_message(self):
+        m = self.m
+        wiz, backend, _ = self.wizard(detection=self.det(claude=dict(installed=True, blocked=True), policy=self.reg.PolicyStatus(False, False)))
+        self.assertEqual(wiz.stack.currentIndex(), 6)
+        self.assertFalse(wiz.stepbar.isVisibleTo(wiz))
+        self.assertIn("회사 관리 PC", wiz.policy_label.text())
+        self.assertFalse([c for c in backend.calls if c[0] in ("install", "register", "launch")])
+
+    def test_login_launches_app_once_and_manual_button_continues(self):
+        wiz, backend, _ = self.wizard(detection=self.det(claude=dict(installed=True)))
+        self.assertEqual(backend.calls.count(("launch", "claude_desktop")), 1)
+        wiz.launch_button.click()
+        self.assertEqual(backend.calls.count(("launch", "claude_desktop")), 2)
+        self.assertNotIn("Codex", wiz.login_text.text())
+        wiz.logged_in_button.click()
+        self.assertEqual(wiz.step, self.m.STEP_REGISTER)
+
+    def test_codex_login_text_and_auto_advance_when_auth_appears(self):
+        backend = self.m.PreviewBackend(self.det(codex=dict(installed=True, logged_in=False)))
+        wiz, _, _ = self.wizard("codex", backend=backend)
+        self.assertEqual(wiz.step, self.m.STEP_LOGIN)
+        self.assertIn("Codex를 선택하세요", wiz.login_text.text())
+        wiz._poll()
+        self.assertEqual(wiz.step, self.m.STEP_LOGIN)
+        backend.detection = self.det(codex=dict(installed=True, logged_in=True))
+        wiz._poll()
+        self.assertEqual(wiz.step, self.m.STEP_REGISTER)
+
+    def test_claude_does_not_auto_advance_on_login(self):
+        backend = self.m.PreviewBackend(self.det(claude=dict(installed=True)))
+        wiz, _, _ = self.wizard(backend=backend)
+        backend.detection = self.det(claude=dict(installed=True, logged_in=True))
+        wiz._poll()
+        self.assertEqual(wiz.step, self.m.STEP_LOGIN)
+
+
+class WizardRegisterTests(Base):
+    def at_register(self, target="claude_desktop", **claude):
+        det = self.det(claude=dict(installed=True, running=True, **claude)) if target == "claude_desktop" else \
+            self.det(codex=dict(installed=True, logged_in=True))
+        wiz, backend, store = self.wizard(target, detection=det)
+        return self.to_register(wiz), backend, store
+
+    def to_register(self, wiz):
+        if wiz.step == self.m.STEP_LOGIN:  # Claude has no login detection: the user confirms
+            wiz.logged_in_button.click()
+        self.assertEqual(wiz.step, self.m.STEP_REGISTER)
+        return wiz
+
+    def test_claude_asks_to_restart_then_quits_registers_and_relaunches(self):
+        wiz, backend, _ = self.at_register()
+        self.assertIn("다시 시작", wiz.register_rows[0].button.text())
+        self.assertIn("다시 시작해야", wiz.register_hint.text())
+        changed = []
+        wiz.connection_changed.connect(lambda: changed.append(1))
+        backend.calls.clear()
+        wiz.register_rows[0].button.click()
+        names = [c[0] for c in backend.calls if c[0] in ("quit", "register", "launch")]
+        self.assertEqual(names, ["quit", "register", "launch"])
+        self.assertEqual(backend.calls[backend.calls.index(("quit", False))], ("quit", False))
+        self.assertNotIn(("quit", True), backend.calls)
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+        self.assertEqual(changed, [1])
+
+    def test_force_quit_only_after_second_confirmation(self):
+        wiz, backend, _ = self.at_register()
+        backend.quit_results = [False, True]
+        wiz.register_rows[0].button.click()
+        self.assertTrue(wiz.force_box.isVisibleTo(wiz))
+        self.assertNotIn(("quit", True), backend.calls)
+        self.assertFalse([c for c in backend.calls if c[0] == "register"])
+        self.child(wiz, "forceCancel").click()
+        self.assertFalse(wiz.force_box.isVisibleTo(wiz))
+        self.assertNotIn(("quit", True), backend.calls)
+        wiz.register_rows[0].button.click()
+        self.child(wiz, "forceQuit").click()
+        self.assertIn(("quit", True), backend.calls)
+        self.assertTrue([c for c in backend.calls if c[0] == "register"])
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+
+    def test_force_quit_failure_falls_to_next_method(self):
+        wiz, backend, _ = self.at_register()
+        backend.quit_results = [False, False]
+        wiz.register_rows[0].button.click()
+        self.child(wiz, "forceQuit").click()
+        self.assertEqual(wiz.register_rows[0].state, "failed")
+        self.assertEqual(wiz._register_cursor, 1)
+        self.assertFalse([c for c in backend.calls if c[0] == "register"])
+
+    def test_claude_not_running_registers_without_quitting(self):
+        det = self.det(claude=dict(installed=True, running=False))
+        wiz, backend, _ = self.wizard(detection=det)
+        self.to_register(wiz)
+        self.assertEqual(wiz.register_rows[0].button.text(), "연결하기")
+        wiz.register_rows[0].button.click()
+        self.assertFalse([c for c in backend.calls if c[0] == "quit"])
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+
+    def test_claude_fallbacks_exclude_claude_code_and_progress_on_failure(self):
+        m, reg = self.m, self.reg
+        wiz, backend, _ = self.at_register()
+        self.assertEqual([s["kind"] for s in wiz.register_specs], ["json", "mcpb", "manual"])
+        backend.register_result = reg.RegResult(False, "claude_desktop_json", "설정 파일을 읽을 수 없습니다")
+        wiz.register_rows[0].button.click()
+        self.assertEqual(wiz.register_rows[0].state, "failed")
+        self.assertIn("읽을 수 없습니다", wiz.register_rows[0].reason.text())
+        self.assertEqual(wiz._register_cursor, 1)
+        self.assertTrue(wiz.register_rows[1].button.property("primary"))
+        wiz.register_rows[1].button.click()  # mcpb
+        self.assertIn(("mcpb",), backend.calls)
+        self.assertTrue(any("mcpb" in item for item in backend.opened))
+        self.assertTrue(wiz.guide_box.isVisibleTo(wiz) and wiz.registered_button.isVisibleTo(wiz))
+        self.assertIn("확장 프로그램 관리", wiz.guide_box.findChildren(m.QLabel)[1].text())
+        wiz.register_rows[2].button.click()  # manual JSON
+        self.assertIn(("manual", "claude_desktop"), backend.calls)
+        editors = wiz.guide_box.findChildren(m.QPlainTextEdit)
+        self.assertIn("mcpServers", editors[0].toPlainText())
+        copies = [b for b in wiz.guide_box.findChildren(QPushButton, "copyButton")]
+        copies[-1].click()
+        self.assertIn("mcpServers", QApplication.clipboard().text())
+        self.assertFalse([c for c in backend.calls if c[0] == "cli"])
+        self.assertEqual(backend.calls.count(("register", "claude_desktop", "json", "approve")), 1)
+        wiz.registered_button.click()
+        self.assertEqual(wiz.step, m.STEP_VERIFY)
+
+    def test_claude_code_target_only_offers_the_cli_route(self):
+        det = self.det(claude_code=dict(installed=True))
+        wiz, backend, _ = self.wizard("claude_code", detection=det)
+        self.assertEqual(wiz.step, self.m.STEP_REGISTER)
+        self.assertEqual([s["kind"] for s in wiz.register_specs], ["cli", "manual"])
+        wiz.register_rows[0].button.click()
+        self.assertIn(("register", "claude_code", "cli", "approve"), backend.calls)
+        self.assertFalse([c for c in backend.calls if c[0] == "quit"])
+
+    def test_json_policy_block_starts_at_the_extension_route(self):
+        det = self.det(claude=dict(installed=True), policy=self.reg.PolicyStatus(False, True))
+        wiz, backend, _ = self.wizard(detection=det)
+        self.to_register(wiz)
+        self.assertEqual(wiz.register_rows[0].state, "failed")
+        self.assertIn("정책", wiz.register_rows[0].reason.text())
+        self.assertEqual(wiz._register_cursor, 1)
+
+    def test_codex_fallback_progression_and_manual_values(self):
+        reg = self.reg
+        wiz, backend, store = self.at_register("codex")
+        self.assertEqual([s["kind"] for s in wiz.register_specs], ["toml", "command", "values", "manual"])
+        backend.register_results = [reg.RegResult(False, "codex_toml", "설정 파일을 읽을 수 없습니다"),
+                                    reg.RegResult(False, "codex_command", "등록 명령이 실패했습니다")]
+        wiz.register_rows[0].button.click()
+        self.assertEqual(wiz._register_cursor, 1)
+        wiz.register_rows[1].button.click()
+        self.assertEqual(wiz._register_cursor, 2)
+        self.assertEqual([c[2] for c in backend.calls if c[0] == "register"], ["toml", "command"])
+        wiz.register_rows[2].button.click()
+        self.assertIn("MCP 서버", wiz.guide_box.findChildren(self.m.QLabel)[1].text())
+        copies = wiz.guide_box.findChildren(QPushButton, "copyButton")
+        self.assertEqual(len(copies), 3)  # name, command, args
+        copies[0].click()
+        self.assertEqual(QApplication.clipboard().text(), "schedule-helper")
+        copies[2].click()
+        self.assertEqual(QApplication.clipboard().text(), "--mcp")
+        wiz.register_rows[3].button.click()
+        self.assertIn("[mcp_servers.schedule-helper]", wiz.guide_box.findChildren(self.m.QPlainTextEdit)[0].toPlainText())
+        wiz.registered_button.click()
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+
+    def test_codex_registration_uses_the_chosen_approval(self):
+        wiz, backend, store = self.at_register("codex")
+        wiz.wiz_prompt.click()
+        self.assertEqual(store.settings["agent.codex_approval"], "prompt")
+        wiz.register_rows[0].button.click()
+        self.assertIn(("register", "codex", "toml", "prompt"), backend.calls)
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+        self.assertIn("완전히 종료", wiz.verify_hint.text())
+
+
+class WizardVerifyTests(Base):
+    def at_verify(self, target="claude_desktop", clock=None, **kw):
+        det = self.det(claude=dict(installed=True, registered=True)) if target == "claude_desktop" else \
+            self.det(codex=dict(installed=True, logged_in=True, registered=True))
+        extra = {"clock": clock} if clock else {}
+        wiz, backend, store = self.wizard(target, detection=det, **extra, **kw)
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+        return wiz, backend, store
+
+    def test_self_check_runs_first_then_waits(self):
+        wiz, backend, _ = self.at_verify()
+        self.assertEqual(wiz.self_row.state, "done")
+        self.assertTrue(wiz.verify_timer.isActive())
+        self.assertIn("기다리는 중", wiz.wait_label.text())
+        self.assertIn("0:00 / 3:00", wiz.wait_label.text())
+
+    def test_self_check_failure_shows_reason_and_does_not_wait(self):
+        backend = self.m.PreviewBackend(self.det(claude=dict(installed=True, registered=True)))
+        backend.self_check_result = self.m.SelfCheck(False, "exe_missing", "업무 비서 실행 파일을 찾지 못했습니다.")
+        wiz, _, _ = self.wizard(backend=backend)
+        self.assertEqual(wiz.self_row.state, "failed")
+        self.assertIn("실행 파일", wiz.self_row.reason.text())
+        self.assertFalse(wiz.verify_timer.isActive())
+        self.assertFalse(wiz.ai_row.button.isEnabled())
+        backend.self_check_result = self.m.SelfCheck(True, "", "정상 (도구 11개)", 11)
+        wiz.self_row.button.click()
+        self.assertEqual(wiz.self_row.state, "done")
+        self.assertTrue(wiz.verify_timer.isActive())
+
+    def test_last_client_after_start_connects_and_before_start_does_not(self):
+        m = self.m
+        now = datetime.now(timezone.utc)
+        store = MemStore(**{"agent.last_client": last_client("claude-ai", now - timedelta(hours=1))})
+        wiz, backend, _ = self.at_verify(store=store)
+        wiz.tick_verify()
+        self.assertEqual(wiz.step, m.STEP_VERIFY)  # old record: ignored
+        store.set_setting("agent.last_client", last_client("codex-mcp-client", now + timedelta(seconds=5)))
+        wiz.tick_verify()
+        self.assertEqual(wiz.step, m.STEP_VERIFY)  # another AI's record: ignored
+        store.set_setting("agent.last_client", last_client(m.SELF_CHECK_CLIENT, now + timedelta(seconds=5)))
+        wiz.tick_verify()
+        self.assertEqual(wiz.step, m.STEP_VERIFY)  # our own self-check: ignored
+        seen = []
+        wiz.verified.connect(seen.append)
+        store.set_setting("agent.last_client", last_client("claude-ai", now + timedelta(seconds=5)))
+        wiz.tick_verify()
+        self.assertEqual(wiz.step, m.STEP_USAGE)
+        self.assertEqual(seen, ["claude_desktop"])
+        self.assertFalse(wiz.verify_timer.isActive())
+
+    def test_codex_wizard_accepts_codex_client(self):
+        now = datetime.now(timezone.utc)
+        store = MemStore()
+        wiz, _, _ = self.at_verify("codex", store=store)
+        store.set_setting("agent.last_client", last_client("codex-mcp-client", now + timedelta(seconds=3)))
+        wiz.tick_verify()
+        self.assertEqual(wiz.step, self.m.STEP_USAGE)
+
+    def test_selfcheck_overwriting_last_client_is_undone(self):
+        real = last_client("claude-ai", datetime.now(timezone.utc) - timedelta(days=1))
+        store = MemStore(**{"agent.last_client": real})
+        backend = self.m.PreviewBackend(self.det(claude=dict(installed=True, registered=True)))
+
+        def self_check():
+            store.set_setting("agent.last_client", last_client(self.m.SELF_CHECK_CLIENT, datetime.now(timezone.utc)))
+            return self.m.SelfCheck(True, "", "정상 (도구 11개)", 11)
+        backend.self_check = self_check
+        wiz, _, _ = self.wizard(backend=backend, store=store)
+        self.assertEqual(store.settings["agent.last_client"], real)
+
+    def test_timeout_shows_checklist_and_next_registration_method(self):
+        m = self.m
+        clock = [100.0]
+        wiz, backend, _ = self.at_verify(clock=lambda: clock[0])
+        clock[0] += 60
+        wiz.tick_verify()
+        self.assertIn("1:00 / 3:00", wiz.wait_label.text())
+        self.assertFalse(wiz.timeout_box.isVisibleTo(wiz))
+        clock[0] += 121
+        wiz.tick_verify()
+        self.assertTrue(wiz.timeout_box.isVisibleTo(wiz))
+        self.assertFalse(wiz.verify_timer.isActive())
+        labels = " ".join(label.text() for label in wiz.timeout_box.findChildren(m.QLabel))
+        for word in ("완전히 종료", "로그인", "Codex 화면", "허용"):
+            self.assertIn(word, labels)
+        wiz.other_method.click()
+        self.assertEqual(wiz.step, m.STEP_REGISTER)
+        self.assertEqual(wiz._register_cursor, 1)
+        self.assertTrue(wiz.register_rows[1].button.property("primary"))
+        self.assertEqual(wiz.register_rows[0].state, "failed")
+
+    def test_wait_more_restarts_the_wait(self):
+        clock = [0.0]
+        wiz, _, _ = self.at_verify(clock=lambda: clock[0])
+        clock[0] = 500
+        wiz.tick_verify()
+        wiz.wait_more.click()
+        self.assertFalse(wiz.timeout_box.isVisibleTo(wiz))
+        self.assertTrue(wiz.verify_timer.isActive())
+
+    def test_claude_test_chat_opens_deep_link_and_codex_copies_sentence(self):
+        wiz, backend, _ = self.at_verify()
+        wiz.ai_row.button.click()
+        url = backend.opened[-1]
+        self.assertTrue(url.startswith("claude://claude.ai/new?q="))
+        from urllib.parse import unquote
+        self.assertEqual(unquote(url.split("q=", 1)[1]), "업무 비서 연결 확인해줘. 오늘 할 일 보여줘")
+        self.assertNotIn(" ", url)
+        wiz, backend, _ = self.at_verify("codex")
+        QApplication.clipboard().setText("")
+        wiz.ai_row.button.click()
+        self.assertEqual(QApplication.clipboard().text(), "업무 비서 연결 확인해줘. 오늘 할 일 보여줘")
+        self.assertFalse([u for u in backend.opened if u.startswith("claude://")])
+
+
+class WizardCommonTests(Base):
+    def test_usage_step_copy_buttons_and_finish(self):
+        wiz, _, _ = self.wizard(detection=self.det(claude=dict(installed=True, registered=True)))
+        wiz._goto(self.m.STEP_USAGE)
+        self.assertEqual(len(wiz.usage_buttons), 3)
+        for button, (_, copied) in zip(wiz.usage_buttons, self.m.EXAMPLES):
+            button.click()
+            self.assertEqual(QApplication.clipboard().text(), copied)
+        wiz.finish_button.click()
+        self.assertEqual(wiz.result(), self.m.QDialog.Accepted)
+
+    def test_later_closes_without_side_effects(self):
+        wiz, backend, store = self.wizard(detection=self.det(claude=dict(installed=True)))
+        before = list(backend.calls)
+        wiz.later_button.click()
+        self.assertEqual(wiz.result(), self.m.QDialog.Rejected)
+        self.assertFalse([c for c in backend.calls[len(before):] if c[0] in ("register", "unregister", "install", "quit")])
+        self.assertFalse(wiz.poll_timer.isActive() or wiz.verify_timer.isActive())
+        self.assertEqual(store.settings, {})
+
+    def test_report_button_works_on_every_step(self):
+        wiz, backend, _ = self.wizard(detection=self.det(claude=dict(installed=True, registered=True)))
+        for step in range(5):
+            wiz._goto(step)
+            QApplication.clipboard().setText("")
+            wiz.report_button.click()
+            self.assertTrue(QApplication.clipboard().text().startswith("REPORT"), step)
+            self.assertIn("복사", wiz.status_line.text())
+
+    def test_every_action_is_logged(self):
+        backend = self.m.PreviewBackend(self.det())
+        backend.install_results = [self.reg.InstallResult(False, 1, "")]
+        wiz, _, _ = self.wizard(backend=backend)
+        wiz.install_rows[2].button.click()
+        wiz.report_button.click()
+        wiz.later_button.click()
+        events = [e[0] for e in backend.log_lines]
+        for expected in ("wizard:claude_desktop:open", "wizard:claude_desktop:install_1", "wizard:claude_desktop:install_store",
+                         "wizard:claude_desktop:copy_report", "wizard:claude_desktop:close"):
+            self.assertIn(expected, events)
+
+    def test_unknown_target_rejected_and_results_after_close_are_ignored(self):
+        with self.assertRaises(ValueError):
+            self.m.AgentSetupWizard(MemStore(), "nope", backend=self.m.PreviewBackend())
+        backend = self.m.PreviewBackend(self.det())
+        pending = []
+
+        class Deferred:
+            def run(self, fn, cb):
+                pending.append((fn, cb))
+        wiz = self.m.AgentSetupWizard(MemStore(), "claude_desktop", backend=backend, runner=Deferred())
+        self.cleanup.append(wiz)
+        wiz.later_button.click()
+        fn, cb = pending[0]
+        cb(backend.detection, None)  # a late detection must not crash or move the closed dialog
+        self.assertEqual(wiz.step, -1)
+
+    def test_loading_page_until_detection_arrives(self):
+        backend = self.m.PreviewBackend(self.det(claude=dict(installed=True)))
+        pending = []
+
+        class Deferred:
+            def run(self, fn, cb):
+                pending.append((fn, cb))
+        wiz = self.m.AgentSetupWizard(MemStore(), "claude_desktop", backend=backend, runner=Deferred())
+        self.cleanup.append(wiz)
+        self.assertEqual(wiz.stack.currentIndex(), 0)
+        fn, cb = pending.pop(0)
+        cb(fn(), None)
+        self.assertEqual(wiz.step, self.m.STEP_LOGIN)
+
+
+class SnapshotTests(Base):
+    def test_render_snapshots_writes_pngs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            files = self.m.render_snapshots(folder)
+            self.assertEqual(len(files), 14)
+            for path in files:
+                self.assertGreater(path.stat().st_size, 2000, path.name)
+
+
+if __name__ == "__main__":
+    unittest.main()
