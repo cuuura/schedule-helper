@@ -57,7 +57,7 @@ def verify(executable, profile, pdf, expected_tasks=(), *, legacy=False):
         assert "구형 표 제출\t2028-05-12" in json.loads(decoded.stdout)["text"], decoded.stdout
     child = subprocess.Popen([executable], env=env, cwd=profile)
     try:
-        wait_for_window(child, "첫 실행 · 자료 처리 안내")
+        wait_for_window(child, "첫 실행 · 시작 안내")
         db = (profile / "ScheduleHelperSample" / "tasks.sqlite3" if legacy
               else profile / "ScheduleHelper" / "data" / "schedule.db")
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:

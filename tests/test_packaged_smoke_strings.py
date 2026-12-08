@@ -243,5 +243,15 @@ class PackagedSmokeStringTests(unittest.TestCase):
         removed = self.source.replace("검색·기록·보고", "")
         self.assertNotIn("검색·기록·보고", removed)  # a removed title also fails test_every_literal_name_exists_in_product_source
 
+
+    def test_package_smoke_window_titles_exist_in_product_source(self):
+        """windows_python/package_smoke.py waits for exact window titles (RC50 failed on a renamed first-run title)."""
+        script = (ROOT / "windows_python" / "package_smoke.py").read_text(encoding="utf-8")
+        titles = re.findall(r"wait_for_window\(\w+,\s*\"([^\"]+)\"\)", script)
+        self.assertTrue(titles)
+        for title in titles:
+            self.assertIn(title, self.source, f"package_smoke.py waits for a window title the product no longer has: {title}")
+
+
 if __name__ == "__main__":
     unittest.main()
