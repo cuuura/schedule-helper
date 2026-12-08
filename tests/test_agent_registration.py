@@ -491,5 +491,97 @@ class MiscTests(Isolated):
         self.assertNotIn("PySide6", source)
 
 
+class RepairOnStartTests(Isolated):
+    OLD = r"D:\old\portable\ScheduleHelper.exe"
+
+    def setup_entries(self, command=None):
+        old = command or self.OLD
+        ar.register_claude_desktop_json(config=self.json_path, command_args=(old, ["--mcp", "--db", r"C:\x.db"]))
+        ar.register_codex_toml("prompt", config=self.toml_path, command_args=(old, ["--mcp"]))
+
+    def run_repair(self, *, frozen=True, running=False):
+        with mock.patch.object(ar, "find_claude_cli", return_value=None):
+            return ar.repair_on_start(frozen=frozen, claude_running=lambda: running, claude_config=self.json_path,
+                                      codex_config=self.toml_path, command_args=ENTRY)
+
+    def desktop_command(self):
+        return json.loads(self.json_path.read_text("utf-8"))["mcpServers"]["schedule-helper"]["command"]
+
+    def test_not_frozen_never_touches_anything(self):
+        self.setup_entries()
+        self.assertEqual(self.run_repair(frozen=False), [])
+        self.assertEqual(self.desktop_command(), self.OLD)
+
+    def test_frozen_rewrites_both_entries_when_claude_is_closed(self):
+        self.setup_entries()
+        results = self.run_repair()
+        self.assertEqual(len(results), 2)
+        self.assertEqual(self.desktop_command(), EXE)
+        self.assertEqual(tomllib.loads(self.toml_path.read_text("utf-8"))["mcp_servers"]["schedule-helper"]["command"], EXE)
+        self.assertFalse(ar.claude_restart_pending())
+
+    def test_a_running_claude_keeps_its_json_but_codex_is_repaired(self):
+        self.setup_entries()
+        before = self.json_path.read_bytes()
+        results = self.run_repair(running=True)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(self.json_path.read_bytes(), before)
+        self.assertTrue(ar.claude_restart_pending())
+        self.assertEqual(tomllib.loads(self.toml_path.read_text("utf-8"))["mcp_servers"]["schedule-helper"]["command"], EXE)
+        self.run_repair(running=False)  # the next start with Claude closed finishes the job and clears the flag
+        self.assertEqual(self.desktop_command(), EXE)
+        self.assertFalse(ar.claude_restart_pending())
+
+    def test_other_servers_and_a_current_entry_are_left_alone(self):
+        self.json_path.parent.mkdir(parents=True)
+        self.json_path.write_text(json.dumps({"mcpServers": {"other": {"command": "x", "args": []}}}), "utf-8")
+        before = self.json_path.read_bytes()
+        self.assertEqual(self.run_repair(), [])
+        self.assertEqual(self.json_path.read_bytes(), before)
+        ar.register_claude_desktop_json(config=self.json_path, command_args=ENTRY)
+        self.assertEqual(self.run_repair(), [])
+
+    def test_a_failing_repair_never_raises(self):
+        self.setup_entries()
+        with mock.patch.object(ar, "repair_paths", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.run_repair(), [])
+
+    def test_detection_marks_an_entry_whose_exe_is_gone_as_missing(self):
+        gone = str(self.root / "deleted" / "ScheduleHelper.exe")
+        self.setup_entries(gone)
+        with mock.patch.object(ar, "find_claude_cli", return_value=None), \
+             mock.patch.object(ar, "claude_desktop_config_path", return_value=self.json_path), \
+             mock.patch.object(ar, "codex_config_path", return_value=self.toml_path), \
+             mock.patch.object(ar, "_claude_desktop_exe", return_value=Path(sys.executable)), \
+             mock.patch.object(ar, "claude_desktop_running", return_value=False), \
+             mock.patch.object(ar, "winget_available", return_value=False):
+            det = ar.detect(appx=([], ""), registry_reader=lambda *a: None, command_args=ENTRY)
+        self.assertTrue(det.claude_desktop.missing and det.claude_desktop.stale)
+        self.assertTrue(det.codex.missing)
+        self.setup_entries(sys.executable)  # exists, only different: stale but not missing
+        with mock.patch.object(ar, "find_claude_cli", return_value=None), \
+             mock.patch.object(ar, "claude_desktop_config_path", return_value=self.json_path), \
+             mock.patch.object(ar, "codex_config_path", return_value=self.toml_path), \
+             mock.patch.object(ar, "_claude_desktop_exe", return_value=Path(sys.executable)), \
+             mock.patch.object(ar, "claude_desktop_running", return_value=False), \
+             mock.patch.object(ar, "winget_available", return_value=False):
+            det = ar.detect(appx=([], ""), registry_reader=lambda *a: None, command_args=ENTRY)
+        self.assertTrue(det.claude_desktop.stale and not det.claude_desktop.missing)
+
+    def test_portable_means_frozen_and_outside_the_installer_folder(self):
+        local = self.root / "local"
+        installed = local / "Programs" / "ScheduleHelperPython" / "ScheduleHelper.exe"
+        self.assertFalse(ar.is_portable_build(installed, frozen=True, local_appdata=local))
+        self.assertTrue(ar.is_portable_build(r"D:\tools\ScheduleHelper\ScheduleHelper.exe", frozen=True, local_appdata=local))
+        self.assertFalse(ar.is_portable_build(r"D:\tools\ScheduleHelper\ScheduleHelper.exe", frozen=False, local_appdata=local))
+
+    def tearDown(self):
+        ar._restart_pending = False
+
+    def setUp(self):
+        super().setUp()
+        ar._restart_pending = False
+
+
 if __name__ == "__main__":
     unittest.main()

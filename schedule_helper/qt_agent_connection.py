@@ -158,6 +158,12 @@ def format_last_used(at: datetime | None, now: datetime | None = None) -> str:
     return f"{local.month}월 {local.day}일 {local:%H:%M}"
 
 
+MISSING_DETAIL = "등록된 업무 비서 파일을 찾을 수 없습니다(폴더를 옮기거나 지웠을 수 있음). 다시 등록하거나 연결을 해제하세요"
+PORTABLE_NOTE = ("포터블 버전입니다. 폴더를 옮기면 업무 비서를 한 번 실행해야 AI 연결이 새 위치로 바뀝니다. "
+                 "폴더를 지우기 전에는 여기서 연결 해제를 눌러 주세요.")
+RESTART_NOTE = "Claude를 다시 시작하면 새 위치로 연결됩니다. 지금 바꾸려면 [다시 등록]을 누르세요."
+
+
 @dataclass
 class CardState:
     target: str
@@ -192,6 +198,9 @@ def card_state(target: str, status: reg.TargetStatus, last: LastClient | None = 
     if not status.registered:
         return CardState(chip="연결 안 됨", kind="no", detail=" · ".join(bits + ["업무 비서와 연결되지 않았습니다"]),
                          primary=("connect", "연결하기"), **base)
+    if status.missing:
+        return CardState(chip="연결 끊김", kind="warn", detail=" · ".join(bits + [MISSING_DETAIL]),
+                         primary=("reregister", "다시 등록"), **base)
     if status.stale:
         return CardState(chip="연결 안 됨", kind="warn", detail=" · ".join(bits + ["등록된 앱 경로가 달라 다시 등록해야 합니다"]),
                          primary=("reregister", "다시 등록"), **base)
@@ -842,9 +851,10 @@ class AgentConnectionPage(QWidget):
 
     def __init__(self, store: Any, explicit_db: str | os.PathLike | None = None, *, backend: Backend | None = None,
                  runner: Any = None, wizard_factory: Callable[..., QDialog] | None = None, parent: QWidget | None = None,
-                 auto_refresh: bool = True):
+                 auto_refresh: bool = True, portable: bool | None = None):
         super().__init__(parent)
         self.setObjectName("agentConnectionPage")
+        self._portable = reg.is_portable_build() if portable is None else portable
         self.store = store
         self.backend = backend or Backend(explicit_db)
         self.runner = runner or ThreadRunner(self)
@@ -881,6 +891,9 @@ class AgentConnectionPage(QWidget):
         inner.addLayout(head)
         inner.addWidget(_label("Claude나 ChatGPT 앱 대화창에서 \"업무 비서\"에게 일을 맡깁니다. 연결은 이 PC 안에서만 이루어지고 "
                                "업무 비서가 자료를 밖으로 보내지 않습니다.", "acMuted"))
+        self.portable_note = _label(PORTABLE_NOTE, "acNote")
+        self.portable_note.setVisible(self._portable)
+        inner.addWidget(self.portable_note)
         self.cards_layout = QBoxLayout(QBoxLayout.LeftToRight)
         self.cards_layout.setSpacing(12)
         self.cards = {CLAUDE: _AgentCard(CLAUDE), CODEX: _AgentCard(CODEX)}
@@ -1022,6 +1035,7 @@ class AgentConnectionPage(QWidget):
         self.states = {t: card_state(t, getattr(det, t), last) for t in (CLAUDE, CODEX)}
         for target, card in self.cards.items():
             card.apply(self.states[target], target == recommended, self._busy)
+            card.set_note(RESTART_NOTE if target == CLAUDE and self.states[target].stale and reg.claude_restart_pending() else "")
             card.show()
         self.summary_changed.emit(self.status_summary())
 

@@ -117,6 +117,7 @@ class TargetStatus:
     config_path: str = ""
     registered: bool = False
     stale: bool = False  # registered, but pointing at another exe than the current one
+    missing: bool = False  # registered, and the exe it points at no longer exists (e.g. a deleted portable folder)
     blocked: bool = False
     logged_in: bool | None = None  # a hint only
     exe_path: str = ""
@@ -233,6 +234,11 @@ def _same_server(command: str, args: Sequence[str], want_command: str, want_args
     if not script:
         return True
     return _norm(script[0]) in {_norm(a) for a in args}
+
+
+def _command_missing(command: str | None) -> bool:
+    """An absolute registered command whose file is gone.  A bare name (resolved through PATH) is never called missing."""
+    return bool(command) and os.path.isabs(str(command)) and not Path(str(command)).exists()
 
 
 def _db_in_args(args: Sequence[str]) -> list[str]:
@@ -580,6 +586,7 @@ def detect(*, registry_reader: Callable[[str, str, str], Any] | None = None, app
         if isinstance(entry, dict):
             desktop.registered = True
             desktop.stale = not _same_server(str(entry.get("command", "")), list(entry.get("args") or []), want_command, want_args)
+            desktop.missing = _command_missing(str(entry.get("command", "")))
 
     # Codex (ChatGPT app)
     codex_pkg = next((p for p in packages if p.get("Name") == CODEX_PACKAGE_NAME), None)
@@ -595,6 +602,7 @@ def detect(*, registry_reader: Callable[[str, str, str], Any] | None = None, app
         if isinstance(entry, dict):
             codex.registered = True
             codex.stale = not _same_server(str(entry.get("command", "")), list(entry.get("args") or []), want_command, want_args)
+            codex.missing = _command_missing(str(entry.get("command", "")))
 
     # Claude Code CLI
     cli = find_claude_cli()
@@ -603,6 +611,7 @@ def detect(*, registry_reader: Callable[[str, str, str], Any] | None = None, app
         registered, command, args = claude_code_registration(cli)
         code.registered = registered
         code.stale = registered and command is not None and not _same_server(command, args, want_command, want_args)
+        code.missing = registered and _command_missing(command)
     return Detection(desktop, codex, code, policy, winget_available(), notes)
 
 
@@ -1088,7 +1097,7 @@ def unregister_all(*, claude_config: Path | None = None, codex_config: Path | No
 
 def repair_paths(db_path: str | None = None, *, claude_config: Path | None = None, codex_config: Path | None = None,
                  cli: str | None = None, command_args: tuple[str, list[str]] | None = None,
-                 include_claude_code: bool = True) -> list[RegResult]:
+                 include_claude_code: bool = True, include_claude_desktop: bool = True) -> list[RegResult]:
     """Rewrite registrations that point at another exe than the current one.  Returns only the repairs attempted.
 
     An existing ``--db`` argument and the Codex approval mode of the old entry are preserved.
@@ -1103,7 +1112,7 @@ def repair_paths(db_path: str | None = None, *, claude_config: Path | None = Non
         return want[0], base
 
     path = claude_config or claude_desktop_config_path()
-    data, _ = _read_json_config(path)
+    data, _ = _read_json_config(path) if include_claude_desktop else (None, "")
     if data:
         entry = (data.get("mcpServers") or {}).get(SERVER_NAME)
         if isinstance(entry, dict) and not _same_server(str(entry.get("command", "")), list(entry.get("args") or []), *want):
@@ -1124,6 +1133,56 @@ def repair_paths(db_path: str | None = None, *, claude_config: Path | None = Non
             if registered and command is not None and not _same_server(command, args, *want):
                 results.append(register_claude_code(cli=found, command_args=merged(args)))
     return results
+
+
+_restart_pending = False
+
+
+def claude_restart_pending() -> bool:
+    """True when this run found Claude Desktop's entry pointing elsewhere while Claude was running (not rewritten)."""
+    return _restart_pending
+
+
+def is_portable_build(exe: str | os.PathLike | None = None, *, frozen: bool | None = None,
+                      local_appdata: str | os.PathLike | None = None) -> bool:
+    """A frozen build that does not live under the installer's %LOCALAPPDATA%\\Programs\\ScheduleHelperPython."""
+    if not (getattr(sys, "frozen", False) if frozen is None else frozen):
+        return False
+    installed = Path(local_appdata) if local_appdata is not None else _local_appdata()
+    installed = _norm(installed / "Programs" / "ScheduleHelperPython")
+    here = _norm(exe or sys.executable)
+    return not (here == installed or here.startswith(installed + os.sep))
+
+
+def repair_on_start(db_path: str | None = None, *, frozen: bool | None = None, claude_running: Callable[[], bool] | None = None,
+                    **kwargs: Any) -> list[RegResult]:
+    """App-start repair of our ``schedule-helper`` entries so they point at the exe that is running now.
+
+    Does nothing outside a frozen build.  Codex TOML and Claude Code are always rewritten; Claude Desktop's JSON only while
+    Claude is not running (it rewrites its own config on exit) -- otherwise ``claude_restart_pending()`` turns True and the
+    AI 연결 page offers the restart.  Never raises.
+    """
+    global _restart_pending
+    try:
+        if not (getattr(sys, "frozen", False) if frozen is None else frozen):
+            return []
+        want = kwargs.get("command_args") or server_entry(db_path)
+        kwargs["command_args"] = want
+        desktop_path = kwargs.get("claude_config") or claude_desktop_config_path()
+        data, _ = _read_json_config(desktop_path)
+        entry = (data or {}).get("mcpServers", {}).get(SERVER_NAME) if data else None
+        stale = isinstance(entry, dict) and not _same_server(str(entry.get("command", "")), list(entry.get("args") or []), *want)
+        running = bool(stale and (claude_running or claude_desktop_running)())
+        _restart_pending = bool(stale and running)
+        if _restart_pending:
+            _log("repair_paths", None, "claude desktop running: entry kept, restart needed")
+        results = repair_paths(db_path, include_claude_desktop=not running, **kwargs)
+        for result in results:
+            _log("repair_paths", result.ok, f"{result.method}: {result.message_ko}")
+        return results
+    except Exception as error:  # a background repair must never take the app down
+        _log("repair_paths", False, f"{type(error).__name__}: {error}")
+        return []
 
 
 # ---------------------------------------------------------------------------------------------------------------

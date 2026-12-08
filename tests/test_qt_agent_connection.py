@@ -958,5 +958,33 @@ class SnapshotTests(Base):
                 self.assertGreater(path.stat().st_size, 2000, path.name)
 
 
+class PortableAndMissingTests(Base):
+    def test_portable_line_only_for_a_portable_build(self):
+        page, _, _ = self.page(portable=True)
+        self.assertFalse(page.portable_note.isHidden())
+        self.assertIn("포터블 버전입니다. 폴더를 옮기면", page.portable_note.text())
+        self.assertIn("연결 해제를 눌러 주세요", page.portable_note.text())
+        page, _, _ = self.page(portable=False)
+        self.assertTrue(page.portable_note.isHidden())
+
+    def test_a_missing_exe_shows_the_reason_and_the_disconnect_action(self):
+        det = self.det(claude=dict(installed=True, registered=True, stale=True, missing=True))
+        page, _, _ = self.page(det, portable=False)
+        state = page.states[self.m.CLAUDE]
+        self.assertEqual((state.chip, state.primary), ("연결 끊김", ("reregister", "다시 등록")))
+        self.assertIn("찾을 수 없습니다", state.detail)
+        card = page.cards[self.m.CLAUDE]
+        self.assertFalse(card.disconnect_button.isHidden())
+
+    def test_restart_note_appears_only_while_a_repair_waits_for_claude(self):
+        det = self.det(claude=dict(installed=True, registered=True, stale=True, running=True))
+        with mock.patch.object(self.reg, "claude_restart_pending", return_value=True):
+            page, _, _ = self.page(det, portable=False)
+        self.assertEqual(page.cards[self.m.CLAUDE].note.text(), self.m.RESTART_NOTE)
+        self.assertIn("Claude를 다시 시작하면 새 위치로 연결됩니다", self.m.RESTART_NOTE)
+        page, _, _ = self.page(det, portable=False)
+        self.assertEqual(page.cards[self.m.CLAUDE].note.text(), "")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1633,6 +1633,12 @@ def main(argv=None):
         window.overlay.set_resume_callback(window.runtime.resume)
         window.refresh()
         window.overlay.show()
+        if not args.snapshot:
+            import threading
+            from . import agent_registration
+
+            threading.Thread(target=lambda: agent_registration.repair_on_start(None if args.db is None else str(args.db)),
+                             name="mcp-repair", daemon=True).start()  # keeps AI app entries pointing at this exe; never delays startup
         tray = install_tray(window, app)
         app.setQuitOnLastWindowClosed(False)
         if instance is not None:
