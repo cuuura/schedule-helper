@@ -140,7 +140,8 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
     """Open a native desktop database without changing the legacy verification CLI."""
 
     def __init__(self, path: str | Path, *, read_only: bool = False, product_profile: bool = False,
-                 file_attachments: bool | None = None, require_existing: bool = False):
+                 file_attachments: bool | None = None, require_existing: bool = False,
+                 legacy_migration: bool = True):
         self.path = Path(path).expanduser().resolve()
         self.closed = False
         self.migration_backup: Path | None = None
@@ -169,6 +170,8 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 from .workspace_reset import collect_pending
 
                 collect_pending(self)
+                if product_profile and legacy_migration:  # False only for tests of the removed analysis flow
+                    self.migrate_legacy_analysis()
         except BaseException:
             self.close()
             raise
@@ -985,6 +988,62 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             connection.executemany("DELETE FROM ai_registration_policy WHERE request_id=?", source_ids)
             connection.executemany("UPDATE ai_registration_requests SET state='pending',failed=1 WHERE id=?", source_ids)
 
+    # -- legacy AI analysis states -> plain inbox items (the app no longer analyses; an AI app files them through MCP)
+    LEGACY_NOTE_PREFIX = "legacy_ai_note:"
+
+    def legacy_ai_note(self, source_id: int) -> str | None:
+        """The Korean summary of what the removed AI analysis had proposed for this source, if it had."""
+        return self.get_setting(self.LEGACY_NOTE_PREFIX + str(source_id))
+
+    def migrate_legacy_analysis(self) -> int:
+        """Turn sources that only the removed analysis flow could handle into normal pending inbox items.
+
+        Mapped states: ``ready`` (proposals waiting for review, or "no action needed"), ``pending`` with a saved but not yet
+        replayed AI response, and ``pending`` marked failed/retry. Proposal rows are kept; a short summary (title, due) is
+        stored as ``legacy_ai_note:<id>`` and shown by the MCP ``read_inbox_item`` as "이전 AI 제안". Idempotent: once
+        converted a source matches none of the selectors. Returns the number of converted sources."""
+        db = self._connection
+        has_receipts = bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='ai_registration_receipts'").fetchone())
+        selector = ("state='ready' OR (state='pending' AND failed=1)"
+                    + (" OR (state='pending' AND EXISTS (SELECT 1 FROM ai_registration_receipts a "
+                       "WHERE a.request_id=ai_registration_requests.id))" if has_receipts else ""))
+        ids = [row[0] for row in db.execute(f"SELECT id FROM ai_registration_requests WHERE {selector} ORDER BY id")]
+        if not ids:
+            return 0
+        if self.migration_backup is None:
+            self.migration_backup = self._snapshot_before_migration()
+        table = settings_table(db)
+        with self._write() as connection:
+            for source_id in ids:
+                lines = []
+                failed = connection.execute("SELECT failed FROM ai_registration_requests WHERE id=?", (source_id,)).fetchone()[0]
+                for title, due, approved in connection.execute(
+                        "SELECT title,due_date,approved FROM ai_registration_items WHERE request_id=? ORDER BY position", (source_id,)):
+                    lines.append(f"- {title} (마감 {due or '없음'})" + (" · 이미 등록함" if approved else ""))
+                if has_receipts:
+                    wire = "codex_wire" if _has_column(connection, "ai_registration_receipts", "codex_wire") else "0"
+                    receipt = connection.execute(
+                        f"SELECT CAST(response AS BLOB),{wire} FROM ai_registration_receipts WHERE request_id=?", (source_id,)).fetchone()
+                    if receipt is not None:
+                        lines.extend(_receipt_lines(bytes(receipt[0]).decode("utf-8", "replace"), bool(receipt[1])))
+                        connection.execute("DELETE FROM ai_registration_receipts WHERE request_id=?", (source_id,))
+                reason = connection.execute("SELECT reason FROM ai_reference_notices WHERE request_id=?", (source_id,)).fetchone()
+                if reason:
+                    lines.append(f"- AI 판단: 처리할 업무 없음 ({reason[0]})")
+                doc = connection.execute("SELECT number,sender,issued FROM ai_document_suggestions WHERE request_id=?",
+                                         (source_id,)).fetchone()
+                if doc:
+                    lines.append("- 문서 정보 제안: " + " · ".join(str(v) for v in doc if v))
+                if failed:
+                    lines.append("- 이전 AI 분석이 실패해 다시 시도하는 상태였음")
+                connection.execute("UPDATE ai_registration_requests SET state='pending',failed=0 WHERE id=?", (source_id,))
+                if lines:
+                    note = "앱 안의 AI 분석 기능이 없어지기 전에 만들어진 제안입니다. 참고만 하세요.\n" + "\n".join(lines)
+                    connection.execute(
+                        f"INSERT INTO {table}(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (self.LEGACY_NOTE_PREFIX + str(source_id), note[:6000]))
+        return len(ids)
+
     def save_proposals(self, source_id: int, proposals: Iterable[Mapping], expected_revision: int | None = None) -> bool:
         """Save manually supplied or test proposals through the same binding checks."""
         normalized = _normalize_proposals(proposals)
@@ -1127,7 +1186,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         connection.execute(
             """
             UPDATE ai_registration_requests SET state='approved',failed=0 WHERE id=?
-            AND NOT EXISTS (SELECT 1 FROM ai_registration_items WHERE request_id=? AND approved=0)
+            AND (state='pending' OR NOT EXISTS (SELECT 1 FROM ai_registration_items WHERE request_id=? AND approved=0))
             """, (source_id, source_id)
         )
 
@@ -1243,7 +1302,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 return False
             proposals = self._proposals(connection, source_id)
             if position is None:
-                if proposals:
+                if proposals and state[0] == "ready":  # a pending source with old proposals was moved back by migrate_legacy_analysis
                     raise ValueError("직접 등록할 AI 제안을 선택하세요.")
             elif type(position) is not int or not 0 <= position < len(proposals):
                 raise ValueError("직접 등록할 AI 제안을 선택하세요.")
@@ -1307,6 +1366,25 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             # successful run can finish the unreferenced file cleanup.
             return False
         return True
+
+
+def _has_column(connection, table, column):
+    return any(row[1] == column for row in connection.execute(f"PRAGMA table_info({table})"))
+
+
+def _receipt_lines(raw, codex_wire):
+    """Titles and due dates of a saved, never replayed AI response; the raw start is kept when it cannot be read."""
+    try:
+        if codex_wire:
+            from .codex_registration import parse_saved_receipt
+            parsed = parse_saved_receipt(raw, lenient=True)
+        else:
+            from .claude import parse_receipt
+            parsed = parse_receipt(raw, lenient=True)
+        rows = [f"- {item['title']} (마감 {item.get('due_date') or '없음'})" for item in parsed["tasks"]]
+        return rows or ["- 저장된 AI 응답에 업무 제안이 없었음"]
+    except Exception:
+        return ["- 저장된 AI 응답을 읽지 못함. 응답 앞부분: " + " ".join(raw.split())[:500]]
 
 
 def _normalize_proposals(proposals: Iterable[Mapping]) -> list[

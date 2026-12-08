@@ -40,9 +40,10 @@ class SingleDayRegistrationTests(TestCase):
                 task = dict(title=self.title, due_date=None, date_status='none', date_evidence=None,
                             schedule=self.schedule('2027년 1월 29일'))
                 store.save_receipt(source, json.dumps({'tasks': [task]}), review_mode=1)
-            with DesktopStore(path, product_profile=True) as store:
+            # legacy_migration=False: a normal open moves a stored receipt to the inbox (MCP flow); this tests the old replay path
+            with DesktopStore(path, product_profile=True, legacy_migration=False) as store:
                 resume_analyses(store)
-            with DesktopStore(path, product_profile=True) as store:
+            with DesktopStore(path, product_profile=True, legacy_migration=False) as store:
                 event, = store.tasks()
                 self.assertEqual((event['period_start'], event['period_end'], event['due']),
                                  (self.day, self.day, None))

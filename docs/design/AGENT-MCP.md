@@ -52,17 +52,21 @@ ScheduleHelper.exe --mcp          ← 같은 설치 파일, 창 없이 실행되
 
 | 도구 | 입력 | 동작 | 승인 성격 |
 |---|---|---|---|
-| `today_briefing` | 없음 | 오늘 날짜(Asia/Seoul), 오늘·지난 마감, 이번 주 업무 | 읽기 |
+| `today_briefing` | 없음 | 오늘 날짜(Asia/Seoul), 오늘·지난 마감, 이번 주 업무, 분류 목록, 사용자의 업무 습관 `habits`(읽기 전용: "어떤 글자가 있으면 분류·알림이 이렇게"). 습관 전용 도구는 두지 않아 도구는 11개 그대로다 | 읽기 |
 | `list_tasks` | `status?`, `due_from?`, `due_to?`, `query?` | 업무 목록 | 읽기 |
 | `get_task` | `task_id` | 업무 상세, 연결된 원문 | 읽기 |
-| `add_task` | `title`, `due?`(YYYY-MM-DD), `due_time?`(HH:MM), `category?`, `importance?`, `note?`, `source_text?` | 등록. 같은 제목과 마감이 있으면 등록하지 않고 기존 업무를 알려 줌(`find_duplicate_task`) | 쓰기 |
+| `add_task` | `title`, `due?`(YYYY-MM-DD), `due_time?`(HH:MM), `category?`, `importance?`, `note?`, `source_text?` | 등록. 생략한 필드에는 업무 습관을 적용하고 결과에 `[습관 \x27공문\x27 → 분류 …]`로 알림(아래 "업무 습관" 참고). 같은 제목과 마감이 있으면 등록하지 않고 기존 업무를 알려 줌(`find_duplicate_task`) | 쓰기 |
 | `add_tasks` | 위 항목 배열 | 여러 건을 한 번에 등록(공문 1건에 할 일 여러 개) | 쓰기 |
 | `update_task` | `task_id`, 바꿀 필드 | 제목·마감·시각·분류·메모 변경 | 쓰기 |
 | `set_status` | `task_id`, `status`(할 일/진행 중/기다리는 중/완료) | 상태 변경 | 쓰기 |
 | `undo_last` | 없음 | 에이전트가 한 마지막 변경 되돌리기 | 쓰기 |
 | `list_inbox` | 없음 | 빠른 입력함에 쌓인, 아직 정리 안 된 원문 목록 | 읽기 |
-| `read_inbox_item` | `source_id` | 원문 텍스트와 첨부 이미지(MCP image content) | 읽기 |
+| `read_inbox_item` | `source_id` | 원문 텍스트와 첨부 이미지(MCP image content). 예전 앱 안 AI 분석이 남긴 제안이 있으면 `previous_ai_proposals`(제목·마감 요약, 참고용) | 읽기 |
 | `file_inbox_item` | `source_id`, `tasks[]` | 원문을 업무로 정리하고 원문과 연결, 처리 완료 표시 | 쓰기 |
+
+업무 습관(`work_habits`: 분류, 알림 시작일, 기본 알림 시각)과 예전 제안 이관:
+- `add_task`, `add_tasks`, `file_inbox_item`은 등록 때 사용자의 습관을 앱 직접 등록과 같게 적용한다. 글자 일치는 제목, 메모, `source_text`(입력함은 업무가 1건일 때 원문과 문서 텍스트)로 본다. **AI가 정한 필드가 우선**한다: `category`를 주면 분류 습관은 쓰지 않는다. 알림 시작일·기본 알림 시각은 AI가 정하는 필드가 아니므로 마감(due)이 있으면 항상 넣는다. 충돌하는 습관과 보관된 분류는 무시한다. 알림 기본값은 업무에 딸린 행이라 `undo_last` 한 번에 등록과 함께 사라진다.
+- 앱 안 AI 분석이 없어졌으므로, 저장소를 열 때(`DesktopStore(product_profile=True)`) 분석 흐름만 처리하던 자료를 "처리 대기"로 옮긴다: 검토 대기(`ready`, 일부 승인 포함, "처리할 업무 없음" 판정 포함), 응답만 저장된 자료(재생 대기), 실패·재시도 표시. 제안 행은 지우지 않고, 제목·마감 요약을 설정 `legacy_ai_note:<id>`에 남겨 `read_inbox_item`이 `previous_ai_proposals`로 보여 준다. 여러 번 열어도 같은 결과이고, 변경 전에 기존 이관과 같은 방식의 스냅샷을 만든다.
 
 원칙:
 - **날짜는 AI가 계산한다.** 서버는 `today_briefing`과 도구 설명에 오늘 날짜를 알려 주고, 형식이 틀린 날짜는 오류 문구로 돌려보낸다(AI가 고쳐서 다시 부른다).

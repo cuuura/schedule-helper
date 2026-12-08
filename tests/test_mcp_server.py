@@ -471,3 +471,146 @@ class RefreshSocketTests(Base):
         from schedule_helper.instance_pipe import notify_refresh
 
         self.assertFalse(notify_refresh("ScheduleHelper-nobody-listens", timeout=0.5))
+
+
+class HabitTests(Base):
+    """Habits (work_habits) are applied to agent registrations for the fields the AI left out, and undo reverts all of it."""
+
+    def setUp(self):
+        super().setUp()
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.academic = next(c["id"] for c in store.categories() if c["name"] == "학사/학생/교무")
+            self.other = next(c["id"] for c in store.categories() if c["name"] != "학사/학생/교무")
+            store.save_habit("category", "공문", str(self.academic))
+            store.save_habit("reminder_start", "공문", "3")
+            store.save_habit("default_clock", "공문", "09:00")
+
+    def defaults(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT task_id,start_days,clock FROM work_habit_task_defaults ORDER BY task_id").fetchall()
+
+    def test_habits_are_exposed_read_only_in_the_briefing(self):
+        habits = self.data("today_briefing")["habits"]
+        self.assertIn({"when_text_contains": "공문", "kind": "업무 구분", "effect": "분류 학사/학생/교무"}, habits)
+        self.assertEqual(len(habits), 3)
+        self.assertIn("habits", self.rpc("initialize")["result"]["instructions"])
+
+    def test_omitted_fields_get_the_habit_and_the_result_says_which(self):
+        text = self.ok("add_task", title="공문 회신", due="2026-12-18")
+        self.assertIn("습관 '공문' → 분류 학사/학생/교무 적용", text)
+        self.assertIn("알림 시작 마감 3일 전", text)
+        self.assertIn("기본 알림 시각 09:00", text)
+        task = self.tasks()[0]
+        self.assertEqual(task["category"], "학사/학생/교무")
+        self.assertEqual((task["habit_start_days"], task["habit_clock"]), (3, "09:00"))
+
+    def test_the_ai_choice_wins_over_the_category_habit(self):
+        with DesktopStore(self.path, product_profile=True) as store:
+            name = next(c["name"] for c in store.categories() if c["id"] == self.other)
+        text = self.ok("add_task", title="공문 회신", due="2026-12-18", category=name)
+        self.assertNotIn("분류 학사/학생/교무", text)
+        self.assertEqual(self.tasks()[0]["category"], name)
+
+    def test_source_text_counts_as_habit_material_and_no_match_means_no_habit(self):
+        text = self.ok("add_task", title="회신", due="2026-12-18", source_text="공문 제3호 회신 바람")
+        self.assertIn("습관 '공문'", text)
+        plain = self.ok("add_task", title="점심 약속", due="2026-12-19")
+        self.assertNotIn("습관", plain)
+        self.assertEqual(len(self.defaults()), 1)
+
+    def test_no_due_date_means_no_reminder_defaults(self):
+        text = self.ok("add_task", title="공문 정리")
+        self.assertIn("분류 학사/학생/교무", text)
+        self.assertNotIn("알림", text)
+        self.assertEqual(self.defaults(), [])
+
+    def test_add_tasks_and_inbox_filing_apply_habits_per_task(self):
+        text = self.ok("add_tasks", tasks=[{"title": "공문 A", "due": "2026-12-18"}, {"title": "점심", "due": "2026-12-18"}])
+        self.assertEqual(text.count("습관 '공문' → 분류"), 1)
+        with DesktopStore(self.path, product_profile=True) as store:
+            source = store.create_source("공문 제5호: 제출")
+        filed = self.ok("file_inbox_item", source_id=source, tasks=[{"title": "제출", "due": "2026-12-20"}])
+        self.assertIn("습관 '공문' → 분류 학사/학생/교무 적용", filed)  # the single task is matched against the whole original text
+
+    def test_undo_last_reverts_the_habit_applied_task_completely(self):
+        self.ok("add_task", title="공문 회신", due="2026-12-18")
+        self.assertEqual(len(self.defaults()), 1)
+        self.ok("undo_last")
+        self.assertEqual(self.tasks(), [])
+        self.assertEqual(self.defaults(), [])
+
+
+class LegacyMigrationTests(Base):
+    """Sources only the removed AI analysis could handle become ordinary pending inbox items (store open, idempotent)."""
+    QUOTE = "12월 18일까지 제출"
+
+    def legacy(self):
+        """One source per legacy state, written without the product profile so nothing is migrated yet."""
+        proposal = {"title": "제출 서류 준비", "due_date": "2026-12-18", "date_status": "explicit", "date_evidence": self.QUOTE}
+        raw = json.dumps({"tasks": [{"title": "수신 확인 보고", "due_date": "2026-12-20", "date_status": "explicit",
+                                     "date_evidence": "12월 20일"}]}, ensure_ascii=False)
+        with DesktopStore(self.path) as store:
+            ready = store.create_source("공문 " + self.QUOTE)
+            self.assertTrue(store.save_proposals(ready, [proposal]))
+            partial = store.create_source("공문 두 건 " + self.QUOTE)
+            self.assertTrue(store.save_proposals(partial, [proposal, dict(proposal, title="제출 서류 점검", due_date="2026-12-19")]))
+            self.assertTrue(store.register_source_manually(partial, "제출 서류 준비", "2026-12-18", position=0))
+            failed = store.create_source("실패한 분석")
+            self.assertTrue(store.mark_analysis_failed(failed))
+            receipt = store.create_source("응답만 저장됨 12월 20일")
+            self.assertTrue(store.save_receipt(receipt, raw, review_mode=1))
+            broken = store.create_source("깨진 응답")
+            self.assertTrue(store.save_receipt(broken, "not json at all", review_mode=1))
+            plain = store.create_source("그냥 입력함")
+            return dict(ready=ready, partial=partial, failed=failed, receipt=receipt, broken=broken, plain=plain)
+
+    def test_every_legacy_state_becomes_pending_and_listed(self):
+        ids = self.legacy()
+        with DesktopStore(self.path) as store:
+            self.assertEqual(store.source(ids["ready"])["state"], "ready")
+        listed = {item["source_id"]: item for item in self.data("list_inbox")["items"]}  # the MCP open migrates
+        for name in ids:
+            self.assertIn(ids[name], listed, name)
+        with DesktopStore(self.path, product_profile=True) as store:
+            for name in ids:
+                source = store.source(ids[name])
+                self.assertEqual((source["state"], source["failed"], source["has_receipt"]), ("pending", 0, 0), name)
+            self.assertIsNone(store.legacy_ai_note(ids["plain"]))
+            self.assertEqual(len(store._proposals(store._connection, ids["ready"])), 1)  # proposal rows are kept
+        self.assertTrue(listed[ids["ready"]]["has_previous_ai_proposals"])
+        self.assertNotIn("has_previous_ai_proposals", listed[ids["plain"]])
+
+    def test_read_inbox_item_shows_the_previous_proposals(self):
+        ids = self.legacy()
+        read = lambda key: json.loads(self.call("read_inbox_item", source_id=ids[key])["content"][0]["text"])  # noqa: E731
+        self.assertIn("- 제출 서류 준비 (마감 2026-12-18)", read("ready")["previous_ai_proposals"])
+        partial = read("partial")["previous_ai_proposals"]
+        self.assertIn("제출 서류 준비 (마감 2026-12-18) · 이미 등록함", partial)
+        self.assertIn("제출 서류 점검 (마감 2026-12-19)", partial)
+        self.assertIn("수신 확인 보고 (마감 2026-12-20)", read("receipt")["previous_ai_proposals"])
+        self.assertIn("not json at all", read("broken")["previous_ai_proposals"])
+        self.assertIn("실패", read("failed")["previous_ai_proposals"])
+        self.assertNotIn("previous_ai_proposals", read("plain"))
+
+    def test_migrated_items_can_be_filed_and_the_migration_is_idempotent(self):
+        ids = self.legacy()
+        text = self.ok("file_inbox_item", source_id=ids["partial"], tasks=[{"title": "점검 제출", "due": "2026-12-19"}])
+        self.assertIn("업무 1건 등록", text)
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertEqual(store.source(ids["partial"])["state"], "approved")
+            self.assertEqual(store.migrate_legacy_analysis(), 0)
+            note = store.legacy_ai_note(ids["ready"])
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertEqual(store.legacy_ai_note(ids["ready"]), note)
+            self.assertEqual(store.source(ids["ready"])["state"], "pending")
+        self.ok("file_inbox_item", source_id=ids["ready"], tasks=[{"title": "제출 서류 준비", "due": "2026-12-18"}])
+
+    def test_a_snapshot_is_taken_before_the_migration_changes_anything(self):
+        self.legacy()
+        with DesktopStore(self.path, product_profile=True) as store:
+            backup = store.migration_backup
+            self.assertIsNotNone(backup)
+            with closing(sqlite3.connect(backup)) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM ai_registration_requests WHERE state='ready'").fetchone()[0], 2)
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertIsNone(store.migration_backup)

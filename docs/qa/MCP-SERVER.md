@@ -51,3 +51,20 @@
 - Codex 0.174.0(`codex exec`, `default_tools_approval_mode="approve"`, 읽기 전용 샌드박스): 같은 요청에 add_tasks 한 번(공문 + 연구비 영수증, 한 배치)과 set_status 한 번으로 처리. DB: #4 2026-12-18 17:00, #5 2026-12-11, #3 끝남, 배치 2건. `agent.last_client` = codex-mcp-client 0.174.0.
 
 **전체 회귀:** `python -m windows_python.test_suite`(모듈 123개) 총 1257개 실패 0(MCP 시험 35개 포함, 추가 전 1222개).
+
+### 2026-12-08 · 브랜치 `claude/mcp-habits` (RC49 기준) · 업무 습관 적용과 예전 제안 이관
+
+환경: Windows 11, `py312direct`(venv 없음), LOCALAPPDATA·APPDATA 임시 폴더.
+
+**설계 요약:** (1) `add_task`·`add_tasks`·`file_inbox_item`은 AI가 생략한 필드에 사용자의 업무 습관(분류, 알림 시작일, 기본 알림 시각)을 적용하고 결과에 `[습관 '공문' → …]`를 적는다. `today_briefing`의 `habits`로 습관을 읽기 전용으로 보여 준다(도구는 11개 그대로). (2) 저장소를 열 때(`DesktopStore(product_profile=True)`) 예전 AI 분석 흐름 전용 상태(검토 대기 `ready`, 응답만 저장된 자료, 실패·재시도 표시)를 "처리 대기"로 옮기고, 제안은 지우지 않으며 요약을 `read_inbox_item`의 `previous_ai_proposals`로 보여 준다.
+
+**자동 시험** `python -m unittest tests.test_mcp_server`: 46개 통과(새 11개).
+- `HabitTests`: 브리핑의 `habits`, 분류를 생략하면 습관 분류와 알림 시작일·기본 알림 시각 적용과 결과 문구, AI가 분류를 주면 분류 습관 미적용, `source_text`도 글자 일치 대상, 일치 없음·마감 없음이면 미적용, add_tasks·file_inbox_item 업무별 적용, `undo_last`가 업무와 알림 기본값 행을 함께 되돌림.
+- `LegacyMigrationTests`: 검토 대기, 일부 등록된 검토 대기, 실패 표시, 응답만 저장(재생 전), 읽을 수 없는 응답이 모두 처리 대기로 바뀌어 `list_inbox`에 나옴(`has_previous_ai_proposals`), `read_inbox_item`의 `previous_ai_proposals`에 제목·마감 요약, 이관된 항목을 `file_inbox_item`으로 정리, 다시 열어도 결과 동일(0건), 이관 전 스냅샷(`migration_backup`).
+- 옛 흐름 시험 2개(`test_single_day_registration`의 응답 재생, `test_qt_codex_registration`의 검토 창 재열기)는 일반 열기가 이제 자료를 입력함으로 옮기므로 `legacy_migration=False`로 열도록 바꿨다(옛 분석 화면 제거 때 함께 정리).
+
+**실제 AI(Claude Code 2.1.311, 임시 DB: 습관 3개(공문 → 분류·알림 3일 전·09:00) + 예전 검토 대기 자료 1건 + 일반 자료 1건)**
+- "업무 비서 입력함 정리해줘": today_briefing(habits 3개), list_inbox(2건, 이관된 항목에 `has_previous_ai_proposals`), read_inbox_item ×2(이전 제안 요약 표시), file_inbox_item ×2. 공문 항목은 category를 생략했고 결과에 `[습관 '공문' → 분류 학사/학생/교무 적용; … 알림 시작 마감 3일 전; … 기본 알림 시각 09:00]`. 입력함은 비었다. 두 번째 항목은 AI가 category를 직접 줘서 습관 문구가 없었다.
+- "공문 하나 등록해줘: …": today_briefing, add_task(분류 생략) → 같은 습관 문구.
+
+**전체 회귀:** `python -m windows_python.test_suite`(모듈 124개) 총 1323개 실패 0(종료 코드 0).
