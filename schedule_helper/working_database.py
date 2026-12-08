@@ -34,6 +34,16 @@ def check_schema_version(database: sqlite3.Connection) -> None:
                          f"이 앱은 저장 형식 {SCHEMA_VERSION}까지 열 수 있으니 앱을 최신 버전으로 업데이트한 뒤 여세요.")
 
 
+def default_database_path() -> Path:
+    return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ScheduleHelper" / "data" / "schedule.db"
+
+
+def selected_database_path(default: Path) -> Path:
+    """The workspace file an ordinary launch opens (the recorded choice or the default), without locking or creating."""
+    default = default.expanduser().resolve()
+    return _selected_path(default, default.parent / _PROFILE_FILE)
+
+
 @dataclass(frozen=True)
 class WorkingDatabase:
     path: Path

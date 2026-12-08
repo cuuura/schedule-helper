@@ -5,22 +5,15 @@ The instance name is derived from the workspace the process would open (the defa
 """
 from __future__ import annotations
 
-from hashlib import sha1
 from pathlib import Path
 
 from PySide6.QtCore import QObject
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
+from .instance_pipe import instance_name  # noqa: F401  (re-exported: the Qt-free half lives there)
+
 _SHOW = b"show\n"
-
-
-def instance_name(explicit: Path | None, default: Path) -> str:
-    target = Path(explicit) if explicit is not None else Path(default)
-    try:
-        target = target.expanduser().resolve()
-    except OSError:
-        target = target.expanduser().absolute()
-    return "ScheduleHelper-" + sha1(str(target).casefold().encode("utf-8")).hexdigest()[:20]
+_REFRESH = b"refresh\n"
 
 
 def notify_existing(name: str, *, timeout_ms: int = 700) -> bool:
@@ -38,11 +31,14 @@ def notify_existing(name: str, *, timeout_ms: int = 700) -> bool:
 
 
 class InstanceServer(QObject):
-    """Listens for later launches of this profile and calls ``show`` for each of them."""
+    """Listens for later launches of this profile and calls ``show`` for each of them.
 
-    def __init__(self, name: str, show, parent=None):
+    ``refresh`` (optional) answers the MCP server process, which tells the running app that it changed the data."""
+
+    def __init__(self, name: str, show, parent=None, refresh=None):
         super().__init__(parent)
         self._show = show
+        self._refresh = refresh
         self._server = QLocalServer(self)
         QLocalServer.removeServer(name)  # a name left by a crashed process
         self.listening = self._server.listen(name)
@@ -56,10 +52,18 @@ class InstanceServer(QObject):
                 self._read(socket)
 
     def _read(self, socket):
-        if bytes(socket.readAll()).strip() == _SHOW.strip():
+        message = bytes(socket.readAll()).strip()
+        if message == _SHOW.strip():
             self._show()
-            socket.write(b"ok\n")
-            socket.flush()
+        elif message == _REFRESH.strip() and self._refresh is not None:
+            try:
+                self._refresh()
+            except Exception:  # a failed repaint must not leave the sender waiting
+                pass
+        else:
+            return
+        socket.write(b"ok\n")
+        socket.flush()
 
     def close(self):
         self._server.close()

@@ -1,0 +1,53 @@
+# 에이전트 연결(MCP 서버) 1단계 인수 시나리오
+
+- 근거: [에이전트 연결(MCP) 설계](../design/AGENT-MCP.md) §2·§3·§6·§7(M1), 결정 §9(삭제 도구 없음). 구현: `schedule_helper/mcp_server.py`, `schedule_helper/instance_pipe.py`, `schedule_helper/single_instance.py`(`refresh` 메시지), `schedule_helper_app.py`(`--mcp`).
+- 자동 시험: `tests/test_mcp_server.py`(합성 DB, 가짜 갱신 알림, 실제 하위 프로세스, Windows 이름 있는 파이프).
+- 실제 AI 시험: Claude Code 2.1.311, Codex 0.174.0. 패키지 시험: PyInstaller 6.14.2 `--windowed` onedir.
+
+**공통 시작 상태:** LOCALAPPDATA·APPDATA는 임시 폴더. DB는 `DesktopStore(path, product_profile=True)`로 만든 합성 DB(업무 3건 시드). 기준 날짜는 2026-12-08(화, Asia/Seoul).
+
+| ID | 점검 | 조작 | 합격 기준 | 검증 |
+|---|---|---|---|---|
+| MCP-01 핸드셰이크 | initialize | 지원하는 protocolVersion / 모르는 값 | 지원값은 그대로, 아니면 `2025-06-18`. serverInfo `schedule-helper`, capabilities `{"tools":{}}`, 한국어 `instructions`(today_briefing, YYYY-MM-DD, 공문 제출기한, due_time, 날짜 지어내기 금지) | 합성 |
+| MCP-02 알림·알 수 없는 메서드 | notifications/*, server/discover, resources/list, ping | 알림은 응답 없음. id 있는 알 수 없는 메서드는 -32601. 서버는 계속 실행 | 합성·하위 프로세스 |
+| MCP-03 잘못된 입력 줄 | 깨진 JSON, 잘못된 UTF-8, 빈 줄, 배열이 아닌 요청 | -32700/-32600 응답 뒤에도 다음 요청 처리 | 하위 프로세스 |
+| MCP-04 stdout 청결 | 도구 호출 중 print, `--mcp` 진입 | stdout에는 JSON-RPC 줄만 나온다. 진입 경로에서 PySide6를 가져오지 않는다 | 하위 프로세스 |
+| MCP-05 도구 목록 | tools/list | 11개, 삭제 도구 없음, 모든 inputSchema `additionalProperties:false`, 설명은 한국어 | 합성 |
+| MCP-06 브리핑 | today_briefing | 오늘 날짜·요일, 기한 지남/오늘/이번 주(내일~일요일), 분류 목록 | 합성 |
+| MCP-07 조회 | list_tasks(status, due_from, due_to, query), get_task | 기본은 미완료만. 연결 원문 포함 | 합성 |
+| MCP-08 등록 | add_task / add_tasks | 마감·시각·분류·중요도·메모·원문 저장. 날짜는 YYYY-MM-DD 실제 날짜, 시각은 HH:MM, 시각은 날짜와 함께만. 없는 분류, 빈 제목, 200자 초과, null 값 처리 | 합성 |
+| MCP-09 중복 | 같은 제목(공백 무시)·같은 마감 | 등록하지 않고 기존 task_id를 알려 준다. 다른 날짜는 새 업무 | 합성 |
+| MCP-10 수정·상태 | update_task, set_status | 상세 화면과 같은 경로(`save_details`, `DesktopStore.set_status`)로 저장. 바뀐 것이 없으면 그렇게 알림. due를 빈 문자열로 주면 마감과 시각을 함께 지움 | 합성 |
+| MCP-11 변경 기록 | 쓰기 호출 | change_transactions actor `agent`, 호출 한 번이 command_batches 한 줄("AI 앱: …")이다. 앱 변경 기록과 `last_applied`에 보인다 | 합성 |
+| MCP-12 되돌리기 | undo_last | 마지막 에이전트 호출만 되돌린다(등록은 삭제, 수정·상태는 이전 값). 사용자가 앱에서 한 변경은 건드리지 않는다. 그 뒤에 같은 업무가 바뀌었으면 되돌리지 않고 이유를 알린다 | 합성 |
+| MCP-13 입력함 | list_inbox, read_inbox_item, file_inbox_item | 처리 전 원문 목록, 원문 텍스트와 이미지(MCP image content, 합계 약 4MB 제한), 업무 여러 건을 원문에 연결하고 처리 완료로 표시. undo_last는 원문을 입력함으로 되돌린다 | 합성 |
+| MCP-14 DB 위치 | `--db` 지정 / 미지정 / 파일 없음 | 미지정은 앱과 같은 규칙(LOCALAPPDATA 기본 경로, 선택 기록). 파일이 없으면 "업무 비서를 한 번 실행해 주세요" 오류만 내고 폴더·파일을 만들지 않는다. initialize는 파일이 없어도 성공 | 하위 프로세스 |
+| MCP-15 화면 갱신 | 쓰기 뒤 알림 | 앱의 로컬 소켓(`\\.\pipe\ScheduleHelper-…`)에 `refresh`를 보내 `Workspace.refresh`(상시 패널 포함)를 부르고 `ok`를 받는다. `show` 동작은 그대로. 알림 실패는 무시 | Qt 합성 |
+| MCP-16 마지막 연결 | initialize | DB가 있으면 설정 `agent.last_client`에 이름·버전·시각(JSON) | 합성 |
+| MCP-17 창 없는 exe | `ScheduleHelper.exe --mcp --db <DB>` | `--windowed` 빌드에서 sys.stdin/stdout이 없어도 상속된 표준 핸들로 initialize·tools/list·add_task·list_tasks 성공 | 패키지 |
+| MCP-18 실제 AI | Claude Code, Codex에서 공문 1건·"이번주 금요일까지"·완료 처리·브리핑·되돌리기 | 마감 2026-12-18 17:00(시각은 due_time), 2026-12-11. DB 반영 | 실제 구독 |
+
+**실행 순서:** MCP-17은 빌드 뒤, MCP-18은 MCP-01~16이 통과한 뒤.
+
+**미검증으로 남길 것:** Claude Desktop·ChatGPT(Codex) 데스크톱 앱에서의 호출과 승인 창(설계 §8). 실행 중인 실제 앱 창의 화면 갱신(Qt 합성 시험은 소켓과 `refresh` 호출까지만 확인). 한 번 호출로 20건을 넘는 등록.
+
+## 실행 기록
+
+### 2026-12-08 · 브랜치 `claude/mcp-m1` (RC48 기준)
+
+환경: Windows 11, 표준 Python 3.12.10(`py312direct`, venv 없음), LOCALAPPDATA·APPDATA 임시 폴더.
+
+**자동 시험** `python -m unittest tests.test_mcp_server`: 35개 통과. 전체 회귀는 아래 "전체 회귀" 참고.
+
+**설계 시험에서 찾아 고친 것**
+- 원문을 연결해 등록한 업무(`register_source_manually`)를 되돌리거나, 그 업무를 수정한 뒤 되돌리면 `FOREIGN KEY constraint failed` / "이 변경의 연결 원본을 읽을 수 없습니다"로 실패했다. 원인: 되돌리기가 `ai_task_sources` 행을 지우지 않았고, 제안 행이 없는 수동 등록의 마감 근거(`source_position` 없음)를 원문에서 읽으려 했다. `command_store._restore_entity`/`_restore`를 고쳤다.
+- 단독 Qt 이름 있는 파이프: QLocalServer가 Windows에서 `\\.\pipe\<이름>`으로 듣는 것을 `RefreshSocketTests`로 확인했다(`refresh`·`show` 응답 `ok`, 알 수 없는 메시지는 응답 없음).
+
+**MCP-17 패키지(창 없는 exe)** `PyInstaller --onedir --windowed`(CI 명령에서 아이콘·데이터만 줄임) → `ScheduleHelper.exe --mcp --db <임시 DB>`를 파이프로 구동:
+- initialize 1.2초 안에 응답(`schedule-helper 1.0.0rc48`), tools/list 11개, add_task `#1 창 없는 exe 시험 (마감 2026-12-18 17:00)`, list_tasks에 반영, `server/discover` -32601 뒤에도 계속 동작, stdin 닫으면 종료 코드 0, stderr 비어 있음. 통과.
+
+**MCP-18 실제 AI(임시 DB, 업무 3건 시드, 오늘 2026-12-08)**
+- Claude Code 2.1.311(`claude -p`, 구독 로그인): 호출 순서 ToolSearch, today_briefing, list_tasks(query 안전교육), add_task(공문: due 2026-12-18, due_time 17:00, 분류 학사/학생/교무, 메모, source_text), add_task(연구비 영수증 제출, due 2026-12-11, 분류 사업/예산), set_status(#3 완료), today_briefing. DB: #4 마감 2026-12-18 17:00, 원문 연결, 메모 저장, #5 2026-12-11, #3 끝남. 이어서 `undo_last` 두 번(완료 취소, #5 등록 취소) 뒤 DB: #3 할 일, #5 없음, #4 유지. 변경 기록 actor `agent` 3건과 `undo` 2건, 배치 3건(둘은 undone). `agent.last_client` = claude-code 2.1.311.
+- Codex 0.174.0(`codex exec`, `default_tools_approval_mode="approve"`, 읽기 전용 샌드박스): 같은 요청에 add_tasks 한 번(공문 + 연구비 영수증, 한 배치)과 set_status 한 번으로 처리. DB: #4 2026-12-18 17:00, #5 2026-12-11, #3 끝남, 배치 2건. `agent.last_client` = codex-mcp-client 0.174.0.
+
+**전체 회귀:** `python -m windows_python.test_suite`(모듈 123개) 총 1257개 실패 0(MCP 시험 35개 포함, 추가 전 1222개).

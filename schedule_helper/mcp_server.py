@@ -1,0 +1,701 @@
+"""Local MCP server (stdio, newline-delimited JSON-RPC 2.0) that lets an AI app manage ScheduleHelper tasks.
+
+Standard library only and no Qt: ``ScheduleHelper.exe --mcp [--db <file>]`` runs this module before any Qt import.
+stdout carries protocol messages only; everything else goes to stderr (or nowhere in a windowed build).
+Every write is recorded in the app's change history with actor ``agent`` and grouped into one batch per tool call,
+so the app's history shows it and ``undo_last`` can revert exactly the last agent batch.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import sqlite3
+import sys
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+from . import __version__
+
+SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+KST = timezone(timedelta(hours=9))
+WEEKDAYS = "월화수목금토일"
+ACTOR = "agent"
+STATUSES = ("할 일", "하는 중", "기다리는 중", "완료")
+_STATUS_ALIASES = {"진행 중": "하는 중", "진행중": "하는 중", "끝남": "완료", "대기": "기다리는 중"}
+IMAGE_BYTES_LIMIT = 4 * 1024 * 1024
+LIST_LIMIT = 200
+INSTRUCTIONS = (
+    "업무 비서(ScheduleHelper)의 할 일을 관리하는 도구입니다. "
+    "오늘 날짜는 먼저 today_briefing으로 확인하세요(한국 시간, Asia/Seoul). 상대 날짜(이번 주 금요일 등)는 그 날짜를 기준으로 직접 계산해 "
+    "YYYY-MM-DD로 넘기세요. 공문은 '제출기한'을 마감(due)으로 등록하고, 시각이 있으면 due_time(HH:MM)에 넣으세요(제목에 넣지 마세요). "
+    "원문에 없는 날짜는 지어내지 말고 due를 비워 두세요. 등록 전에 list_tasks로 비슷한 업무가 있는지 볼 필요는 없습니다. "
+    "같은 제목·마감의 업무는 서버가 중복으로 판단해 등록하지 않습니다. 삭제 도구는 없으며, 잘못 바꾼 것은 undo_last로 되돌립니다. "
+    "사용자의 빠른 입력함 정리 요청에는 list_inbox, read_inbox_item, file_inbox_item을 쓰세요."
+)
+
+
+class ToolError(Exception):
+    """A problem the AI can fix by calling again; the message is short Korean text."""
+
+
+# ---------------------------------------------------------------- input schemas
+
+_STR = {"type": "string"}
+_DUE = {"type": "string", "description": "마감 날짜 YYYY-MM-DD(한국 날짜). 모르면 생략."}
+_TIME = {"type": "string", "description": "마감 시각 HH:MM(24시간). 날짜(due)와 함께만 쓸 수 있음."}
+_CATEGORY = {"type": "string", "description": "업무 분류 이름. 앱에 있는 분류만 쓸 수 있음(today_briefing의 categories 참고). 모르면 생략."}
+_IMPORTANCE = {"type": "integer", "enum": [0, 1, 2, 3], "description": "중요도 0=일반, 1=중요, 2=매우 중요, 3=낮음. 기본 0."}
+_NOTE = {"type": "string", "maxLength": 2000, "description": "업무 메모(2000자까지). 마감 외 참고사항."}
+_NEW_TASK = {
+    "type": "object", "additionalProperties": False, "required": ["title"],
+    "properties": {
+        "title": {"type": "string", "maxLength": 200, "description": "업무 제목(200자까지). 날짜와 시각은 넣지 말고 due, due_time에 넣으세요."},
+        "due": _DUE, "due_time": _TIME, "category": _CATEGORY, "importance": _IMPORTANCE, "note": _NOTE,
+        "source_text": {"type": "string", "description": "근거가 되는 원문(공문 본문 등). 주면 업무와 연결해 저장하고 상세 화면에 보입니다."},
+    },
+}
+_FILED_TASK = {**_NEW_TASK, "properties": {key: value for key, value in _NEW_TASK["properties"].items() if key != "source_text"}}
+
+
+def _schema(properties=None, required=()):
+    schema = {"type": "object", "properties": properties or {}, "additionalProperties": False}
+    if required:
+        schema["required"] = list(required)
+    return schema
+
+
+def _tool(name, description, schema, **annotations):
+    return {"name": name, "description": description, "inputSchema": schema, "annotations": annotations}
+
+
+TOOLS = [
+    _tool("today_briefing", "오늘 날짜(한국 시간)와 요일, 기한이 지난 미완료 업무, 오늘 마감, 이번 주(내일~일요일) 마감 업무, 선택 가능한 분류 목록을 돌려줍니다. "
+          "날짜를 계산해야 할 때 가장 먼저 부르세요.", _schema(), readOnlyHint=True),
+    _tool("list_tasks", "업무 목록을 돌려줍니다. status를 생략하면 완료되지 않은 업무만 나옵니다. status는 할 일, 하는 중, 기다리는 중, 완료, 전체 중 하나입니다. "
+          "due_from, due_to(YYYY-MM-DD)로 마감 범위를, query로 제목·분류·메모 검색어를 좁힐 수 있습니다.",
+          _schema({"status": {"type": "string", "enum": [*STATUSES, "전체"]}, "due_from": _DUE, "due_to": _DUE, "query": _STR}), readOnlyHint=True),
+    _tool("get_task", "업무 한 건의 상세(제목, 마감, 시각, 상태, 분류, 메모)와 연결된 원문을 돌려줍니다.",
+          _schema({"task_id": {"type": "integer"}}, ["task_id"]), readOnlyHint=True),
+    _tool("add_task", "업무를 한 건 등록합니다. 날짜는 직접 계산해 YYYY-MM-DD로 넘기세요(모르면 due 생략, 지어내지 마세요). "
+          "공문이면 제출기한을 due로, 시각은 due_time에 넣으세요. 원문이 있으면 source_text에 넣어 업무와 연결합니다. "
+          "같은 제목·마감의 업무가 이미 있으면 등록하지 않고 기존 업무 번호를 알려 줍니다.", _NEW_TASK, destructiveHint=False),
+    _tool("add_tasks", "업무 여러 건을 한 번에 등록합니다(공문 한 건에서 할 일이 여러 개일 때). 각 항목은 add_task와 같은 형식이며 최대 20건입니다. "
+          "한 번 호출한 결과는 undo_last 한 번으로 되돌릴 수 있습니다.",
+          _schema({"tasks": {"type": "array", "minItems": 1, "maxItems": 20, "items": _NEW_TASK}}, ["tasks"]), destructiveHint=False),
+    _tool("update_task", "업무의 제목, 마감 날짜, 마감 시각, 분류, 메모를 바꿉니다. 넘기지 않은 항목은 그대로 둡니다. "
+          "due를 빈 문자열로 주면 마감을 지웁니다(시각도 함께 지워짐). category를 빈 문자열로 주면 분류를 지웁니다. 상태는 set_status로 바꾸세요.",
+          _schema({"task_id": {"type": "integer"}, "title": {"type": "string", "maxLength": 200}, "due": _DUE, "due_time": _TIME,
+                   "category": _CATEGORY, "note": _NOTE}, ["task_id"]), destructiveHint=False),
+    _tool("set_status", "업무 상태를 바꿉니다. 상태는 할 일, 하는 중, 기다리는 중, 완료 중 하나입니다.",
+          _schema({"task_id": {"type": "integer"}, "status": {"type": "string", "enum": list(STATUSES)}}, ["task_id", "status"]), destructiveHint=False),
+    _tool("undo_last", "이 도구들로 마지막에 한 변경(등록, 수정, 상태 변경 한 번의 호출)을 되돌립니다. 사용자가 앱에서 직접 한 변경은 건드리지 않습니다. "
+          "그 업무를 이후에 다른 곳에서 또 바꿨다면 되돌리지 못합니다.", _schema()),
+    _tool("list_inbox", "빠른 입력함에 쌓인, 아직 업무로 정리하지 않은 원문 목록을 돌려줍니다.", _schema(), readOnlyHint=True),
+    _tool("read_inbox_item", "입력함 항목의 원문 텍스트와 첨부 이미지(캡처)를 돌려줍니다. 이미지는 합계 약 4MB까지만 포함합니다.",
+          _schema({"source_id": {"type": "integer"}}, ["source_id"]), readOnlyHint=True),
+    _tool("file_inbox_item", "입력함 항목을 업무로 정리합니다. tasks의 업무를 등록하고 그 원문과 연결한 뒤 항목을 처리 완료로 표시합니다. "
+          "원문을 읽은 뒤(read_inbox_item) 날짜를 직접 계산해 넘기세요. 한 번만 호출할 수 있고, 업무마다 add_task와 같은 규칙(due, due_time)을 따릅니다.",
+          _schema({"source_id": {"type": "integer"}, "tasks": {"type": "array", "minItems": 1, "maxItems": 20, "items": _FILED_TASK}},
+                  ["source_id", "tasks"]), destructiveHint=False),
+]
+_TOOL_SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
+
+
+def _check(value, schema, where):
+    kind = schema.get("type")
+    label = where or "입력"
+    if kind == "object":
+        if not isinstance(value, dict):
+            raise ToolError(f"{label}은(는) 객체여야 합니다.")
+        properties = schema.get("properties", {})
+        for key in value:
+            if key not in properties:
+                raise ToolError(f"{where + '.' if where else ''}{key}는 알 수 없는 항목입니다. 사용할 수 있는 항목: {', '.join(properties) or '없음'}")
+        for key in schema.get("required", ()):
+            if key not in value:
+                raise ToolError(f"{where + '.' if where else ''}{key}가 필요합니다.")
+        for key, item in value.items():
+            _check(item, properties[key], f"{where + '.' if where else ''}{key}")
+    elif kind == "array":
+        if not isinstance(value, list):
+            raise ToolError(f"{label}은(는) 배열이어야 합니다.")
+        if len(value) < schema.get("minItems", 0):
+            raise ToolError(f"{label}에 최소 {schema['minItems']}건이 필요합니다.")
+        if len(value) > schema.get("maxItems", 10**9):
+            raise ToolError(f"{label}은(는) 한 번에 {schema['maxItems']}건까지 보낼 수 있습니다.")
+        for index, item in enumerate(value):
+            _check(item, schema["items"], f"{where}[{index}]")
+    elif kind == "string":
+        if not isinstance(value, str):
+            raise ToolError(f"{label}은(는) 문자열이어야 합니다.")
+        if len(value) > schema.get("maxLength", 10**9):
+            raise ToolError(f"{label}은(는) {schema['maxLength']}자까지 입력할 수 있습니다(지금 {len(value)}자).")
+    elif kind == "integer":
+        if type(value) is not int:
+            raise ToolError(f"{label}은(는) 정수여야 합니다.")
+    if "enum" in schema and value not in schema["enum"]:
+        raise ToolError(f"{label}은(는) 다음 중 하나여야 합니다: {', '.join(map(str, schema['enum']))}")
+
+
+def _drop_nulls(value):
+    """AI clients often send null for an omitted option: treat it as absent."""
+    if isinstance(value, dict):
+        return {key: _drop_nulls(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [_drop_nulls(item) for item in value]
+    return value
+
+
+# ---------------------------------------------------------------- field checks
+
+def _day(value, name="due"):
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise ToolError(f"{name}는 YYYY-MM-DD 형식이어야 합니다(예: 2026-12-18). 받은 값: {value!r}")
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        raise ToolError(f"{name}가 달력에 없는 날짜입니다: {value}") from None
+    return value
+
+
+def _clock(value, name="due_time"):
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value):
+        raise ToolError(f"{name}은 HH:MM(24시간) 형식이어야 합니다(예: 17:00). 받은 값: {value!r}")
+    return value
+
+
+def _line(task):
+    due = task.get("due")
+    when = f"마감 {due}{' ' + task['due_time'] if task.get('due_time') else ''}" if due else "마감 없음"
+    return f"#{task['id']} {task['title']} ({when})"
+
+
+def _view(task):
+    from .task_semantics import IMPORTANCE_LABELS
+
+    status = "완료" if task["status"] in ("끝남", "완료") else task["status"]
+    view = {"task_id": task["id"], "title": task["title"], "due": task.get("due"), "due_time": task.get("due_time") or None,
+            "status": status}
+    if task.get("category"):
+        view["category"] = task["category"]
+    if task.get("importance"):
+        view["importance"] = IMPORTANCE_LABELS[task["importance"]] if task["importance"] in range(4) else task["importance"]
+    if task.get("memo"):
+        view["note"] = task["memo"]
+    if status == "기다리는 중" and task.get("recheck_date"):
+        view["recheck_date"] = task["recheck_date"]
+    return view
+
+
+def _text(text):
+    return {"content": [{"type": "text", "text": text}]}
+
+
+def _json(data):
+    return _text(json.dumps(data, ensure_ascii=False, indent=1))
+
+
+# ---------------------------------------------------------------- the server
+
+class McpServer:
+    def __init__(self, db_path=None, *, today=None, notify=None):
+        self.explicit = Path(db_path) if db_path is not None else None
+        self._today = today or (lambda: datetime.now(KST).date())
+        self._notify = notify if notify is not None else self._notify_app
+        self._wrote = False
+
+    # -- workspace file and app notification
+    def database_path(self) -> Path:
+        from .working_database import default_database_path, selected_database_path
+
+        try:
+            path = self.explicit.expanduser().resolve() if self.explicit is not None else selected_database_path(default_database_path())
+        except (OSError, ValueError) as error:
+            raise ToolError("업무 DB 위치를 확인하지 못했습니다. 업무 비서를 한 번 실행해 설정을 확인해 주세요.") from error
+        if not path.is_file():
+            raise ToolError("업무 DB를 찾을 수 없습니다. 업무 비서를 한 번 실행해 주세요.")
+        return path
+
+    def _notify_app(self):
+        from .instance_pipe import instance_name, notify_refresh
+        from .working_database import default_database_path
+
+        notify_refresh(instance_name(self.explicit, default_database_path()))
+
+    def _open(self):
+        from .desktop_store import DesktopStore
+
+        path = self.database_path()
+        try:
+            return DesktopStore(path, product_profile=True, require_existing=True)
+        except sqlite3.OperationalError as error:
+            if "locked" in str(error) or "busy" in str(error):
+                raise ToolError("업무 DB가 사용 중입니다. 잠시 뒤 다시 시도해 주세요.") from error
+            raise ToolError("업무 DB를 열지 못했습니다. 업무 비서를 한 번 실행해 상태를 확인해 주세요.") from error
+        except (sqlite3.DatabaseError, ValueError, OSError) as error:
+            raise ToolError(f"업무 DB를 열지 못했습니다. 업무 비서를 한 번 실행해 상태를 확인해 주세요. ({error})") from error
+
+    # -- JSON-RPC
+    def handle(self, message):
+        """The response object for one request, or None for a notification."""
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
+            if isinstance(message, dict) and "id" in message and "method" not in message:
+                return None  # a response to something we never sent
+            return {"jsonrpc": "2.0", "id": message.get("id") if isinstance(message, dict) else None,
+                    "error": {"code": -32600, "message": "Invalid Request"}}
+        method, identifier = message["method"], message.get("id")
+        params = message.get("params") or {}
+        if "id" not in message:
+            return None  # notifications/initialized, notifications/cancelled, ...
+        try:
+            if method == "initialize":
+                result = self._initialize(params)
+            elif method == "ping":
+                result = {}
+            elif method == "tools/list":
+                result = {"tools": TOOLS}
+            elif method == "tools/call":
+                result = self._call(params)
+            else:
+                return {"jsonrpc": "2.0", "id": identifier, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+        except _ProtocolError as error:
+            return {"jsonrpc": "2.0", "id": identifier, "error": {"code": error.code, "message": str(error)}}
+        return {"jsonrpc": "2.0", "id": identifier, "result": result}
+
+    def handle_line(self, line):
+        line = line.strip()
+        if not line:
+            return None
+        try:
+            message = json.loads(line)
+        except ValueError:
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        if isinstance(message, list):
+            replies = [reply for item in message if (reply := self.handle(item)) is not None]
+            return replies or None
+        return self.handle(message)
+
+    def _initialize(self, params):
+        requested = params.get("protocolVersion") if isinstance(params, dict) else None
+        info = params.get("clientInfo") if isinstance(params, dict) else None
+        self._remember_client(info if isinstance(info, dict) else {})
+        return {"protocolVersion": requested if requested in SUPPORTED_PROTOCOLS else "2025-06-18",
+                "capabilities": {"tools": {}}, "serverInfo": {"name": "schedule-helper", "version": __version__},
+                "instructions": INSTRUCTIONS}
+
+    def _remember_client(self, info):
+        """The setup wizard reads which AI app connected last (only when the workspace file already exists)."""
+        try:
+            store = self._open()
+        except ToolError:
+            return
+        try:
+            with store:
+                store.set_setting("agent.last_client", json.dumps(
+                    {"name": str(info.get("name", ""))[:100], "version": str(info.get("version", ""))[:50],
+                     "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}, ensure_ascii=False))
+        except Exception as error:  # a settings write must never block the handshake
+            _log("agent.last_client:", error)
+
+    def _call(self, params):
+        name = params.get("name") if isinstance(params, dict) else None
+        if name not in _TOOL_SCHEMAS:
+            raise _ProtocolError(-32602, f"Unknown tool: {name}")
+        try:
+            arguments = _drop_nulls(params.get("arguments") or {})
+            _check(arguments, _TOOL_SCHEMAS[name], "")
+            result = getattr(self, "tool_" + name)(arguments)
+            if getattr(self, "_wrote", False):
+                self._wrote = False
+                try:
+                    self._notify()
+                except Exception as error:
+                    _log("refresh notification failed:", error)
+            return result
+        except ToolError as error:
+            return {"content": [{"type": "text", "text": str(error)}], "isError": True}
+        except ValueError as error:  # the store's own Korean validation messages
+            return {"content": [{"type": "text", "text": str(error) or "입력값을 확인해 주세요."}], "isError": True}
+        except sqlite3.OperationalError as error:
+            text = "업무 DB가 사용 중입니다. 잠시 뒤 다시 시도해 주세요." if "locked" in str(error) else f"업무 DB 오류: {error}"
+            return {"content": [{"type": "text", "text": text}], "isError": True}
+        except Exception as error:
+            _log("tool", name, "failed:", repr(error))
+            return {"content": [{"type": "text", "text": f"도구 실행 중 오류가 났습니다: {error}"}], "isError": True}
+        finally:
+            self._wrote = False
+
+    # -- change batches (one tool call = one undoable batch)
+    @staticmethod
+    def _last_transaction(store):
+        from .command_store import _exists
+
+        db = store._connection
+        return db.execute("SELECT COALESCE(MAX(id),0) FROM change_transactions").fetchone()[0] if _exists(db, "change_transactions") else 0
+
+    def _commit_batch(self, store, before, summary, **targets):
+        """Group the agent transactions written since ``before`` into one batch the app can list and undo."""
+        from .command_store import _ensure, _stamp
+
+        with store._write() as db:
+            _ensure(db)
+            ids = [row[0] for row in db.execute("SELECT id FROM change_transactions WHERE id>? AND actor=? AND batch_id IS NULL",
+                                                (before, ACTOR))]
+            if not ids:
+                return False
+            batch = db.execute(
+                "INSERT INTO command_batches(request_key,question,targets,mode,state,summary,created_utc) VALUES (?,?,?,'auto','applied',?,?)",
+                ("mcp:" + uuid.uuid4().hex, summary, json.dumps({"_mcp": True, **targets}), summary, _stamp())).lastrowid
+            db.execute(f"UPDATE change_transactions SET batch_id=? WHERE id IN ({','.join('?' * len(ids))})", (batch, *ids))
+        self._wrote = True
+        return True
+
+    # -- reads
+    def _tasks(self, store):
+        return store.tasks()
+
+    def tool_today_briefing(self, _):
+        today = self._today()
+        week_end = today + timedelta(days=6 - today.weekday())
+        with self._open() as store:
+            tasks = [t for t in self._tasks(store) if t["status"] != "끝남"]
+            categories = [row["name"] for row in store.categories()]
+        key = lambda t: (t["due"] or "", t.get("due_time") or "99:99", t["id"])  # noqa: E731
+        iso = today.isoformat()
+        overdue = sorted((t for t in tasks if t["due"] and t["due"] < iso), key=key)
+        due_today = sorted((t for t in tasks if t["due"] == iso), key=key)
+        this_week = sorted((t for t in tasks if t["due"] and iso < t["due"] <= week_end.isoformat()), key=key)
+        return _json({"today": iso, "weekday": WEEKDAYS[today.weekday()] + "요일", "timezone": "Asia/Seoul",
+                      "overdue": [_view(t) for t in overdue], "due_today": [_view(t) for t in due_today],
+                      "due_this_week": [_view(t) for t in this_week], "this_week_ends": week_end.isoformat(),
+                      "open_without_due_count": sum(1 for t in tasks if not t["due"]), "categories": categories})
+
+    def tool_list_tasks(self, args):
+        status = args.get("status")
+        lower, upper = _day(args.get("due_from"), "due_from"), _day(args.get("due_to"), "due_to")
+        query = args.get("query", "").strip().casefold()
+        with self._open() as store:
+            tasks = self._tasks(store)
+        selected = []
+        for task in tasks:
+            current = "완료" if task["status"] == "끝남" else task["status"]
+            if status is None and current == "완료" or status not in (None, "전체") and current != status:
+                continue
+            if (lower or upper) and not task["due"] or (lower and task["due"] < lower) or (upper and task["due"] > upper):
+                continue
+            if query and query not in " ".join((task["title"], task.get("category") or "", task.get("memo") or "")).casefold():
+                continue
+            selected.append(task)
+        selected.sort(key=lambda t: (not t["due"], t["due"] or "", t.get("due_time") or "99:99", t["id"]))
+        data = {"count": len(selected), "tasks": [_view(t) for t in selected[:LIST_LIMIT]]}
+        if len(selected) > LIST_LIMIT:
+            data["note"] = f"{LIST_LIMIT}건까지만 보여 줍니다. due_from, due_to, query로 좁혀 주세요."
+        return _json(data)
+
+    def _task(self, store, task_id):
+        task = next((t for t in self._tasks(store) if t["id"] == task_id), None)
+        if task is None:
+            raise ToolError(f"업무 #{task_id}를 찾을 수 없습니다. list_tasks로 번호를 확인해 주세요.")
+        return task
+
+    def tool_get_task(self, args):
+        with self._open() as store:
+            task = self._task(store, args["task_id"])
+            sources = store.linked_sources(task["id"])
+        view = _view(task)
+        view["linked_sources"] = [{key: value for key, value in {
+            "source_id": s["id"], "text": (s["input"] or "")[:3000], "memo": s["memo"] or None, "number": s["number"],
+            "sender": s["sender"], "issued": s["issued"]}.items() if value} for s in sources[:3]]
+        return _json(view)
+
+    # -- writes
+    def _category(self, store, name):
+        if not name:
+            return None
+        names = [row["name"] for row in store.categories()]
+        if name not in names:
+            raise ToolError(f"category '{name}'은(는) 앱에 없는 분류입니다. 사용할 수 있는 분류: {', '.join(names) or '없음'}. 모르면 생략하세요.")
+        return name
+
+    def _normalize(self, store, item, where):
+        try:
+            due, clock = _day(item.get("due")), _clock(item.get("due_time"))
+            if clock and not due:
+                raise ToolError("due_time을 쓰려면 due(날짜)도 필요합니다. 날짜를 모르면 시각도 생략하세요.")
+            title = item["title"].strip()
+            if not title:
+                raise ToolError("title이 비어 있습니다.")
+            return {"title": title, "due": due, "due_time": clock, "category": self._category(store, item.get("category")),
+                    "importance": item.get("importance", 0), "note": item.get("note", "").strip() or None,
+                    "source_text": item.get("source_text", "") if item.get("source_text", "").strip() else None}
+        except ToolError as error:
+            raise ToolError(f"{where}: {error}" if where else str(error)) from None
+
+    def _insert(self, store, item, *, source_id=None, finish=True):
+        """Register one validated task; returns its task id."""
+        extras = dict(due_time=item["due_time"], category=item["category"], importance=item["importance"], memo=item["note"],
+                      actor=ACTOR)
+        if item["source_text"] and source_id is None:
+            source_id = store.create_source(item["source_text"])
+            try:
+                return self._register(store, source_id, item, extras, True)
+            except BaseException:
+                store.dismiss_source(source_id)
+                raise
+        if source_id is not None:
+            return self._register(store, source_id, item, extras, finish)
+        return store.add_manual(item["title"], item["due"], **extras)
+
+    @staticmethod
+    def _register(store, source_id, item, extras, finish):
+        before = {row["id"] for row in store.tasks()}
+        if not store.register_source_manually(source_id, item["title"], item["due"], finish=finish, **extras):
+            raise ToolError(f"입력함 항목 #{source_id}은(는) 이미 처리되었거나 정리할 수 없는 상태입니다.")
+        return next(row["id"] for row in store.tasks() if row["id"] not in before)
+
+    def _add_many(self, items):
+        created, existing, failure = [], [], None
+        with self._open() as store:
+            clean = [self._normalize(store, item, f"tasks[{i}]" if len(items) > 1 else "") for i, item in enumerate(items)]
+            before = self._last_transaction(store)
+            try:
+                for item in clean:
+                    duplicate = store.find_duplicate_task(item["title"], item["due"])
+                    if duplicate:
+                        existing.append(duplicate)
+                    else:
+                        created.append(self._added(store, self._insert(store, item)))
+            except (ToolError, ValueError) as error:
+                failure = error
+            if created:
+                self._commit_batch(store, before, f"AI 앱: 업무 {len(created)}건 등록")
+        lines = []
+        if created:
+            lines.append(f"등록함 {len(created)}건: " + " · ".join(_line(t) for t in created))
+        if existing:
+            lines.append("이미 있어 등록하지 않음: " + " · ".join(_line(t) for t in existing) + " (같은 제목·마감의 기존 업무)")
+        ids = [t["id"] for t in created + existing]
+        if failure is not None:
+            text = (f"{len(created)}건은 등록했지만 나머지는 실패했습니다: {failure}" if created else str(failure))
+            if created:
+                text += "\n" + "\n".join(lines) + f"\ntask_ids: {ids}"
+            return {"content": [{"type": "text", "text": text}], "isError": True}
+        return _text("\n".join(lines) + f"\ntask_ids: {ids}")
+
+    def _added(self, store, task_id):
+        return self._task(store, task_id)
+
+    def tool_add_task(self, args):
+        return self._add_many([args])
+
+    def tool_add_tasks(self, args):
+        return self._add_many(args["tasks"])
+
+    def tool_update_task(self, args):
+        from .operations import FieldError, save_details, task_plan
+
+        with self._open() as store:
+            original = self._task(store, args["task_id"])
+            plan = task_plan(store, original["id"])
+            due = _day(args["due"], "due") if "due" in args else original["due"]
+            clock = _clock(args["due_time"]) if "due_time" in args else original.get("due_time")
+            if "due" in args and due is None:
+                clock = None
+            if clock and not due:
+                raise ToolError("due_time을 쓰려면 due(날짜)도 필요합니다.")
+            title = args.get("title", original["title"]).strip()
+            category = self._category(store, args.get("category")) if args.get("category") else (
+                "" if "category" in args else original["category"])
+            details = {"internal_due": plan.get("internal_due") or "", "due_time": clock or "", "condition": plan.get("condition", ""),
+                       "completion_check": plan.get("completion_check", ""), "priority": plan.get("priority", 0),
+                       "lead_days": plan.get("lead_days", 0), "anchor_task": plan.get("anchor_task"),
+                       "anchor_event": plan.get("anchor_event")}
+            if "anchor_event_id" in plan:
+                details["anchor_event_id"] = plan["anchor_event_id"]
+            if "note" in args:
+                details["memo"] = args["note"]
+            before = self._last_transaction(store)
+            try:
+                save_details(store, original, title, due or "", details, category, original.get("recheck_date") or "",
+                             original.get("reminder_utc"), recheck_time=original.get("recheck_time"), actor=ACTOR)
+            except FieldError as error:
+                raise ToolError(str(error)) from None
+            if not self._commit_batch(store, before, f"AI 앱: 업무 #{original['id']} 수정"):
+                return _text(f"변경할 내용이 없습니다. {_line(original)}\ntask_ids: [{original['id']}]")
+            updated = self._task(store, original["id"])
+        return _text(f"수정함: {_line(updated)}\ntask_ids: [{updated['id']}]")
+
+    def tool_set_status(self, args):
+        status = args["status"]
+        with self._open() as store:
+            task = self._task(store, args["task_id"])
+            before = self._last_transaction(store)
+            if not store.set_status(task["id"], status, ACTOR):
+                raise ToolError(f"업무 #{task['id']}의 상태를 바꾸지 못했습니다.")
+            if not self._commit_batch(store, before, f"AI 앱: 업무 #{task['id']} {status}"):
+                return _text(f"이미 '{status}' 상태입니다. {_line(task)}\ntask_ids: [{task['id']}]")
+        return _text(f"상태를 '{status}'(으)로 바꿈: {_line(task)}\ntask_ids: [{task['id']}]")
+
+    def tool_undo_last(self, _):
+        from .command_store import CommandService, _exists
+
+        with self._open() as store:
+            db = store._connection
+            row = db.execute(
+                """SELECT b.id,b.summary,b.targets FROM command_batches b WHERE b.state='applied' AND json_extract(b.targets,'$._mcp')=1
+                AND EXISTS(SELECT 1 FROM change_transactions t WHERE t.batch_id=b.id AND t.undo_of IS NULL) ORDER BY b.id DESC LIMIT 1"""
+            ).fetchone() if _exists(db, "command_batches") and _exists(db, "change_transactions") else None
+            if row is None:
+                raise ToolError("되돌릴 AI 변경이 없습니다.")
+            ids = [r[0] for r in db.execute(
+                "SELECT DISTINCT l.entity_id FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
+                "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='task' ORDER BY 1", (row["id"],))]
+            try:
+                CommandService(store).undo(row["id"])
+            except ValueError as error:
+                raise ToolError("되돌리지 못했습니다. 그 뒤에 같은 업무가 다시 바뀌었습니다. 앱의 변경 기록에서 확인해 주세요. (" + str(error) + ")") from None
+            for source_id in json.loads(row["targets"]).get("inbox", ()):  # the original text goes back to the inbox
+                with store._write() as write:
+                    write.execute("UPDATE ai_registration_requests SET state='pending' WHERE id=? AND state='approved' "
+                                  "AND NOT EXISTS (SELECT 1 FROM ai_task_sources WHERE request_id=?)", (source_id, source_id))
+            self._wrote = True
+        return _text(f"되돌림: {row['summary'].removeprefix('AI 앱: ')}\ntask_ids: {ids}")
+
+    # -- inbox
+    def tool_list_inbox(self, _):
+        with self._open() as store:
+            rows = [s for s in store.sources() if s["state"] == "pending"]
+        items = [{"source_id": s["id"], "created": s["created_utc"], "preview": (s["input"] or "").strip()[:120],
+                  "images": s["image_count"], "documents": s["document_count"]} for s in rows]
+        return _json({"count": len(items), "items": items})
+
+    def tool_read_inbox_item(self, args):
+        with self._open() as store:
+            source = store.source(args["source_id"])
+        if source is None or source["state"] not in ("pending", "ready"):
+            raise ToolError(f"입력함 항목 #{args['source_id']}을(를) 찾을 수 없습니다. list_inbox로 번호를 확인해 주세요.")
+        images, used, skipped = [], 0, 0
+        for media_type, data in source["images"]:
+            if used + len(data) > IMAGE_BYTES_LIMIT:
+                skipped += 1
+                continue
+            used += len(data)
+            images.append({"type": "image", "data": base64.b64encode(data).decode("ascii"), "mimeType": media_type or "image/png"})
+        info = {"source_id": source["id"], "text": source["input"], "memo": source["memo"] or None,
+                "documents": [{"file_name": d["file_name"], "text": (d["extracted_text"] or "")[:6000]} for d in source["documents"]],
+                "image_count": len(source["images"])}
+        if skipped:
+            info["note"] = f"이미지 {skipped}장은 크기 제한(약 4MB)으로 생략했습니다."
+        return {"content": [{"type": "text", "text": json.dumps(info, ensure_ascii=False, indent=1)}, *images]}
+
+    def tool_file_inbox_item(self, args):
+        source_id = args["source_id"]
+        with self._open() as store:
+            source = store.source(source_id)
+            if source is None or source["state"] != "pending" or source["proposals"]:
+                raise ToolError(f"입력함 항목 #{source_id}은(는) 정리할 수 없습니다(없거나 이미 처리됨). list_inbox로 확인해 주세요.")
+            clean = [self._normalize(store, item, f"tasks[{i}]") for i, item in enumerate(args["tasks"])]
+            before, created, failure = self._last_transaction(store), [], None
+            try:
+                for index, item in enumerate(clean):
+                    created.append(self._added(store, self._insert(store, item, source_id=source_id, finish=index == len(clean) - 1)))
+            except (ToolError, ValueError) as error:
+                failure = error
+            if created:
+                self._commit_batch(store, before, f"AI 앱: 입력함 #{source_id}에서 업무 {len(created)}건 등록", inbox=[source_id])
+        ids = [t["id"] for t in created]
+        if failure is not None:
+            tail = f" 먼저 등록된 {len(created)}건: " + " · ".join(_line(t) for t in created) + f"\ntask_ids: {ids}" if created else ""
+            return {"content": [{"type": "text", "text": f"정리하지 못했습니다: {failure}{tail}"}], "isError": True}
+        return _text(f"입력함 #{source_id}을(를) 정리함, 업무 {len(created)}건 등록: " + " · ".join(_line(t) for t in created) + f"\ntask_ids: {ids}")
+
+
+class _ProtocolError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+# ---------------------------------------------------------------- process plumbing
+
+def _log(*parts):
+    try:
+        print("[schedule-helper mcp]", *parts, file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
+def _windows_handle(kind, mode):
+    """Binary stream on an inherited std handle: a windowed (no console) build has no sys.stdin/sys.stdout."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.windll.kernel32
+    kernel.GetStdHandle.restype = wintypes.HANDLE
+    handle = kernel.GetStdHandle(kind)
+    if handle in (None, wintypes.HANDLE(-1).value, 0):
+        return None
+    flags = os.O_RDONLY if "r" in mode else os.O_WRONLY
+    return os.fdopen(msvcrt.open_osfhandle(handle, flags), mode, buffering=-1 if "r" in mode else 0)
+
+
+def _streams():
+    """(input, output) as binary streams; afterwards print() goes to stderr or nowhere."""
+    stdin, stdout = sys.stdin, sys.stdout
+    source = getattr(stdin, "buffer", None) if stdin is not None else None
+    sink = getattr(stdout, "buffer", None) if stdout is not None else None
+    if (source is None or sink is None) and sys.platform == "win32":
+        source = source or _windows_handle(-10, "rb")
+        sink = sink or _windows_handle(-11, "wb")
+    if source is None or sink is None:
+        raise SystemExit("표준 입출력을 열 수 없습니다.")
+    sys.stdout = sys.stderr if sys.stderr is not None else open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = sys.stdout
+    return source, sink
+
+
+def serve(server, source, sink):
+    for raw in iter(source.readline, b""):
+        try:
+            line = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        else:
+            try:
+                reply = server.handle_line(line)
+            except Exception as error:  # the loop must outlive any bad call
+                _log("unhandled:", repr(error))
+                reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32603, "message": "Internal error"}}
+        if reply is not None:
+            sink.write((json.dumps(reply, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+            sink.flush()
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    db = None
+    if "--db" in argv:
+        index = argv.index("--db")
+        if index + 1 >= len(argv):
+            print("--db 뒤에 업무 DB 파일 경로가 필요합니다.", file=sys.stderr)
+            return 2
+        db = Path(argv[index + 1])
+    source, sink = _streams()
+    try:
+        serve(McpServer(db), source, sink)
+    except (BrokenPipeError, KeyboardInterrupt):
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

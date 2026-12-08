@@ -12,6 +12,10 @@ def run():
         from schedule_helper.subscription_probe import main
 
         return main(sys.argv[2:])
+    elif sys.argv[1:2] == ["--mcp"]:
+        from schedule_helper.mcp_server import main
+
+        return main(sys.argv[2:])
     elif sys.argv[1:2] == ["--quality-capture"]:
         from schedule_helper.quality_runner import main
 
@@ -25,7 +29,7 @@ if __name__ == "__main__":
     import os
 
     diagnostic = os.environ.get("SCHEDULEHELPER_SNAPSHOT_LOG")
-    if diagnostic and sys.argv[1:2] not in (["--local-pdf-worker"], ["--local-document-worker"], ["--subscription-check"], ["--quality-capture"]):
+    if diagnostic and sys.argv[1:2] not in (["--local-pdf-worker"], ["--local-document-worker"], ["--subscription-check"], ["--quality-capture"], ["--mcp"]):
         import faulthandler
         from contextlib import ExitStack, redirect_stderr, redirect_stdout
 

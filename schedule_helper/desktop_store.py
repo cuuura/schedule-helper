@@ -370,7 +370,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
 
     @staticmethod
     def _manual_extras(connection, task_id: int, due: str | None, due_time: str | None, category: str | None,
-                       importance: int) -> None:
+                       importance: int, memo: str | None = None) -> None:
         """The optional fields of the manual registration form: a clock needs a day, a category must exist."""
         from .operations import field_clock
         from .task_semantics import save_importance
@@ -390,6 +390,19 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         if importance:
             connection.execute("UPDATE task_plan SET priority=? WHERE task_id=?", (importance if importance < 3 else 0, task_id))
             save_importance(connection, task_id, importance)
+        if memo:
+            from .task_semantics import save_memo
+
+            save_memo(connection, task_id, memo)
+
+    @staticmethod
+    def _record_registration(connection, task_id: int, actor: str | None) -> None:
+        """A registration made by a tool (not the form) is logged so the change history can undo it."""
+        if actor:
+            from .command_store import _ensure, record_task_change
+
+            _ensure(connection)
+            record_task_change(connection, task_id, None, actor)
 
     def find_duplicate_task(self, title: str, due: str | None = None) -> dict | None:
         """An open or finished task with the same title (spacing ignored) and the same deadline day, if any."""
@@ -399,7 +412,8 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                      if "".join(task["title"].split()).casefold() == wanted and (task["due"] or None) == due), None)
 
     def add_manual(self, title: str, due: str | None = None, *, due_time: str | None = None,
-                   category: str | None = None, importance: int = 0) -> int:
+                   category: str | None = None, importance: int = 0, memo: str | None = None,
+                   actor: str | None = None) -> int:
         from .task_semantics import save_deadline
 
         title, due = _title(title), _date(due)
@@ -407,10 +421,11 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             task_id = self._insert_task(connection, title, due)
             if due:
                 save_deadline(connection, task_id, "user")
-            self._manual_extras(connection, task_id, due, due_time, category, importance)
+            self._manual_extras(connection, task_id, due, due_time, category, importance, memo)
+            self._record_registration(connection, task_id, actor)
             return task_id
 
-    def set_status(self, task_id: int, status: str) -> bool:
+    def set_status(self, task_id: int, status: str, actor: str = "status") -> bool:
         from .command_store import record_task_change, task_change_before
 
         if status == "완료":
@@ -437,7 +452,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                     "UPDATE tasks SET completed_at=COALESCE(completed_at,?) WHERE id=?", (_utc_now(), task_id)
                 )
                 close_waiting(connection, task_id)
-                record_task_change(connection, task_id, before, "status")
+                record_task_change(connection, task_id, before, actor)
                 return True
             if task["completed_at"] is not None:
                 connection.execute(
@@ -446,7 +461,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 )
                 connection.execute("UPDATE tasks SET completed_at=NULL WHERE id=?", (task_id,))
             if (task["state"] or "할 일") == status:
-                record_task_change(connection, task_id, before, "status")
+                record_task_change(connection, task_id, before, actor)
                 return True
             recheck = task["recheck_date"] if status == _WAITING else None
             prior = (task["waiting_prior_state"] or task["state"] or "할 일") if status == _WAITING else None
@@ -462,7 +477,7 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 "INSERT INTO task_history(task_id,title,event,at_utc) VALUES (?,?,?,?)",
                 (task_id, task["title"], status, _utc_now()),
             )
-            record_task_change(connection, task_id, before, "status")
+            record_task_change(connection, task_id, before, actor)
             return True
 
     def create_source(self, text: str = "", images: Iterable[tuple[str, bytes]] = (), memo: str = "",
@@ -1214,7 +1229,8 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
 
     def register_source_manually(self, source_id: int, title: str, due: str | None = None,
                                  position: int | None = None, *, annual_choice=Ellipsis, due_time: str | None = None,
-                                 category: str | None = None, importance: int = 0) -> bool:
+                                 category: str | None = None, importance: int = 0, memo: str | None = None,
+                                 actor: str | None = None, finish: bool = True) -> bool:
         from . import annual_intake
         from .task_semantics import proposal_deadline
 
@@ -1238,13 +1254,15 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
                 task_id = annual_intake.register(self, connection, annual, source_id, title, due, position=position)
             else:
                 task_id = self._add_source_task(connection, source_id, title, due, position=position)
-            self._manual_extras(connection, task_id, due, due_time, category, importance)
+            self._manual_extras(connection, task_id, due, due_time, category, importance, memo)
             if not annual or not annual["existing_due"] or due is not None and due != annual["existing_due"]:
                 proposal_deadline(connection, task_id, source_id, proposals[position] if position is not None else {},
                                   due, corrected=True)
             if position is not None:
                 self._mark_approved(connection, source_id, position)
-            self._finish_source(connection, source_id)
+            if finish:  # False: more tasks of the same text follow (the caller finishes with the last one)
+                self._finish_source(connection, source_id)
+            self._record_registration(connection, task_id, actor)
         self.collect_attachment_objects()
         return True
 
