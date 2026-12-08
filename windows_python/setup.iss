@@ -25,6 +25,8 @@ Root: HKCU; Subkey: "Software\ScheduleHelper"; ValueType: string; ValueName: "In
 Name: "{group}\업무 비서"; Filename: "{app}\ScheduleHelper.exe"
 [Run]
 Filename: "{app}\ScheduleHelper.exe"; Flags: postinstall nowait skipifsilent; Description: "ScheduleHelper 실행"
+[UninstallRun]
+Filename: "{app}\ScheduleHelper.exe"; Parameters: "--mcp-unregister"; Flags: runhidden waituntilterminated; RunOnceId: "McpUnregister"
 [Code]
 procedure ClearOwnStartupValue(const ValueName: String);
 var

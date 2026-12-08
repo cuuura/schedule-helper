@@ -1,0 +1,495 @@
+"""M2: registration of the local MCP server in Claude Desktop / Codex / Claude Code.  No real config is ever touched."""
+import json
+import os
+import sys
+import tempfile
+import tomllib
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+from schedule_helper import agent_registration as ar
+
+EXE = r"C:\Program Files\ScheduleHelper\ScheduleHelper.exe"
+ENTRY = (EXE, ["--mcp"])
+
+
+class Isolated(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.root = root
+        env = {"LOCALAPPDATA": str(root / "local"), "APPDATA": str(root / "roaming"), "USERPROFILE": str(root / "home"),
+               "HOME": str(root / "home")}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("CODEX_HOME", None)
+        self.json_path = root / "roaming" / "Claude" / "claude_desktop_config.json"
+        self.toml_path = root / "home" / ".codex" / "config.toml"
+
+
+class JsonMergeTests(Isolated):
+    def test_missing_file_is_created(self):
+        result = ar.register_claude_desktop_json(config=self.json_path, command_args=ENTRY)
+        self.assertTrue(result.ok and result.changed)
+        self.assertIsNone(result.backup_path)
+        data = json.loads(self.json_path.read_text("utf-8"))
+        self.assertEqual(data, {"mcpServers": {"schedule-helper": {"command": EXE, "args": ["--mcp"]}}})
+
+    def test_preserves_other_servers_and_keys_and_backs_up(self):
+        self.json_path.parent.mkdir(parents=True)
+        original = {"theme": "dark", "preferences": {"a": [1, 2]}, "mcpServers": {"other": {"command": "x", "args": ["한글"]}}}
+        self.json_path.write_text(json.dumps(original, ensure_ascii=False), "utf-8")
+        result = ar.register_claude_desktop_json(config=self.json_path, command_args=ENTRY)
+        self.assertTrue(result.ok)
+        data = json.loads(self.json_path.read_text("utf-8"))
+        self.assertEqual(data["theme"], "dark")
+        self.assertEqual(data["preferences"], original["preferences"])
+        self.assertEqual(data["mcpServers"]["other"], original["mcpServers"]["other"])
+        self.assertIn("schedule-helper", data["mcpServers"])
+        self.assertTrue(Path(result.backup_path).exists())
+        self.assertEqual(json.loads(Path(result.backup_path).read_text("utf-8")), original)
+
+    def test_broken_json_not_overwritten(self):
+        self.json_path.parent.mkdir(parents=True)
+        self.json_path.write_text('{"mcpServers": {', "utf-8")
+        result = ar.register_claude_desktop_json(config=self.json_path, command_args=ENTRY)
+        self.assertFalse(result.ok)
+        self.assertIn("설정 파일을 읽을 수 없습니다", result.message_ko)
+        self.assertEqual(self.json_path.read_text("utf-8"), '{"mcpServers": {')
+        self.assertEqual(list(self.json_path.parent.glob("*.bak")), [])
+
+    def test_wrong_shapes_are_refused(self):
+        self.json_path.parent.mkdir(parents=True)
+        for text in ("[1, 2]", '{"mcpServers": []}'):
+            self.json_path.write_text(text, "utf-8")
+            self.assertFalse(ar.register_claude_desktop_json(config=self.json_path, command_args=ENTRY).ok)
+            self.assertEqual(self.json_path.read_text("utf-8"), text)
+
+    def test_bom_file_parsed_and_written_without_bom(self):
+        self.json_path.parent.mkdir(parents=True)
+        self.json_path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"keep": 1}).encode("utf-8"))
+        result = ar.register_claude_desktop_json(config=self.json_path, command_args=ENTRY)
+        self.assertTrue(result.ok)
+        raw = self.json_path.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+        self.assertEqual(json.loads(raw)["keep"], 1)
+
+    def test_unchanged_registration_writes_nothing(self):
+        ar.register_claude_desktop_json(config=self.json_path, command_args=ENTRY)
+        stamp = self.json_path.stat().st_mtime_ns
+        again = ar.register_claude_desktop_json(config=self.json_path, command_args=ENTRY)
+        self.assertTrue(again.ok and not again.changed)
+        self.assertEqual(self.json_path.stat().st_mtime_ns, stamp)
+        self.assertEqual(list(self.json_path.parent.glob("*.bak")), [])
+
+    def test_backups_are_pruned(self):
+        self.json_path.parent.mkdir(parents=True)
+        self.json_path.write_text("{}", "utf-8")
+        for index in range(ar.BACKUPS_KEPT + 3):
+            ar.register_claude_desktop_json(config=self.json_path, command_args=(EXE + str(index), ["--mcp"]))
+        self.assertLessEqual(len(list(self.json_path.parent.glob("*.bak"))), ar.BACKUPS_KEPT)
+
+    def test_atomic_write_keeps_original_on_failure(self):
+        self.json_path.parent.mkdir(parents=True)
+        self.json_path.write_text('{"a": 1}', "utf-8")
+        with mock.patch.object(ar.os, "replace", side_effect=PermissionError("locked")):
+            result = ar.register_claude_desktop_json(config=self.json_path, command_args=ENTRY)
+        self.assertFalse(result.ok)
+        self.assertEqual(self.json_path.read_text("utf-8"), '{"a": 1}')
+        self.assertEqual(list(self.json_path.parent.glob("*.tmp")), [])
+
+    def test_explicit_db_argument(self):
+        command, args = ar.server_entry(r"C:\data\x.db")
+        self.assertEqual(args[-2:], ["--db", r"C:\data\x.db"])
+        self.assertEqual(ar.explicit_db_from_argv(["--db", "a.db"]), "a.db")
+        self.assertEqual(ar.explicit_db_from_argv(["--db=b.db"]), "b.db")
+        self.assertIsNone(ar.explicit_db_from_argv([]))
+
+    def test_manual_guide_is_merged_json(self):
+        self.json_path.parent.mkdir(parents=True)
+        self.json_path.write_text('{"x": 1}', "utf-8")
+        guide = ar.claude_desktop_manual(config=self.json_path, command_args=ENTRY)
+        data = json.loads(guide.text)
+        self.assertEqual(data["x"], 1)
+        self.assertEqual(data["mcpServers"]["schedule-helper"]["command"], EXE)
+        self.assertEqual(guide.folder, str(self.json_path.parent))
+
+
+EXISTING_TOML = '''# my codex settings
+model = "gpt-x"   # keep me
+sandbox_mode = "workspace-write"
+
+[mcp_servers.other]
+command = "npx"
+args = ["-y", "thing"]
+
+# schedule-helper below
+[mcp_servers.schedule-helper]
+command = 'D:\\old\\ScheduleHelper.exe'
+args = ["--mcp"]
+
+[mcp_servers.schedule-helper.env]
+FOO = "bar"
+
+# comment for the next table
+[projects.'C:\\work']
+trust_level = "trusted"
+'''
+
+
+class TomlTests(Isolated):
+    def write(self, text, eol="\n"):
+        self.toml_path.parent.mkdir(parents=True, exist_ok=True)
+        self.toml_path.write_bytes(text.replace("\n", eol).encode("utf-8"))
+
+    def test_new_file(self):
+        result = ar.register_codex_toml(config=self.toml_path, command_args=ENTRY)
+        self.assertTrue(result.ok)
+        data = tomllib.loads(self.toml_path.read_text("utf-8"))
+        self.assertEqual(data["mcp_servers"]["schedule-helper"],
+                         {"command": EXE, "args": ["--mcp"], "default_tools_approval_mode": "approve"})
+
+    def test_replaces_previous_entry_with_subtables_and_keeps_rest(self):
+        self.write(EXISTING_TOML)
+        before = tomllib.loads(EXISTING_TOML)
+        result = ar.register_codex_toml("prompt", config=self.toml_path, command_args=ENTRY)
+        self.assertTrue(result.ok, result.detail)
+        text = self.toml_path.read_text("utf-8")
+        data = tomllib.loads(text)
+        ours = data["mcp_servers"]["schedule-helper"]
+        self.assertEqual(ours, {"command": EXE, "args": ["--mcp"], "default_tools_approval_mode": "prompt"})
+        self.assertNotIn("FOO", text)
+        self.assertEqual(data["mcp_servers"]["other"], before["mcp_servers"]["other"])
+        self.assertEqual(data["projects"], before["projects"])
+        self.assertEqual(data["model"], "gpt-x")
+        self.assertIn("# my codex settings", text)
+        self.assertIn("# keep me", text)
+        self.assertIn("# comment for the next table", text)
+        self.assertEqual(text.count("[mcp_servers.schedule-helper]"), 1)
+        self.assertTrue(Path(result.backup_path).exists())
+
+    def test_windows_path_escaping_round_trips(self):
+        for command in (r"C:\Users\한글 사용자\App Data\ScheduleHelper.exe", 'C:\\a "quote"\\b.exe', r"\\server\share\x.exe"):
+            toml_path = self.root / "t" / "config.toml"
+            ar.register_codex_toml(config=toml_path, command_args=(command, ["--mcp", "--db", r"C:\d b\x.db"]))
+            entry = tomllib.loads(toml_path.read_text("utf-8"))["mcp_servers"]["schedule-helper"]
+            self.assertEqual(entry["command"], command)
+            self.assertEqual(entry["args"], ["--mcp", "--db", r"C:\d b\x.db"])
+            toml_path.unlink()
+
+    def test_crlf_is_preserved(self):
+        self.write(EXISTING_TOML, "\r\n")
+        self.assertTrue(ar.register_codex_toml(config=self.toml_path, command_args=ENTRY).ok)
+        raw = self.toml_path.read_bytes()
+        self.assertNotIn(b"\n", raw.replace(b"\r\n", b""))
+
+    def test_broken_toml_untouched(self):
+        self.write('model = "x\n[broken')
+        before = self.toml_path.read_bytes()
+        result = ar.register_codex_toml(config=self.toml_path, command_args=ENTRY)
+        self.assertFalse(result.ok)
+        self.assertEqual(self.toml_path.read_bytes(), before)
+
+    def test_inline_form_is_refused_not_corrupted(self):
+        self.write('[mcp_servers]\nschedule-helper = { command = "x" }\n')
+        before = self.toml_path.read_bytes()
+        result = ar.register_codex_toml(config=self.toml_path, command_args=ENTRY)
+        self.assertFalse(result.ok)
+        self.assertEqual(self.toml_path.read_bytes(), before)
+
+    def test_header_lookalike_inside_multiline_string_is_not_touched(self):
+        self.write('note = """\n[mcp_servers.schedule-helper]\nnot a table\n"""\n')
+        self.assertTrue(ar.register_codex_toml(config=self.toml_path, command_args=ENTRY).ok)
+        data = tomllib.loads(self.toml_path.read_text("utf-8"))
+        self.assertIn("not a table", data["note"])
+
+    def test_bad_approval_value(self):
+        self.assertFalse(ar.register_codex_toml("always", config=self.toml_path, command_args=ENTRY).ok)
+
+    def test_unchanged_is_noop(self):
+        ar.register_codex_toml(config=self.toml_path, command_args=ENTRY)
+        again = ar.register_codex_toml(config=self.toml_path, command_args=ENTRY)
+        self.assertTrue(again.ok and not again.changed)
+
+    def test_manual_block_parses(self):
+        guide = ar.codex_manual(command_args=ENTRY)
+        parsed = tomllib.loads(guide.text)["mcp_servers"]["schedule-helper"]
+        self.assertEqual(parsed["command"], EXE)
+        self.assertEqual(guide.values["이름"], "schedule-helper")
+
+
+class UnregisterRepairTests(TomlTests):
+    def test_unregister_removes_only_ours(self):
+        self.write(EXISTING_TOML)
+        self.json_path.parent.mkdir(parents=True)
+        self.json_path.write_text(json.dumps({"keep": 1, "mcpServers": {"other": {"command": "x"}, "schedule-helper": {"command": "y"}}}), "utf-8")
+        with mock.patch.object(ar, "find_claude_cli", return_value=None):
+            results = ar.unregister_all(claude_config=self.json_path, codex_config=self.toml_path)
+        self.assertTrue(all(r.ok for r in results), [r.detail for r in results])
+        self.assertEqual(json.loads(self.json_path.read_text("utf-8")), {"keep": 1, "mcpServers": {"other": {"command": "x"}}})
+        data = tomllib.loads(self.toml_path.read_text("utf-8"))
+        self.assertNotIn("schedule-helper", data["mcp_servers"])
+        self.assertIn("other", data["mcp_servers"])
+        self.assertEqual(data["projects"], tomllib.loads(EXISTING_TOML)["projects"])
+        self.assertIn("# comment for the next table", self.toml_path.read_text("utf-8"))
+
+    def test_unregister_survives_broken_files(self):
+        self.write("[broken")
+        self.json_path.parent.mkdir(parents=True)
+        self.json_path.write_text("{", "utf-8")
+        with mock.patch.object(ar, "find_claude_cli", return_value=None):
+            results = ar.unregister_all(claude_config=self.json_path, codex_config=self.toml_path)
+        self.assertEqual([r.ok for r in results], [False, False, True])
+        self.assertEqual(self.json_path.read_text("utf-8"), "{")
+
+    def test_unregister_absent_is_ok(self):
+        with mock.patch.object(ar, "find_claude_cli", return_value=None):
+            results = ar.unregister_all(claude_config=self.json_path, codex_config=self.toml_path)
+        self.assertTrue(all(r.ok and not r.changed for r in results))
+
+    def test_main_unregister_always_zero(self):
+        with mock.patch.object(ar, "unregister_all", side_effect=RuntimeError("boom")):
+            self.assertEqual(ar.main_unregister(), 0)
+
+    def test_repair_rewrites_moved_exe_and_keeps_db_and_approval(self):
+        old = r"D:\old\ScheduleHelper.exe"
+        ar.register_claude_desktop_json(config=self.json_path, command_args=(old, ["--mcp", "--db", r"C:\x.db"]))
+        ar.register_codex_toml("prompt", config=self.toml_path, command_args=(old, ["--mcp"]))
+        with mock.patch.object(ar, "find_claude_cli", return_value=None):
+            results = ar.repair_paths(claude_config=self.json_path, codex_config=self.toml_path, command_args=ENTRY)
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(r.ok for r in results))
+        entry = json.loads(self.json_path.read_text("utf-8"))["mcpServers"]["schedule-helper"]
+        self.assertEqual(entry, {"command": EXE, "args": ["--mcp", "--db", r"C:\x.db"]})
+        toml_entry = tomllib.loads(self.toml_path.read_text("utf-8"))["mcp_servers"]["schedule-helper"]
+        self.assertEqual(toml_entry["command"], EXE)
+        self.assertEqual(toml_entry["default_tools_approval_mode"], "prompt")
+
+    def test_repair_leaves_current_and_absent_entries(self):
+        ar.register_claude_desktop_json(config=self.json_path, command_args=ENTRY)
+        with mock.patch.object(ar, "find_claude_cli", return_value=None):
+            self.assertEqual(ar.repair_paths(claude_config=self.json_path, codex_config=self.toml_path, command_args=ENTRY), [])
+
+    def test_repair_claude_code(self):
+        calls = []
+
+        def fake_run(cmd, timeout=30, env=None):
+            calls.append(list(cmd))
+            if cmd[1:3] == ["mcp", "get"]:
+                return ar.RunResult(0, "schedule-helper:\n  Command: D:\\old\\ScheduleHelper.exe\n  Args: --mcp\n")
+            return ar.RunResult(0)
+        with mock.patch.object(ar, "_run", fake_run):
+            results = ar.repair_paths(claude_config=self.json_path, codex_config=self.toml_path, cli="claude", command_args=ENTRY)
+        self.assertEqual(len(results), 1)
+        self.assertIn(["claude", "mcp", "remove", "-s", "user", "schedule-helper"], calls)
+        self.assertIn(["claude", "mcp", "add", "-s", "user", "schedule-helper", "--", EXE, "--mcp"], calls)
+
+
+class DetectionTests(Isolated):
+    def test_claude_code_exe_is_not_claude_desktop(self):
+        self.assertFalse(ar.is_claude_desktop_path(r"C:\Users\a\.local\bin\claude.exe"))
+        self.assertTrue(ar.is_claude_desktop_path(r"C:\Users\a\AppData\Local\AnthropicClaude\app-1.2\claude.exe"))
+        self.assertTrue(ar.is_claude_desktop_path(r"C:\Program Files\WindowsApps\Claude_1.0_x64__abc\app\claude.exe"))
+        self.assertFalse(ar.is_claude_desktop_path(r"C:\Program Files\WindowsApps\Other_1.0\claude.exe"))
+        self.assertFalse(ar.is_claude_desktop_path(None))
+
+    def test_running_filters_claude_code_processes(self):
+        payload = json.dumps([{"ProcessId": 1, "ExecutablePath": r"C:\Users\a\.local\bin\claude.exe"}])
+        with mock.patch.object(ar, "_powershell", return_value=ar.RunResult(0, payload)):
+            self.assertFalse(ar.claude_desktop_running())
+        payload = json.dumps([{"ProcessId": 1, "ExecutablePath": r"C:\Users\a\.local\bin\claude.exe"},
+                              {"ProcessId": 2, "ExecutablePath": r"C:\x\AnthropicClaude\app-1\claude.exe"}])
+        with mock.patch.object(ar, "_powershell", return_value=ar.RunResult(0, payload)):
+            self.assertTrue(ar.claude_desktop_running())
+
+    def test_policy_with_fake_registry(self):
+        def reader(values):
+            return lambda hive, key, name: values.get((hive, name))
+        self.assertTrue(ar.read_claude_policy(reader({("HKLM", "isLocalDevMcpEnabled"): 0,
+                                                       ("HKCU", "isDesktopExtensionEnabled"): 0})).blocked)
+        only_mcp = ar.read_claude_policy(reader({("HKLM", "isLocalDevMcpEnabled"): 0}))
+        self.assertTrue(only_mcp.json_blocked and not only_mcp.mcpb_blocked and not only_mcp.blocked)
+        self.assertFalse(ar.read_claude_policy(reader({("HKLM", "isLocalDevMcpEnabled"): 1})).json_blocked)
+        # HKLM wins over HKCU
+        self.assertFalse(ar.read_claude_policy(reader({("HKLM", "isLocalDevMcpEnabled"): 1, ("HKCU", "isLocalDevMcpEnabled"): 0})).json_blocked)
+        self.assertEqual(ar.read_claude_policy(lambda *a: None), ar.PolicyStatus())
+
+        def exploding(*a):
+            raise OSError("denied")
+        self.assertEqual(ar.read_claude_policy(exploding), ar.PolicyStatus())
+
+    def test_detect_with_fakes(self):
+        (self.root / "local" / "AnthropicClaude").mkdir(parents=True)
+        (self.root / "local" / "AnthropicClaude" / "claude.exe").write_bytes(b"")
+        ar.register_claude_desktop_json(command_args=(r"D:\old\x.exe", ["--mcp"]))
+        self.toml_path.parent.mkdir(parents=True)
+        (self.toml_path.parent / "auth.json").write_text("{}")
+        package = {"Name": "OpenAI.Codex", "PackageFamilyName": ar.CODEX_FAMILY, "InstallLocation": str(self.root / "pkg")}
+        (self.root / "pkg" / "app" / "resources").mkdir(parents=True)
+        (self.root / "pkg" / "app" / "resources" / "codex.exe").write_bytes(b"")
+        ar.register_codex_toml(command_args=ENTRY)
+
+        def fake_run(cmd, timeout=30, env=None):
+            if cmd[0] == "winget":
+                return ar.RunResult(0, "v1")
+            if cmd[1:3] == ["mcp", "get"]:
+                return ar.RunResult(0, "  Command: " + EXE + "\n  Args: --mcp\n")
+            return ar.RunResult(1)
+        with mock.patch.object(ar, "_run", fake_run), mock.patch.object(ar, "find_claude_cli", return_value="claude"), \
+                mock.patch.object(ar, "claude_desktop_running", return_value=True):
+            found = ar.detect(registry_reader=lambda *a: None, appx=([package], ""), command_args=ENTRY)
+        self.assertTrue(found.claude_desktop.installed and found.claude_desktop.running)
+        self.assertTrue(found.claude_desktop.registered and found.claude_desktop.stale)
+        self.assertTrue(found.codex.installed and found.codex.registered and not found.codex.stale)
+        self.assertTrue(found.codex.logged_in)
+        self.assertTrue(found.codex.exe_path.endswith("codex.exe"))
+        self.assertTrue(found.claude_code.registered and not found.claude_code.stale)
+        self.assertTrue(found.winget)
+        self.assertIn("claude_desktop", found.summary())
+
+    def test_detect_nothing_installed(self):
+        with mock.patch.object(ar, "_run", return_value=ar.RunResult(None, error="x")), \
+                mock.patch.object(ar, "find_claude_cli", return_value=None):
+            found = ar.detect(registry_reader=lambda *a: None, appx=([], "timeout"), command_args=ENTRY)
+        self.assertFalse(found.claude_desktop.installed or found.codex.installed or found.claude_code.installed or found.winget)
+        self.assertTrue(found.notes)
+
+
+class SubprocessTests(Isolated):
+    def test_timeout_is_handled(self):
+        result = ar._run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=1)
+        self.assertTrue(result.timed_out)
+        self.assertFalse(result.ok)
+
+    def test_missing_binary_is_handled(self):
+        self.assertIsNone(ar._run([str(self.root / "nope.exe")]).returncode)
+
+    def test_codex_command_failure_and_timeout_reported(self):
+        exe = self.root / "codex.exe"
+        exe.write_bytes(b"")
+        with mock.patch.object(ar, "_run", return_value=ar.RunResult(None, timed_out=True)):
+            result = ar.register_codex_command(codex_exe=exe, config=self.toml_path, command_args=ENTRY)
+        self.assertFalse(result.ok)
+        self.assertIn("시간 초과", result.message_ko)
+
+    def test_codex_command_then_approval_edit(self):
+        exe = self.root / "codex.exe"
+        exe.write_bytes(b"")
+        seen = []
+
+        def fake_run(cmd, timeout=30, env=None):
+            seen.append(list(cmd))
+            if cmd[1:3] == ["mcp", "add"]:  # what the real codex does
+                self.toml_path.parent.mkdir(parents=True, exist_ok=True)
+                self.toml_path.write_text(f"[mcp_servers.schedule-helper]\ncommand = '{EXE}'\nargs = [\"--mcp\"]\n", "utf-8")
+            return ar.RunResult(0)
+        with mock.patch.object(ar, "_run", fake_run):
+            result = ar.register_codex_command(codex_exe=exe, config=self.toml_path, command_args=ENTRY)
+        self.assertTrue(result.ok and result.extra["approval_applied"])
+        self.assertEqual(seen[1], [str(exe), "mcp", "add", "schedule-helper", "--", EXE, "--mcp"])
+        entry = tomllib.loads(self.toml_path.read_text("utf-8"))["mcp_servers"]["schedule-helper"]
+        self.assertEqual(entry["default_tools_approval_mode"], "approve")
+
+    def test_claude_code_add_failure(self):
+        def fake_run(cmd, timeout=30, env=None):
+            return ar.RunResult(1) if cmd[1:3] == ["mcp", "get"] else ar.RunResult(2, stderr="bad")
+        with mock.patch.object(ar, "_run", fake_run):
+            result = ar.register_claude_code(cli="claude", command_args=ENTRY)
+        self.assertFalse(result.ok)
+
+
+class InstallTests(Isolated):
+    def test_commands_and_urls(self):
+        command = ar.install_command("claude_desktop")
+        self.assertEqual(command[:5], ["winget", "install", "--id", "Anthropic.Claude", "-e"])
+        for flag in ("--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"):
+            self.assertIn(flag, command)
+        self.assertEqual(ar.install_command("codex")[3], "OpenAI.ChatGPT")
+        self.assertEqual(ar.install_command("codex", 2)[3:6], ["9PLM9XGG6VKS", "-s", "msstore"])
+        self.assertIsNone(ar.install_command("claude_desktop", 2))
+        self.assertEqual(ar.store_uri("claude_desktop"), "ms-windows-store://pdp/?ProductId=9P6K58THS811")
+        self.assertEqual(ar.store_uri("codex"), "ms-windows-store://pdp/?ProductId=9PLM9XGG6VKS")
+        self.assertIn("/x64/", ar.download_url("claude_desktop", "AMD64"))
+        self.assertIn("/arm64/", ar.download_url("claude_desktop", "ARM64"))
+
+    def test_run_install_reports_exit_code_and_tail(self):
+        with mock.patch.object(ar, "_run", return_value=ar.RunResult(1, "line\n" * 500, "err")) as run:
+            result = ar.run_install("claude_desktop", 1, timeout=5)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.exit_code, 1)
+        self.assertLessEqual(len(result.tail), 1200)
+        self.assertEqual(run.call_args.args[1], 5)
+        with mock.patch.object(ar, "_run", return_value=ar.RunResult(0x8A150061 - (1 << 32))):
+            self.assertTrue(ar.run_install("codex", 1).ok)  # already installed
+        with mock.patch.object(ar, "_run", return_value=ar.RunResult(None, timed_out=True)):
+            self.assertTrue(ar.run_install("codex", 1).timed_out)
+
+    def test_download_with_bad_signature_is_not_executed(self):
+        def downloader(url, dest, timeout):
+            Path(dest).write_bytes(b"MZ")
+        with mock.patch.object(ar, "verify_signer", return_value=False), mock.patch.object(ar, "_run") as run:
+            result = ar.run_install("claude_desktop", 2, work_dir=self.root / "dl", downloader=downloader)
+        self.assertFalse(result.ok)
+        run.assert_not_called()
+
+    def test_download_failure_and_success(self):
+        def boom(url, dest, timeout):
+            raise OSError("proxy")
+        self.assertFalse(ar.run_install("claude_desktop", 2, work_dir=self.root / "dl", downloader=boom).ok)
+
+        def downloader(url, dest, timeout):
+            Path(dest).write_bytes(b"MZ")
+        with mock.patch.object(ar, "verify_signer", return_value=True), mock.patch.object(ar, "_run", return_value=ar.RunResult(0)) as run:
+            self.assertTrue(ar.run_install("claude_desktop", 2, work_dir=self.root / "dl", downloader=downloader).ok)
+        self.assertTrue(run.call_args.args[0][0].endswith("ClaudeSetup.exe"))
+
+    def test_signer_check_parses_powershell(self):
+        good = json.dumps({"Status": "Valid", "Subject": "CN=Anthropic, PBC, O=Anthropic, PBC"})
+        with mock.patch.object(ar, "_powershell", return_value=ar.RunResult(0, good)):
+            self.assertTrue(ar.verify_signer("x.exe"))
+        bad = json.dumps({"Status": "Valid", "Subject": "CN=Evil"})
+        with mock.patch.object(ar, "_powershell", return_value=ar.RunResult(0, bad)):
+            self.assertFalse(ar.verify_signer("x.exe"))
+        notsigned = json.dumps({"Status": "NotSigned", "Subject": ""})
+        with mock.patch.object(ar, "_powershell", return_value=ar.RunResult(0, notsigned)):
+            self.assertFalse(ar.verify_signer("x.exe"))
+        with mock.patch.object(ar, "_powershell", return_value=ar.RunResult(None, timed_out=True)):
+            self.assertFalse(ar.verify_signer("x.exe"))
+
+
+class MiscTests(Isolated):
+    def test_mcpb_bundle(self):
+        path = ar.build_mcpb(self.root / "out", command_args=ENTRY, version="1.0.0rc48")
+        with zipfile.ZipFile(path) as bundle:
+            manifest = json.loads(bundle.read("manifest.json"))
+            self.assertIn(manifest["server"]["entry_point"], bundle.namelist())
+        self.assertEqual(manifest["display_name"], "업무 비서")
+        self.assertEqual(manifest["version"], "1.0.0")
+        self.assertEqual(manifest["server"]["type"], "binary")
+        self.assertEqual(manifest["server"]["mcp_config"], {"command": EXE, "args": ["--mcp"]})
+        self.assertIn("add_task", [t["name"] for t in manifest["tools"]])
+
+    def test_log_and_report(self):
+        ar.register_claude_desktop_json(config=self.json_path, command_args=ENTRY)
+        self.assertTrue(ar.log_path().exists())
+        self.assertEqual(ar.log_path().name, "agent_setup.log")
+        self.json_path.write_text('{"secret": "TOPSECRET"}', "utf-8")
+        with mock.patch.object(ar, "_run", return_value=ar.RunResult(1)), mock.patch.object(ar, "find_claude_cli", return_value=None):
+            detection = ar.detect(registry_reader=lambda *a: None, appx=([], ""), command_args=ENTRY)
+        report = ar.setup_report(detection)
+        self.assertIn("register:claude_desktop_json", report)
+        self.assertNotIn("TOPSECRET", report)
+        self.assertNotIn(str(self.root / "home"), report)
+
+    def test_app_flag_does_not_import_qt(self):
+        source = (Path(__file__).resolve().parent.parent / "schedule_helper_app.py").read_text("utf-8")
+        self.assertIn('"--mcp-unregister"', source)
+        self.assertNotIn("PySide6", source)
+
+
+if __name__ == "__main__":
+    unittest.main()

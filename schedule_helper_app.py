@@ -12,6 +12,11 @@ def run():
         from schedule_helper.subscription_probe import main
 
         return main(sys.argv[2:])
+    elif sys.argv[1:2] == ["--mcp-unregister"]:
+        # Called by the uninstaller: no Qt, silent, never fails the uninstall.
+        from schedule_helper.agent_registration import main_unregister
+
+        return main_unregister()
     elif sys.argv[1:2] == ["--quality-capture"]:
         from schedule_helper.quality_runner import main
 
