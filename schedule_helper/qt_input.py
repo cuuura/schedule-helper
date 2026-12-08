@@ -285,10 +285,11 @@ class _AnalysisAttempt:
     habit_defaults: tuple[int | None, str | None, str | None, str | None] | None = None
     source_attempt: threading.Event = field(default_factory=threading.Event)
     engine_override: bool = False
+    trace: object = None
 
 
 def report_analysis(store, attempt, status, *, received=False, error=None, registered_count=None):
-    from .ai_diagnostics import record
+    from .ai_diagnostics import record, record_attempt
 
     observed = not attempt.engine_override and attempt.selection[0] in (CLAUDE, CODEX)
     sent = attempt.source_attempt.is_set() if observed else None
@@ -304,7 +305,11 @@ def report_analysis(store, attempt, status, *, received=False, error=None, regis
     record(store, attempt.selection[0], "analysis", status=status, phase=phase,
            source_attempted=sent, receipt_received=received,
            cli_version=getattr(error, "cli_version", None), isolation_check=getattr(error, "isolation_check", None),
-           registered_count=registered_count)
+           registered_count=registered_count, rejected_name=attempt.trace.rejected_name)
+    attempt.trace.version(getattr(error, "cli_version", None))
+    attempt.trace.mark("done")
+    record_attempt(store, attempt.trace, outcome=status, source_attempted=sent,
+                   isolation_check=getattr(error, "isolation_check", None))
 
 
 def finish_analysis(store, attempt, raw, error):

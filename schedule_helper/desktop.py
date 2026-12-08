@@ -650,6 +650,9 @@ class Workspace(QMainWindow):
 
         if self._workspace_reset_active:
             return False
+        if self.analyses.running():
+            QMessageBox.information(self, "업무 데이터 초기화", self._workspace_reset_blocker())
+            return False
         try:
             commands = CommandService(self.store)
             row = commands.request_workspace_reset() if question is None else commands.request_workspace_reset(question)
@@ -665,6 +668,8 @@ class Workspace(QMainWindow):
         return True
 
     def _workspace_reset_blocker(self):
+        if self.analyses.running():
+            return "백그라운드에서 분석 중인 자료가 있습니다. 분석이 끝나면 결과 알림을 확인한 뒤 다시 시도하세요."
         quick = self.dialog
         if quick and (quick.isVisible() or quick.attempt is not None or quick.attachment_job is not None):
             return "빠른 입력의 분석·첨부를 마친 뒤 창을 닫고 다시 확인하세요."

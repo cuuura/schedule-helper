@@ -172,3 +172,20 @@ class BackgroundRegistration(unittest.TestCase):
         self.app.processEvents()
         self.finish()
         self.assertEqual(self.window.result_notices[-1].kind, "registered")
+
+    def test_background_run_records_the_attempt_diagnostics(self):
+        from schedule_helper.ai_diagnostics import read_attempts
+        self.submit()
+        self.finish()
+        attempt = read_attempts(self.store)[0]
+        self.assertEqual((attempt["outcome"], attempt["registered"], attempt["review"]), ("complete", 1, 0))
+        self.assertIn("validation", attempt["durations"])
+
+    def test_workspace_reset_waits_for_a_running_analysis(self):
+        self.submit()
+        with patch.object(QMessageBox, "information") as notice:
+            self.assertFalse(self.window.request_workspace_reset())
+        self.assertIn("분석 중", notice.call_args.args[2])
+        self.assertIn("분석 중", self.window._workspace_reset_blocker())
+        self.finish()
+        self.assertEqual(self.window._workspace_reset_blocker(), "")
