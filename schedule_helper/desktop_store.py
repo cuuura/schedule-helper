@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sqlite3
 import tempfile
@@ -17,12 +18,11 @@ from ._desktop_schema import (
     PROPOSAL_CATEGORIES_SCHEMA, workspace_schema_plan,
 )
 from .deadline_evidence import date_grounded, ground_details, normalize_details, omitted_deadline_cue, requires_date_confirmation
-from .task_chat import TaskChatStore
 from .workspace_settings import TASK_NOTIFICATION_PREFIX, settings_table, write_setting
 from . import attachments
 from .workspace_metadata import (
     SEED_CATEGORIES, WorkspaceMetadata, attach_work_group, ensure_workspace_metadata, group_proposal_fields,
-    has_workspace_metadata, save_habit_request, store_group_proposals, store_habit_defaults,
+    has_workspace_metadata, store_group_proposals, store_habit_defaults,
 )
 from .habit_learning import has_habit_learning
 from .task_recommendations import (
@@ -37,13 +37,13 @@ MAX_DOCUMENTS = 4
 MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 MAX_SOURCE_TEXT = 8_000
 MAX_MEMO = 2_000
-MAX_RECEIPT_BYTES = 64 * 1024
 MAX_AI_CATEGORIES = 32
 
 _STATUS = {"할 일", "하는 중", "기다리는 중"}
 _COMPLETE = "끝남"
 _WAITING = "기다리는 중"
 _DATE_STATUS = ("none", "explicit", "inferred", "unreadable")
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
@@ -136,7 +136,7 @@ def _text_already_in(original: str, text: str) -> bool:
                              or any(wanted == _same_words(block) for block in re.split(r"\n\s*\n", original)))
 
 
-class DesktopStore(TaskChatStore, WorkspaceMetadata):
+class DesktopStore(WorkspaceMetadata):
     """Open a native desktop database without changing the legacy verification CLI."""
 
     def __init__(self, path: str | Path, *, read_only: bool = False, product_profile: bool = False,
@@ -331,15 +331,6 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
         return row[0] if row is not None else default
 
     def set_setting(self, key: str, value: str | None) -> None:
-        if key == "ai_engine":
-            from .ai_selection import write_engine_setting
-
-            if self._connection.in_transaction:
-                write_engine_setting(self._connection, value)
-            else:
-                with self._write() as connection:
-                    write_engine_setting(connection, value)
-            return
         if not key.startswith(TASK_NOTIFICATION_PREFIX):
             write_setting(self._connection, key, value)
             return
@@ -889,93 +880,6 @@ class DesktopStore(TaskChatStore, WorkspaceMetadata):
             """, (task_id,)
         )]
 
-    def save_receipt(self, source_id: int, response: str, expected_revision: int | None = None,
-                     review_mode: int = 0, *, habit_defaults=None, codex_wire=False) -> bool:
-        if review_mode not in (0, 1, 2):
-            raise ValueError("AI 등록 확인 방식을 선택하세요.")
-        if not isinstance(response, str) or "\0" in response or len(response.encode("utf-8")) > MAX_RECEIPT_BYTES:
-            raise ValueError("AI 응답 저장 한도를 넘었습니다.")
-        with self._write() as connection:
-            self._discard_stale_receipt(connection, source_id)
-            stored = connection.execute(
-                """
-                INSERT INTO ai_registration_receipts(request_id,revision,review_mode,response)
-                SELECT id,revision,?,? FROM ai_registration_requests r
-                WHERE id=? AND state='pending' AND (? IS NULL OR revision=?)
-                    AND NOT EXISTS (SELECT 1 FROM ai_registration_receipts a WHERE a.request_id=r.id)
-                """, (review_mode, response, source_id, expected_revision, expected_revision)
-            ).rowcount == 1
-            if stored and codex_wire:
-                columns = {row[1] for row in connection.execute("PRAGMA table_info(ai_registration_receipts)")}
-                if "codex_wire" not in columns:
-                    connection.execute("ALTER TABLE ai_registration_receipts ADD COLUMN codex_wire INTEGER "
-                                       "NOT NULL DEFAULT 0 CHECK(codex_wire IN (0,1))")
-                connection.execute("UPDATE ai_registration_receipts SET codex_wire=1 WHERE request_id=?", (source_id,))
-            if stored:
-                save_habit_request(connection, source_id, habit_defaults)
-            return stored
-
-    @staticmethod
-    def _discard_stale_receipt(connection, source_id: int) -> None:
-        connection.execute(
-            """
-            DELETE FROM ai_registration_receipts WHERE request_id=? AND NOT EXISTS (
-                SELECT 1 FROM ai_registration_requests r WHERE r.id=ai_registration_receipts.request_id
-                    AND r.state='pending' AND r.revision=ai_registration_receipts.revision
-            )
-            """, (source_id,)
-        )
-
-    def mark_analysis_failed(self, source_id: int, expected_revision: int | None = None) -> bool:
-        return self._connection.execute(
-            "UPDATE ai_registration_requests SET failed=1 WHERE id=? AND state='pending' "
-            "AND (? IS NULL OR revision=?)", (source_id, expected_revision, expected_revision)
-        ).rowcount == 1
-
-    def replay_receipt(self, source_id: int, expected_revision: int | None = None) -> str:
-        from .claude import ClaudeError, parse_receipt
-
-        with self._write() as connection:
-            self._discard_stale_receipt(connection, source_id)
-            columns = {item[1] for item in connection.execute("PRAGMA table_info(ai_registration_receipts)")}
-            wire_flag = "a.codex_wire" if "codex_wire" in columns else "0"
-            row = connection.execute(
-                f"""
-                SELECT CAST(a.response AS BLOB) AS wire_bytes,a.review_mode,{wire_flag} AS codex_wire FROM ai_registration_receipts a
-                JOIN ai_registration_requests r ON r.id=a.request_id AND r.revision=a.revision
-                WHERE r.id=? AND r.state='pending' AND (? IS NULL OR r.revision=?)
-                """, (source_id, expected_revision, expected_revision)
-            ).fetchone()
-            if row is None:
-                return "missing"
-            try:
-                raw = row["wire_bytes"].decode("utf-8")
-                if row["codex_wire"]:
-                    from .codex_registration import parse_saved_receipt
-                    parsed = parse_saved_receipt(raw, lenient=True)
-                else:
-                    parsed = parse_receipt(raw, lenient=True)
-                proposals = _normalize_proposals(parsed["tasks"])
-                suggestion, reason = _response_metadata(parsed)
-            except (ClaudeError, ValueError, TypeError, KeyError, UnicodeError):
-                disposition = "rejected"
-            else:
-                if proposals or reason is not None:
-                    self._persist_response(connection, source_id, proposals, suggestion, reason, row["review_mode"],
-                                           dropped=parsed.get("dropped"))
-                    return "applied"
-                disposition = "no_proposals"
-            connection.execute("UPDATE ai_registration_requests SET failed=1 WHERE id=?", (source_id,))
-            connection.execute("DELETE FROM ai_registration_receipts WHERE request_id=?", (source_id,))
-            save_habit_request(connection, source_id, None)
-            return disposition
-
-    def replay_pending_receipts(self) -> dict[int, str]:
-        source_ids = [row[0] for row in self._connection.execute(
-            "SELECT request_id FROM ai_registration_receipts ORDER BY request_id"
-        )]
-        return {source_id: self.replay_receipt(source_id) for source_id in source_ids}
-
     def restore_inconclusive_reviews(self) -> None:
         """Older builds could leave an empty result in the review queue."""
         with self._write() as connection:
@@ -1375,12 +1279,7 @@ def _has_column(connection, table, column):
 def _receipt_lines(raw, codex_wire):
     """Titles and due dates of a saved, never replayed AI response; the raw start is kept when it cannot be read."""
     try:
-        if codex_wire:
-            from .codex_registration import parse_saved_receipt
-            parsed = parse_saved_receipt(raw, lenient=True)
-        else:
-            from .claude import parse_receipt
-            parsed = parse_receipt(raw, lenient=True)
+        parsed = json.loads(raw)
         rows = [f"- {item['title']} (마감 {item.get('due_date') or '없음'})" for item in parsed["tasks"]]
         return rows or ["- 저장된 AI 응답에 업무 제안이 없었음"]
     except Exception:
@@ -1415,27 +1314,6 @@ def _normalize_proposals(proposals: Iterable[Mapping]) -> list[
         section = group_proposal_fields(proposal.get("group_label"), proposal.get("group_evidence"))
         results.append((title, due, status, evidence, details, category, section, normalize_schedule(proposal.get("schedule"))))
     return results
-
-
-def _response_metadata(parsed: Mapping):
-    document = parsed.get("document")
-    if document is not None:
-        document = (
-            _bounded(document["number"], 160, "문서 번호", nonempty=True).strip() if document["number"] is not None else None,
-            _bounded(document["sender"], 160, "발신처", nonempty=True).strip() if document["sender"] is not None else None,
-            _date(document["issued"]),
-            _bounded(document["evidence"], 300, "문서 근거", nonempty=True).strip(),
-        )
-        if document[:3] == (None, None, None):
-            raise ValueError("문서 식별 제안을 확인하세요.")
-    reason = parsed.get("no_action_required")
-    if reason is not None:
-        if isinstance(reason, Mapping):
-            reason = reason["reason"]
-        reason = _bounded(reason, 300, "참고 사유", nonempty=True).strip()
-        if parsed["tasks"]:
-            raise ValueError("참고 자료에는 등록 제안을 함께 둘 수 없습니다.")
-    return document, reason
 
 
 def _documents(documents: Iterable[Mapping]) -> list[dict]:

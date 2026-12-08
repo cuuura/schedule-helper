@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from schedule_helper.command_store import CommandService, set_review_mode
+from schedule_helper.command_store import CommandService
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.planning import PlanningStore
 
@@ -21,10 +21,9 @@ class WorkspaceResetCommandTests(unittest.TestCase):
         self.source = self.store.create_source('확인할 시험 원본')
         self.store.set_setting('work_end', '17:15')
 
-    def test_each_mode_enqueues_once_requires_permanent_confirmation_and_can_be_dismissed(self):
-        for mode in ('confirm', 'risk', 'auto'):
-            with self.subTest(mode=mode):
-                set_review_mode(self.store, mode)
+    def test_request_enqueues_once_requires_permanent_confirmation_and_can_be_dismissed(self):
+        for attempt in range(2):
+            with self.subTest(attempt=attempt):
                 review = self.commands.request_workspace_reset('업무 데이터 전체를 초기화해 주세요.')
                 again = self.commands.request_workspace_reset()
                 self.assertEqual(review['id'], again['id'])
@@ -49,26 +48,11 @@ class WorkspaceResetCommandTests(unittest.TestCase):
                 self.commands.request_workspace_reset(text)
         self.assertFalse(self.commands.pending())
 
-    def test_model_reset_cannot_create_an_approval_or_apply_a_sibling(self):
-        set_review_mode(self.store, 'auto')
-        for text in ('업무 데이터 초기화', '새 업무 예산 검토 추가해 줘', '이 공문을 요약해 줘'):
-            with self.subTest(text=text):
-                request = self.commands.begin(text)
-                result = self.commands.save(request['id'], dict(schema_version=1, request_id=request['request_key'], operations=[
-                    dict(id='reset', action='RESET_WORKSPACE', payload={}),
-                    dict(id='create', action='CREATE_TASK', payload={'title': '예산 검토'}),
-                ]))
-                self.assertEqual((result['applied'], result['pending']), (0, 0))
-                self.assertIsNone(self.commands.review(request['id']))
-        self.assertEqual(len(self.store.tasks()), 1)
-
-    def test_policy_and_engine_aba_invalidate_approval_without_creating_backup(self):
+    def test_a_changed_workspace_invalidates_approval_without_creating_backup(self):
         from schedule_helper.command_store import WorkspaceResetStale
 
-        self.store.set_setting('ai_engine', 'claude-code')
         review = self.commands.request_workspace_reset()
-        self.store.set_setting('ai_engine', 'codex')
-        self.store.set_setting('ai_engine', 'claude-code')
+        self.store.add_manual('승인 뒤에 추가한 업무')
         with self.assertRaises(WorkspaceResetStale):
             self.commands.apply(review['id'], review['fingerprint'], permanent=True)
         self.assertEqual(self.store.tasks()[0]['id'], self.task)
@@ -76,11 +60,6 @@ class WorkspaceResetCommandTests(unittest.TestCase):
         fresh = self.commands.request_workspace_reset()
         self.assertNotEqual(review['id'], fresh['id'])
         self.assertEqual(len(self.commands.pending()), 1)
-        old_mode = self.store.get_setting('command_review_mode', 'risk')
-        set_review_mode(self.store, 'confirm')
-        set_review_mode(self.store, old_mode)
-        with self.assertRaises(WorkspaceResetStale):
-            self.commands.apply(fresh['id'], fresh['fingerprint'], permanent=True)
 
     def test_backup_failure_leaves_review_retryable_and_success_is_atomic_and_recoverable(self):
         from schedule_helper.command_store import WorkspaceResetBackupError
@@ -124,18 +103,18 @@ class WorkspaceResetCommandTests(unittest.TestCase):
             self.assertEqual(commands.apply(replacement['id'], replacement['fingerprint'], permanent=True), 1)
             self.assertFalse(store.sources())
 
-    def test_late_response_from_an_older_agent_selection_cannot_auto_apply(self):
-        self.store.set_setting('ai_engine', 'claude-code')
-        request = self.commands.begin('보존할 시험 업무 완료해 줘', [self.task])
-        self.assertTrue(self.commands.record_receipt(request['id'], dict(schema_version=1, request_id=request['request_key'],
-                        operations=[dict(id='done', action='SET_STATUS', target='t1', payload={'status': 'DONE'})])))
-        self.store.set_setting('ai_engine', 'codex')
-        self.store.set_setting('ai_engine', 'claude-code')
+    def test_resume_closes_leftover_chat_batches_but_keeps_the_pending_reset(self):
+        review = self.commands.request_workspace_reset()
+        with self.store._write() as db:
+            db.execute("INSERT INTO command_batches(request_key,question,targets,mode,state,created_utc) "
+                       "VALUES ('legacy-chat','예전 대화 요청','{}','risk','review','2026-01-01T00:00:00+00:00')")
+        self.assertEqual(len(self.commands.pending()), 2)
         with DesktopStore(self.path) as reopened:
             commands = CommandService(reopened)
             commands.resume()
-            self.assertIsNone(reopened.tasks()[0]['completed_utc'])
-            self.assertFalse(commands.pending())
+            self.assertEqual([item['id'] for item in commands.pending()], [review['id']])
+            self.assertEqual(reopened.tasks()[0]['id'], self.task)
+
 
     def test_locked_file_cleanup_stays_pending_after_committed_reset_and_can_retry(self):
         from schedule_helper import attachments

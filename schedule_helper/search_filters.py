@@ -1,6 +1,6 @@
 """Validate read-only search conditions used by both local and AI entry points."""
-from datetime import date, datetime, timedelta, timezone
-import json
+from datetime import date
+
 
 STATUS_CHOICES = ("할 일", "하는 중", "기다리는 중", "끝남", "취소", "보관")
 DATE_FIELDS = {"created": "등록일", "due": "실제 마감일", "completed": "완료일", "received": "원본 접수일"}
@@ -56,31 +56,3 @@ def validate_filters(query, category, status, priority, first, last, date_field)
         raise ValueError("검색 종료일은 시작일보다 앞설 수 없습니다.")
 
 
-def parse_filter_reply(value, categories):
-    if not isinstance(value, dict) or set(value) != _KEYS | {"intent", "clarification"} or value["intent"] != "QUERY_LOCAL":
-        raise ValueError("읽기 전용 검색 조건을 확인하지 못했습니다.")
-    validate_filters(**{key: value[key] for key in _KEYS})
-    if value["category"] is not None and value["category"] not in categories:
-        raise ValueError("검색에 사용한 업무 구분이 없습니다.")
-    if not isinstance(value["clarification"], str) or len(value["clarification"]) > 300 or "\0" in value["clarification"]:
-        raise ValueError("검색 조건 확인 문구가 올바르지 않습니다.")
-    return value
-
-
-def propose_filters(question, categories, *, cancel=None, transmission_guard=None):
-    from .claude import _read_object, _run_request
-
-    data = json.dumps({"question": question, "categories": categories,
-                       "today_kst": datetime.now(timezone(timedelta(hours=9))).date().isoformat()}, ensure_ascii=False)
-    instructions = (
-        'Translate the Korean question into read-only local search filters. Use no tools, SQL, IDs, file paths or changes. '
-        'Return exactly {"intent":"QUERY_LOCAL","query":"","category":null,"status":null,"priority":null,'
-        '"first":null,"last":null,"date_field":"created","clarification":""}. '
-        'Use a short substring keyword for query and category only from categories. '
-        'Status must be one of 할 일, 하는 중, 기다리는 중, 끝남, 취소, 보관 or null. '
-        'Priority is 0 normal, 1 important, 2 very important, 3 low or null. Dates are YYYY-MM-DD or null. '
-        'date_field is created, due, completed, or received for source receipt day. Resolve relative dates against today_kst. '
-        'If a condition is ambiguous, ask a short question in clarification instead of inventing it.'
-    )
-    return parse_filter_reply(_read_object(_run_request(data, (), 60.0, cancel, instructions,
-                                                       transmission_guard=transmission_guard)), categories)

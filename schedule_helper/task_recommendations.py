@@ -2,7 +2,7 @@
 from datetime import date, datetime, timedelta
 import re
 
-from .deadline_evidence import _CALENDAR_CUE, _DATE, _flat, _quote
+from .deadline_evidence import _DATE, _flat, _quote
 from . import relative_dates
 
 _PERIOD = ('period_start', 'period_end', 'period_evidence')
@@ -15,10 +15,6 @@ _RELATIVE_WEEK = re.compile(r'금주\s*중|이번\s*주\s*(?:중|까지)|다음\
 _RANGE = re.compile(r'기간|부터.*까지|[~～〜–—]')
 _SHARED_YEAR_END = re.compile(r'\s*(?:부터|[~～〜–—])\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일(?!\d)')
 _REVOKED = re.compile(r'취소|철회|무효|미정|추후|별도\s*안내')
-_AUTO_SEPARATOR = re.compile(r'\s*(?:부터|[~～〜–—])\s*')
-_AUTO_CONFLICT = re.compile(r'또는|혹은|아니면|대체|변경|정정|연기|잠정|예정|미확정|상황에\s*따라|확인\s*(?:한\s*)?후')
-_AUTO_OTHER_TIMING = re.compile(r'기한|마감|[0-9]+\s*일(?:까지|부터)|[0-9]+\s*시(?:\s*[0-9]+\s*분)?|오전|오후')
-_AUTO_HEADER = re.compile(r'^(?:발신(?:처)?|수신(?:처)?|문서\s*번호|공문\s*번호|시행\s*일(?:자)?)\s*[:：]')
 _OPTIONALS = {
     'ai_registration_schedules': ('request_id','position',*_BASE_FIELDS),
     'task_recommendations': ('task_id','source_id',*_BASE_FIELDS),
@@ -124,47 +120,6 @@ def _verified_period(schedule, title, originals, created, calendar):
         return None
 
 
-def auto_period_grounded(proposal, originals, *, memo='', reference=None):
-    """Allow only a single literal period, without a competing temporal claim."""
-    schedule = proposal.get('schedule') or {}
-    if proposal['date_status'] != 'none' or set(schedule) != set(_PERIOD):
-        return False
-    quote = schedule['period_evidence']
-    if _RELATIVE_WEEK.search(quote) or _verified_period(schedule, proposal['title'], originals, reference, None) is None:
-        return False
-    dates = list(_DATE.finditer(quote))
-    if not dates and reference is not None and relative_dates.resolve_period(quote, reference):
-        # A year-less range or day (12.21~12.23, 12.28 하루만): the whole quotation is the one temporal mention.
-        dates, end, quote = [re.match(r'', quote)], len(quote), quote
-    elif len(dates) == 2:
-        separator = _AUTO_SEPARATOR.fullmatch(quote[dates[0].end():dates[1].start()])
-        end = dates[1].end()
-        if not separator or (separator[0].strip() == '부터' and not quote[end:].lstrip().startswith('까지')):
-            return False
-    elif len(dates) == 1:
-        end = dates[0].end()
-        if schedule['period_start'] != schedule['period_end']:
-            shared = _SHARED_YEAR_END.match(quote, end)
-            if not shared or ('부터' in shared[0] and not quote[shared.end():].lstrip().startswith('까지')):
-                return False
-            end = shared.end()
-    else:
-        return False
-    # Check the full retained material, including qualifiers beyond the model's quote.
-    mention = quote[dates[0].start():end]
-    normalized = [_flat(line) for original in originals for line in original.splitlines()]
-    if any(_REVOKED.search(line) or _AUTO_CONFLICT.search(line) for line in normalized):
-        return False
-    lines = [line for line in normalized if not _AUTO_HEADER.match(line)]
-    if sum(line.count(mention) for line in lines) != 1:
-        return False
-    # A user memo can require review, while grounding still comes from retained source text.
-    lines.append(_flat(memo))
-    residual = '\n'.join(line.replace(mention, '', 1) for line in lines)
-    return not (_REVOKED.search(residual) or _AUTO_CONFLICT.search(residual) or _RELATIVE_WEEK.search(residual)
-                or _DATE.search(residual) or _CALENDAR_CUE.search(residual) or _AUTO_OTHER_TIMING.search(residual))
-
-
 def _has(db, name):
     return db.execute('SELECT 1 FROM sqlite_master WHERE type=\'table\' AND name=?', (name,)).fetchone() is not None
 
@@ -268,19 +223,6 @@ def adopt_schedule(db, task_id, source_id, proposal, actual_due):
     updates = ','.join(f'{field}=excluded.{field}' for field in ('source_id', *_FIELDS))
     db.execute(f'''INSERT INTO task_recommendations VALUES (?,?,{",".join("?" * len(_FIELDS))})
         ON CONFLICT(task_id) DO UPDATE SET {updates}''', (task_id, source_id, *(schedule.get(field) for field in _FIELDS)))
-
-
-def auto_schedule_unchanged(db, task_id, source_id, position):
-    expected = db.execute(f'SELECT {_select(db, "ai_registration_schedules")} FROM ai_registration_schedules '
-                          'WHERE request_id=? AND position=?',
-                          (source_id, position)).fetchone() if _has(db, 'ai_registration_schedules') else None
-    actual = db.execute(f'SELECT source_id,{_select(db, "task_recommendations")} FROM task_recommendations WHERE task_id=?',
-                        (task_id,)).fetchone() if _has(db, 'task_recommendations') else None
-    if expected is None:
-        return actual is None
-    # Extraction-only retention clears both quotes and the recommendation's source key.
-    origin = source_id if expected['period_evidence'] else None
-    return actual is not None and tuple(actual) == (origin, *expected)
 
 
 def select_task_schedule(db):

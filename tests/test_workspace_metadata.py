@@ -130,36 +130,6 @@ class WorkspaceMetadataTests(unittest.TestCase):
         self.assertEqual([(g["title"], [item["title"] for item in g["tasks"]], g["sources"]) for g in groups],
                          [("정산 안내", ["예산 보고서 제출"], [source]), ("장비 확인", ["점검표 회신"], [source])])
 
-    def test_receipt_habit_defaults_are_bound_before_restart_and_do_not_change_actual_deadline(self):
-        import json
-
-        source = self.store.create_source("교재 결과보고서 제출 마감 2030-12-31")
-        first = self.store.save_habit("reminder_start", "교재", "2")
-        self.store.save_habit("default_clock", "교재", "09:30")
-        raw = json.dumps({"tasks": [dict(title="교재 결과보고서 제출", due_date="2030-12-31",
-                                        date_status="explicit", date_evidence="마감 2030-12-31")]})
-        self.assertTrue(self.store.save_receipt(source, raw, expected_revision=0, habit_defaults=(2, "09:30")))
-        self.store.save_habit("reminder_start", "교재", "4", habit_id=first, expected_revision=1)
-        with DesktopStore(self.path) as reopened:
-            self.assertEqual(reopened.replay_receipt(source), "applied")
-            self.assertEqual(reopened.approve(source, [0]), 1)
-            task = reopened.tasks()[0]
-            self.assertEqual((task["due"], task["due_time"], task["habit_start_days"], task["habit_clock"]),
-                             ("2030-12-31", None, 2, "09:30"))
-
-    def test_mixed_source_habit_cannot_change_unrelated_siblings(self):
-        import json
-
-        titles = ("교재 보고서 제출", "시설 점검표 제출")
-        source = self.store.create_source("\n".join(title + " 마감 2030-12-31" for title in titles))
-        response = json.dumps({"tasks": [dict(title=title, due_date="2030-12-31", date_status="explicit",
-                                               date_evidence="마감 2030-12-31") for title in titles]})
-        self.assertTrue(self.store.save_receipt(source, response, habit_defaults=(2, "09:30", "교재", "교재")))
-        self.assertEqual(self.store.replay_receipt(source), "applied")
-        self.assertEqual(self.store.approve(source, [0, 1]), 2)
-        self.assertEqual([(task["habit_start_days"], task["habit_clock"]) for task in self.store.tasks()],
-                         [(2, "09:30"), (None, None)])
-
     def test_repeated_explicit_corrections_are_scanned_and_approved_once_with_undo(self):
         from schedule_helper.operations import save_details
 

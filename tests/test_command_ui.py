@@ -12,7 +12,6 @@ try:
 except ImportError:
     QApplication = None
 
-from schedule_helper import claude
 from schedule_helper.desktop_store import DesktopStore
 
 

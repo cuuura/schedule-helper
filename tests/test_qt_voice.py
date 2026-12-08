@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from contextlib import ExitStack
 from threading import Event
+
+import legacy_ai_fixtures
 from time import monotonic
 from unittest.mock import patch
 
@@ -145,7 +147,7 @@ class VoiceCorrectionTests(unittest.TestCase):
         saved = self.store.source(dialog.source_id)
 
         def late_receipt(*_):
-            self.assertTrue(self.store.save_receipt(dialog.source_id, '{"tasks":[]}', saved["revision"]))
+            self.assertTrue(legacy_ai_fixtures.save_receipt(self.store, dialog.source_id, '{"tasks":[]}', saved["revision"]))
             return "저장할 수 없는 교정", True
 
         with patch.object(QInputDialog, "getMultiLineText", side_effect=late_receipt):

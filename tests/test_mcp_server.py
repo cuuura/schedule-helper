@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 import time
 from unittest import TestCase, mock, skipIf
 
+import legacy_ai_fixtures
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.mcp_server import McpServer, TOOLS
 
@@ -556,11 +557,11 @@ class LegacyMigrationTests(Base):
             self.assertTrue(store.save_proposals(partial, [proposal, dict(proposal, title="제출 서류 점검", due_date="2026-12-19")]))
             self.assertTrue(store.register_source_manually(partial, "제출 서류 준비", "2026-12-18", position=0))
             failed = store.create_source("실패한 분석")
-            self.assertTrue(store.mark_analysis_failed(failed))
+            self.assertTrue(legacy_ai_fixtures.mark_analysis_failed(store, failed))
             receipt = store.create_source("응답만 저장됨 12월 20일")
-            self.assertTrue(store.save_receipt(receipt, raw, review_mode=1))
+            self.assertTrue(legacy_ai_fixtures.save_receipt(store, receipt, raw, review_mode=1))
             broken = store.create_source("깨진 응답")
-            self.assertTrue(store.save_receipt(broken, "not json at all", review_mode=1))
+            self.assertTrue(legacy_ai_fixtures.save_receipt(store, broken, "not json at all", review_mode=1))
             plain = store.create_source("그냥 입력함")
             return dict(ready=ready, partial=partial, failed=failed, receipt=receipt, broken=broken, plain=plain)
 

@@ -13,7 +13,6 @@ _RELATIVE = re.compile(
     r"(?P<word>오늘|내일|모레)|(?P<week>이번|금|다음|담|차)\s*주\s*(?P<day>[" + _WEEKDAYS + r"])요일"
 )
 _YEARLESS = re.compile(r"(?<![\d.])(\d{1,2})\s*(?:[./]\s*|월\s*)(\d{1,2})(?:\s*일)?(?![\d])")
-_SPLIT = re.compile(r"하고|그리고|이고|하며|[,;，；]")
 _CUE = re.compile(r"까지|마감|기한|이내|내로")
 _RANGE_MARK = re.compile(r"\s*(?:~|～|〜|–|—|-|부터)\s*")
 _ONE_DAY = re.compile(r"하루(?:만)?|당일|단일")
@@ -129,27 +128,6 @@ def _has_terms(title, text, *, majority=False):
     return bool(terms) and (hits * 2 >= len(terms) if majority else hits == len(terms))
 
 
-def inferred_grounded(title, due, originals, reference):
-    """The inferred deadline is the one relative or year-less date the app computes in the clause of this task."""
-    if reference is None:
-        return False
-    try:
-        wanted = date.fromisoformat(due)
-    except (TypeError, ValueError):
-        return False
-    if wanted < reference:
-        return False
-    for original in originals:
-        for line in original.splitlines():
-            for clause in _SPLIT.split(_flat(line)):
-                if not _CUE.search(clause) or not _has_terms(title, clause, majority=True) or _DATE.search(clause):
-                    continue
-                spans = mentions(clause, reference)
-                if len(spans) == 1 and spans[0][1] == wanted:
-                    return True
-    return False
-
-
 def clock_from_quote(quote):
     """The one clock time a quotation names under the working-day rule, or None.
 
@@ -174,58 +152,6 @@ def clock_from_quote(quote):
     if hour >= 24:
         return None
     return f"{hour:02}:{minute:02}"
-
-
-def explicit_grounded(title, due, evidence, originals):
-    """An explicit full date whose quote sits in a deadline phrase of the source and belongs to this task.
-
-    The title is not copied from the source by a model, so it is not required to appear verbatim. Instead the date must
-    be the source's only deadline, or the title words must be found in the lines around the deadline.
-    """
-    from .deadline_evidence import (
-        _CLAUSE, _DUE_PREFIX, _DUE_SUFFIX, _NON_DUE_PREFIX, _REVOKED, _UNSPECIFIED, date_grounded,
-    )
-    from .task_chat import _mentioned_dates
-
-    quote = _flat(evidence or "")
-    tokens = list(_DATE.finditer(quote))
-    if len(tokens) != 1:
-        return False
-    try:
-        if date(*map(int, tokens[0].groups())).isoformat() != due:
-            return False
-    except ValueError:
-        return False
-    if date_grounded(due, evidence, originals, title=title):
-        return True
-    deadlines, hit = set(), None
-    terms = [term for term in _terms(title) if len(term) > 1]
-    for original in originals:
-        lines = [_flat(line) for line in original.splitlines()]
-        for index, row in enumerate(lines):
-            # Another line saying this very task has no date yet, or was withdrawn, outweighs a nearby date.
-            squeezed = "".join(row.casefold().split())
-            if (_UNSPECIFIED.search(row) or _REVOKED.search(row)) and any(
-                    term in squeezed for term in terms) and not _DATE.search(row):
-                return False
-            for token in _DATE.finditer(row):
-                before = _CLAUSE.split(row[:token.start()])[-1]
-                after = _CLAUSE.split(row[token.end():])[0]
-                if _REVOKED.search(before + " " + after) or _UNSPECIFIED.search(before + " " + after):
-                    continue
-                if _NON_DUE_PREFIX.search(before) or not (_DUE_PREFIX.search(before) or _DUE_SUFFIX.match(after)):
-                    continue
-                try:
-                    day = date(*map(int, token.groups())).isoformat()
-                except ValueError:
-                    continue
-                deadlines.add(day)
-                if day == due and quote in row and set(_mentioned_dates(before + " " + after)) <= {due}:
-                    context = " ".join(lines[max(0, index - 2):index + 1])
-                    hit = hit or (_has_terms(title, context),)
-    if hit is None:
-        return False
-    return deadlines == {due} or hit[0]
 
 
 def clause_date(title, quote, originals, reference):

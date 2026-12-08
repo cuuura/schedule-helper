@@ -4,11 +4,9 @@ import json
 import re
 import unicodedata
 
-from .command_intent import explicit_user_text
 from .workspace_settings import TASK_NOTIFICATION_PREFIX, settings_table, write_setting
 
 
-_REQUEST = re.compile(r"(?:(.+?)\s+)?영구\s*삭제(?:\s*해\s*(?:줘요?|주세요|주십시오))?\s*[.!。]*$")
 _DEPENDENTS = {"annual_decisions": "task_id", "annual_source_conversions": "task_id", "recurrence_occurrences": "task_id",
                "recurrence_slots": "task_id", "habit_reminder_occurrences": "task_id", "habit_evidence": "task_id",
                "task_plan": "anchor_task"}
@@ -16,21 +14,6 @@ _DEPENDENTS = {"annual_decisions": "task_id", "annual_source_conversions": "task
 
 def _name(text):
     return "".join(char for char in unicodedata.normalize("NFKC", text).casefold() if char.isalnum())
-
-
-def is_delete_request(question):
-    return "\n" not in question and bool(explicit_user_text(question) and _REQUEST.fullmatch(question.strip()))
-
-
-def explicit_delete(question, title):
-    if not is_delete_request(question):
-        return False
-    match = _REQUEST.fullmatch(question.strip())
-    subject = (match[1] or "").strip()
-    if _name(subject) in {"", "업무", "업무를", "이업무", "이업무를", "선택한업무", "선택한업무를"}:
-        return True
-    subject = re.sub(r"\s+업무(?:를|을)?$|[을를]$", "", subject).strip(" '‘’\"“”")
-    return bool(_name(title) and _name(subject) == _name(title))
 
 
 def _table(db, name):

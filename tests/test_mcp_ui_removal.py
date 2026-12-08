@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, mock, skipIf
 
+import legacy_ai_fixtures
 from schedule_helper.desktop_store import DesktopStore
 
 try:
@@ -159,7 +160,7 @@ class InboxTabTests(Base):
     def test_two_tabs_and_every_unfinished_state_waits_under_처리_대기(self):
         pending = self.store.create_source("대기 중인 자료")
         failed = self.store.create_source("예전에 분석에 실패한 자료")
-        self.store.mark_analysis_failed(failed, self.store.source(failed)["revision"])
+        legacy_ai_fixtures.mark_analysis_failed(self.store, failed, self.store.source(failed)["revision"])
         ready = self.store.create_source("예전에 제안이 나온 자료")
         with self.store._write() as db:
             db.execute("UPDATE ai_registration_requests SET state='ready' WHERE id=?", (ready,))

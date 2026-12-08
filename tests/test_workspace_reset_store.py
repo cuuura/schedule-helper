@@ -29,7 +29,11 @@ class WorkspaceResetStorageTests(TestCase):
         task = self.store.add_manual("지울 업무")
         draft = self.store.create_source("지울 미처리 원본")
         history = planning.start_history_draft("지울 업무일지")
-        pending = commands.begin("지울 대화", [task])
+        with self.store._write() as db:
+            from schedule_helper.command_store import _ensure
+            _ensure(db)
+            pending = db.execute("INSERT INTO command_batches(request_key,question,targets,mode,state,created_utc) "
+                                 "VALUES ('old-chat','지울 대화','{}','risk','applied','2026-01-01T00:00:00+00:00')").lastrowid
         self.store.set_setting(f"notification_task:{task}", "0")
         planning.import_annual("학기 첫날\t2028-03-05", academic=True)
         self.store.save_habit("default_clock", "지울 업무", "09:30")
@@ -39,7 +43,7 @@ class WorkspaceResetStorageTests(TestCase):
             workspace_reset.clear(db, before, batch_id=None)
         self.assertEqual(self.store.tasks(), [])
         self.assertIsNone(self.store.source(draft))
-        self.assertEqual(commands.conversation(50), [])
+        self.assertEqual(self.store._connection.execute("SELECT count(*) FROM command_batches").fetchone()[0], 0)
         self.assertEqual(confirmations.entries(self.store), [])
         self.assertEqual(self.store.work_habits(), [])
         self.assertEqual(self.store._connection.execute("SELECT count(*) FROM academic_events").fetchone()[0], 0)
@@ -50,8 +54,7 @@ class WorkspaceResetStorageTests(TestCase):
         self.assertGreater(self.store.add_manual("새 업무"), task)
         self.assertGreater(self.store.create_source("새 원본"), draft)
         self.assertGreater(planning.start_history_draft("새 업무일지"), history)
-        self.assertGreater(commands.begin("새 대화")["id"], pending["id"])
-        self.assertFalse(commands.record_receipt(pending["id"], "{}"))
+        self.assertGreater(commands.request_workspace_reset()["id"], pending)
         self.assertFalse(self.store._connection.execute("PRAGMA foreign_key_check").fetchall())
 
     def test_stale_content_and_cross_workspace_confirmation_do_not_delete(self):
@@ -74,9 +77,8 @@ class WorkspaceResetStorageTests(TestCase):
 
         task = self.store.add_manual("지울 업무")
         commands = CommandService(self.store)
-        request = commands.begin("초기화 요청")
+        request = commands.request_workspace_reset()
         before = workspace_reset.examine(self.store._connection, batch_id=request["id"])
-        commands.record_receipt(request["id"], "{}")
         self.store._connection.execute("UPDATE command_batches SET state='review',summary='확인 대기' WHERE id=?", (request["id"],))
         self.store._connection.execute("INSERT INTO reminder_checkpoint VALUES (1,'2030-01-01T01:00:00+00:00')")
         self.store._connection.execute("UPDATE tasks SET scheduled_utc='2030-01-01T01:00:00+00:00' WHERE id=?", (task,))
@@ -94,12 +96,18 @@ class WorkspaceResetStorageTests(TestCase):
 
         task = self.store.add_manual("회의실 예약")
         commands = CommandService(self.store)
-        request = commands.begin("회의실 예약 업무를 영구 삭제해 줘", [task])
-        commands.save(request["id"], dict(schema_version=1, request_id=request["request_key"], operations=[
-            dict(id="delete", action="DELETE_TASK", target="t1", payload={}),
-        ]))
-        self.assertEqual(commands.apply(request["id"], commands.review(request["id"])["fingerprint"], permanent=True), 1)
+        from datetime import datetime, timezone
+        from schedule_helper import task_deletion
+        from schedule_helper.planning import PlanningStore
+
+        PlanningStore(self.store).archive_task(task)
+        review = task_deletion.review_archived(self.store, task)
+        task_deletion.delete_archived(self.store, task, review["sources"], datetime.now(timezone.utc).isoformat())
         self.assertEqual(self.store.tasks(), [])
+        with self.store._write() as db:  # the record the removed chat deletion left behind in older databases
+            db.execute("INSERT INTO command_batches(request_key,question,targets,mode,state,summary,created_utc) "
+                       "VALUES ('old-delete','업무 영구 삭제','{}','risk','applied','업무 1건을 영구 삭제했습니다.',"
+                       "'2026-01-01T00:00:00+00:00')")
         before = workspace_reset.examine(self.store._connection, batch_id=None)
         with self.store._write() as db:
             workspace_reset.clear(db, before, batch_id=None)

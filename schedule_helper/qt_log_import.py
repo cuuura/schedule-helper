@@ -7,8 +7,10 @@ from PySide6.QtWidgets import (
     QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
-from .historical_log import HEADER
 from .planning import parse_annual_tsv
+
+HEADER = ("업무명", "관측일", "구분", "기준 학사일정")
+
 
 
 class HistoricalDraftDialog(QDialog):

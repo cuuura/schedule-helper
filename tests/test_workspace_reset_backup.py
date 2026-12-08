@@ -46,9 +46,11 @@ class WorkspaceResetBackupTests(TestCase):
     def test_manual_daily_and_restored_copies_dismiss_only_reset_approval(self):
         task = self.store.add_manual("변경 검토 중")
         commands = CommandService(self.store)
-        ordinary = commands.begin("변경을 확인해 줘", [task])
         with self.store._write() as db:
-            db.execute("UPDATE command_batches SET state='review',fingerprint='ordinary' WHERE id=?", (ordinary["id"],))
+            from schedule_helper.command_store import _ensure
+            _ensure(db)
+            ordinary = db.execute("INSERT INTO command_batches(request_key,question,targets,mode,state,fingerprint,created_utc) "
+                                  "VALUES ('ordinary','변경을 확인해 줘','{}','risk','review','ordinary','2026-01-01T00:00:00+00:00')").lastrowid
         approval = commands.request_workspace_reset()
         with self.store._write() as db:
             pending = db.execute("""INSERT INTO command_batches
@@ -68,7 +70,7 @@ class WorkspaceResetBackupTests(TestCase):
                              snapshot.execute("SELECT id,state,fingerprint FROM command_batches"))
                 self.assertEqual(state[approval["id"]], ("dismissed", None))
                 self.assertEqual(state[pending], ("dismissed", None))
-                self.assertEqual(state[ordinary["id"]], ("review", "ordinary"))
+                self.assertEqual(state[ordinary], ("review", "ordinary"))
         self.assertEqual(commands.review(approval["id"])["fingerprint"], approval["fingerprint"])
         self.assertEqual(old_copy.read_bytes(), original_bytes)
 

@@ -1,6 +1,5 @@
 """PL-01..PL-12 of docs/qa/PLANNING-FIXES.md: annual forecasts, repeat rules, academic changes, log import, learning."""
 
-import json
 import os
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -8,11 +7,9 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipIf
 from unittest.mock import patch
 
-from schedule_helper import academic_impact, claude, confirmations
+from schedule_helper import academic_impact, confirmations
 from schedule_helper.display_text import current_day, day_label
-from schedule_helper.claude import ClaudeError
 from schedule_helper.desktop_store import DesktopStore
-from schedule_helper.historical_log import draft_history, draft_to_tsv
 from schedule_helper.operations import calendar_entries
 from schedule_helper.planning import KST, PlanningStore
 from schedule_helper.recurrence_schedule import RecurrenceRule
@@ -307,45 +304,6 @@ class AcademicUiTests(QtBase):
                          ["2027-07-20", "2027-12-20"])
 
 
-LOG = """2025학년도 업무일지
-3월 4일 (화) 교재 신청 안내 공문 발송
-2025. 3. 5. 학부모 총회 안내문 배포
-2025-03-06 방과후학교 수강료 정산
-"""
-GOOD = [dict(title="학부모 총회 안내", observed="2025-03-05", category="", anchor="", evidence="학부모 총회 안내문 배포"),
-        dict(title="수강료 정산", observed="2025-03-06", category="", anchor="", evidence="방과후학교 수강료 정산")]
-BAD = dict(title="교재 신청 안내", observed="2025-03-04", category="학사", anchor="", evidence="교재 신청 안내 공문 발송")
-
-
-class LogImportTests(_Base):
-    def test_pl09_bad_rows_are_left_out_and_counted(self):
-        response = json.dumps({"observations": [BAD, *GOOD]}, ensure_ascii=False)
-        text = draft_to_tsv(LOG, response)
-        rows = [line.split("\t")[:2] for line in text.splitlines()[1:]]
-        self.assertEqual(rows, [["학부모 총회 안내", "2025-03-05"], ["수강료 정산", "2025-03-06"]])
-        self.assertEqual(len(text.skipped), 1)
-        self.assertIn("교재 신청 안내", text.skipped[0])
-        self.assertIn("연도", text.skipped[0])
-
-    def test_pl09_other_row_problems_are_skipped_but_a_wrong_shape_is_still_refused(self):
-        rows = [dict(GOOD[0]), dict(GOOD[0]), dict(GOOD[1], evidence="없는 본문"), dict(GOOD[1], observed="2999-01-01"),
-                dict(GOOD[1], title="")]
-        text = draft_to_tsv(LOG, json.dumps({"observations": rows}, ensure_ascii=False))
-        self.assertEqual(len(text.splitlines()), 2)
-        self.assertEqual(len(text.skipped), 4)
-        for shape in ({"observations": [dict(GOOD[0], action="COMPLETE")]}, {"observations": ["x"]},
-                      {"observations": [], "extra": 1}):
-            with self.subTest(shape=shape), self.assertRaises(ClaudeError):
-                draft_to_tsv(LOG, json.dumps(shape))
-
-    def test_pl09_the_next_analysis_still_runs(self):
-        response = json.dumps({"observations": [BAD, *GOOD]}, ensure_ascii=False)
-        with patch("schedule_helper.historical_log._run_request", return_value=response):
-            text = draft_history(LOG)
-        self.assertEqual(len(text.skipped), 1)
-        with patch("schedule_helper.historical_log._run_request", return_value='{"tasks":[]}'):
-            with self.assertRaises(ClaudeError):
-                draft_history(LOG)
 
 
 @skipIf(QApplication is None, "PySide6가 필요합니다.")

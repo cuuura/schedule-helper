@@ -6,7 +6,6 @@ import unicodedata
 
 from .task_chat import _mentioned_dates
 
-DETAIL_KEYS = {"due_time", "due_time_evidence", "condition"}
 _CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 _CLOCK_QUOTE = re.compile(
     r"(?<![0-9:+-])(?:(오전|오후)\s*)?([0-9]{1,2})\s*(?::\s*([0-9]{2})(?![0-9:])|시(?:\s*([0-9]{1,2})\s*분)?)"

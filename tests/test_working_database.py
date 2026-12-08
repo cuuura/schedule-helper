@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 
+import legacy_ai_fixtures
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.planning import PlanningStore
 from schedule_helper.store import TaskStore
@@ -123,7 +124,7 @@ class WorkingDatabaseTests(unittest.TestCase):
         with DesktopStore(self.original) as store:
             self.assertEqual(store._connection.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
             source = store.create_source("업무 원본", memo="확정 메모")
-            self.assertTrue(store.save_receipt(source, '{"tasks":[],"no_action_required":"참고 자료"}'))
+            self.assertTrue(legacy_ai_fixtures.save_receipt(store, source, '{"tasks":[],"no_action_required":"참고 자료"}'))
             with store._write() as transaction:
                 transaction.execute("UPDATE ai_registration_requests SET memo='동시 편집' WHERE id=?", (source,))
                 PlanningStore(store).backup(path)
@@ -132,8 +133,6 @@ class WorkingDatabaseTests(unittest.TestCase):
             record = snapshot.source(source)
             self.assertEqual((record["input"], record["memo"]), ("업무 원본", "확정 메모"))
             self.assertTrue(record["has_receipt"])
-            self.assertEqual(snapshot.replay_receipt(source), "applied")
-            self.assertEqual(snapshot.source(source)["no_action_required"], "참고 자료")
 
     def test_restore_accepts_original_csharp_and_additive_legacy_schemas(self):
         csharp = self.root / "csharp.sqlite3"

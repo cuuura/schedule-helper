@@ -2,7 +2,6 @@
 import os
 import shutil
 import subprocess
-import threading
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -401,45 +400,6 @@ class InputAttachFixesTests(unittest.TestCase):
         self.assertEqual(self.store.get_setting("source_retention"), "path")
 
     # IA-13 / IA-14 ---------------------------------------------------------------------------------------------
-    def test_ia13_large_captures_are_scaled_down_and_small_ones_explained(self):
-        from schedule_helper import capture_ocr
-        for width, height in ((3840, 2160), (2600, 2000)):
-            image = capture_ocr._read_image("image/png", picture(width, height))
-            self.assertLessEqual(max(image.width(), image.height()), capture_ocr._MAX_EDGE)
-            self.assertLessEqual(image.width() * image.height(), capture_ocr._MAX_PIXELS)
-            self.assertAlmostEqual(image.width() / image.height(), width / height, delta=0.01)
-        self.assertEqual(capture_ocr._read_image("image/png", picture(1920, 1080)).size().toTuple(), (1920, 1080))
-        with self.assertRaises(capture_ocr.LocalOcrError) as small:
-            capture_ocr._read_image("image/png", picture(500, 28))
-        self.assertEqual(str(small.exception), "캡처가 너무 작습니다(최소 64×32픽셀).")
-
-    def test_ia13_only_a_missing_ocr_shows_the_install_notice(self):
-        from schedule_helper import capture_ocr, transmission
-        with self.assertRaises(transmission.TransmissionError) as small:
-            transmission._prepare("confirm", {"text": "x"}, [("image/png", picture(500, 28))])
-        self.assertIn("캡처가 너무 작습니다(최소 64×32픽셀)", str(small.exception))
-        self.assertNotIn("Tesseract", str(small.exception))
-        seen = []
-
-        def recognize(image, cancel=None):
-            seen.append(image.size().toTuple())
-            return (capture_ocr.OcrLine("공문", (1, 1, 30, 20)),)
-        with patch.object(capture_ocr, "recognize", recognize):
-            _, images, _, _ = transmission._prepare("confirm", {"text": "x"}, [("image/png", picture(3840, 2160))])
-        self.assertEqual(len(images), 1)
-        self.assertLessEqual(max(seen[0]), capture_ocr._MAX_EDGE)
-        with patch.object(capture_ocr, "recognize", side_effect=capture_ocr.LocalOcrUnavailable()):
-            with self.assertRaises(transmission.TransmissionError) as missing:
-                transmission._prepare("confirm", {"text": "x"}, [("image/png", picture(800, 600))])
-        self.assertIn("Tesseract", str(missing.exception))
-
-    def test_ia14_progress_window_is_titled_as_progress(self):
-        from schedule_helper import transmission
-        titles = []
-        QTimer.singleShot(0, lambda: titles.append(QApplication.activeModalWidget().windowTitle()))
-        with patch.object(transmission, "_prepare", return_value=({}, (), 0, 0)):
-            transmission._prepare_with_ocr_progress(None, "confirm", {}, ())
-        self.assertEqual(titles, ["캡처 글자 읽는 중"])
 
     # IA-15 / IA-16 ---------------------------------------------------------------------------------------------
     def _register(self, title, due, confirm=None):

@@ -56,7 +56,6 @@ _WORK_END_HINT = ("비워 두면 ‘설정 안 함’입니다. 날짜만 있는
                   "근무 종료가 없으면 ‘시각 미명시 마감 알림’ 시각을 기준으로 알립니다.")
 # Pseudo setting names for values that are not plain rows of the settings table.
 _LOGIN = "startup.login"
-_REVIEW = "command_review_mode"
 _OVERLAY_FIELDS = {"placement": "overlay_placement", "content": "overlay_content",
                    "hotkey": "overlay_hotkey", "quick_hotkey": "overlay_quick_hotkey", "hover_transparency": "overlay_hover_transparency",
                    "preparation_limit": "overlay_preparation_limit"}
@@ -434,9 +433,6 @@ class PreferencesPanel(QWidget):
     def _read_value(self, key: str) -> Any:
         if key == _LOGIN:
             return self._login_enabled()
-        if key == _REVIEW:
-            from .command_store import review_mode
-            return review_mode(self.store)
         return self.store.get_setting(key)
 
     def _apply_values(self, values: dict[str, Any], *, rollback: bool = True) -> None:
@@ -446,8 +442,7 @@ class PreferencesPanel(QWidget):
             {key: value for key, value in values.items() if key == _LOGIN},
             {key: value for key, value in values.items() if key.startswith("overlay_")},
             {key: value for key, value in values.items()
-             if key != _LOGIN and key != _REVIEW and not key.startswith("overlay_")},
-            {key: value for key, value in values.items() if key == _REVIEW},
+             if key != _LOGIN and not key.startswith("overlay_")},
         )
         done = []
         try:
@@ -456,9 +451,6 @@ class PreferencesPanel(QWidget):
                     continue
                 if _LOGIN in part:
                     _set_login(bool(part[_LOGIN]))
-                elif _REVIEW in part:
-                    from .command_store import set_review_mode
-                    set_review_mode(self.store, part[_REVIEW])
                 elif next(iter(part)).startswith("overlay_"):
                     self._apply_overlay(part)
                 else:
@@ -474,7 +466,7 @@ class PreferencesPanel(QWidget):
             raise
 
     def _apply_plain(self, values: dict[str, str | None]) -> None:
-        if any(key.startswith("notification_task:") or key == "ai_engine" for key in values):
+        if any(key.startswith("notification_task:") for key in values):
             for key, value in values.items():  # these keys write their own change records
                 self.store.set_setting(key, value)
             return

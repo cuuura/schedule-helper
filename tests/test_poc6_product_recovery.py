@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from schedule_helper.desktop_store import DesktopStore
-from schedule_helper.operations import resume_analyses
+from schedule_helper.operations import resume_startup
 from schedule_helper.planning import KST, PlanningStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +28,7 @@ PROPOSALS = [
      "date_evidence": "제출 기한 2028년 2월 29일"},
     {"title": "회의록 점검", "due_date": None, "date_status": "none", "date_evidence": None},
 ]
-RECEIPT = json.dumps({"tasks": PROPOSALS}, ensure_ascii=False)
+
 RECURRENCE_START = date(2028, 2, 28)
 RECURRENCE_SEED = 7
 RECURRENCE_COUNT = 500
@@ -73,35 +73,6 @@ def _run_child(phase: str, folder: Path, source_id: int) -> None:
             PlanningStore(store).backup(folder / "concurrent-backup.sqlite3")
         return
 
-    if phase in ("before-receipt", "after-receipt"):
-        # Exercise the production QuickInput worker/receipt signal path with a
-        # deterministic provider. The test never contacts a paid AI account.
-        from PySide6.QtWidgets import QApplication
-        from schedule_helper.qt_input import QuickInput
-
-        app = QApplication([])
-        class PausedStore(DesktopStore):
-            def replay_receipt(self, source_id, expected_revision=None):
-                if phase == "after-receipt":
-                    _hold(folder, phase)
-                return super().replay_receipt(source_id, expected_revision)
-
-        def provider(body, images, **_):
-            payload = json.loads(body)
-            if ORIGINAL not in payload["materials"] or payload["user_instruction"] != MEMO or images != [CAPTURE]:
-                raise AssertionError("QuickInput passed different source contents to its provider")
-            _record_call(folder, "initial-analysis")
-            if phase == "before-receipt":
-                _hold(folder, phase)
-            return RECEIPT
-
-        with PausedStore(db) as store:
-            quick = QuickInput(store, source_id=source_id, analyze=provider)
-            quick.show()
-            quick.start()
-            app.exec()
-        raise AssertionError("analysis child exited before its interrupt boundary")
-
     if phase == "inside-approval":
         class PausedStore(DesktopStore):
             @staticmethod
@@ -117,18 +88,14 @@ def _run_child(phase: str, folder: Path, source_id: int) -> None:
         raise AssertionError("approval child exited before its interrupt boundary")
 
     if phase == "restart":
-        from schedule_helper import claude, codex
-
         def accidental_call(*_, **__):
-            _record_call(folder, "unexpected-analysis-on-restart")
-            raise AssertionError("startup must resume local state without starting a provider")
+            _record_call(folder, "unexpected-process-on-restart")
+            raise AssertionError("startup must resume local state without starting any process")
 
-        with patch.object(claude, "analyze_receipt", accidental_call), patch.object(subprocess, "Popen", accidental_call):
-            # Codex has its own diagnostic/provider path; when present, guard it too.
-            with patch.object(codex, "analyze_receipt", accidental_call, create=True):
-                with DesktopStore(db) as store:
-                    replayed = resume_analyses(store)
-                    (folder / "restart.json").write_text(json.dumps(replayed), encoding="utf-8")
+        with patch.object(subprocess, "Popen", accidental_call):
+            with DesktopStore(db) as store:
+                resume_startup(store)
+                (folder / "restart.json").write_text(json.dumps({}), encoding="utf-8")
         return
 
     raise AssertionError(f"unrecognized child phase {phase}")
@@ -141,8 +108,6 @@ class ProductCrashRecoveryTests(unittest.TestCase):
         self.folder = Path(directory.name)
         self.db = self.folder / "working.sqlite3"
         with DesktopStore(self.db) as store:
-            store.set_setting("ai_engine", "claude-code")
-            store.set_setting("command_review_mode", "confirm")
             self.source_id = store.create_source(ORIGINAL, [CAPTURE], MEMO)
         self.env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
         self.env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(ROOT), self.env.get("PYTHONPATH"))))
@@ -196,8 +161,7 @@ class ProductCrashRecoveryTests(unittest.TestCase):
 
     def test_kill_inside_real_approval_transaction_rolls_back_tasks_links_and_markers(self):
         with DesktopStore(self.db) as store:
-            self.assertTrue(store.save_receipt(self.source_id, RECEIPT, expected_revision=0))
-            self.assertEqual(resume_analyses(store), {self.source_id: "applied"})
+            self.assertTrue(store.save_proposals(self.source_id, PROPOSALS, expected_revision=0))
         self.interrupt("inside-approval")
         self.assertEqual(self.restart(), {})
         with DesktopStore(self.db) as store:

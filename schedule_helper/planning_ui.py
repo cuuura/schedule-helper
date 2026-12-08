@@ -458,7 +458,6 @@ class PlanningPanel(QWidget):
 
                 try:
                     original = self.store.create_source(documents=[read_document(path)])
-                    self.store.mark_analysis_failed(original)
                     self.changed()
                     self.feedback.setText(f"{exc} 원본을 미처리 자료함에 보관했습니다.")
                 except (ValueError, OSError, DatabaseError):

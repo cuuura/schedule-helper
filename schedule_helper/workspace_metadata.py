@@ -303,35 +303,6 @@ def store_habit_defaults(db, task_id, source_id, position):
         db.execute("INSERT INTO work_habit_task_defaults VALUES (?,?,?)", (task_id, days, clock))
 
 
-def save_habit_request(db, source_id, defaults):
-    if not (defaults or has_workspace_metadata(db)):
-        return
-    ensure_workspace_metadata(db)
-    db.execute("DELETE FROM work_habit_source_defaults WHERE request_id=?", (source_id,))
-    if not defaults:
-        return
-    if not isinstance(defaults, (tuple, list)) or len(defaults) not in (2, 4):
-        raise ValueError("AI 요청의 습관 알림 설정을 확인하세요.")
-    days, clock, start_pattern, clock_pattern = defaults if len(defaults) == 4 else (*defaults, None, None)
-    if (days is not None and (type(days) is not int or not 0 <= days <= 366)
-            or clock is not None and (not isinstance(clock, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock))):
-        raise ValueError("AI 요청의 습관 알림 설정을 확인하세요.")
-    if days is not None or clock is not None:
-        db.execute("""INSERT INTO work_habit_source_defaults
-            SELECT request_id,revision,?,?,?,? FROM ai_registration_receipts WHERE request_id=?""", (
-                days, clock, _name(start_pattern) if start_pattern is not None else None,
-                _name(clock_pattern) if clock_pattern is not None else None, source_id,
-            ))
-
-
-def observe_category_edit(db, task_id, title, previous, current):
-    if previous == current or not current or not has_workspace_metadata(db):
-        return
-    row = db.execute("SELECT id FROM work_categories WHERE name=? AND archived=0", (current,)).fetchone()
-    if row:
-        db.execute("INSERT OR IGNORE INTO work_habit_edits VALUES (?,?,?)", (task_id, row[0], title))
-
-
 def save_category_in_transaction(db, name, color=None, *, category_id=None, sort_order=None,
                                  show_calendar=None, show_board=None, notification=None):
     ensure_workspace_metadata(db)
