@@ -559,10 +559,6 @@ class OverlayController(QObject):
         actions.setSpacing(5)
         self._waiting = _text("대기 0", "waitingChip")
         actions.addWidget(self._waiting)
-        self._analysis_chip = _text("분석 중", "waitingChip")
-        self._analysis_chip.setAccessibleName("백그라운드 분석 중")
-        self._analysis_chip.hide()
-        actions.addWidget(self._analysis_chip)
         self._result_card = None
         actions.addStretch()
         self._quick_button = _button("빠른 입력…", "footerAction", self._visit_quick)
@@ -1750,24 +1746,18 @@ class OverlayController(QObject):
                 control.setText(f"{name} {count}")
                 control.setAccessibleDescription(f"{count}건")
 
-    def set_analysis_count(self, count: int) -> None:
-        """Quick Input analyses running in the background (BG-01)."""
-        self._analysis_chip.setText(f"분석 중 {count}")
-        self._analysis_chip.setAccessibleName(f"백그라운드 분석 중 {count}건")
-        self._analysis_chip.setVisible(count > 0)
-
     def show_result_notice(self, title: str, detail: str, actions, *, persistent: bool = False) -> None:
-        """A card for the end of a background analysis; its own slot, so a reminder card is never replaced."""
+        """A card for what an AI app just registered or changed (보기 · 되돌리기); its own slot, so a reminder card is never replaced."""
         old, self._result_card = self._result_card, None
         if old is not None:
             old.close()
             old.deleteLater()
-        card = self._result_card = self._window("분석 결과", "overlayAlert")
+        card = self._result_card = self._window("AI 앱 변경", "overlayAlert")
         card.setProperty("tone", "persistent" if persistent else "normal")
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(7)
-        band = _text("업무 비서 · 분석 결과", "alertBand", wrap=True)
+        band = _text("업무 비서 · AI 앱", "alertBand", wrap=True)
         band.setProperty("tone", "persistent" if persistent else "normal")
         layout.addWidget(band)
         layout.addWidget(_text(title, "alertTitle", wrap=True))

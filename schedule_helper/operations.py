@@ -507,6 +507,16 @@ def apply_auto(store,source):
     return added
 
 
+def resume_startup(store):
+    """What the desktop does when it opens a workspace: finish an interrupted command/reset and tidy empty reviews.
+
+    The app no longer analyses anything itself, so it does not replay old AI responses (``resume_analyses``)."""
+    from .command_store import CommandService
+
+    CommandService(store).resume()
+    store.restore_inconclusive_reviews()
+
+
 def resume_analyses(store):
     """Replay committed local responses before opening the desktop."""
     from .command_store import CommandService

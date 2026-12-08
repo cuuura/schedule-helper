@@ -9,13 +9,13 @@ from PySide6.QtWidgets import (
 
 from .display_text import record_time
 from .qt_details import source_view
-from .qt_input import button, heading
+from .qt_common import button, heading
 from .qt_work_list import WorkListDelegate
 
 _KST = timezone(timedelta(hours=9))
-_FILTERS = ("처리 대기", "분석 중", "재시도 대기", "제외함")  # no overlap: the tab numbers add up to the badge (plus 제외함)
-_EMPTY = ("처리를 기다리는 자료가 없습니다.", "분석 중인 자료가 없습니다.", "재시도 대기 중인 자료가 없습니다.", "제외한 자료가 없습니다.")
-_RETRY_HINT = "분석에 실패했습니다. 설정의 AI 연결을 확인한 뒤 ‘처리 화면 열기’에서 다시 분석하세요"
+_FILTERS = ("처리 대기", "제외함")  # the 처리 대기 number is the badge; every unfinished source (any legacy state) is in it
+_EMPTY = ("처리를 기다리는 자료가 없습니다.", "제외한 자료가 없습니다.")
+INBOX_HINT = 'AI 앱에서 "업무 비서 입력함 정리해줘"라고 말하면 이 자료를 읽고 업무로 등록합니다. 직접 등록하려면 ‘처리 화면 열기’를 누르세요.'
 
 
 class MaterialsInbox(QWidget):
@@ -25,7 +25,7 @@ class MaterialsInbox(QWidget):
         self.process_source = process_source
         self.changed = changed or (lambda: None)
         self.working_id = None
-        self.groups = [[], [], [], []]
+        self.groups = [[], []]
         self.displayed = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -36,6 +36,10 @@ class MaterialsInbox(QWidget):
         for caption in _FILTERS:
             self.filters.addTab(caption)
         layout.addWidget(self.filters)
+        self.hint = QLabel(INBOX_HINT)
+        self.hint.setObjectName("muted")
+        self.hint.setWordWrap(True)
+        layout.addWidget(self.hint)
 
         self.rows = QListWidget()
         self.rows.setAccessibleName("저장한 자료 목록")
@@ -68,27 +72,21 @@ class MaterialsInbox(QWidget):
         self.filters.currentChanged.connect(self.draw)
         self.rows.currentItemChanged.connect(self.sync_actions)
 
-    def refresh(self, records, working_id):
-        self.working_id = working_id
-        self.groups = [[], [], [], []]
+    def refresh(self, records, working_id=None):
+        self.working_id = None  # nothing is analysed inside the app any more; kept for existing callers
+        self.groups = [[], []]
         for record in records:
             ident = record["id"]
             state = record["state"]
             if state == "dismissed":
-                group, status = 3, "제외함"
-            elif state != "pending":
-                continue
-            elif ident == working_id:
-                group, status = 1, "분석 중"
-            elif record["failed"]:
-                group, status = 2, "재시도 대기"
+                group, status = 1, "제외함"
+            elif state in ("pending", "ready", "analysing", "failed"):
+                group, status = 0, "처리 대기"
             else:
-                group, status = 0, "응답 복구 대기" if record["has_receipt"] else "처리 대기"
+                continue
             first_line = next((line.strip() for line in record["input"].splitlines() if line.strip()), "")
             title = first_line[:100] or record["first_document"] or f"첨부 자료 #{ident}"
             details = [status]
-            if group == 2:
-                details.append(_RETRY_HINT)
             if record["image_count"]:
                 details.append(f"캡처 {record['image_count']}장")
             if record["document_count"]:
@@ -101,7 +99,7 @@ class MaterialsInbox(QWidget):
             self.filters.setTabText(index, f"{caption} {len(group)}")
         if not self._tab_chosen and not self.groups[self.filters.currentIndex()]:
             # Until the user picks a tab, show the first one that has materials (e.g. only a failed draft is waiting).
-            first = next((i for i in range(3) if self.groups[i]), None)
+            first = next((i for i in range(1) if self.groups[i]), None)
             if first is not None:
                 self._programmatic = True
                 self.filters.setCurrentIndex(first)
@@ -143,16 +141,14 @@ class MaterialsInbox(QWidget):
 
     def sync_actions(self, *_):
         selected = self.selected_id()
-        busy = self.working_id is not None and self.working_id != selected
-        excluded = self.filters.currentIndex() == 3
+        excluded = self.filters.currentIndex() == 1
         self.read.setEnabled(selected is not None)
         self.process.setVisible(not excluded)
         self.restore.setVisible(excluded)
         self.purge.setVisible(excluded)
         self.restore.setEnabled(selected is not None)
         self.purge.setEnabled(selected is not None)
-        self.process.setEnabled(selected is not None and not busy and not excluded)
-        self.process.setToolTip("분석이 끝나면 이 자료를 처리할 수 있습니다." if busy else "")
+        self.process.setEnabled(selected is not None and not excluded)
 
     def activate_source(self, item):
         self.rows.setCurrentItem(item)

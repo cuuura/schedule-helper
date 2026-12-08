@@ -2,13 +2,28 @@
 import re
 from datetime import datetime, timezone
 
+import importlib.util
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QFormLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWizard, QWizardPage,
+    QComboBox, QFormLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWizard, QWizardPage,
 )
 from .desktop_timing import MODE_LABELS
 from .overlay_placement import OverlaySettings, PLACEMENTS, PLACEMENT_EFFECTS
-from .qt_ai_settings import AiSettings
+
+# Page ids are the stored ``setup_step`` values: the AI page keeps id 1 (it only changed its content), so a step saved
+# by an earlier version still resumes on the same page.
+PAGE_INTRO, PAGE_AGENT, PAGE_VOICE, PAGE_IMPORT, PAGE_LAST = range(5)
+STEP_VALUES = tuple(str(page) for page in range(5))
+
+
+def resume_page(stored):
+    """The wizard page a stored ``setup_step`` value resumes on (anything unknown starts at the first page)."""
+    return int(stored) if stored in STEP_VALUES else PAGE_INTRO
+
+
+def agent_connection_available():
+    return importlib.util.find_spec("schedule_helper.qt_agent_connection") is not None
 
 
 def setup_needed(store):
@@ -21,7 +36,7 @@ class SetupWizard(QWizard):
         self.workspace = workspace
         self.store = workspace.store
         self._allow_blank = reopened  # the first run asks for a clear choice; a later visit may leave it blank
-        self.setWindowTitle("처음 설정 다시 열기 · 자료 처리 안내" if reopened else "첫 실행 · 자료 처리 안내")
+        self.setWindowTitle("처음 설정 다시 열기" if reopened else "첫 실행 · 시작 안내")
         self.setButtonText(QWizard.BackButton, "이전")
         self.setButtonText(QWizard.NextButton, "다음")
         self.setButtonText(QWizard.FinishButton, "설정 완료")
@@ -31,23 +46,27 @@ class SetupWizard(QWizard):
         intro = self.page_layout("업무 비서 시작" if not reopened else "처음 설정 다시 보기",
                                  "업무와 원본은 이 PC에 저장합니다." if not reopened
                                  else "지금 설정이 채워져 있습니다. 바꾸지 않아도 되고, 업무 자료는 그대로입니다.")
-        notice = QLabel("AI 분석을 선택하면 지정한 자료를 외부 구독 서비스에 보냅니다. 기관의 자료 반출 기준을 먼저 확인하세요. AI 연결 없이도 직접 등록과 알림을 사용할 수 있습니다.")
+        notice = QLabel("이 앱은 자료를 외부로 보내지 않습니다. AI 앱(Claude, ChatGPT)을 연결하면 그 앱이 이 PC의 업무 도구를 직접 사용합니다. "
+                        "AI 연결 없이도 직접 등록과 알림을 사용할 수 있습니다.")
         notice.setWordWrap(True)
         intro.addWidget(notice)
-        engine = self.page_layout("AI 연결", "공식 CLI 설치와 로그인 상태를 확인하세요. 연결은 나중에 설정할 수 있습니다.")
-        self.engine = AiSettings(self.store, workspace.refresh_input_engine)
-        self.engine.engine_changed.connect(workspace.refresh_input_engine)
-        self.engine.engine_changed.connect(workspace.ai_settings.refresh_engine)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(self.engine)
-        engine.addWidget(scroll)
+        engine = self.page_layout("AI 앱 연결 (선택)", "Claude나 ChatGPT에서 말로 업무를 등록하려면 연결하세요. 건너뛰고 나중에 설정 › AI 연결에서 해도 됩니다.")
+        about = QLabel("연결하면 AI 앱에서 \"이 공문 등록해줘\", \"업무 비서 입력함 정리해줘\"처럼 말할 수 있습니다. 앱이 자료를 AI로 보내지는 않습니다.")
+        about.setWordWrap(True)
+        engine.addWidget(about)
+        self.agent_button = QPushButton("AI 연결 안내 열기")
+        self.agent_button.setObjectName("setup.agentGuide")
+        self.agent_button.setEnabled(agent_connection_available())
+        self.agent_button.setToolTip("" if self.agent_button.isEnabled() else "AI 연결 안내는 곧 제공됩니다. 설정 › AI 연결에서 나중에 열 수 있습니다.")
+        self.agent_button.clicked.connect(self.open_agent_guide)
+        engine.addWidget(self.agent_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        engine.addStretch()
 
         voice = self.page_layout("음성 입력 확인", "설치형에서 한국어 음성을 시험할 수 있습니다.")
         controller = getattr(workspace, "voice", None)
         self.transcript = QLabel()
         if controller:
-            voice.addWidget(controller.controls(self.transcript.setText, lambda: self.currentId() == 2, self))
+            voice.addWidget(controller.controls(self.transcript.setText, lambda: self.currentId() == PAGE_VOICE, self))
         else:
             voice.addWidget(QLabel("현재 실행 환경에는 음성 헬퍼가 없습니다."))
         voice.addWidget(self.transcript)
@@ -78,8 +97,7 @@ class SetupWizard(QWizard):
         form.addRow("평소 근무 종료 시각", self.end_time)
         self.error = QLabel()
         last.addWidget(self.error)
-        step = self.store.get_setting("setup_step", "0")
-        self._resume_step = int(step) if step in ("0","1","2","3","4") else 0
+        self._resume_step = resume_page(self.store.get_setting("setup_step", "0"))
         with self.store._write() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS onboarding_state(
                 id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, step INTEGER NOT NULL,
@@ -87,6 +105,18 @@ class SetupWizard(QWizard):
             db.execute("INSERT OR IGNORE INTO onboarding_state VALUES(1,1,?,'started',NULL,NULL)",
                        (self._resume_step,))
         self.currentIdChanged.connect(self._remember_step)
+
+    def open_agent_guide(self):
+        try:
+            from .qt_agent_connection import AgentSetupWizard
+            guide = AgentSetupWizard(self.store, self)
+            guide.exec()
+            guide.deleteLater()
+        except (ImportError, TypeError) as error:
+            QMessageBox.information(self, "AI 연결 안내", f"AI 연결 안내를 열 수 없습니다. 설정 › AI 연결에서 다시 시도하세요.\n{error}")
+        refresh = getattr(self.workspace, "refresh_agent_chip", None)
+        if refresh is not None:
+            refresh()
 
     def page_layout(self, title, description):
         page = QWizardPage()
@@ -127,8 +157,8 @@ class SetupWizard(QWizard):
                                  ("notification_mode", str(self.intensity.currentIndex())), ("first_run_notice","1"),
                                  ("setup_step","0"), ("setup_completed_version","1")):
                 self.store.set_setting(key, setting)
-            db.execute("UPDATE onboarding_state SET step=4, disposition='completed', completed_utc=? WHERE id=1",
-                       (datetime.now(timezone.utc).isoformat(),))
+            db.execute("UPDATE onboarding_state SET step=?, disposition='completed', completed_utc=? WHERE id=1",
+                       (PAGE_LAST, datetime.now(timezone.utc).isoformat(),))
         self.workspace.refresh()
         if self.workspace.overlay:
             self.workspace.overlay.configure(OverlaySettings.read(self.store))

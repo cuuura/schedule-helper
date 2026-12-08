@@ -10,20 +10,22 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from sqlite3 import DatabaseError
 
-from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-    QGroupBox, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QStyle, QSystemTrayIcon, QToolButton,
-    QTextBrowser, QVBoxLayout, QWidget,
+    QGroupBox, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QSystemTrayIcon, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from .working_database import reset_selection, selection_broken, validate_existing_workspace, working_database
 from .desktop_store import DesktopStore
 from .display_text import day_label, schedule_date, schedule_with_relative
 from .desktop_timing import decorate_tasks, holiday_labels, read_workday_calendar
-from .qt_input import QuickInput, button, finish_analysis, fit_window_to_screen, heading
+from .agent_notice import ResultNotice
+from .qt_common import button, fit_window_to_screen, heading
+from .qt_input import QuickInput
 from .qt_navigation import NAVIGATION_STYLE, NavigationBar
 from .qt_settings_nav import SETTINGS_NAV_STYLE, SettingsArea, SettingsCategoryBar, SettingsFooter
 from .settings_changes import SettingsChangeLog
@@ -70,12 +72,9 @@ QGroupBox {margin-top:15px;padding:15px 10px 8px;}
 QGroupBox::title {subcontrol-origin:margin;left:10px;padding:0 6px;font-weight:bold;color:#284967;}
 QTabBar::tab {padding:7px 13px;border-bottom:2px solid transparent;background:#eef2f7;color:#445c76;}
 QTabBar::tab:selected {border-bottom:2px solid #245c97;color:#1e4d7a;background:white;font-weight:700;}
-QWidget#task-chat {background:white;border-left:1px solid #c9d6e4;}
 QTableWidget {background:white;alternate-background-color:#f7f9fc;border:1px solid #d3dce6;border-radius:5px;selection-background-color:#dae8f8;selection-color:#193e65;}
 QTableWidget::item {padding:3px 6px;border-bottom:1px solid #e6ecf2;}
 QHeaderView::section {background:#eef3f8;color:#405872;border:0;border-bottom:1px solid #ccd8e5;padding:6px;font-weight:bold;}
-QFrame#chatReview {background:#fffaef;border:1px solid #dfc48b;border-radius:6px;}
-QTextBrowser#chatHistory {background:white;border:0;}
 QFrame#quickSplit {background:#245c97;border:1px solid #245c97;border-radius:6px;}
 QFrame#quickSplit QPushButton {background:transparent;color:#ffffff;border:1px solid transparent;border-radius:4px;font-weight:700;padding:5px 4px 5px 11px;}
 QFrame#quickSplit QPushButton:hover {background:#2c689f;}
@@ -85,8 +84,9 @@ QFrame#quickSplit QLabel#quickHint[failed="true"] {color:#8fa9c6;font-style:ital
 QFrame#quickSplit QToolButton {background:transparent;color:#ffffff;border:0;border-left:1px solid #5a86b6;border-radius:0;padding:6px 8px;}
 QFrame#quickSplit QToolButton:hover,QFrame#quickSplit QToolButton:focus {background:#184a80;}
 QFrame#quickSplit QToolButton::menu-indicator {image:none;width:0;}
-QFrame#rail QPushButton[chatToggle="true"] {background:transparent;color:#ffffff;border:1px dashed #7f97b3;font-weight:700;}
-QFrame#rail QPushButton[chatToggle="true"]:hover,QFrame#rail QPushButton[chatToggle="true"]:focus {background:#223d5d;border-color:#c9d8e8;}
+QFrame#rail QPushButton[agentChip="true"] {background:transparent;color:#d8e4f1;border:1px solid #7f97b3;border-radius:11px;padding:4px 12px;font-weight:600;}
+QFrame#rail QPushButton[agentChip="true"][connected="true"] {color:#ffffff;border-color:#8fd0a6;}
+QFrame#rail QPushButton[agentChip="true"]:hover,QFrame#rail QPushButton[agentChip="true"]:focus {background:#223d5d;border-color:#c9d8e8;}
 """ + NAVIGATION_STYLE + SETTINGS_NAV_STYLE
 
 
@@ -126,10 +126,17 @@ def today():
     return datetime.now(KST).date()
 
 
-def _notice(kind, title, detail, source_id, actions=()):
-    from .background_analysis import ResultNotice
-
-    return ResultNotice(kind, title, detail, source_id, list(actions))
+def make_agent_page(store, parent=None):
+    """Settings › AI 연결: the AI-app connection page (qt_agent_connection) or a placeholder until it exists."""
+    try:
+        from .qt_agent_connection import AgentConnectionPage
+    except ImportError:
+        page = QLabel("AI 연결 화면 준비 중")
+        page.setObjectName("agent.placeholder")
+        page.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        page.setContentsMargins(12, 12, 12, 12)
+        return page
+    return AgentConnectionPage(store, parent)
 
 
 def label(text, name):
@@ -162,15 +169,10 @@ class Workspace(QMainWindow):
         self.planning = PlanningStore(store)
         from .confirmations import install
         install(store)
-        self.runtime = self.chat = None
-        self._chat_return_state = None
-        from .background_analysis import AnalysisManager
-        self.analyses = AnalysisManager(store, finish_analysis, self)
+        self.runtime = None
         self.result_notices = []
-        self.analyses.completed.connect(self._analysis_finished)
-        self.analyses.changed.connect(self._analysis_state_changed)
-        self._input_source = None
-        self._input_return_pending = False
+        from . import agent_notice
+        agent_notice.baseline(store)  # batches an AI app wrote before this start are not announced
         self.tray_quick_action = None
         self._tray_opened_at = -1e9
         self._workspace_reset_active = False
@@ -244,12 +246,13 @@ class Workspace(QMainWindow):
         split_layout.addWidget(arrow)
         masthead.addWidget(split)
         masthead.addSpacing(8)
-        self.chat_toggle = button("AI 대화 ▸", self.toggle_chat)
-        self.chat_toggle.setObjectName("masthead.chat")
-        self.chat_toggle.setProperty("chatToggle", True)
-        self.chat_toggle.setAccessibleName("AI 대화")
-        self.chat_toggle.setToolTip("AI 대화 열기")
-        masthead.addWidget(self.chat_toggle)
+        self.agent_chip = button("AI 연결 안 됨", self.open_agent_settings)
+        self.agent_chip.setObjectName("masthead.agent")
+        self.agent_chip.setProperty("agentChip", True)
+        self.agent_chip.setProperty("connected", False)
+        self.agent_chip.setAccessibleName("AI 연결 상태")
+        self.agent_chip.setToolTip("설정 › AI 연결 열기")
+        masthead.addWidget(self.agent_chip)
         shell.addWidget(mast)
         self.navbar = NavigationBar(self, NAV_KEYS, self.navigate)
         self.links = self.navbar.actions_by_name
@@ -278,10 +281,6 @@ class Workspace(QMainWindow):
         self.summary.setSizePolicy(summary_size)
         bar.addSpacing(6)
         bar.addWidget(self.summary, 1)
-        self.analysis_status = label("", "workspace.analysisStatus")
-        self.analysis_status.setStyleSheet("color:#245c97;font-weight:700")
-        self.analysis_status.hide()
-        bar.addWidget(self.analysis_status)
         from .reference_notices import edit_notices
         self.reference_settings = button("브리핑·학사 알림…", lambda: edit_notices(self))
         bar.addWidget(self.reference_settings)
@@ -366,7 +365,6 @@ class Workspace(QMainWindow):
         self.inbox = MaterialsInbox(store, self.process_inbox_source, lambda: self.refresh())
         layout.addWidget(self.inbox, 1)
         from .planning_ui import PlanningPanel
-        from .qt_ai_settings import AiSettings
         from .qt_preferences import PreferencesPanel
         self.plan_panel = PlanningPanel(store, self.refresh)
         self.plan_panel.open_review = lambda: self.navigate("확인함")
@@ -376,15 +374,6 @@ class Workspace(QMainWindow):
         area = QVBoxLayout(self.settings_area)
         area.setContentsMargins(0, 0, 0, 0)
         area.setSpacing(6)
-        # Return buttons stay above the category list so they show whichever category is open.
-        self.input_return = button("입력하던 일정으로 돌아가기", self._resume_input)
-        self.input_return.setObjectName("settings.inputReturn")
-        self.input_return.hide()
-        area.addWidget(self.input_return, alignment=Qt.AlignmentFlag.AlignLeft)
-        self.chat_return = button("작성하던 대화로 돌아가기", self._resume_chat)
-        self.chat_return.setObjectName("settings.chatReturn")
-        self.chat_return.hide()
-        area.addWidget(self.chat_return, alignment=Qt.AlignmentFlag.AlignLeft)
         body = QHBoxLayout()
         body.setSpacing(10)
         self.settings_bar = self.settings_area.bar = SettingsCategoryBar()
@@ -444,35 +433,31 @@ class Workspace(QMainWindow):
         self.metadata_settings = WorkspaceMetadataPanel(store, self.refresh)
         add_page("categories", scrolled(self.metadata_settings.categories_section), lambda: self.metadata_settings.reset_category_defaults())
         add_page("habits", scrolled(self.metadata_settings.habits_section), lambda: self.metadata_settings.reset_habit_defaults())
-        self.ai_settings = AiSettings(store, self.refresh, inline_troubleshooting=False, log=self.settings_log)
-        self.ai_settings.engine_changed.connect(self.refresh_input_engine)
-        self.ai_settings.status_changed.connect(self._refresh_settings_status)
-        self.ai_settings.troubleshoot_requested.connect(lambda: self.show_settings_category("troubleshoot"))
-        self.ai_settings.connection_requested.connect(lambda: self.show_settings_category("ai"))
+        self.agent_page = make_agent_page(store, self)
+        if hasattr(self.agent_page, "status_changed"):
+            self.agent_page.status_changed.connect(self._refresh_settings_status)
         ai_options = QWidget()
         ai_layout = QVBoxLayout(ai_options)
-        ai_layout.addWidget(self.ai_settings)
+        ai_layout.addWidget(self.agent_page)
         ai_layout.addStretch()
-        self.ai_page = add_page("ai", scrolled(ai_options), lambda: self.ai_settings.reset_transmission_default())
+        self.ai_page = add_page("ai", scrolled(ai_options))
         from .qt_backup_settings import BackupSettings
         self.backup_settings = BackupSettings(store, self.backup_guard, self.refresh, adopt_restored=adopt_restored,
                                               log=self.settings_log)
         self.backup_settings.status_changed.connect(self._refresh_settings_status)
         add_page("backup", scrolled(self.backup_settings), lambda: self.backup_settings.reset_defaults())
-        # 문제 해결: 진단 · 다시 시작 · 위험 영역. AiSettings owns the engine-dependent diagnostic
-        # controls and keeps deciding their visibility (refresh_engine), whichever page they sit on.
+        # 문제 해결: 버전·저장소 진단 · 처음 설정 · 위험 영역.
         trouble = QWidget()
         trouble_layout = QVBoxLayout(trouble)
         diagnostics = QGroupBox("진단")
         diagnostics.setObjectName("settingsCard")
         diagnostics_layout = QVBoxLayout(diagnostics)
-        diagnostics_layout.addWidget(self.ai_settings.troubleshooting)
         if self.preferences_panel.diagnose_button is not None:
             holder = QHBoxLayout()
             holder.addWidget(self.preferences_panel.diagnose_button)
             holder.addStretch()
             diagnostics_layout.addLayout(holder)
-            from .qt_ai_settings import troubleshoot_hint
+            from .qt_common import troubleshoot_hint
             diagnostics_layout.addWidget(troubleshoot_hint(
                 "앱 버전, 저장소 위치와 무결성, 최근 자동 백업을 보여 줍니다. 이 PC에서만 확인하며 자료를 보내지 않습니다."))
         trouble_layout.addWidget(diagnostics)
@@ -483,7 +468,6 @@ class Workspace(QMainWindow):
         add_page("troubleshoot", scrolled(trouble))
         self.settings_bar.category_changed.connect(self._show_settings_page)
         layout.addWidget(self.settings_area, 1)
-        self.chat_layout = root
         self.entries.itemClicked.connect(lambda item: self.select_task(item.data(Qt.UserRole)) if self.section in ("일자별 업무","브리핑") else None)
         self.refresh()
         self.clock = QTimer(self, interval=30000)
@@ -494,91 +478,9 @@ class Workspace(QMainWindow):
         if not isinstance(ident, int):
             return
         self.task_selection = ident
-        if self.chat and self._chat_return_state is None:
-            self.chat.set_task(ident)
-
-    def _ensure_chat(self):
-        if self.chat is None:
-            from .qt_chat import TaskChat
-            self.chat = TaskChat(self.store, self, register=self._register_from_chat, open_connection=self._configure_chat,
-                                 reset_workspace=self.request_workspace_reset)
-            self.chat.setFixedWidth(315)
-            self.chat.updated.connect(self.refresh)
-            self.chat.set_task(self.task_selection)
-            self.chat.hide()
-            self.chat.installEventFilter(self)
-            self._update_chat_settings_link()
-        return self.chat
-
-    def eventFilter(self, watched, event):
-        if watched is self.chat and event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
-            QTimer.singleShot(0, self._sync_chat_toggle)
-        return super().eventFilter(watched, event)
-
-    def _sync_chat_toggle(self):
-        """The masthead toggle's text shows whether the dashboard chat panel is open; its accessible name does not change."""
-        opened = bool(self.chat is not None and self.chat_layout.indexOf(self.chat) >= 0 and not self.chat.isHidden())
-        self.chat_toggle.setText("AI 대화 ◂" if opened else "AI 대화 ▸")
-        self.chat_toggle.setToolTip("AI 대화 닫기" if opened else "AI 대화 열기")
-
-    def toggle_chat(self):
-        if self._workspace_reset_active:
-            return
-        if self._chat_return_state is not None:
-            self._resume_chat()
-            return
-        self._ensure_chat()
-        if self.chat_layout.indexOf(self.chat) < 0:
-            self.chat_layout.addWidget(self.chat)
-            self.chat.show()
-        else:
-            self.chat.setVisible(not self.chat.isVisible())
-
-    def _register_from_chat(self, text, action=None):
-        if self.dialog and self.dialog.isVisible():
-            # A new request must never append to an unrelated document under review.
-            if self.dialog.source_id or self.dialog.typed.text().strip():
-                if self.dialog.attempt is not None:
-                    self.chat.notice.setText("진행 중인 분석이 끝나면 일정을 등록할 수 있습니다.")
-                    return False
-                self.dialog.reject()
-                if self.dialog.isVisible():
-                    return False
-        if text:
-            from sqlite3 import DatabaseError
-            try:
-                source = self.store.create_source(text)
-            except (DatabaseError, ValueError) as error:
-                self.chat.notice.setText(str(error))
-                return False
-            if self.dialog and self.dialog.isVisible():
-                self.dialog.reject()
-            self.open_input(source)
-        else:
-            self.open_input()
-        if action == "paste":
-            self.dialog.paste()
-        elif action == "attach":
-            self.dialog.attach()
-        return True
-
-    def _chat_in_quick_input(self):
-        if self.dialog and self.dialog.isVisible():
-            chat = self._ensure_chat()
-            if self.dialog.workspace.indexOf(chat) < 0:
-                self.dialog.restore_dashboard_chat = self.chat_layout.indexOf(chat) >= 0 and not chat.isHidden()
-            self.dialog.dock_chat(chat)
-            self._update_chat_settings_link()
-
-    def _restore_chat_from_input(self, owner):
-        if self.chat and owner.workspace.indexOf(self.chat) >= 0:
-            self.chat_layout.addWidget(self.chat)
-            self.chat.setVisible(owner.restore_dashboard_chat)
-            self._update_chat_settings_link()
 
     def _show_settings_page(self, key):
         self.settings_page.setCurrentWidget(self.settings_pages[key])
-        self._update_chat_settings_link()
 
     def show_settings_category(self, key):
         """Open a settings category (general, categories, habits, ai, backup, troubleshoot) like a click on its button."""
@@ -599,59 +501,45 @@ class Workspace(QMainWindow):
             ("general", self.preferences_panel.status_summary()),
             ("categories", f"구분 {len(self.store.categories())}개"),
             ("habits", f"습관 {enabled}개"),
-            ("ai", self.ai_settings.status_summary()),
+            ("ai", self._agent_status()),
             ("backup", self.backup_settings.status_summary()),
             ("troubleshoot", "원본 사본 정리 대기" if cleanup_waiting else ""),
         ):
             self.settings_bar.set_status(key, text)
 
-    def _update_chat_settings_link(self, *_):
-        if self.chat is not None:
-            in_popup = self.dialog is not None and self.dialog.workspace.indexOf(self.chat) >= 0
-            in_settings = self.section == "설정" and self.settings_bar.current == "ai"
-            self.chat.connection_button.setVisible(in_popup or not in_settings)
+    def _agent_status(self):
+        summary = getattr(self.agent_page, "status_summary", None)
+        return str(summary()) if callable(summary) else ""
 
-    def _configure_chat(self):
-        if self._chat_return_state is not None:
-            return
-        owner = self.dialog if self.dialog and self.dialog.workspace.indexOf(self.chat) >= 0 else None
-        self._chat_return_state = (self.section, self.task_selection, owner)
-        (owner or self.chat).hide()
-        self.chat_return.show()
-        self._show_ai_settings(check_codex=True)
+    def open_agent_settings(self):
+        """The title-bar chip and every 'AI 연결' link: the settings category of the AI app connection."""
+        self.navigate("설정")
+        self.show_settings_category("ai")
+        self.open_dashboard()
 
-    def _resume_chat(self):
-        section, task, owner = self._chat_return_state
-        self._chat_return_state = None
-        self.chat_return.hide()
-        self.task_selection = task
-        self.navigate(section)
-        if owner:
-            owner.refresh_analysis_engine()
-            owner.show()
-            owner.raise_()
-            owner.activateWindow()
-            owner.dock_chat(self.chat)
-        else:
-            self.chat.show()
-            self.open_dashboard()
-            self.chat.question.setFocus()
+    def refresh_agent_chip(self):
+        from .agent_notice import connected_client
+
+        client = connected_client(self.store)
+        text = f"● {client} 연결됨" if client else "AI 연결 안 됨"
+        self.agent_chip.setText(text)
+        self.agent_chip.setAccessibleDescription(text)
+        self.agent_chip.setProperty("connected", bool(client))
+        self.agent_chip.style().unpolish(self.agent_chip)
+        self.agent_chip.style().polish(self.agent_chip)
 
     def open_setup(self, reopened=False):
         from .onboarding import SetupWizard
         wizard = SetupWizard(self, reopened=bool(reopened))
         wizard.exec()
         self.preferences_panel.refresh_saved_settings()
-        self.refresh_input_engine()
+        self.refresh_agent_chip()
         wizard.deleteLater()
 
     def request_workspace_reset(self, question=None):
         from .command_store import CommandService
 
         if self._workspace_reset_active:
-            return False
-        if self.analyses.running():
-            QMessageBox.information(self, "업무 데이터 초기화", self._workspace_reset_blocker())
             return False
         try:
             commands = CommandService(self.store)
@@ -668,23 +556,15 @@ class Workspace(QMainWindow):
         return True
 
     def _workspace_reset_blocker(self):
-        if self.analyses.running():
-            return "백그라운드에서 분석 중인 자료가 있습니다. 분석이 끝나면 결과 알림을 확인한 뒤 다시 시도하세요."
         quick = self.dialog
-        if quick and (quick.isVisible() or quick.attempt is not None or quick.attachment_job is not None):
-            return "빠른 입력의 분석·첨부를 마친 뒤 창을 닫고 다시 확인하세요."
+        if quick and (quick.isVisible() or quick.attachment_job is not None):
+            return "빠른 입력의 첨부를 마친 뒤 창을 닫고 다시 확인하세요."
         if getattr(getattr(self, "voice", None), "session", None) is not None:
             return "음성 입력을 마친 뒤 다시 확인하세요."
-        if self.chat and self.chat.job is not None:
-            return "AI 대화를 마치거나 취소한 뒤 다시 확인하세요."
         if self.backup_guard.busy:
             return "진행 중인 백업 또는 복원을 마친 뒤 다시 확인하세요."
-        if getattr(self.plan_panel, "_history_read_job", None) is not None or self.plan_panel.search_selection is not None:
-            return "가져오기 또는 AI 검색을 마친 뒤 다시 확인하세요."
-        probe = getattr(self.ai_settings, "_subscription_probe", None)
-        if (not self.ai_settings.claude_check.isEnabled() or not self.ai_settings.codex_check.isEnabled()
-                or getattr(probe, "_event", None) is not None):
-            return "AI 연결 확인 또는 등록 시험을 마친 뒤 다시 확인하세요."
+        if getattr(self.plan_panel, "_history_read_job", None) is not None:
+            return "업무일지 가져오기를 마친 뒤 다시 확인하세요."
         return ""
 
     def refresh_tray_summary(self, review_count, pending_count):
@@ -699,47 +579,54 @@ class Workspace(QMainWindow):
 
     def tray_tooltip(self):
         review_count, pending_count = getattr(self, "_tray_counts", (0, 0))
-        running = len(self.analyses.running())
-        analysing = f" · 분석 중 {running}" if running else ""
-        return f"업무 비서{analysing} · 확인함 {review_count} · 미처리 {pending_count}"
+        return f"업무 비서 · 확인함 {review_count} · 미처리 {pending_count}"
 
-    def _analysis_state_changed(self):
-        running = len(self.analyses.running())
-        self.analysis_status.setText(f"분석 중 {running}건" if running else "")
-        self.analysis_status.setVisible(bool(running))
-        self.analysis_status.setAccessibleName(f"백그라운드 분석 중 {running}건" if running else "")
-        if self.tray is not None:
-            self.tray.setToolTip(self.tray_tooltip())
-        if self.overlay is not None:
-            self.overlay.set_analysis_count(running)
-        self.refresh_inbox()
+    def check_agent_notices(self):
+        """Tell the user once about every batch an AI app wrote since the last look (보기 · 되돌리기)."""
+        from . import agent_notice
 
-    def _analysis_finished(self, outcome):
-        """A background analysis ended: refresh the boards and tell the user what happened."""
+        try:
+            found = agent_notice.new_batches(self.store)
+        except DatabaseError:
+            return
+        for batch in found:
+            self.show_result_notice(self._agent_notice(batch))
+
+    def _agent_notice(self, batch):
+        return ResultNotice("agent", batch.title, batch.detail, batch.id,
+                            [("보기", lambda batch=batch: self.show_agent_batch(batch)),
+                             ("되돌리기", lambda batch=batch: self.undo_agent_batch(batch))], batch)
+
+    def show_agent_batch(self, batch):
+        """Open the first task of the batch (a single task: its detail; several: the daily list of its day)."""
+        tasks = {task["id"]: task for task in self.store.tasks()}
+        found = [tasks[ident] for ident in batch.task_ids if ident in tasks]
+        self.open_dashboard()
+        if not found:
+            return
+        if len(found) == 1:
+            self.detail(found[0]["id"])
+            return
+        due = next((t["due"] for t in found if t.get("due")), None)
+        if due:
+            self.selected_day = date.fromisoformat(due[:10])
+            self._day_auto, self._day_picked_on = False, today()
+        self.navigate("일자별 업무")
+
+    def undo_agent_batch(self, batch):
+        from . import agent_notice
+
+        question = f"{batch.client}가 한 변경을 되돌릴까요?\n" + batch.detail
+        if QMessageBox.question(self, "AI 앱 변경 되돌리기", question) != QMessageBox.Yes:
+            return False
+        try:
+            agent_notice.undo_batch(self.store, batch.id)
+        except ValueError as error:
+            self.show_result_notice(ResultNotice("failed", "되돌리지 못했습니다", str(error), batch.id, []))
+            return False
         self.refresh()
-        quick = self.dialog
-        if quick is not None and quick.isVisible() and quick.source_id == outcome.source_id:
-            return  # the open window shows this result itself
-        from .background_analysis import describe_outcome
-        from .operations import auto_summary
-        from .display_text import current_day, schedule_from_iso
-
-        lines = ()
-        if outcome.kind == "registered":
-            lines = [" · ".join(part for part in (task["title"],
-                     schedule_from_iso(task["due"][:10], current_day()) if task.get("due") else "기한 없음") if part)
-                     for task in auto_summary(self.store, outcome.source_id)]
-        notice = describe_outcome(outcome, undo=lambda: self.undo_background(outcome.source_id),
-                                  review=lambda: self.open_queue("확인함"),
-                                  retry=lambda: self.open_queue("미처리 자료함"), lines=lines,
-                                  connect=self._show_ai_settings, diagnostics=self._copy_diagnostics)
-        if notice is not None:
-            self.show_result_notice(notice)
-
-    def _copy_diagnostics(self):
-        from .ai_diagnostics import format_report
-
-        QApplication.clipboard().setText(format_report(self.store))
+        self.show_result_notice(ResultNotice("undone", f"{batch.client}가 한 변경 {batch.count}건을 되돌렸습니다", "", batch.id, []))
+        return True
 
     def show_result_notice(self, notice):
         self.result_notices.append(notice)
@@ -748,47 +635,18 @@ class Workspace(QMainWindow):
         elif self.tray is not None:
             self.tray.showMessage(notice.title, notice.detail)
 
-    def undo_background(self, source_id):
-        from .operations import auto_summary, undo_auto
-        from .task_semantics import inferred_label
-        from .display_text import current_day, schedule_from_iso
-
-        lines = [" · ".join(part for part in (task["title"],
-                 schedule_from_iso(task["due"][:10], current_day()) if task.get("due") else "기한 없음",
-                 inferred_label(task)) if part) for task in auto_summary(self.store, source_id)]
-        question = "방금 자동으로 등록된 업무를 취소하고 확인함으로 돌려보낼까요?"
-        if lines:
-            question = "자동으로 등록된 다음 업무를 취소하고 확인함으로 돌려보낼까요?\n" + "\n".join(lines)
-        if QMessageBox.question(self, "자동 등록 취소", question) != QMessageBox.Yes:
-            return
-        try:
-            undo_auto(self.store, source_id)
-        except ValueError as error:
-            self.show_result_notice(_notice("failed", "되돌리지 못했습니다", str(error), source_id))
-            return
-        self.refresh()
-        self.show_result_notice(_notice("undone", f"자동 등록 {len(lines)}건을 취소했습니다",
-                                        "업무 제안은 확인함에 남아 있습니다.", source_id,
-                                        [("확인함에서 보기", lambda: self.open_queue("확인함"))]))
-
     def running_work(self):
-        """Names of long-running jobs that quitting would interrupt (AI analysis, attachments, backup, search, login check)."""
+        """Names of long-running jobs that quitting would interrupt (attachments, voice, backup, log import)."""
         running = []
         quick = self.dialog
-        if self.analyses.running() or (quick is not None and quick.attempt is not None):
-            running.append("빠른 입력 AI 분석")
         if quick is not None and quick.attachment_job is not None:
             running.append("첨부 파일 읽기")
         if getattr(getattr(self, "voice", None), "session", None) is not None:
             running.append("음성 입력")
-        if self.chat is not None and self.chat.job is not None:
-            running.append("AI 대화 응답")
         if self.backup_guard.busy:
             running.append("백업 또는 복원")
-        if getattr(self.plan_panel, "_history_read_job", None) is not None or self.plan_panel.search_selection is not None:
-            running.append("업무일지 읽기 또는 AI 검색")
-        if self.ai_settings._connection_mask is not None:
-            running.append("AI 연결 확인")
+        if getattr(self.plan_panel, "_history_read_job", None) is not None:
+            running.append("업무일지 읽기")
         return running
 
     def retry_workspace_reset_cleanup(self):
@@ -865,12 +723,6 @@ class Workspace(QMainWindow):
             self.dialog.hide()
             self.dialog.deleteLater()
             self.dialog = None
-        if self.chat:
-            self.chat.hide()
-            self.chat.deleteLater()
-            self.chat = None
-        self._input_source = self._chat_return_state = None
-        self._input_return_pending = False
         self.reference_queue.clear()
         self.review_items.clear()
         self.entries.clear()
@@ -892,7 +744,6 @@ class Workspace(QMainWindow):
         if section in ("연간 업무", "업무 기록"):
             self.plan_panel.select_section(section)
         self.section = section
-        self._update_chat_settings_link()
         self.refresh()
 
     def change_calendar_period(self):
@@ -959,9 +810,7 @@ class Workspace(QMainWindow):
     def diagnose(self):
         from PySide6 import __version__ as qt_version
         from . import __version__
-        from .ai_selection import engine_label, selected_engine
-        from .capture_ocr import installed_languages
-        from .qt_diagnosis import DiagnosisDialog, UPDATE_NOTE, ocr_line
+        from .qt_diagnosis import DiagnosisDialog, UPDATE_NOTE
         from .working_database import SCHEMA_VERSION
 
         newest = self.planning.latest_backup_at()
@@ -976,8 +825,6 @@ class Workspace(QMainWindow):
             f"업무 저장소  {self.store.path}" + ("" if default else "  (기본 저장소가 아닙니다)"),
             f"저장 형식  {stored or '기록 없음'} (이 앱 {SCHEMA_VERSION})",
             f"자동 백업  {self.planning.backup_directory}\n최근 자동 백업  {latest}\n추가 백업 폴더  {extra_text}\n백업 상태  {failures}",
-            f"사용할 AI  {engine_label(selected_engine(self.store))} · {self.ai_settings.status_summary()}",
-            f"캡처 OCR  {ocr_line(installed_languages())}",
             UPDATE_NOTE,
         ]
         dialog = DiagnosisDialog(self, details, self.store.path)
@@ -1077,7 +924,8 @@ class Workspace(QMainWindow):
         self.summary.setText(summary)
         self.summary.setAccessibleName("  ·  ".join(plain_pieces))
         self.reference_settings.setVisible(self.section in ("브리핑","달력"))
-        self._sync_chat_toggle()
+        self.refresh_agent_chip()
+        self.check_agent_notices()
         if self.runtime and self.tray:
             from .reference_notices import claim_notices
             notices = claim_notices(self.store, now)
@@ -1302,24 +1150,8 @@ class Workspace(QMainWindow):
         if isinstance(ident,str) and ident.startswith("review/"):
             review = self.review_items[int(ident.split("/")[1])]
             kind = review["kind"]
-            if kind == "source":
-                self.open_input(review["target"])
-                if self.dialog.source_id == review["target"]:
-                    for idx in range(self.dialog.results.count()):
-                        if self.dialog.results.item(idx).data(Qt.UserRole)[0] == review["position"]:
-                            self.dialog.results.setCurrentRow(idx)
-                            break
-            elif kind == "chat":
-                self.select_task(review["target"])
-                if not self.chat or not self.chat.isVisible():
-                    self.toggle_chat()
-                self.chat.show_review(review["position"])
-            elif kind == "workspace_reset":
+            if kind == "workspace_reset":
                 self._review_workspace_reset(review["target"])
-            elif kind == "command":
-                if not self.chat or not self.chat.isVisible():
-                    self.toggle_chat()
-                self.chat.show_command_review(review["target"])
             elif kind == "annual":
                 self.navigate("연간 업무")
                 self.plan_panel.select_annual_review(review)
@@ -1341,10 +1173,6 @@ class Workspace(QMainWindow):
         elif isinstance(ident,str) and ident.startswith("tab/"):
             self.navigate("연간 업무")
             self.plan_panel.show_tab(ident.split("/")[1])
-        elif isinstance(ident,str) and ident.startswith("chat/"):
-            self.select_task(int(ident.split("/")[1]))
-            if not self.chat or not self.chat.isVisible():
-                self.toggle_chat()
         elif self.section in ("일자별 업무","브리핑"):
             self.detail(ident)
         else:
@@ -1382,7 +1210,7 @@ class Workspace(QMainWindow):
             self.refresh()
 
     def manual(self):
-        from .qt_input import manual_fields
+        from .qt_common import manual_fields
         fields = manual_fields(self)
         if fields:
             self.store.add_manual(*fields[:2], **getattr(fields, "extra", {}))
@@ -1417,53 +1245,11 @@ class Workspace(QMainWindow):
         if panel is not None:
             panel.refresh_saved_settings()
 
-    def _configure_input(self):
-        if (not self.dialog or not self.dialog.isVisible() or self.dialog.attempt is not None
-                or not self.dialog.commit_typed()):
-            return
-        self.dialog.save_memo()
-        self._input_source = self.dialog.source_id
-        self._input_return_pending = True
-        self.dialog.reject()
-        self.input_return.show()
-        self._show_ai_settings(check_codex=True)
-
-    def _show_ai_settings(self, *, check_codex=False):
-        from .ai_selection import CODEX, selected_engine
-
-        start_codex_check = check_codex and selected_engine(self.store) == CODEX
-        self.navigate("설정")
-        self.show_settings_category("ai")
-        self.open_dashboard()
-        if start_codex_check:
-            self.ai_settings.diagnose(CODEX)
-
-    def _resume_input(self):
-        if self._show_input(self._input_source):
-            self._clear_input_return()
-
-    def _clear_input_return(self):
-        self._input_return_pending = False
-        self._input_source = None
-        self.input_return.hide()
-
-    def refresh_input_engine(self):
-        if self.dialog and self.dialog.isVisible():
-            self.dialog.refresh_analysis_engine()
-        if self.chat:
-            self.chat.refresh_analysis_engine()
-
     def open_input(self, ident=None):
         if self._workspace_reset_active:
             return
         if isinstance(ident, bool):  # a signal's checked flag, not a source
             ident = None
-        if self._chat_return_state is not None and self._chat_return_state[2] is not None:
-            self._resume_chat()
-            return
-        if ident is None and self._input_return_pending:
-            self._resume_input()
-            return
         self._show_input(ident)
 
     def _show_input(self, ident=None):
@@ -1482,17 +1268,12 @@ class Workspace(QMainWindow):
                 self.dialog.activateWindow()
                 return True
         closed = self.dialog
-        self.dialog = QuickInput(self.store,self,ident,voice=getattr(self,"voice",None),open_chat=self._chat_in_quick_input,
-                                 analyses=self.analyses)
+        self.dialog = QuickInput(self.store,self,ident,voice=getattr(self,"voice",None))
         if closed is not None and closed is not self.dialog and not closed.isVisible():
             # A closed Quick Input would otherwise stay a hidden child of this window for the whole resident session.
             closed.deleteLater()
-        owner = self.dialog
-        owner.finished.connect(lambda _: self._restore_chat_from_input(owner))
-        owner.finished.connect(lambda _: self.refresh_inbox())
-        self.dialog.connection_requested.connect(self._configure_input)
+        self.dialog.finished.connect(lambda _: self.refresh_inbox())
         self.dialog.updated.connect(self.refresh)
-        self.dialog.analysis_changed.connect(self.refresh_inbox)
         self.dialog.show()
         self.dialog.activateWindow()
         return True
@@ -1502,17 +1283,14 @@ class Workspace(QMainWindow):
             return
         if records is None:
             records = self.store.sources(include_dismissed=True)
-        running = self.analyses.running()
-        self.inbox.refresh(records, running[0].source_id if running else None)
+        self.inbox.refresh(records)
 
     def process_inbox_source(self, ident):
         record = self.store.source(ident)
-        if not record or record["state"] != "pending":
+        if not record or record["state"] not in ("pending", "ready", "analysing", "failed"):
             self.refresh()
             return
         if self.dialog and self.dialog.isVisible() and self.dialog.source_id != ident:
-            if self.dialog.attempt is not None:
-                return
             self.dialog.reject()
             if self.dialog.isVisible():
                 return
@@ -1724,7 +1502,7 @@ def legacy_default_path():
 
 @contextmanager
 def _open_workspace_database(explicit, snapshot):
-    from .operations import resume_analyses
+    from .operations import resume_startup
     from .workspace_recovery import RELEASES, startup_recovery_details
 
     default, legacy = default_path(), legacy_default_path()
@@ -1739,7 +1517,7 @@ def _open_workspace_database(explicit, snapshot):
                                                        require_existing=not selected.create))
             if selected.remember_opened is not None:
                 selected.remember_opened()
-            resume_analyses(store)
+            resume_startup(store)
         except (OSError, ValueError, RuntimeError, DatabaseError) as error:
             if snapshot:
                 raise
@@ -1813,7 +1591,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path)
     parser.add_argument("--dashboard",action="store_true")
-    parser.add_argument("--snapshot",choices=("dashboard","overlay","review","capture","settings","advanced","planning","chat","inbox","reminder","connection","subscription","duplicate","materials","unverified","omitted","history","setup","records","deletion","backup","troubleshoot","review-actions","compact"))
+    parser.add_argument("--snapshot",choices=("dashboard","overlay","capture","settings","advanced","planning","inbox","reminder","connection","agent-notice","materials","history","setup","setup-ai","records","backup","troubleshoot","review-actions","compact"))
     parser.add_argument("--output",type=Path)
     args = parser.parse_args(argv)
     if args.snapshot and (not args.output or args.db is None or args.db.resolve() == default_path().resolve()):
@@ -1865,29 +1643,17 @@ def main(argv=None):
         if args.snapshot:
             window.show()
             target = window
-            if args.snapshot in ("review", "capture", "duplicate", "unverified", "omitted"):
-                sources = store.sources()
-                if args.snapshot == "capture":
-                    source = next(s for s in sources if s["state"] == "pending" and s["image_count"])
-                else:
-                    def review_kind(record):
-                        proposals = store.source(record["id"])["proposals"]
-                        if any(p.get("deadline_omitted") for p in proposals):
-                            return "omitted"
-                        if any(p.get("date_grounded") is False for p in proposals):
-                            return "unverified"
-                        return "review"
-                    kind = "review" if args.snapshot == "duplicate" else args.snapshot
-                    source = next(s for s in sources if s["state"] == "ready" and review_kind(s) == kind)
+            if args.snapshot == "capture":
+                source = next(s for s in store.sources() if s["state"] == "pending" and s["image_count"])
                 window.open_input(source["id"])
                 target = window.dialog
             elif args.snapshot == "records":
                 window.navigate("업무 기록")
                 window.plan_panel.record_kind.setCurrentText("업무 기록")
-            elif args.snapshot == "setup":
-                from .onboarding import SetupWizard
+            elif args.snapshot in ("setup", "setup-ai"):
+                from .onboarding import PAGE_AGENT, PAGE_LAST, SetupWizard
                 target = SetupWizard(window)
-                target.setStartId(target.pageIds()[-1])
+                target.setStartId(PAGE_AGENT if args.snapshot == "setup-ai" else PAGE_LAST)
                 target.show()
             elif args.snapshot == "history":
                 from .qt_log_import import HistoricalDraftDialog
@@ -1910,12 +1676,14 @@ def main(argv=None):
                     app.exit(2)
             elif args.snapshot == "compact":
                 window.resize(window.navbar.threshold - 120, window.height())
-            elif args.snapshot in ("connection", "subscription"):
+            elif args.snapshot == "connection":
                 window.navigate("설정")
                 window.show_settings_category("ai")
-                if args.snapshot == "subscription":
-                    from .qt_ai_settings import AiSettings
-                    target = window.settings_page.findChild(AiSettings).open_subscription_probe()
+            elif args.snapshot == "agent-notice":
+                from .agent_notice import AgentBatch, ResultNotice
+                batch = AgentBatch(0, "Claude", "created", [1, 2], ["교과목 개설 신청 · 12/18 17:00", "연구비 영수증 제출 · 12/11"])
+                window.show_result_notice(ResultNotice("agent", batch.title, batch.detail, 0, [("보기", lambda: None), ("되돌리기", lambda: None)], batch))
+                target = window.overlay._result_card
             elif args.snapshot in ("inbox", "materials"):
                 window.navigate("확인함" if args.snapshot == "inbox" else "미처리 자료함")
             elif args.snapshot == "reminder":
@@ -1923,16 +1691,6 @@ def main(argv=None):
                 window.overlay.show_reminder(task["title"], "마감 10분 전 · 확인서를 모두 취합했나요?",
                     mode="persistent", task_id=task["id"], snooze=lambda: window.runtime.snooze(task["id"]))
                 target = window.overlay._alert
-            elif args.snapshot == "deletion":
-                window.navigate("확인함")
-                window.toggle_chat()
-                request = next(row for row in window.chat.commands.pending() if row["permanent"])
-                window.chat.show_command_review(request["id"])
-            elif args.snapshot == "chat":
-                window.select_task(next(task["id"] for task in store.tasks() if task["status"] == "하는 중"))
-                window.toggle_chat()
-                if pending := next((row for row in window.chat.commands.pending() if not row["permanent"]), None):
-                    window.chat.show_command_review(pending["id"])
             def capture():
                 try:
                     if args.snapshot == "advanced":
@@ -1952,17 +1710,6 @@ def main(argv=None):
                         painter.drawPixmap(0,image.height(),body)
                         painter.end()
                         image = composed
-                    elif args.snapshot in ("duplicate", "deletion"):
-                        prompt = QApplication.activeModalWidget()
-                        title = "업무 영구 삭제 확인" if args.snapshot == "deletion" else "공문 중복 후보 확인"
-                        if not prompt or prompt.windowTitle() != title:
-                            app.exit(2)
-                            return
-                        if args.snapshot == "deletion" and prompt.defaultButton() != prompt.button(QMessageBox.No):
-                            app.exit(2)
-                            return
-                        image = prompt.grab()
-                        prompt.reject()
                     else:
                         image = target.grab()
                     app.exit(0 if image.save(str(args.output)) else 2)
@@ -1970,24 +1717,7 @@ def main(argv=None):
                     import traceback
                     traceback.print_exc()
                     app.exit(2)
-            if args.snapshot == "subscription":
-                def checked(report):
-                    if report.get("text", {}).get("valid_receipts") == 20 and report.get("image", {}).get("valid_receipts") == 5:
-                        QTimer.singleShot(100, capture)
-                    else:
-                        app.exit(2)
-                target._finished.connect(checked, Qt.QueuedConnection)
-                QTimer.singleShot(0, target.offline.click)
-                QTimer.singleShot(15000, lambda: app.exit(2))
-            elif args.snapshot == "deletion":
-                QTimer.singleShot(0, window.chat.confirm)
-                QTimer.singleShot(700, capture)
-            elif args.snapshot == "duplicate":
-                target.results.item(0).setCheckState(Qt.Checked)
-                QTimer.singleShot(0, target.approve)
-                QTimer.singleShot(700, capture)
-            else:
-                QTimer.singleShot(700,capture)
+            QTimer.singleShot(700,capture)
         if not args.snapshot and args.db is None:
             from .onboarding import setup_needed
             if setup_needed(store):

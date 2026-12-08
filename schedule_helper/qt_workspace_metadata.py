@@ -189,7 +189,7 @@ def show_all_habits(parent, store):
     layout = QVBoxLayout(dialog)
     names = {str(row["id"]): row["name"] for row in store.categories(include_archived=True)}
     habits = store.work_habits()
-    layout.addWidget(_label("저장한 AI 업무 습관입니다. 추가·편집·중지는 설정 › AI 업무 습관에서 합니다."))
+    layout.addWidget(_label("저장한 업무 습관입니다. 추가·편집·중지는 설정 › 업무 습관에서 합니다."))
     listing = QListWidget()
     listing.setAccessibleName("모든 업무 습관")
     for row in habits:
@@ -215,7 +215,7 @@ class _Section(QWidget):
 
 class WorkspaceMetadataPanel(QWidget):
     """Both halves share one store and one refresh: ``categories_section`` is the 업무 구분 settings page and
-    ``habits_section`` the AI 업무 습관 page. Standalone the panel shows both stacked; the workspace moves each
+    ``habits_section`` the 업무 습관 page. Standalone the panel shows both stacked; the workspace moves each
     section onto its own settings page."""
 
     def __init__(self, store, changed):
@@ -245,7 +245,7 @@ class WorkspaceMetadataPanel(QWidget):
         self.habits_section.setObjectName("meta.habitsSection")
         habit_layout = QVBoxLayout(self.habits_section)
         habit_layout.setContentsMargins(0, 0, 0, 0)
-        habits, self.habit_rows = self._group(habit_layout, "AI 업무 습관")
+        habits, self.habit_rows = self._group(habit_layout, "업무 습관")
         self.habit_rows.setAccessibleName("등록된 업무 습관")
         _actions(habits, _button("습관 추가…", lambda: self._habit(), "meta.habitAdd"),
                  _button("선택 습관 편집…", lambda: self._edit_selected(self.habit_rows, self._habit), "meta.habitEdit"),
@@ -457,7 +457,7 @@ class WorkspaceMetadataPanel(QWidget):
         return True
 
     def reset_habit_defaults(self) -> bool:
-        """AI 업무 습관 화면의 기본값: the two automatic suggestion switches go back to off. Habits stay."""
+        """업무 습관 화면의 기본값: the two automatic suggestion switches go back to off. Habits stay."""
         from .qt_settings_nav import confirm_reset
 
         rows = [(key, label) for key, label in (("rule_auto_learning", "반복 수정에서 자동으로 습관 제안"),
@@ -468,7 +468,7 @@ class WorkspaceMetadataPanel(QWidget):
             return False
         listing = "\n".join(f"• {label}: 켬 → 끔" for _, label in rows)
         if not confirm_reset(self, "이 화면 기본값으로",
-                             f"AI 업무 습관 화면의 설정을 기본값으로 되돌립니다.\n\n{listing}\n\n등록된 습관과 업무는 바뀌지 않습니다."):
+                             f"업무 습관 화면의 설정을 기본값으로 되돌립니다.\n\n{listing}\n\n등록된 습관과 업무는 바뀌지 않습니다."):
             return False
         with self.store._write():
             for key, _ in rows:

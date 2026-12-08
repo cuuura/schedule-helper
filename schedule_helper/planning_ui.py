@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
-from threading import Thread
 
 from PySide6.QtCore import QDate, QDateTime, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
@@ -175,7 +174,6 @@ def ask_wait_settings(parent, default_text, *, clock="", auto_return=False):
 
 
 class PlanningPanel(QWidget):
-    search_finished = Signal(object, str)
     open_review = None  # set by the workspace: shows the 확인함 queue
 
     def __init__(self, store, changed, parent=None):
@@ -183,7 +181,6 @@ class PlanningPanel(QWidget):
         self.store = store
         self.planning = PlanningStore(store)
         self.changed = changed
-        self.search_selection = None
         base = QVBoxLayout(self)
         base.setContentsMargins(0, 0, 0, 0)
         self.tabs = QTabWidget()
@@ -330,10 +327,8 @@ class PlanningPanel(QWidget):
         self.term.returnPressed.connect(self.refresh)
         self.earliest = _day_input(today() - timedelta(days=29))
         self.latest = _day_input(today())
-        self.natural_search = _button("AI 자연어 검색…", self._start_natural_search)
-        self.search_finished.connect(self._show_natural_search)
         self.lookup = _button("조회", self.refresh)
-        layout.addLayout(_row(self.record_kind, self.term, self.lookup, self.natural_search))
+        layout.addLayout(_row(self.record_kind, self.term, self.lookup))
         self.search_category = QComboBox()
         self.search_status = QComboBox()
         self.search_status.addItem("모든 상태", None)
@@ -723,7 +718,7 @@ class PlanningPanel(QWidget):
 
     def _refresh_habits(self):
         if not self.planning.completion_learning_enabled():
-            self.feedback.setText("완료 기록에서 준비 알림 제안이 꺼져 있습니다. 설정 › AI 업무 습관에서 켜 주세요.")
+            self.feedback.setText("완료 기록에서 준비 알림 제안이 꺼져 있습니다. 설정 › 업무 습관에서 켜 주세요.")
             return
         self._run(self.planning.refresh_habits)
 
@@ -820,7 +815,7 @@ class PlanningPanel(QWidget):
         self.lookup.setVisible(not archived)
         self.export_button.setVisible(not archived)
         for control in (self.search_category, self.search_status, self.search_priority, self.search_field,
-                        self.search_period, self.search_range, self.natural_search):
+                        self.search_period, self.search_range):
             control.setVisible(searching)
         self.earliest.setVisible(report or searching)
         self.latest.setVisible(report or searching)
@@ -908,78 +903,6 @@ class PlanningPanel(QWidget):
                 self.search_category.addItem(name, name)
             self.search_category.setCurrentIndex(max(0, self.search_category.findData(selected)))
         return names
-
-    def _start_natural_search(self):
-        from .ai_selection import CLAUDE, engine_label, engine_problem, selection_snapshot
-        from .search_filters import propose_filters
-        from .transmission import TransmissionError, authorize
-
-        if self.search_selection is not None:
-            return
-        selection = selection_snapshot(self.store)
-        if problem := engine_problem(selection[0]):
-            self.feedback.setText(problem + " 로컬 검색을 사용할 수 있습니다.")
-            return
-        question, accepted = QInputDialog.getText(self, "AI 자연어 검색",
-            f"업무 검색 조건을 입력하세요. 질문과 구분 이름을 {engine_label(selection[0])}에 전송합니다.")
-        if not accepted or not question.strip():
-            return
-        if len(question) > 200:
-            self.feedback.setText("검색 질문을 200자 이내로 입력하세요.")
-            return
-        names = self._refresh_search_categories()[:32]
-        try:
-            data, _, guard = authorize(self.store, self, {"question": question, "categories": names},
-                                       scope="검색 질문과 구분 이름", include_guard=True, expected_engine=CLAUDE,
-                                       still_current=lambda: selection_snapshot(self.store) == selection)
-        except TransmissionError as error:
-            self.feedback.setText(str(error))
-            return
-        names = [name for name, sent in zip(names, data["categories"]) if name == sent]
-        self.natural_search.setEnabled(False)
-        self.search_selection = selection
-        self.feedback.setText("AI 검색 조건을 확인하고 있습니다. 로컬 검색은 계속 사용할 수 있습니다.")
-
-        def run():
-            try:
-                filters = propose_filters(data["question"], names, transmission_guard=guard)
-                notice = ""
-            except (ValueError, OSError, RuntimeError) as error:
-                filters, notice = None, str(error)
-            try:
-                self.search_finished.emit(filters, notice)
-            except RuntimeError:
-                pass
-
-        Thread(target=run, name="ScheduleHelper local search filters", daemon=True).start()
-
-    def _show_natural_search(self, filters, notice):
-        from .ai_selection import SELECTION_CHANGED, selection_snapshot
-
-        selection, self.search_selection = self.search_selection, None
-        if selection is None:
-            return
-        self.natural_search.setEnabled(True)
-        if selection_snapshot(self.store) != selection:
-            self.feedback.setText(SELECTION_CHANGED)
-            return
-        if filters is None or filters["clarification"]:
-            self.feedback.setText(notice if filters is None else filters["clarification"])
-            return
-        self.record_kind.setCurrentText("업무 자료 검색")
-        self.term.setText(filters["query"])
-        for field, key in ((self.search_category, "category"), (self.search_status, "status"),
-                           (self.search_priority, "priority"), (self.search_field, "date_field")):
-            field.setCurrentIndex(max(0, field.findData(filters[key])))
-        first, last = filters["first"], filters["last"]
-        for field, value in ((self.earliest, first), (self.latest, last)):
-            if value:
-                field.setDate(QDate.fromString(value, Qt.ISODate))
-        self.search_period.setChecked(bool(first or last))
-        limit = "both" if first and last else "first" if first else "last"
-        self.search_range.setCurrentIndex(self.search_range.findData(limit))
-        self.refresh()
-        self.feedback.setText("AI가 제안한 검색 조건을 적용했습니다. 화면에서 조건을 수정할 수 있습니다.")
 
     def _open_record(self, *_):
         item = _selected(self.records)

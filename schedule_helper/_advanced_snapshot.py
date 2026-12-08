@@ -104,8 +104,8 @@ def check_advanced(general, panel):
 def check_general(panel):
     options = panel.findChildren(QRadioButton, "preferenceOption")
     selected = [option for option in options if option.isChecked()]
-    if len(options) != 14 or len(selected) != 4 or len({option.property("preset") for option in selected}) != 4:
-        raise RuntimeError("General settings did not render four selected presets in distinct groups")
+    if len(options) != 11 or len(selected) != 3 or len({option.property("preset") for option in selected}) != 3:
+        raise RuntimeError("General settings did not render three selected presets in distinct groups")
     painted = []
     for option in options:
         if option.fontMetrics().horizontalAdvance(option.text()) + 16 > option.width():

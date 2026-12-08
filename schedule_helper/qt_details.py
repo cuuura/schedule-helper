@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHB
     QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 from .attachments import FILE_TODO, export_for_open, file_label
 from .operations import FieldError, check_details, reminder_value, save_details, task_plan
-from .qt_input import button, heading
+from .qt_common import button, heading
 from .waiting import WAIT_MODES, auto_return_enabled
 
 

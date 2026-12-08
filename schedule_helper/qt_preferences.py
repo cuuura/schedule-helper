@@ -47,20 +47,9 @@ _RUN_NAME = "ScheduleHelper"
 _LEGACY_RUN_NAME = "ScheduleHelperSample"
 _ALERT_EFFECTS = ("패널에서만 표시합니다.", "패널과 Windows 알림에 표시합니다.",
                   "마감 전에 단계별로 알립니다.", "확인할 때까지 알림 창을 표시합니다.")
-# "AI가 바꿀 때": shown in the mockup order; the stored command_review_mode values (MODES) are unchanged.
-_REVIEW_ORDER = ("confirm", "risk", "auto")
-_REVIEW_LABELS = {"confirm": "항상 확인", "risk": "중요한 것만 확인", "auto": "자동 처리"}
-_REVIEW_TITLE = "AI가 바꿀 때"
 # Stored as hover_transparency (how see-through); shown as 100 - stored (how visible).
 _VISIBLE_TITLE = "마우스를 올렸을 때 보이는 정도"
 _LIMIT_TITLE = "마감 임박이 아닌 업무 최대 건수"
-_REVIEW_EFFECTS = (
-    "AI가 제안한 모든 변경을 확인함에서 승인해야 적용합니다.",
-    "마감일 변경·업무 취소·삭제·반복 규칙·습관 변경, 여러 업무에 걸친 변경, 끝난 업무의 변경은 확인함에서 승인하고, "
-    "나머지는 바로 적용합니다. 빠른 입력의 공문 자동 등록도 같은 방식을 따릅니다.",
-    "직접 지시한 변경은 마감일 변경·여러 업무 변경·반복 규칙·습관·끝난 업무 재개까지 바로 적용하고, 변경 이력에서 되돌릴 수 있습니다. "
-    "업무 영구 삭제·데이터 초기화·연간 업무 취소와 지시가 불분명한 변경은 확인함에서 승인합니다.",
-)
 _WORK_END_PATTERN = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 _WORK_END_HINT = ("비워 두면 ‘설정 안 함’입니다. 날짜만 있는 마감은 그 날짜가 지난 뒤에 초과로 표시하고, "
                   "오늘 마감 알림은 ‘시각 미명시 마감 알림’ 시각에 나갑니다. 적극적·확실하게 알림의 마감 전 단계도 "
@@ -572,7 +561,6 @@ class PreferencesPanel(QWidget):
     def _default_plan(self) -> list[tuple[str, str, Any, str, str]]:
         """(setting, label, default raw value, current text, default text) for every setting that is not at its default."""
         store = self.store
-        review_text = _REVIEW_LABELS
         current_overlay, default_overlay = OverlaySettings.read(store), OverlaySettings()
 
         def notification_mode(source):
@@ -586,7 +574,6 @@ class PreferencesPanel(QWidget):
             ("overlay_placement", "패널 표시 방식", None, PLACEMENTS[current_overlay.placement],
              PLACEMENTS[default_overlay.placement]),
             ("overlay_content", "패널에 표시할 업무", None, FILTERS[current_overlay.content], FILTERS[default_overlay.content]),
-            (_REVIEW, _REVIEW_TITLE, None, review_text[self._read_value(_REVIEW)], review_text["risk"]),
             ("notification_grouping", "여러 업무 알림 방식", None,
              grouping.get(store.get_setting("notification_grouping", "mixed"), "혼합"), "혼합"),
             ("notification_group_minutes", "여러 업무 묶는 시간", None, f"{current_values.group_minutes}분", "5분"),
@@ -1142,17 +1129,6 @@ class PreferencesPanel(QWidget):
                _ALERT_EFFECTS)
         overlay_option("placement", "패널 표시 방식", "panelPlacement", PLACEMENTS, PLACEMENT_EFFECTS)
         overlay_option("content", "패널에 표시할 업무", "panelContent", FILTERS, FILTER_EFFECTS)
-        from .command_store import review_mode
-
-        option("reviewMode", _REVIEW_TITLE, tuple(_REVIEW_LABELS[mode] for mode in _REVIEW_ORDER),
-               lambda: _REVIEW_ORDER.index(review_mode(self.store)),
-               lambda index: self._commit("reviewMode", _REVIEW_TITLE, {_REVIEW: _REVIEW_ORDER[index]}),
-               _REVIEW_EFFECTS)
-        if self.store.get_setting("ai_review_mode") in ("0", "1", "2"):
-            legacy = QLabel("이전에 선택한 AI 등록 방식은 이 공통 설정을 적용할 때까지 유지됩니다.")
-            legacy.setObjectName("presetHint")
-            legacy.setWordWrap(True)
-            form.addWidget(legacy)
         layout.addWidget(group)
 
     def screen_list(self) -> tuple[ScreenInfo, ...]:
