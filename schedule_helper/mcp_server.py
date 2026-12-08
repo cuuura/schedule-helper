@@ -309,6 +309,8 @@ class McpServer:
 
     def _remember_client(self, info):
         """The setup wizard reads which AI app connected last (only when the workspace file already exists)."""
+        if str(info.get("name", "")).startswith("schedule-helper-"):
+            return  # the app's own self-check is not an AI app
         try:
             store = self._open()
         except ToolError:

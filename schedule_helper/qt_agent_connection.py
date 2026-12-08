@@ -1028,7 +1028,7 @@ class AgentConnectionPage(QWidget):
     def status_summary(self) -> str:
         """Short text for the settings category button ("Claude 연결됨", "연결 안 됨" ...)."""
         if not self.states:
-            return "확인 중"
+            return "확인 중" if self._detecting else ""  # not checked yet: the settings list stays quiet
         return summarize(list(self.states.values()))
 
     def recommended(self) -> str | None:

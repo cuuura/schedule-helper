@@ -108,8 +108,18 @@ class SetupWizard(QWizard):
 
     def open_agent_guide(self):
         try:
-            from .qt_agent_connection import AgentSetupWizard
-            guide = AgentSetupWizard(self.store, self)
+            from PySide6.QtWidgets import QDialog, QDialogButtonBox
+
+            from .agent_registration import explicit_db_from_argv
+            from .qt_agent_connection import AgentConnectionPage
+            guide = QDialog(self)
+            guide.setWindowTitle("AI 연결")
+            layout = QVBoxLayout(guide)
+            layout.addWidget(AgentConnectionPage(self.store, explicit_db_from_argv(), parent=guide))
+            close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+            close.rejected.connect(guide.reject)
+            layout.addWidget(close)
+            guide.resize(820, 640)
             guide.exec()
             guide.deleteLater()
         except (ImportError, TypeError) as error:

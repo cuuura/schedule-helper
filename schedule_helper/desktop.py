@@ -136,7 +136,9 @@ def make_agent_page(store, parent=None):
         page.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         page.setContentsMargins(12, 12, 12, 12)
         return page
-    return AgentConnectionPage(store, parent)
+    from .agent_registration import explicit_db_from_argv
+
+    return AgentConnectionPage(store, explicit_db_from_argv(), parent=parent)
 
 
 def label(text, name):
@@ -434,8 +436,10 @@ class Workspace(QMainWindow):
         add_page("categories", scrolled(self.metadata_settings.categories_section), lambda: self.metadata_settings.reset_category_defaults())
         add_page("habits", scrolled(self.metadata_settings.habits_section), lambda: self.metadata_settings.reset_habit_defaults())
         self.agent_page = make_agent_page(store, self)
-        if hasattr(self.agent_page, "status_changed"):
-            self.agent_page.status_changed.connect(self._refresh_settings_status)
+        if hasattr(self.agent_page, "summary_changed"):
+            self.agent_page.summary_changed.connect(lambda _summary: self._refresh_settings_status())
+        if hasattr(self.agent_page, "connection_changed"):
+            self.agent_page.connection_changed.connect(lambda: self.refresh_agent_chip())
         ai_options = QWidget()
         ai_layout = QVBoxLayout(ai_options)
         ai_layout.addWidget(self.agent_page)

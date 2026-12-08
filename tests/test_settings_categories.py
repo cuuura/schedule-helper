@@ -87,7 +87,7 @@ class SettingsCategoryTests(unittest.TestCase):
         status = {key: window.settings_bar.buttons[key].status_label.text() for key in SETTINGS_CATEGORIES}
         self.assertEqual(status["categories"], f"구분 {len(self.store.categories())}개")
         self.assertEqual(status["habits"], "습관 0개")
-        self.assertEqual(status["ai"], "")  # the placeholder page has no status_summary()
+        self.assertEqual(status["ai"], "")  # the connection page says nothing before its first check
         self.assertEqual(status["general"], "알림 일반적으로")
         self.assertEqual(status["troubleshoot"], "")
         self.store.save_category("행사 지원")
