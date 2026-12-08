@@ -1,3 +1,3 @@
 """Local task and reminder management for ScheduleHelper."""
 
-__version__ = "1.0.0rc49"
+__version__ = "1.0.0rc50"
