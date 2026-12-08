@@ -252,7 +252,7 @@ class Workspace(QMainWindow):
         self.agent_chip.setObjectName("masthead.agent")
         self.agent_chip.setProperty("agentChip", True)
         self.agent_chip.setProperty("connected", False)
-        self.agent_chip.setAccessibleName("AI 연결 상태")
+        self.agent_chip.setAccessibleName("AI 연결 안 됨")  # UI Automation finds the chip by its visible state
         self.agent_chip.setToolTip("설정 › AI 연결 열기")
         masthead.addWidget(self.agent_chip)
         shell.addWidget(mast)
@@ -527,7 +527,8 @@ class Workspace(QMainWindow):
         client = connected_client(self.store)
         text = f"● {client} 연결됨" if client else "AI 연결 안 됨"
         self.agent_chip.setText(text)
-        self.agent_chip.setAccessibleDescription(text)
+        self.agent_chip.setAccessibleName(text)
+        self.agent_chip.setAccessibleDescription("설정 › AI 연결 열기")
         self.agent_chip.setProperty("connected", bool(client))
         self.agent_chip.style().unpolish(self.agent_chip)
         self.agent_chip.style().polish(self.agent_chip)

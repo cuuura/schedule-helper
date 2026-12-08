@@ -210,7 +210,7 @@ class NavigationTests(unittest.TestCase):
 
     def test_agent_chip_replaces_the_chat_toggle(self):
         chip = self.window.findChild(QPushButton, "masthead.agent")
-        self.assertEqual((chip.text(), chip.accessibleName()), ("AI 연결 안 됨", "AI 연결 상태"))
+        self.assertEqual((chip.text(), chip.accessibleName()), ("AI 연결 안 됨", "AI 연결 안 됨"))
         self.assertIsNone(self.window.findChild(QPushButton, "masthead.chat"))
 
     def test_date_stamp_format(self):
