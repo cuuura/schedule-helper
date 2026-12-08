@@ -476,7 +476,7 @@ function Test-CodexPeriod {
     $window = Wait-Window $script:caption
     [void](Check-CodexPeriodDatabase 'opened' $database)
 
-    $script:stage = 'select Codex and verify existing dedicated login without source material'
+    $script:stage = 'select Codex and verify its installation and default login without source material'
     Open-Section $window 'nav.settings' '설정'
     Open-SettingsCategory $window 'ai' 'AI 연결'
     Press-ControlById $window 'ai.useCodex' $button '^Codex 사용$'
@@ -485,7 +485,7 @@ function Test-CodexPeriod {
         Find-Control $window '^\d\d:\d\d · ' $null -Regex
     } 95)
     [void](Check-CodexPeriodDatabase 'preflight' $database)
-    [void](Wait-Control $window 'Codex · 빠른 입력 등록 사전 점검 확인' $null)
+    [void](Wait-Control $window 'ChatGPT 구독 로그인 확인' $null -Regex)
     Save-Window $window '01-connection-preflight'
 
     $script:stage = 'type the fixed notice and use the Codex primary registration control once'
@@ -732,9 +732,9 @@ try {
     if (Find-ControlById $window 'ai.registrationCheck' $button) { throw 'The Claude registration trial is shown with no AI selected' }
     Open-SettingsCategory $window 'ai' 'AI 연결'
     Press-ControlById $window 'ai.useCodex' $button '^Codex 사용$'
-    [void](Wait-Control $window 'Codex · 빠른 입력 등록 확인 전' $null)
+    [void](Wait-ControlById $window 'ai.useCodex' $button '^사용 중$')
     [void](Wait-Control $window '현재 Codex는 빠른 입력 등록만 지원합니다.' $null)
-    [void](Wait-ControlById $window 'ai.codexLogin' $button '^Codex 전용 구독 로그인')
+    [void](Wait-ControlById $window 'ai.codexLogin' $button '^Codex 구독 로그인')
     Save-Window $window '05-codex-selected'
     [void](Wait-For 'Codex settings hide Claude checks and trial' {
         -not (Find-ControlById $window 'ai.diagnosticTools' $button) -and
@@ -752,7 +752,7 @@ try {
     Open-SettingsCategory $window 'ai' 'AI 연결'
     Press-ControlById $window 'ai.codexCheck' $button '^Codex 연결 확인$'
     [void](Wait-Control $window '설치된 Codex CLI를 찾지 못했습니다\.' $null -Regex)
-    [void](Wait-Control $window 'Codex · 빠른 입력 등록 보류' $null)
+    [void](Wait-Control $window '설치 필요' $null -Regex)
     if (Get-Window 'Claude 등록 시험') { throw 'The Codex diagnostic opened a Claude trial' }
     Save-Window $window '10-codex-diagnostic-guard'
     Press-ControlById $window 'ai.useClaude' $button '^Claude Code 사용$'

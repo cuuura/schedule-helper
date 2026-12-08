@@ -45,8 +45,7 @@ class CommandWindowTests(TestCase):
 
     def test_ambiguous_submission_keeps_draft_and_exact_target_approval(self):
         app = QApplication.instance() or QApplication([])
-        with TemporaryDirectory() as temp, DesktopStore(Path(temp) / "operations.db") as store, \
-                mock.patch.object(claude, "_SESSION", claude._SessionPolicy()):
+        with TemporaryDirectory() as temp, DesktopStore(Path(temp) / "operations.db") as store:
             store.set_setting("ai_engine", "claude-code")
             first = store.add_manual("성적표 제출", "2028-03-01")
             second = store.add_manual("성적표 제출", "2028-04-01")

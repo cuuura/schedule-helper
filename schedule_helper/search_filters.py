@@ -80,8 +80,7 @@ def propose_filters(question, categories, *, cancel=None, transmission_guard=Non
         'Status must be one of 할 일, 하는 중, 기다리는 중, 끝남, 취소, 보관 or null. '
         'Priority is 0 normal, 1 important, 2 very important, 3 low or null. Dates are YYYY-MM-DD or null. '
         'date_field is created, due, completed, or received for source receipt day. Resolve relative dates against today_kst. '
-        'If a condition is ambiguous, ask a short question in clarification instead of inventing it. '
-        'For the isolation preflight, return exactly {"tasks":[]}.'
+        'If a condition is ambiguous, ask a short question in clarification instead of inventing it.'
     )
     return parse_filter_reply(_read_object(_run_request(data, (), 60.0, cancel, instructions,
                                                        transmission_guard=transmission_guard)), categories)

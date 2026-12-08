@@ -117,14 +117,17 @@ if os.name == "nt":
             _close(snapshot)
 
     class _WindowsJob:
-        def __init__(self, memory_limit=None):
+        def __init__(self, memory_limit=None, single_process=True):
             self.handle = _create_job(None, None)
             if not self.handle:
                 raise ctypes.WinError(ctypes.get_last_error())
             limits = _Limits()
             # No breakaway, keep exactly one active process, and kill it if the app exits.
             limits.basic.flags = 0x00000008 | 0x00002000
-            limits.basic.active_processes = 1
+            if single_process:
+                limits.basic.active_processes = 1
+            else:
+                limits.basic.flags &= ~0x00000008  # Allow the CLI's own helper processes; the job still ends them all.
             if memory_limit:
                 limits.basic.flags |= 0x00000100
                 limits.process_memory = memory_limit
@@ -180,7 +183,7 @@ else:
 
 class CliProcess:
     def __init__(self, command, executable, cwd, env, deadline, executable_fd=None, *, memory_limit=None,
-                 merge_errors=False, max_line=MAX_LINE):
+                 merge_errors=False, max_line=MAX_LINE, capture_errors=False, single_process=True):
         if type(max_line) is not int or not 1 <= max_line <= 32 * 1024 * 1024:
             raise ValueError("Invalid CLI output line limit.")
         self.deadline = deadline
@@ -189,12 +192,13 @@ class CliProcess:
         self.lines = Queue(maxsize=2 if max_line > MAX_LINE else 12)
         self.process = None
         self.job = None
-        self.reader = self.writer = None
+        self.reader = self.writer = self.error_reader = None
+        self._errors = bytearray()
         try:
             self.deadline.check()
             options = {}
             if os.name == "nt":
-                self.job = _WindowsJob(memory_limit)
+                self.job = _WindowsJob(memory_limit, single_process)
                 options["creationflags"] = subprocess.CREATE_NO_WINDOW | 0x00000004  # CREATE_SUSPENDED
             else:
                 options["start_new_session"] = True
@@ -202,13 +206,17 @@ class CliProcess:
                     options["pass_fds"] = (executable_fd,)
             self.process = subprocess.Popen(
                 command, executable=executable, cwd=cwd, env=env, stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merge_errors else subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=(subprocess.STDOUT if merge_errors else
+                                                        subprocess.PIPE if capture_errors else subprocess.DEVNULL),
                 close_fds=True, **options,
             )
             if self.job is not None:
                 self.job.attach_and_resume(self.process.pid)
             self.reader = Thread(target=self._read, name="CLI stdout", daemon=True)
             self.reader.start()
+            if capture_errors and not merge_errors:
+                self.error_reader = Thread(target=self._read_errors, name="CLI stderr", daemon=True)
+                self.error_reader.start()
         except BaseException:
             self.close()
             raise
@@ -239,6 +247,21 @@ class CliProcess:
                     return
         except (OSError, ValueError):
             self._offer(ProcessInterrupted("cli_error"))
+
+    def _read_errors(self):
+        # Keep the first 64 KiB of diagnostics and keep draining so the CLI never blocks on a full pipe.
+        try:
+            while chunk := self.process.stderr.read(4096):
+                if len(self._errors) < 65536:
+                    self._errors += chunk[:65536 - len(self._errors)]
+        except (OSError, ValueError):
+            pass
+
+    def errors(self):
+        """The standard error captured so far (after the process ends, all of it up to 64 KiB)."""
+        if self.error_reader is not None:
+            self.error_reader.join(timeout=1.0)
+        return bytes(self._errors)
 
     def read(self):
         item = self.deadline.receive(self.lines)
@@ -301,7 +324,10 @@ class CliProcess:
                 raise OSError("Windows CLI process termination could not be confirmed.")
         self.process.wait(timeout=2)
         # Never acquire a buffered stream's lock while its worker is blocked.
-        for worker, pipe in ((self.writer, self.process.stdin), (self.reader, self.process.stdout)):
+        pipes = [(self.writer, self.process.stdin), (self.reader, self.process.stdout)]
+        if self.process.stderr is not None:
+            pipes.append((self.error_reader, self.process.stderr))
+        for worker, pipe in pipes:
             if worker is not None:
                 worker.join(timeout=0.2)
             if worker is None or not worker.is_alive():

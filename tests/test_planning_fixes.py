@@ -35,8 +35,6 @@ class _Base(TestCase):
         self.store = DesktopStore(Path(folder.name) / "planning-fixes.sqlite3")
         self.addCleanup(self.store.close)
         self.planning = PlanningStore(self.store)
-        claude._SESSION._reason = None
-        self.addCleanup(setattr, claude._SESSION, "_reason", None)
 
 
 @skipIf(QApplication is None, "PySide6가 필요합니다.")
@@ -345,11 +343,9 @@ class LogImportTests(_Base):
         with patch("schedule_helper.historical_log._run_request", return_value=response):
             text = draft_history(LOG)
         self.assertEqual(len(text.skipped), 1)
-        self.assertIsNone(claude.session_block_reason())
         with patch("schedule_helper.historical_log._run_request", return_value='{"tasks":[]}'):
             with self.assertRaises(ClaudeError):
                 draft_history(LOG)
-        self.assertIsNone(claude.session_block_reason())  # a malformed reply fails only its own request
 
 
 @skipIf(QApplication is None, "PySide6가 필요합니다.")

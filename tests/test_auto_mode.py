@@ -239,9 +239,8 @@ class ChatAutoModeTests(AutoModeBase):
 
         self.app = QApplication.instance() or QApplication([])
         self.store.set_setting("ai_engine", "claude-code")
-        patches = (mock.patch.object(claude, "_SESSION", claude._SessionPolicy()),
-                   mock.patch("schedule_helper.qt_chat.propose_task_commands",
-                              side_effect=lambda request, **_: reply(request, *operations)))
+        patches = (mock.patch("schedule_helper.qt_chat.propose_task_commands",
+                              side_effect=lambda request, **_: reply(request, *operations)),)
         for item in patches:
             item.start()
             self.addCleanup(item.stop)

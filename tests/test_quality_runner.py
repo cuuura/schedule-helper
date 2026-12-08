@@ -59,7 +59,7 @@ class FieldCaptureTests(TestCase):
         cancel = Event()
         progress = []
 
-        def analyse(prompt, attachments, *, timeout, cancel, required_version):
+        def analyse(prompt, attachments, *, timeout, cancel):
             if json.loads(prompt)["materials"] == ["팀별 점검 사항"]:
                 cancel.set()
             return raw
@@ -72,7 +72,6 @@ class FieldCaptureTests(TestCase):
         prompt, attachments = self.send.call_args_list[0].args
         self.assertEqual(json.loads(prompt), {"user_instruction": "", "materials": ["교육 행사 운영 안내"]})
         self.assertEqual(attachments, (("image/png", original_bytes),))
-        self.assertEqual(self.send.call_args_list[0].kwargs["required_version"], "2.1.332")
 
         cancel.clear()
         self.send.reset_mock(side_effect=True)
@@ -110,9 +109,7 @@ class FieldCaptureTests(TestCase):
     def test_actual_invalid_reply_remains_available_to_the_offline_scorer(self):
         self.write_manifest([{"id": "N001", "text": "행사 운영 안내"}, {"id": "N002", "text": "다른 공문"}])
         self.send.return_value = '{"not_a_product_receipt":[]}'
-        with mock.patch.object(quality_runner, "disable_ai_for_session") as blocked:
-            self.assertEqual(self.capture(), quality_runner.CaptureResult("invalid_response", 1, 2))
-        blocked.assert_called_once_with("invalid_response")
+        self.assertEqual(self.capture(), quality_runner.CaptureResult("invalid_response", 1, 2))
         self.send.assert_called_once()
         self.assertEqual(self.receipts(), [{"id": "N001", "response": '{"not_a_product_receipt":[]}'}])
 

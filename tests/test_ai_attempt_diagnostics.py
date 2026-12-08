@@ -1,17 +1,11 @@
-"""CR-06/CR-07: per-attempt analysis diagnostics that contain names and counts only."""
+"""SA-08: per-attempt diagnostics with command names, timings, exit code and a source-free stderr summary."""
 import json
-import os
 from pathlib import Path
-import sys
 from tempfile import TemporaryDirectory
 import unittest
-from contextlib import contextmanager
-from unittest.mock import patch
 
-from schedule_helper import ai_diagnostics as diagnostics
-from schedule_helper import ai_trace
+from schedule_helper import ai_cli, ai_diagnostics as diagnostics, ai_trace
 from schedule_helper.desktop_store import DesktopStore
-from tests.test_codex_registration import RECEIPT, TEXT, THREAD, TURN, ScriptedPipe, complete, item, notice
 
 
 class AttemptDiagnosticsTests(unittest.TestCase):
@@ -20,126 +14,90 @@ class AttemptDiagnosticsTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "private-workspace.sqlite3"
 
-    def codex_trace(self, *events):
-        from schedule_helper import codex_registration as adapter
-
-        trace = ai_trace.AnalysisTrace("codex")
+    @staticmethod
+    def finished_trace(engine="codex", command="codex exec"):
+        trace = ai_trace.AnalysisTrace(engine)
         trace.cli_version = "0.174.0"
-        try:
-            with ai_trace.active(trace):
-                adapter._analyze_synthetic(ScriptedPipe(*events), TEXT)
-        except adapter.CodexRegistrationError:
-            pass
-        return trace
-
-    def test_cr06_unknown_blocking_notification_name_is_in_the_report(self):
-        from schedule_helper import codex_registration as adapter
-
-        trace = ai_trace.AnalysisTrace("codex")
-        with ai_trace.active(trace), self.assertRaises(adapter.CodexRegistrationError):
-            adapter._analyze_synthetic(ScriptedPipe(dict(id=9, method="vendor/new/request", params={}), item(),
-                                                    complete()), TEXT)
-        self.assertEqual(trace.rejected_name, "vendor/new/request")
-        with DesktopStore(self.path) as store:
-            diagnostics.record(store, "codex", "analysis", status="isolation", phase="response",
-                               isolation_check="response_server_request", rejected_name=trace.rejected_name)
-            report = diagnostics.format_report(store)
-        self.assertIn("차단한 메시지 · vendor/new/request", report)
-
-    def test_cr06_rejected_name_must_be_a_plain_identifier(self):
-        with DesktopStore(self.path) as store:
-            diagnostics.record(store, "codex", "analysis", status="isolation", phase="response",
-                               isolation_check="response_notification", rejected_name="fixture-private text with spaces")
-            report = diagnostics.format_report(store)
-        self.assertNotIn("fixture-private", report)
-        self.assertNotIn("차단한 메시지", report)
-
-    def test_cr07_attempt_lists_counts_ignored_names_and_results_without_content(self):
-        trace = self.codex_trace(
-            notice("remoteControl/status/changed", status="disabled"),
-            notice("thread/foo/updated", threadId=THREAD, value="fixture-private-value"),
-            notice("thread/foo/updated", threadId=THREAD), item(), complete())
+        trace.command_kind(command)
+        trace.command_flags(["exec", "--skip-git-repo-check", "-c:model_instructions_file", "--disable:shell_tool", "-s"])
+        trace.option_problem("--ignore-rules")
+        trace.exit_status(0, "warning: fixture notice")
         trace.mark("sent")
         trace.mark("received")
         trace.response(json.dumps({"tasks": [{"title": "fixture-private-title"}] * 3}), wire=False)
         trace.set_results(registered=2, review=1)
         trace.mark("done")
+        return trace
+
+    def test_sa08_attempt_lists_command_flags_exit_stderr_timings_and_counts_without_content(self):
+        trace = self.finished_trace()
         with DesktopStore(self.path) as store:
-            self.assertTrue(diagnostics.record_attempt(store, trace, outcome="review_pending"))
+            self.assertTrue(diagnostics.record_attempt(store, trace, outcome="review_pending", source_attempted=True))
         with DesktopStore(self.path) as reopened:
             report = diagnostics.format_report(reopened)
         self.assertIn("최근 분석 시도", report)
-        self.assertIn("Codex", report)
-        self.assertIn("0.174.0", report)
-        self.assertIn("remoteControl/status/changed×1", report)
-        self.assertIn("item/completed×1", report)
-        self.assertIn("무시한 알림 · thread/foo/updated", report)
-        self.assertIn("응답 업무 수 · 3건", report)
-        self.assertIn("자동 등록 · 2건", report)
-        self.assertIn("확인 대기 · 1건", report)
-        self.assertIn("review_pending", report)
-        self.assertIn("전체", report)
-        for secret in ("fixture-private", RECEIPT[:12]):
-            self.assertNotIn(secret, report)
+        for expected in ("Codex", "0.174.0", "실행 · codex exec", "--skip-git-repo-check", "--disable:shell_tool",
+                         "-c:model_instructions_file", "CLI가 받아들이지 않은 옵션 · --ignore-rules", "종료 코드 · 0",
+                         "warning: fixture notice", "응답 업무 수 · 3건", "자동 등록 · 2건", "확인 대기 · 1건",
+                         "review_pending", "전체", "CLI 자료 전송 시도 · 있음"):
+            self.assertIn(expected, report)
+        self.assertNotIn("fixture-private", report)
 
-    def test_cr07_rejected_item_counts_by_reason_code(self):
-        from schedule_helper.claude import parse_receipt
+    def test_attempt_flags_never_carry_option_values(self):
+        trace = ai_trace.AnalysisTrace("codex")
+        trace.command_flags(["--output-schema", "C:/Users/private/schema.json", "synthetic source text", "-c:ok_key"])
+        self.assertEqual(trace.flags, ["--output-schema", "-c:ok_key"])
+        option = ai_cli.Option(("-c", 'model_instructions_file="C:/Users/private/x.txt"'), ("model_instructions_file",))
+        self.assertEqual(option.label, "-c:model_instructions_file")
+        option = ai_cli.Option(("-c", "no key here, free text"), ("x",))
+        self.assertEqual(option.label, "-c")
 
-        raw = json.dumps({"tasks": [
-            {"title": "정상 업무", "due_date": None, "date_status": "none", "date_evidence": None},
-            {"title": "나쁜 업무", "due_date": "2030-13-45", "date_status": "explicit", "date_evidence": "x"},
-            {"title": "시각 문제", "due_date": None, "date_status": "none", "date_evidence": None,
-             "due_time": "99:99", "due_time_evidence": "x"}]}, ensure_ascii=False)
-        trace = ai_trace.AnalysisTrace("claude-code")
-        trace.response(raw, wire=False)
-        self.assertEqual(trace.tasks, 3)
-        self.assertEqual(sum(trace.rejected.values()), 2)
-        self.assertEqual(trace.rejected.get("task_format"), 1)
-        self.assertEqual(parse_receipt(raw, lenient=True)["tasks"][0]["title"], "정상 업무")
+    def test_stderr_summary_drops_lines_that_repeat_source_text_and_is_capped(self):
+        source = '{"materials":["합성 공문 · 제출 기한 2030-03-04 까지 안전점검표를 제출하십시오"],"user_instruction":""}'
+        stderr = ("workdir: fixture\nuser\n" + source + "\n제출 기한 2030-03-04 까지 안전점검표를 제출하십시오\n"
+                  + "fixture progress\n" + "x" * 900).encode("utf-8")
+        summary = ai_cli.summarize_stderr(stderr, source)
+        self.assertNotIn("합성 공문", summary)
+        self.assertNotIn("안전점검표", summary)
+        self.assertIn("fixture progress", summary)
+        self.assertIn("[원문과 겹치는 줄 생략]", summary)
+        self.assertLessEqual(len(summary), 500)
 
-    def test_cr07_keeps_only_the_last_five_attempts_newest_first(self):
+    def test_keeps_only_the_last_five_attempts_newest_first(self):
         with DesktopStore(self.path) as store:
             for number in range(7):
-                trace = ai_trace.AnalysisTrace("codex")
-                trace.cli_version = "0.174.0"
+                trace = ai_trace.AnalysisTrace("claude-code")
+                trace.cli_version = "2.1.311"
                 trace.set_results(registered=number, review=0)
                 self.assertTrue(diagnostics.record_attempt(store, trace, outcome="complete"))
             attempts = diagnostics.read_attempts(store)
             report = diagnostics.format_report(store)
         self.assertEqual([entry["registered"] for entry in attempts], [6, 5, 4, 3, 2])
-        self.assertNotIn("자동 등록 · 0건", report)
         self.assertIn("자동 등록 · 6건", report)
+        self.assertNotIn("자동 등록 · 0건", report)
 
-    def test_cr07_tampered_attempt_storage_is_filtered(self):
+    def test_tampered_attempt_storage_is_filtered(self):
         with DesktopStore(self.path) as store:
             store.set_setting("ai_diagnostics:v1:attempts", json.dumps([{
                 "engine": "codex", "utc": "2030-01-02T03:04:05.000006Z", "outcome": "complete",
-                "counts": {"good/name": 2, "secret text here": 1}, "ignored": ["ok/name", "bad name"],
-                "rejected_name": "x" * 500, "cli_version": "evil", "tasks": -4,
-                "rejected": {"task_format": 1, "free text": 9}, "durations": {"response": 12, "bogus": 5}}]))
+                "command": "claude -p", "flags": ["--ok", "secret text here"], "option_problems": ["bad flag", "--fine"],
+                "exit_code": "0", "stderr": "line\x00with control", "counts": {"good/name": 2, "secret text": 1},
+                "cli_version": "evil", "tasks": -4, "rejected": {"task_format": 1, "free text": 9},
+                "durations": {"response": 12, "bogus": 5}}]))
             report = diagnostics.format_report(store)
+        self.assertIn("--ok", report)
+        self.assertIn("--fine", report)
         self.assertIn("good/name×2", report)
-        self.assertIn("ok/name", report)
-        for text in ("secret text", "bad name", "evil", "free text", "bogus", "xxxx"):
+        self.assertIn("linewith control", report)
+        for text in ("secret text", "bad flag", "evil", "free text", "bogus"):
             self.assertNotIn(text, report)
 
-    def test_cr07_claude_stop_names_stream_and_tool_events(self):
-        from tests.test_claude import ClaudeTransportTests
-        from schedule_helper import claude
-
-        suite = ClaudeTransportTests("test_isolation_failure_reports_only_the_check_and_keeps_it_visible_until_restart")
-        suite.setUp()
-        try:
-            for mode, expected in (("registration_preflight_unknown", "system/unknown_fixture_event"),
-                                   ("tool_block", "assistant/tool_use")):
-                with self.subTest(mode=mode), patch.object(claude, "_SESSION", claude._SessionPolicy()):
-                    trace = ai_trace.AnalysisTrace("claude-code")
-                    with ai_trace.active(trace), self.assertRaises(claude.ClaudeError):
-                        suite.call(mode)
-                    self.assertEqual(trace.rejected_name, expected)
-                    self.assertTrue(trace.counts)
-        finally:
-            suite.doCleanups()
+    def test_unsupported_response_outcome_codes_stay_in_the_fixed_list(self):
+        with DesktopStore(self.path) as store:
+            trace = ai_trace.AnalysisTrace("codex")
+            self.assertFalse(diagnostics.record_attempt(store, trace, outcome="not a status"))
+            self.assertFalse(diagnostics.record_attempt(store, ai_trace.AnalysisTrace("other"), outcome="complete"))
+            self.assertEqual(diagnostics.read_attempts(store), [])
 
 
 if __name__ == "__main__":

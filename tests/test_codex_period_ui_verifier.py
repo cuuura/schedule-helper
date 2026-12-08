@@ -7,7 +7,6 @@ from unittest.mock import patch
 from schedule_helper.ai_diagnostics import record
 from schedule_helper.ai_selection import CODEX, select_engine
 from schedule_helper.claude import build_source_prompt
-from schedule_helper.codex_capabilities import SUPPORTED_VERSION
 from schedule_helper.codex_registration import simulate_fixture_receipt
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.operations import apply_auto
@@ -23,8 +22,7 @@ class CodexPeriodUiVerifierTests(unittest.TestCase):
 
     def _allow_codex(self, store):
         select_engine(store, CODEX)
-        record(store, CODEX, "connection", status="verified", cli_version=SUPPORTED_VERSION,
-               metadata_status="restricted", source_attempted=False)
+        record(store, CODEX, "connection", status="login_verified", cli_version="0.174.0", source_attempted=False)
 
     def _register_fixture(self, store):
         original = verify.FIXTURE.read_text(encoding="utf-8").strip()
@@ -45,10 +43,10 @@ class CodexPeriodUiVerifierTests(unittest.TestCase):
             verify.inspect(self.database, "preflight")
         with DesktopStore(self.database, require_existing=True) as store:
             select_engine(store, CODEX)
-            with self.assertRaisesRegex(ValueError, "preflight failed"):
+            with self.assertRaisesRegex(ValueError, "login check failed"):
                 verify.inspect(self.database, "preflight")
-            record(store, CODEX, "connection", status="verified", cli_version=SUPPORTED_VERSION, source_attempted=False)
-            with self.assertRaisesRegex(ValueError, "preflight failed"):
+            record(store, CODEX, "connection", status="auth", cli_version="0.174.0", source_attempted=False)
+            with self.assertRaisesRegex(ValueError, "login check failed"):
                 verify.inspect(self.database, "preflight")
             self._allow_codex(store)
             self.assertEqual(verify.inspect(self.database, "preflight")["tasks"], 0)

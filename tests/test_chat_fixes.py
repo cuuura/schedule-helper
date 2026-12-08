@@ -289,37 +289,36 @@ class ChatWindowTests(TestCase):
     def test_answer_survives_selecting_another_task_while_waiting(self):
         """CH-04"""
         gate = Event()
-        with mock.patch.object(claude, "_SESSION", claude._SessionPolicy()):
-            self.store.set_setting("ai_engine", "claude-code")
-            first = self.store.add_manual("시설 점검", "2028-06-10")
-            second = self.store.add_manual("연구 계획 회의", "2028-06-12")
-            window = Workspace(self.store)
-            window.clock.stop()
-            window.show()
-            window.navigate("일자별 업무")
-            window.select_task(first)
-            window.toggle_chat()
-            chat = window.chat
-            try:
-                def provider(request, *, cancel, transmission_guard=None):
-                    gate.wait(5)
-                    return reply(request, message="시설 점검 마감은 2028-06-10입니다.")
+        self.store.set_setting("ai_engine", "claude-code")
+        first = self.store.add_manual("시설 점검", "2028-06-10")
+        second = self.store.add_manual("연구 계획 회의", "2028-06-12")
+        window = Workspace(self.store)
+        window.clock.stop()
+        window.show()
+        window.navigate("일자별 업무")
+        window.select_task(first)
+        window.toggle_chat()
+        chat = window.chat
+        try:
+            def provider(request, *, cancel, transmission_guard=None):
+                gate.wait(5)
+                return reply(request, message="시설 점검 마감은 2028-06-10입니다.")
 
-                chat.question.setText("시설 점검 마감일이 언제야")
-                with mock.patch("schedule_helper.qt_chat.propose_task_commands", side_effect=provider):
-                    chat.send()
-                    self.wait(lambda: chat.job is not None, 2)
-                    window.select_task(second)
-                    gate.set()
-                    self.wait(lambda: chat.job is None)
-                self.assertEqual(chat.task_id, second)
-                rows = self.service.conversation(5)
-                self.assertEqual(rows[0]["state"], "applied")
-                self.assertIn("2028-06-10", rows[0]["answer"])
-                self.assertNotIn("대상이 변경", chat.notice.text())
-            finally:
+            chat.question.setText("시설 점검 마감일이 언제야")
+            with mock.patch("schedule_helper.qt_chat.propose_task_commands", side_effect=provider):
+                chat.send()
+                self.wait(lambda: chat.job is not None, 2)
+                window.select_task(second)
                 gate.set()
-                window.close()
+                self.wait(lambda: chat.job is None)
+            self.assertEqual(chat.task_id, second)
+            rows = self.service.conversation(5)
+            self.assertEqual(rows[0]["state"], "applied")
+            self.assertIn("2028-06-10", rows[0]["answer"])
+            self.assertNotIn("대상이 변경", chat.notice.text())
+        finally:
+            gate.set()
+            window.close()
 
     def test_excluded_proposal_is_marked_in_the_history(self):
         """CH-08"""

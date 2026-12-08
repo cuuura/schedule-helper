@@ -59,25 +59,12 @@ def _local_provider(log_path, mode, arguments):
         log({"step": "auth-flushed", "mode": mode})
         return 0
     if mode != "signed-in":
-        log({"unexpected_interactive_session": mode})
+        log({"auth": mode})
+        emit({"type": "assistant", "error": "authentication_failed",
+              "message": {"content": [{"type": "text", "text": "fixture"}]}})
+        emit({"type": "result", "subtype": "error_during_execution", "is_error": True,
+              "result": "Invalid API key · Please run /login"})
         return 1
-    for command, reply in (
-        ("initialize", {"commands": [], "account": {"apiProvider": "firstParty"}}),
-        ("mcp_status", {"mcpServers": []}),
-        ("get_context_usage", {"memoryFiles": [], "mcpTools": []}),
-    ):
-        request = receive()
-        assert request["type"] == "control_request" and request["request_id"] == command
-        emit({"type": "control_response", "response": {"subtype": "success", "request_id": command,
-              "pending_permission_requests": [], "pending_user_dialog_requests": [], "response": reply}})
-    first_user = sys.stdin.buffer.readline()
-    if not first_user:
-        return 0  # Connection-only control checks close stdin without a model message.
-    preflight = json.loads(first_user.decode("utf-8"))["message"]["content"]
-    assert len(preflight) == 1 and preflight[0]["text"].startswith("Isolation preflight.")
-    emit({"type": "system", "subtype": "init", "tools": [], "plugins": [], "mcp_servers": [], "skills": [],
-          "apiKeySource": "none", "permissionMode": "dontAsk", "cwd": os.getcwd()})
-    result('{"tasks":[]}')
     content = receive()["message"]["content"]
     payload = json.loads(content[0]["text"])
     assert all(part["source"]["media_type"] == "image/png" for part in content[1:])
@@ -274,8 +261,7 @@ class TwoPageRegistrationTests(unittest.TestCase):
             def events():
                 return [event for event in map(json.loads, transcript().splitlines()) if "step" not in event]
 
-            with (DesktopStore(database, product_profile=True) as store, patch.object(claude, "_verified_binary", provider),
-                  patch.object(claude, "_check_policy"), patch.object(claude, "_SESSION", claude._SessionPolicy())):
+            with (DesktopStore(database, product_profile=True) as store, patch.object(claude, "_verified_binary", provider)):
                 window = Workspace(store)
                 window.clock.stop()
                 window.show()

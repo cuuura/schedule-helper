@@ -219,7 +219,7 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
         self.assertFalse(dialog.registration.isVisible())
         self.assertIn("구독 로그인", dialog.status.text())
         advance.set()
-        self.wait_for(lambda: "실행 격리" in dialog.status.text(), dialog)
+        self.wait_for(lambda: "합성 공문을 보내고" in dialog.status.text(), dialog)
         finish.set()
         self.wait_for(dialog.save.isEnabled, dialog)
         self.assertEqual(calls, ["registration-only"])
@@ -280,11 +280,11 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
         self.assertFalse(dialog.busy_panel.isVisible())
         self.assertEqual(dialog._report["source_cases_attempted"], 0)
 
-    def test_registration_reports_isolation_contract_and_score_failures_separately(self):
+    def test_registration_reports_failed_requests_and_score_failures_separately(self):
         cases = (
-            ("isolation", "preflight", 0, False, "실행 격리", "전송 전 안전 점검", "기관 실행 정책"),
-            ("isolation", "response", 1, False, "실행 격리", "분석 응답 수신", "기관 실행 정책"),
-            ("invalid_response", "validation", 1, True, "응답 형식", "응답과 정답 검사", "앱을 다시"),
+            ("cli_error", "preflight", 0, False, "호출 중 오류", "자료 전송 전 준비", "연결을 다시 확인"),
+            ("unsupported_cli", "response", 1, False, "실행 옵션", "분석 응답 수신", "업데이트"),
+            ("invalid_response", "validation", 1, True, "응답 형식", "응답과 정답 검사", "다시 시험"),
             ("mismatch", "validation", 1, True, "정답 불일치", "응답과 정답 검사", "불일치 항목"),
             ("storage_failed", "storage", 1, True, "임시 DB", "임시 DB 등록 확인", "임시 저장 위치"),
         )
@@ -292,8 +292,6 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
             with self.subTest(code=code, stage=stage):
                 registration = {"status": code, "stage": stage, "verified": False,
                                 "receipt_received": received, "raw": "fixture-private-response"}
-                if code == "isolation":
-                    registration["isolation_check"] = "tool_inventory" if attempted == 0 else "fixture-private-detail"
                 if code == "mismatch":
                     registration["mismatch_fields"] = ["task_identity", "deadline_evidence", "unexpected_condition",
                                                        "fixture-private-field", {"fixture-private-key": "value"}]
@@ -308,16 +306,11 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
                 self.assertIn(headline, dialog.status.text())
                 self.assertIn(recovery, dialog.guidance.text())
                 self.assertIn("수동", dialog.guidance.text())
-                if code == "isolation":
-                    self.assertEqual("합성 공문을 보내지 않았습니다" in dialog.guidance.text(), attempted == 0)
-                    self.assertEqual(dialog._report["registration"].get("isolation_check"),
-                                     "tool_inventory" if attempted == 0 else None)
                 summary = dialog.summary.toPlainText()
                 self.assertIn("구독 로그인 · 확인", summary)
                 self.assertIn(step, summary)
                 self.assertIn(f"전송을 시도한 합성 자료 {attempted}건", summary)
                 self.assertIn("분석 응답 · " + ("수신" if received else "수신 전 종료"), summary)
-                self.assertEqual("격리 점검 · " in summary, code == "isolation" and attempted == 0)
                 if code == "mismatch":
                     self.assertIn("업무 내용, 기한 근거, 예상 밖 조건", summary)
                     self.assertEqual(dialog._report["registration"]["mismatch_fields"],
@@ -328,25 +321,10 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
                 self.assertNotIn("fixture-private", summary)
                 self.assertNotIn("fixture-private", json.dumps(dialog._report))
 
-    def test_connection_isolation_check_shows_only_a_known_cause(self):
-        report = {"subscription_check": "isolation", "isolation_check": "work_directory"}
-        dialog = self.make_dialog(lambda **_: (3, report))
-        dialog.auth.click()
-        self.wait_for(dialog.save.isEnabled, dialog)
-        self.assertIn("실행 격리", dialog.status.text())
-        self.assertIn("격리 점검 · ", dialog.summary.toPlainText())
-        self.assertEqual(dialog._report.get("isolation_check"), "work_directory")
+    def test_failed_request_survives_the_registration_report_boundary(self):
+        from schedule_helper.claude import ClaudeError
 
-        report["isolation_check"] = "fixture-private-dir"
-        dialog.auth.click()
-        self.wait_for(dialog.save.isEnabled, dialog)
-        self.assertNotIn("isolation_check", dialog._report)
-        self.assertNotIn("fixture-private-dir", dialog.summary.toPlainText())
-
-    def test_preflight_engine_failure_survives_the_registration_report_boundary(self):
-        from schedule_helper.claude import ClaudeError, ISOLATION_CHECKS
-
-        failure = ClaudeError("isolation", "fixture-private-work-dir", isolation_check="work_directory")
+        failure = ClaudeError("unsupported_cli", "fixture-private-work-dir")
         dialog = self.make_dialog()
         phases = []
         dialog._progressed.connect(lambda phase, *_: phases.append(phase))
@@ -356,8 +334,7 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
             dialog.registration.click()
             self.wait_for(dialog.save.isEnabled, dialog)
         summary = dialog.summary.toPlainText()
-        self.assertIn("실행 격리", dialog.status.text())
-        self.assertIn(ISOLATION_CHECKS["work_directory"], summary)
+        self.assertIn("실행 옵션", dialog.status.text())
         self.assertIn("전송을 시도한 합성 자료 0건", summary)
         self.assertEqual(phases, ["auth", "auth", "registration-preflight"])
         self.assertNotIn("fixture-private-work-dir", json.dumps(dialog._report))
@@ -370,9 +347,8 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
         dialog.copy_diagnostics.click()
         report = clipboard.text()
         self.assertIn("2.1.309", report)
-        self.assertIn("isolation", report)
+        self.assertIn("[unsupported_cli]", report)
         self.assertIn("preflight", report)
-        self.assertIn("work_directory", report)
         self.assertNotIn("fixture-private-work-dir", report)
 
         from schedule_helper.qt_ai_settings import AiSettings
@@ -502,10 +478,8 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
     def test_stopped_response_does_not_block_other_registration_tests_or_diagnostics(self):
         from schedule_helper import claude
 
-        with patch.object(claude, "_SESSION", claude._SessionPolicy()), \
-                patch("schedule_helper.subscription_probe.check_subscription", return_value="2.1.332") as auth, \
+        with patch("schedule_helper.subscription_probe.check_subscription", return_value="2.1.332") as auth, \
                 patch("schedule_helper.registration_probe.analyze_receipt") as analyze:
-            claude.disable_ai_for_session("invalid_response")
             dialog = self.make_dialog()
             self.assertTrue(dialog.registration.isEnabled())
             dialog.auth.click()

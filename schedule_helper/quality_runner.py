@@ -14,7 +14,7 @@ from tempfile import NamedTemporaryFile
 
 from .claude import (
     ClaudeError, IMAGE_SIGNATURES, MAX_IMAGES, MAX_IMAGE_BYTES, MAX_IMAGE_TOTAL, MAX_RECEIPT_BYTES,
-    _input, analyze_receipt, build_source_prompt, check_subscription, disable_ai_for_session, parse_receipt,
+    _input, analyze_receipt, build_source_prompt, check_subscription, parse_receipt,
 )
 from .desktop_lock import database_lock
 
@@ -225,8 +225,7 @@ def capture(manifest, output, *, confirm_deidentified=False, timeout=150.0, canc
             if cancel is not None and cancel.is_set():
                 return result("cancelled")
             try:
-                raw = analyze_receipt(case.prompt, _attachments(case), timeout=timeout, cancel=cancel,
-                                      required_version=version)
+                raw = analyze_receipt(case.prompt, _attachments(case), timeout=timeout, cancel=cancel)
             except ClaudeError as error:
                 return result(error.code)
             if cancel is not None and cancel.is_set():
@@ -241,7 +240,6 @@ def capture(manifest, output, *, confirm_deidentified=False, timeout=150.0, canc
             try:
                 parse_receipt(raw)
             except ClaudeError as error:
-                disable_ai_for_session(error.code)
                 return result(error.code)
         return result("complete")
 

@@ -14,7 +14,6 @@ from threading import Event
 
 from schedule_helper import __version__, claude, codex, codex_registration
 from schedule_helper.ai_selection import CLAUDE, CODEX
-from schedule_helper.codex_capabilities import CAPABILITY_CHECKS
 from schedule_helper.command_store import registration_review_mode, set_review_mode
 from schedule_helper.deadline_evidence import requires_date_confirmation
 from schedule_helper.desktop_store import DesktopStore
@@ -36,12 +35,10 @@ class Fixture:
 
 _VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-(?:alpha|beta|rc)\.?[0-9]{1,4})?")
 _CONNECTION_CODES = {"unavailable", "unsigned_cli", "version_unreadable", "login_unverified", "unverified",
-                     "unsupported_platform", "auth", "timeout", "cancelled", "cli_error", "unsupported_cli",
-                     "isolation", "isolation_unverified"}
-_ADAPTER_CODES = {*claude.MESSAGES, "network", "session_disabled", "authorization_changed", "isolation_unverified"}
-_SOURCE_BLOCKS = {"auth", "isolation", "isolation_unverified", "session_disabled", "cancelled", "limit", "unsupported_cli",
-                  "native_required", "unavailable", "version_changed", "authorization_changed"}
-_METADATA_CODES = {"unsupported", "unverified", "policy", "failed", "cancelled"}
+                     "unsupported_platform", "auth", "timeout", "cancelled", "cli_error", "unsupported_cli"}
+_ADAPTER_CODES = {*claude.MESSAGES, "network", "authorization_changed"}
+_SOURCE_BLOCKS = {"auth", "cancelled", "limit", "unsupported_cli", "native_required", "unavailable",
+                  "authorization_changed"}
 _IMAGE_TITLES = {
     "equipment": re.compile(r"장비점검표(?:를)?(?:제출|회신|송부)(?:하기)?"),
     "material": re.compile(r"자료(?:를)?(?:제출|회신|송부)(?:하기)?"),
@@ -172,7 +169,7 @@ def _registration(app, db, fixture, engine, version, timeout, cancel):
             payload = claude.build_source_prompt("", [fixture.text] if fixture.text else [])
             if engine == CLAUDE:
                 raw = claude.analyze_receipt(payload, fixture.images, timeout=timeout, cancel=cancel,
-                                             required_version=version, on_source_attempt=attempted)
+                                             on_source_attempt=attempted)
             else:
                 # The CLI opt-in is bound to this fixed fixture and disposable source revision.
                 def authorized():
@@ -181,8 +178,7 @@ def _registration(app, db, fixture, engine, version, timeout, cancel):
                             or current["input"] != fixture.text or current["images"] != list(fixture.images)):
                         raise codex_registration.CodexRegistrationError("authorization_changed")
                 raw = codex_registration.analyze_receipt(payload, fixture.images, timeout=timeout, cancel=cancel,
-                                                         on_source_attempt=attempted, transmission_guard=authorized,
-                                                         required_version=version)
+                                                         on_source_attempt=attempted, transmission_guard=authorized)
             result["receipt_received"] = True
             if not store.save_receipt(source, raw, expected_revision=revision, review_mode=review_mode,
                                       codex_wire=engine == CODEX):
@@ -257,9 +253,6 @@ def _registration(app, db, fixture, engine, version, timeout, cancel):
                 result["status"] = "verified"
     except (claude.ClaudeError, codex_registration.CodexRegistrationError) as failure:
         result["status"] = failure.code if failure.code in _ADAPTER_CODES else "cli_error"
-        checks = CAPABILITY_CHECKS if engine == CODEX else claude.ISOLATION_CHECKS
-        if (check := getattr(failure, "isolation_check", None)) in checks:
-            result["isolation_check"] = check
     except (OSError, sqlite3.Error, ValueError):
         pass
     return result
@@ -287,14 +280,10 @@ def run(engine, *, suite="corpus", allow_synthetic_transmission=False, timeout=1
     report["connection"] = connection
     if isinstance(version, str) and _VERSION.fullmatch(version):
         report["cli_version"] = version
-    if codex_status and codex_status.metadata_status in _METADATA_CODES:
-        report["metadata_status"] = codex_status.metadata_status
-    if codex_status and codex_status.isolation_check in CAPABILITY_CHECKS:
-        report["connection_isolation_check"] = codex_status.isolation_check
     if connection != "verified":
         return 2, dict(report, cause=connection)
     if engine == CODEX and not codex.registration_transport_available():
-        return 2, dict(report, cause="isolation")
+        return 2, dict(report, cause="unsupported_platform")
     try:
         from PySide6.QtWidgets import QApplication
     except ImportError:

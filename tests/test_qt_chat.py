@@ -190,7 +190,7 @@ class NativeTaskChatTests(unittest.TestCase):
         pane = self._pane(None)
         pane.set_task(self.task)
         with (patch.object(qt_chat, "propose_task_commands", side_effect=claude.ClaudeError(
-                "isolation", marker, cli_version="2.1.309", isolation_check="work_directory")) as send,
+                "cli_error", marker, cli_version="2.1.309")) as send,
               patch.object(claude, "check_subscription") as claude_check,
               patch.object(codex, "check_subscription") as codex_check):
             pane.question.setText(draft)
@@ -201,7 +201,7 @@ class NativeTaskChatTests(unittest.TestCase):
             pane.diagnostic_copy.click()
             copied = QApplication.clipboard().text()
             self.assertIn("2.1.309", copied)
-            self.assertIn("work_directory", copied)
+            self.assertIn("[cli_error]", copied)
             self.assertIn("Codex", copied)
             self.assertIn("CLI 자료 전송 시도 · 미관찰", copied)
             self.assertNotIn(marker, copied)

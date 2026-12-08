@@ -27,13 +27,12 @@ _FAILURES = {
     "auth": "공식 Claude Code에서 구독 로그인이 필요합니다.",
     "unavailable": "공식 Claude Code를 실행하지 못했습니다.",
     "native_required": "공식 Windows 네이티브 Claude Code 설치가 필요합니다.",
-    "unsupported_cli": "이 Claude Code 버전의 실행 조건을 확인하지 못했습니다.",
-    "version_changed": "검사 도중 Claude Code 버전이 바뀌었습니다.",
-    "isolation": "도구 차단과 실행 격리를 확인하지 못했습니다.",
+    "unsupported_cli": "설치된 Claude Code가 앱이 쓰는 실행 옵션을 지원하지 않습니다.",
+    "unsigned_cli": "공식 Claude Code의 게시자 서명을 확인하지 못했습니다.",
+    "network": "Claude Code 응답 연결이 끊겼습니다.",
     "limit": "구독 사용량 제한에 도달했습니다.",
     "timeout": "응답 제한 시간을 초과했습니다.",
     "cancelled": "검증을 중단했습니다.",
-    "session_disabled": "현재 실행에서 Claude 분석을 사용할 수 없습니다.",
     AUTHORIZATION_CHANGED: "사용할 AI 또는 전송 설정이 바뀌어 실호출 시험을 중단했습니다.",
     "fixture_error": "고정 합성 자료의 무결성을 확인하지 못했습니다.",
     "invalid_response": "Claude 응답이 검증 형식에 맞지 않았습니다.",
@@ -42,7 +41,6 @@ _FAILURES = {
 }
 _STATUS = {"complete", "partial", "verified", *_FAILURES}
 _REGISTRATION_FAILURES = {
-    "isolation": "Claude 실행 격리를 확인하지 못해 등록 시험을 중단했습니다.",
     "invalid_response": "Claude 분석 응답 형식이 등록 규칙에 맞지 않았습니다.",
     "mismatch": "합성 공문 분석 응답에서 정답 불일치가 발견되었습니다.",
     "no_proposals": "합성 자료에서 등록할 업무를 추출하지 못했습니다.",
@@ -52,7 +50,7 @@ _REGISTRATION_FAILURES = {
 _REGISTRATION_STATUSES = {"verified", *_REGISTRATION_FAILURES, *_FAILURES}
 _REGISTRATION_STAGES = {
     "preparation": "합성 자료 시험 준비",
-    "preflight": "전송 전 안전 점검",
+    "preflight": "자료 전송 전 준비",
     "response": "분석 응답 수신",
     "validation": "응답과 정답 검사",
     "storage": "임시 DB 등록 확인",
@@ -70,14 +68,11 @@ _NEXT_STEPS = {
     "auth": "설정의 ‘AI 연결’에서 ‘구독 로그인’을 선택한 뒤 다시 시험하세요.",
     "unavailable": "설정의 ‘AI 연결’에서 ‘설치 안내’를 확인하세요.",
     "native_required": "설정의 ‘AI 연결’에서 공식 Windows용 설치 안내를 확인하세요.",
-    "unsupported_cli": "공식 Claude Code 업데이트를 확인한 뒤 연결을 다시 확인하세요.",
-    "version_changed": "Claude Code 업데이트가 완료된 뒤 앱을 다시 열어 시험하세요.",
+    "unsupported_cli": "Claude Code를 업데이트한 뒤 연결을 다시 확인하세요.",
     "limit": "구독 사용량이 다시 제공된 뒤 시험하세요.",
     "timeout": "네트워크 연결과 기관의 외부 서비스 정책을 확인한 뒤 다시 시험하세요.",
-    "isolation": "공식 Claude Code 버전과 기관 실행 정책을 확인하세요. 원인을 해결한 뒤 앱을 다시 열어 시험할 수 있습니다.",
-    "session_disabled": "Claude Code 상태를 확인하고 앱을 다시 열어 시험하세요.",
     AUTHORIZATION_CHANGED: "현재 사용할 AI와 전송 설정을 확인한 뒤 직접 다시 시작하세요.",
-    "invalid_response": "Claude Code 상태를 확인하고 앱을 다시 연 뒤 합성 공문 1건으로 다시 시험하세요.",
+    "invalid_response": "Claude Code 상태를 확인한 뒤 합성 공문 1건으로 다시 시험하세요.",
     "fixture_error": "앱을 다시 설치한 뒤 오프라인 채점 검사부터 실행하세요.",
     "fixture_integrity": "앱을 다시 설치한 뒤 오프라인 채점 검사부터 실행하세요.",
     "storage_failed": "PC의 임시 저장 위치와 남은 공간을 확인한 뒤 다시 시험하세요.",
@@ -136,10 +131,6 @@ def _aggregate_report(report):
                         ("valid_receipt_seconds", _SCORE_METRICS), ("errors", _FAILURES)):
         if key in report:
             cleaned[key] = _numeric_fields(report[key], fields)
-    check = report.get("isolation_check")
-    if isinstance(check, str) and check in claude.ISOLATION_CHECKS:
-        if "isolation" in (cleaned.get("status"), cleaned.get("subscription_check")) or cleaned.get("errors", {}).get("isolation"):
-            cleaned["isolation_check"] = check
     registration = report.get("registration")
     if isinstance(registration, dict):
         details = {}
@@ -148,9 +139,6 @@ def _aggregate_report(report):
         status = registration.get("status")
         if isinstance(status, str) and status in _REGISTRATION_STATUSES:
             details["status"] = status
-        check = registration.get("isolation_check")
-        if status == "isolation" and isinstance(check, str) and check in claude.ISOLATION_CHECKS:
-            details["isolation_check"] = check
         stage = registration.get("stage")
         if isinstance(stage, str) and stage in _REGISTRATION_STAGES:
             details["stage"] = stage
@@ -348,8 +336,6 @@ class SubscriptionProbeDialog(QDialog):
         problem = engine_problem(selected_engine(self._store) if self._store is not None else None)
         if problem:
             return problem
-        if reason := claude.session_block_reason():
-            return reason
         mode = self._store.get_setting("transmission_policy", "plain")
         if mode == "blocked":
             return "외부 AI 전송 금지 정책으로 실호출 시험을 시작할 수 없습니다."
@@ -381,8 +367,6 @@ class SubscriptionProbeDialog(QDialog):
             return False
 
         def guard():
-            if reason := claude.session_block_reason():
-                raise claude.ClaudeError("session_disabled", reason)
             try:
                 validate()
             except TransmissionError:
@@ -474,7 +458,7 @@ class SubscriptionProbeDialog(QDialog):
         elif phase.startswith("registration-"):
             self.progress.setRange(0, 0)
             messages = {
-                "registration-preflight": "합성 공문을 보내기 전 실행 격리를 확인하고 있습니다.",
+                "registration-preflight": "합성 공문을 보내고 있습니다.",
                 "registration-response": "합성 공문을 보내고 분석 응답을 기다리고 있습니다.",
                 "registration-validation": "분석 응답의 업무와 기한을 확인하고 있습니다.",
                 "registration-storage": "임시 DB에 등록한 업무와 원본을 확인하고 있습니다.",
@@ -553,8 +537,6 @@ class SubscriptionProbeDialog(QDialog):
             self.status.setText("합성 자료 검증 집계" if outcome == "complete" else "합성 자료 검증 중간 집계")
         if failure and failure != "cancelled":
             next_step = _NEXT_STEPS.get(failure, "연결을 다시 확인한 뒤 합성 공문 1건으로 시험하세요.")
-            if failure == "isolation" and result.get("mode") == "registration-only" and result.get("source_cases_attempted") == 0:
-                next_step = "안전 점검에서 중단되어 합성 공문을 보내지 않았습니다. " + next_step
             if auth_status == "auth" and result.get("custom_config_ignored") is True:
                 next_step += " " + claude.CUSTOM_CONFIG_GUIDANCE
             self.guidance.setText(next_step + " 업무는 수동으로 계속 등록할 수 있습니다.")
@@ -589,7 +571,6 @@ class SubscriptionProbeDialog(QDialog):
             return
         saved = record(self._store, CLAUDE, operation, status=status or "failed", phase=phase,
                        cli_version=result.get("cli_version"),
-                       isolation_check=registration.get("isolation_check") or result.get("isolation_check"),
                        source_attempted=result.get("source_cases_attempted"), receipt_received=registration.get("receipt_received"),
                        custom_config_ignored=result.get("custom_config_ignored"), mismatch_fields=registration.get("mismatch_fields"))
         if not saved:
@@ -613,8 +594,6 @@ class SubscriptionProbeDialog(QDialog):
         lines = []
         registration_only = result.get("mode") == "registration-only"
         registration = result.get("registration", {})
-        if check := registration.get("isolation_check") or result.get("isolation_check"):
-            lines.append(f"격리 점검 · {claude.ISOLATION_CHECKS[check]}")
         if registration_only and (fields := registration.get("mismatch_fields")):
             lines.append("불일치 항목 · " + ", ".join(_MISMATCH_FIELDS[code] for code in fields))
         if registration_only and result.get("subscription_check") == "verified":

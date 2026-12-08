@@ -55,7 +55,7 @@ class WindowsSubscriptionSmokeTests(TestCase):
                 smoke.main(package)
 
             self.assertEqual([version for version, _ in environments],
-                             [smoke.OFFICIAL_VERSION, smoke.SIGNED_UPDATE_VERSION, smoke.SIGNED_OLDER_VERSION])
+                             [smoke.BASELINE_VERSION, smoke.SIGNED_UPDATE_VERSION, smoke.SIGNED_OLDER_VERSION])
             self.assertEqual(len({home for _, home in environments}), 3)
             self.assertEqual(existing.read_bytes(), b"existing binary")
 

@@ -196,15 +196,11 @@ class SubscriptionProbeTests(unittest.TestCase):
             on_source_attempt()
             return '{"tasks":[]}'
 
-        with (
-            patch.object(registration_probe, "analyze_receipt", side_effect=empty_reply),
-            patch.object(registration_probe, "disable_ai_for_session") as disable,
-        ):
+        with patch.object(registration_probe, "analyze_receipt", side_effect=empty_reply):
             report = registration_probe.verify_registration(case, timeout=10.0, cancel=Event())
         self.assertEqual(report, {"source_cases_attempted": 1,
                                   "registration": {"status": "no_proposals", "verified": False,
                                                    "stage": "validation", "receipt_received": True}})
-        disable.assert_not_called()
 
     def test_registration_reports_source_boundary_and_specific_validated_mismatch(self):
         fixture = Path(__file__).with_name("claude_cli_fixture.py").resolve()
@@ -213,11 +209,7 @@ class SubscriptionProbeTests(unittest.TestCase):
             "verified_reply": ("verified", "complete", 1, True, None),
             "verified_year_end": ("verified", "complete", 1, True, None),
             "prepare_and_send": ("mismatch", "validation", 1, True, ["deadline_evidence"]),
-            "preflight_unknown": ("isolation", "preflight", 0, False, None),
-            "preflight_tool": ("isolation", "preflight", 0, False, None),
-            "preflight_eof": ("cli_error", "preflight", 0, False, None),
-            "response_tool": ("isolation", "response", 1, False, None),
-            "invalid_receipt": ("invalid_response", "validation", 1, True, None),
+            "invalid_receipt": ("invalid_response", "response", 1, False, None),
             "wrong_date": ("mismatch", "validation", 1, True, ["deadline"]),
             "wrong_title": ("mismatch", "validation", 1, True, ["task_identity"]),
             "wrong_title_negated": ("mismatch", "validation", 1, True, ["task_identity"]),
@@ -225,8 +217,6 @@ class SubscriptionProbeTests(unittest.TestCase):
             "wrong_evidence": ("mismatch", "validation", 1, True, ["deadline_evidence"]),
             "unsupported_details": ("mismatch", "validation", 1, True, ["unexpected_time", "unexpected_condition"]),
         }
-        checks = {"preflight_unknown": "stream_event", "preflight_tool": "tool_inventory",
-                  "response_tool": "tool_event"}
         for scenario, (status, stage, attempted, received, fields) in cases.items():
             with self.subTest(scenario=scenario), TemporaryDirectory() as location:
                 marker = Path(location) / "source_received"
@@ -236,16 +226,14 @@ class SubscriptionProbeTests(unittest.TestCase):
                     yield ([sys.executable, "-I", "-S", str(fixture), f"registration_{scenario}", str(marker)],
                            sys.executable, None)
 
-                with (patch.object(claude, "_verified_binary", binary), patch.object(claude, "_check_policy"),
-                      patch.object(claude, "_SESSION", claude._SessionPolicy())):
+                with patch.object(claude, "_verified_binary", binary):
                     exit_code, report = probe.run_probe("registration-only", timeout=8)
                 details = report["registration"]
-                self.assertEqual((report["subscription_check"], report["cli_version"]), ("verified", "2.1.309"))
+                self.assertEqual((report["subscription_check"], report["cli_version"]), ("verified", "2.1.332"))
                 self.assertEqual((exit_code, details["status"], report["source_cases_attempted"], marker.exists()),
                                  (int(status != "verified"), status, attempted, bool(attempted)))
                 self.assertEqual((details["stage"], details["receipt_received"], details.get("mismatch_fields")),
                                  (stage, received, fields))
-                self.assertEqual(details.get("isolation_check"), checks.get(scenario))
                 self.assertNotIn("보존", json.dumps(report, ensure_ascii=False))
 
 

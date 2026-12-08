@@ -92,7 +92,7 @@ class LocalCommandQueryTests(TestCase):
         window.clock.stop()
         try:
             window.toggle_chat()
-            with mock.patch("schedule_helper.qt_chat.session_block_reason", return_value="AI 연결이 끊겼습니다."), \
+            with mock.patch("schedule_helper.qt_chat.engine_problem", return_value="AI 연결이 끊겼습니다."), \
                     mock.patch("schedule_helper.qt_chat.propose_task_commands") as provider, \
                     mock.patch("schedule_helper.transmission.authorize") as authorize:
                 window.chat.question.setText("오늘 일정 알려줘")

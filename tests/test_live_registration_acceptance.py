@@ -15,8 +15,7 @@ class LiveRegistrationAcceptanceTests(unittest.TestCase):
                                      "date_evidence": evidence}]}, ensure_ascii=False)
 
     def claude_case(self, raw):
-        def analyze(text, images, *, timeout, cancel, required_version, on_source_attempt):
-            self.assertEqual(required_version, "2.1.309")
+        def analyze(text, images, *, timeout, cancel, on_source_attempt):
             self.assertFalse(images)
             self.assertIn("보존 상자 수량표", json.loads(text)["materials"][0])
             on_source_attempt()
@@ -45,11 +44,11 @@ class LiveRegistrationAcceptanceTests(unittest.TestCase):
         self.assertEqual((case["status"], case["receipt_reopened"], case["registered"],
                           case["calendar_deadlines"]), ("proposal_mismatch", True, 0, []))
 
-    def test_release_report_distinguishes_isolation_before_and_after_source(self):
+    def test_release_report_distinguishes_a_stop_before_and_after_source(self):
         def denied(*_args, on_source_attempt, **_kwargs):
             if sent:
                 on_source_attempt()
-            raise claude.ClaudeError("isolation", isolation_check="tool_event")
+            raise claude.ClaudeError("auth")
 
         for sent in (False, True):
             with (self.subTest(sent=sent), patch.object(qa, "_is_windows", return_value=True),
@@ -58,7 +57,7 @@ class LiveRegistrationAcceptanceTests(unittest.TestCase):
                 status, report = qa.run("claude-code", suite="period", allow_synthetic_transmission=True)
             self.assertEqual((status, report["status"], report["source_attempted"], report["live_receipts"]),
                              (1, "failed", 1, 0) if sent else (2, "blocked", 0, 0))
-            self.assertEqual(report["cases"][0]["isolation_check"], "tool_event")
+            self.assertEqual(report["cases"][0]["status"], "auth")
 
     def test_captures_use_the_reviewed_date_and_require_distinct_mixed_groups(self):
         table, pages, mixed = qa._cases()[1:]
@@ -88,41 +87,37 @@ class LiveRegistrationAcceptanceTests(unittest.TestCase):
         self.assertEqual(mixed["calendar_deadlines"], ["2026-12-11", "2026-12-18"])
         self.assertEqual((mixed["expected_groups"], mixed["actual_groups"]), (2, 1))
 
-    def test_codex_auth_success_cannot_bypass_analysis_hold(self):
-        connection = codex.CodexStatus(True, True, "0.176.0-alpha.24", "private text",
-                                       metadata_status="unsupported")
+    def test_codex_on_an_unsupported_platform_is_blocked_before_any_source(self):
+        connection = codex.CodexStatus(True, True, "0.176.0-alpha.24", "private text")
         with (patch.object(qa, "_is_windows", return_value=True),
               patch.object(codex, "check_subscription", return_value=connection),
               patch.object(codex, "registration_transport_available", return_value=False),
-              patch.object(codex_registration, "analyze_receipt") as adapter,
-              patch.object(codex_registration, "simulate_fixture_receipt") as simulation):
+              patch.object(codex_registration, "analyze_receipt") as adapter):
             status, report = qa.run("codex", allow_synthetic_transmission=True)
         adapter.assert_not_called()
-        simulation.assert_not_called()
         self.assertNotEqual(status, 0)
         self.assertEqual((report["status"], report["cause"], report["source_attempted"], report["live_receipts"]),
-                         ("blocked", "isolation", 0, 0))
+                         ("blocked", "unsupported_platform", 0, 0))
         self.assertNotIn("private text", json.dumps(report))
 
-    def test_codex_preflight_protocol_stage_is_reported_before_any_source_attempt(self):
-        connection = codex.CodexStatus(True, True, codex.SUPPORTED_VERSION, "verified", analysis_available=True)
-        failure = codex_registration.CodexRegistrationError("isolation_unverified", isolation_check="protocol_account")
+    def test_codex_option_rejection_is_reported_before_any_source_attempt(self):
+        connection = codex.CodexStatus(True, True, "0.150.0", "verified")
+        failure = codex_registration.CodexRegistrationError("unsupported_cli")
         with (patch.object(qa, "_is_windows", return_value=True),
               patch.object(codex, "check_subscription", return_value=connection),
               patch.object(codex, "registration_transport_available", return_value=True),
               patch.object(codex_registration, "analyze_receipt", side_effect=failure)):
             code, report = qa.run("codex", suite="period", allow_synthetic_transmission=True)
-        self.assertEqual((code, report["cause"], report["source_attempted"]), (2, "isolation_unverified", 0))
-        self.assertEqual(report["cases"][0]["isolation_check"], "protocol_account")
+        self.assertEqual((code, report["cause"], report["source_attempted"]), (2, "unsupported_cli", 0))
+        self.assertEqual(report["cli_version"], "0.150.0")
 
     def test_period_suite_for_enabled_codex_preserves_both_calendar_endpoints(self):
-        connection = codex.CodexStatus(True, True, codex.SUPPORTED_VERSION, "private text", analysis_available=True)
+        connection = codex.CodexStatus(True, True, "0.174.0", "private text")
         receipt = {"tasks": [dict(title="1학기 예비수강신청", due_date=None, date_status="none", date_evidence=None,
                                   schedule=dict(period_start="2027-01-28", period_end="2027-01-29",
                                                 period_evidence="2027년 1월 28일부터 1월 29일까지"))]}
 
-        def analyze(text, images, *, timeout, cancel, transmission_guard, on_source_attempt, required_version):
-            self.assertEqual(required_version, connection.version)
+        def analyze(text, images, *, timeout, cancel, transmission_guard, on_source_attempt):
             self.assertIn("2027년 1월 28일부터 1월 29일까지", json.loads(text)["materials"][0])
             self.assertFalse(images)
             transmission_guard()

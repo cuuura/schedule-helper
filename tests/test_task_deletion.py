@@ -202,8 +202,7 @@ class PermanentTaskDeletionTests(TestCase):
             return inspect
 
         try:
-            with mock.patch.object(claude, "_SESSION", claude._SessionPolicy()), \
-                    mock.patch("schedule_helper.qt_chat.propose_task_commands", side_effect=fixture):
+            with mock.patch("schedule_helper.qt_chat.propose_task_commands", side_effect=fixture):
                 open_review()
                 with mock.patch.object(QMessageBox, "exec", outcome(False)):
                     window.chat.confirm()

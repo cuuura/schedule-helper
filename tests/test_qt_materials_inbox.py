@@ -158,7 +158,7 @@ class MaterialsInboxTests(TestCase):
             raise ValueError("분석 실패")
 
         quick.engine = engine
-        with mock.patch("schedule_helper.qt_input.session_block_reason", return_value=None):
+        if True:
             try:
                 quick.analyze_button.click()
                 self.wait_for_analysis(started.is_set)
@@ -207,21 +207,19 @@ class MaterialsInboxTests(TestCase):
         window.open_input(ident)
         quick = window.dialog
         self.addCleanup(quick.close)
-        with mock.patch.object(claude, "_SESSION", claude._SessionPolicy()):
-            quick.engine = mock.Mock(side_effect=['{"tasks":[]}',
-                                                 '{"tasks":[],"no_action_required":"참고용 일정입니다."}'])
-            quick.analyze_button.click()
-            self.wait_for_analysis(lambda: quick.attempt is None)
-            self.assertIsNone(claude.session_block_reason())
-            self.assertIn("업무를 추출하지 못했습니다", quick.message.text())
-            self.assertEqual(quick.original.toPlainText(), original)
-            self.assertTrue(quick.analyze_button.isEnabled() and quick.manual.isEnabled())
-            self.assertEqual(window.inbox.filters.tabText(2), "재시도 대기 1")
-            self.assertEqual(self.store.source(ident)["memo"], "확인 메모")
-            quick.analyze_button.click()
-            self.wait_for_analysis(lambda: quick.attempt is None)
-            self.assertEqual(quick.engine.call_count, 2)
-            self.assertEqual(window.inbox.filters.tabText(2), "재시도 대기 0")
-            self.assertEqual(self.store.source(ident)["state"], "ready")
-            self.assertEqual(quick.reference_notice.text(), "참고용 일정입니다.")
-            self.assertEqual(self.store.tasks(), [])
+        quick.engine = mock.Mock(side_effect=['{"tasks":[]}',
+                                             '{"tasks":[],"no_action_required":"참고용 일정입니다."}'])
+        quick.analyze_button.click()
+        self.wait_for_analysis(lambda: quick.attempt is None)
+        self.assertIn("업무를 추출하지 못했습니다", quick.message.text())
+        self.assertEqual(quick.original.toPlainText(), original)
+        self.assertTrue(quick.analyze_button.isEnabled() and quick.manual.isEnabled())
+        self.assertEqual(window.inbox.filters.tabText(2), "재시도 대기 1")
+        self.assertEqual(self.store.source(ident)["memo"], "확인 메모")
+        quick.analyze_button.click()
+        self.wait_for_analysis(lambda: quick.attempt is None)
+        self.assertEqual(quick.engine.call_count, 2)
+        self.assertEqual(window.inbox.filters.tabText(2), "재시도 대기 0")
+        self.assertEqual(self.store.source(ident)["state"], "ready")
+        self.assertEqual(quick.reference_notice.text(), "참고용 일정입니다.")
+        self.assertEqual(self.store.tasks(), [])

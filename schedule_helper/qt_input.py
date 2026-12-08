@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QVBoxLayout, QWidget,
 )
 
-from .claude import ClaudeError, build_source_prompt, disable_ai_for_session, session_block_reason
+from .claude import ClaudeError, build_source_prompt
 from .attachments import describe_files
 from .display_text import current_day, schedule_from_iso
 from .deadline_evidence import requires_date_confirmation
@@ -305,12 +305,11 @@ def report_analysis(store, attempt, status, *, received=False, error=None, regis
         phase = "response" if sent else "preflight"
     record(store, attempt.selection[0], "analysis", status=status, phase=phase,
            source_attempted=sent, receipt_received=received,
-           cli_version=getattr(error, "cli_version", None), isolation_check=getattr(error, "isolation_check", None),
-           registered_count=registered_count, rejected_name=attempt.trace.rejected_name)
+           cli_version=getattr(error, "cli_version", None) or attempt.trace.cli_version,
+           registered_count=registered_count)
     attempt.trace.version(getattr(error, "cli_version", None))
     attempt.trace.mark("done")
-    record_attempt(store, attempt.trace, outcome=status, source_attempted=sent,
-                   isolation_check=getattr(error, "isolation_check", None))
+    record_attempt(store, attempt.trace, outcome=status, source_attempted=sent)
 
 
 def finish_analysis(store, attempt, raw, error):
@@ -326,20 +325,13 @@ def finish_analysis(store, attempt, raw, error):
     if selection_snapshot(store) != attempt.selection:
         return AnalysisOutcome(attempt, source, "stale", SELECTION_CHANGED)
     if error:
-        from .codex_registration import CodexRegistrationError
-        if isinstance(error, CodexRegistrationError):
-            disable_ai_for_session(error.code, isolation_check=error.isolation_check, engine=CODEX,
-                                   cli_version=error.cli_version)
         report_analysis(store, attempt, getattr(error, "code", "failed"), error=error)
         store.mark_analysis_failed(source, attempt.revision)
-        blocked = session_block_reason()
-        return AnalysisOutcome(attempt, source, "failed", blocked or str(error), diagnostics=True,
-                               connection=not blocked)
+        return AnalysisOutcome(attempt, source, "failed", str(error), diagnostics=True, connection=True)
     try:
         from .command_store import registration_review_mode
 
-        review_mode = attempt.review_mode if (session_block_reason() is None and
-                                              attempt.review_mode == registration_review_mode(store)) else 0
+        review_mode = attempt.review_mode if attempt.review_mode == registration_review_mode(store) else 0
         if not store.save_receipt(source, raw, expected_revision=attempt.revision, review_mode=review_mode,
                                   habit_defaults=attempt.habit_defaults, codex_wire=attempt.selection[0] == CODEX):
             raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
@@ -348,8 +340,7 @@ def finish_analysis(store, attempt, raw, error):
             raise ClaudeError("no_proposals")
         if replay != "applied":
             if replay == "rejected":
-                disable_ai_for_session("invalid_response")
-                raise ClaudeError("invalid_response", session_block_reason())
+                raise ClaudeError("invalid_response")
             raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
         from .operations import apply_auto
         added = apply_auto(store, source)
@@ -634,8 +625,7 @@ class QuickInput(QDialog):
         engine_ready = engine_problem(engine, source_registration=True) is None
         action = "로 등록" if typed else "로 분석"
         self.analyze_button.setText(engine_label(engine) + action if engine_ready else "AI 분석")
-        self.analyze_button.setEnabled(not self.cancel and session_block_reason() is None
-                                       and engine_ready and bool(self.source_id or typed))
+        self.analyze_button.setEnabled(not self.cancel and engine_ready and bool(self.source_id or typed))
 
     def _remember_analysis_context(self, checked):
         """The last choice of 분류 이름·관련 업무 습관 함께 보내기 is kept (default on); the transmission prompt still asks."""
@@ -660,7 +650,7 @@ class QuickInput(QDialog):
             self._restore_analysis_context()
         problem = engine_problem(engine, source_registration=True)
         self.typed_changed()
-        blocked = problem or session_block_reason()
+        blocked = problem
         self.include_analysis_context.setEnabled(not blocked and self.cancel is None)
         checking_codex = engine == CODEX and problem is not None
         self.connection_button.setText("Codex 연결 확인…" if checking_codex else "AI 연결 설정 열기")
@@ -1464,16 +1454,13 @@ class QuickInput(QDialog):
         if record and record["has_receipt"]:
             replay = self.store.replay_receipt(self.source_id)
             if replay == "applied":
-                added = 0
-                if session_block_reason() is None:
-                    from .operations import apply_auto
-                    added = apply_auto(self.store, self.source_id)
+                from .operations import apply_auto
+                added = apply_auto(self.store, self.source_id)
                 self.reload()
                 self._show_auto_registered(added)
                 self.updated.emit()
                 return
             if replay == "rejected":
-                disable_ai_for_session("invalid_response")
                 self.reload()
                 return
             if replay == "no_proposals":
@@ -1486,9 +1473,6 @@ class QuickInput(QDialog):
         if any(item["state"] in ("changed", "unavailable") for item in record.get("attachment_files", ())):
             self.message.setText("원본·공문 정보에서 변경되었거나 연결이 끊긴 파일을 확인하세요. "
                                  "원래 파일로 되돌리거나, 이 자료를 처리 제외한 뒤 파일을 다시 추가하세요.")
-            return
-        if session_block_reason():
-            self.reload()
             return
         selection = selection_snapshot(self.store)
         if engine_problem(selection[0], source_registration=True):
@@ -1564,10 +1548,10 @@ class QuickInput(QDialog):
         self.dismiss_button.setEnabled(False)
         self.typed.setReadOnly(True)
         self.memo.setReadOnly(True)
-        self.message.setText("등록 중 · 원본을 저장했습니다. 구독과 실행 권한을 확인한 뒤 분석합니다.")
+        self.message.setText("등록 중 · 원본을 저장했습니다. 분석을 요청합니다.")
         if (code := self._known_before_sending(attempt)) is not None:
             # Knowable without sending anything: report it in this window, exactly like a failed analysis, and stay open.
-            self._apply_outcome(finish_analysis(self.store, attempt, None, ClaudeError(code)))
+            self._apply_outcome(finish_analysis(self.store, attempt, None, code))
             return
 
         def started():
@@ -1614,13 +1598,17 @@ class QuickInput(QDialog):
             self.message.setText("등록 중 · 자료 전송 시도 · 모델 응답을 기다리고 있습니다.")
 
     def _known_before_sending(self, attempt):
-        """Error code of a failure that is certain before the window closes (no CLI installed), else None."""
-        if self.engine is not None or attempt.selection[0] != CLAUDE:
+        """The error of a failure that is certain before the window closes (no CLI installed), else None."""
+        if self.engine is not None or attempt.selection[0] not in (CLAUDE, CODEX):
             return None
-        from .claude import analyze_receipt
+        if attempt.selection[0] == CLAUDE:
+            from .claude import ClaudeError as Failure, analyze_receipt
+        else:
+            from .codex_registration import CodexRegistrationError as Failure, analyze_receipt
 
         check = getattr(analyze_receipt, "preflight", None)
-        return check() if type(check) is types.FunctionType else None
+        code = check() if type(check) is types.FunctionType else None
+        return Failure(code) if code else None
 
     def _adopt_running_analysis(self):
         """Reopening a source whose analysis is still running shows its progress instead of offering a second one."""

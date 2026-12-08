@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
-from .claude import ClaudeError, session_block_reason
+from .claude import ClaudeError
 from .historical_log import HEADER, draft_history
 from .planning import parse_annual_tsv
 
@@ -95,7 +95,7 @@ class HistoricalDraftDialog(QDialog):
 
         busy = self.attempt is not None
         engine, _ = selection_snapshot(self.planning.store)
-        problem = engine_problem(engine) or session_block_reason()
+        problem = engine_problem(engine)
         self.analyze.setText(f"{engine_label(engine)}로 초안 제안…" if engine == CLAUDE else "AI 초안 제안…")
         self.analyze.setEnabled(not busy and problem is None)
         if not busy:
@@ -113,9 +113,6 @@ class HistoricalDraftDialog(QDialog):
 
         if self.attempt is not None:
             return
-        if session_block_reason():
-            self._update_controls()
-            return
         selection = selection_snapshot(self.planning.store)
         if problem := engine_problem(selection[0]):
             self.notice.setText(problem)
@@ -130,7 +127,7 @@ class HistoricalDraftDialog(QDialog):
             return
         event = self.attempt = Event()
         self.attempt_selection = selection
-        self.notice.setText("원문을 보관했습니다. 구독과 도구 격리를 확인한 뒤 초안을 요청합니다.")
+        self.notice.setText("원문을 보관했습니다. 초안을 요청합니다.")
         self._update_controls()
 
         def generate():

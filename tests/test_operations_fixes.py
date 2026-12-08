@@ -149,26 +149,15 @@ class RestoreAdoptionTests(Base):
 
 
 class CodexVersionTests(Base):
-    def test_op03_version_problem_names_installed_and_required_versions(self):
-        from schedule_helper.codex import version_problem
-
-        self.assertIsNone(version_problem("0.174.0"))
-        older = version_problem("0.165.0")
-        self.assertIn("설치됨 0.165.0", older)
-        self.assertIn("0.174.0 이상 필요", older)
-        self.assertIn("업데이트", older)
-        self.assertIsNone(version_problem("0.180.1"))  # CV-01: newer releases pass the version check
-
     @skipIf(QApplication is None, "Qt requires PySide6")
-    def test_op03_unsupported_version_is_a_failure_with_the_install_guide_first(self):
+    def test_sa05_an_older_codex_is_not_blocked_by_its_version(self):
         from schedule_helper import codex
         from schedule_helper.qt_ai_settings import AiSettings
 
         app()
         settings = AiSettings(self.store, lambda: None, log=SettingsChangeLog())
         settings.show()
-        report = codex.CodexStatus(True, True, "0.165.0", "…", metadata_status="unverified",
-                                   status_code="unsupported_cli", isolation_check="version")
+        report = codex.CodexStatus(True, True, "0.165.0", "ChatGPT 구독 로그인을 확인했습니다.")
         with mock.patch("schedule_helper.codex.check_subscription", return_value=report):
             settings.choose_engine("codex")
             settings.diagnose("codex")
@@ -176,25 +165,24 @@ class CodexVersionTests(Base):
             while settings._connection_mask is not None and time.monotonic() < end:
                 pump(0.05)
         text = settings.codex_status.text()
-        self.assertIn("0.174.0 이상 필요", text)
-        self.assertNotIn("자료 전송 없음", text)
-        self.assertTrue(settings.codex_setup.isVisibleTo(settings))
-        self.assertIsNone(self.store.get_setting("codex_login_verified_utc"))
-        self.assertIn("버전 불일치", settings.status_summary())
-        self.assertIn("0.174.0", settings.codex_runtime.text())
-        self.assertEqual(settings.codex_next.text(), "설치 안내…")
+        self.assertIn("Codex 0.165.0 · ChatGPT 구독 로그인 확인", text)
+        self.assertNotIn("버전", text)
+        self.assertIsNotNone(self.store.get_setting("codex_login_verified_utc"))
+        self.assertIn("로그인 확인", settings.status_summary())
+        self.assertIn("① 설치 완료 · ② 로그인 완료", settings.codex_steps.text())
+        self.assertNotIn("③", settings.codex_steps.text())
 
 
 class EngineStepTests(Base):
     def test_op04_steps_and_the_one_blocked_action(self):
         from schedule_helper.qt_ai_settings import connection_steps, steps_text
 
-        self.assertEqual(connection_steps(None, False, False), (("todo", "todo", "todo"), "check"))
-        self.assertEqual(connection_steps("unavailable", False, False)[1], "install")
-        self.assertEqual(connection_steps("unsupported_cli", True, False)[1], "install")
-        self.assertEqual(connection_steps("auth", False, False), (("ok", "fail", "todo"), "login"))
-        self.assertEqual(connection_steps("verified", True, False), (("ok", "ok", "todo"), "test"))
-        self.assertEqual(steps_text(("ok", "fail", "todo")), "① 설치 완료 · ② 로그인 필요 · ③ 시험 확인 전")
+        self.assertEqual(connection_steps(None, False), (("todo", "todo"), "check"))
+        self.assertEqual(connection_steps("unavailable", False)[1], "install")
+        self.assertEqual(connection_steps("unsupported_cli", True)[1], "install")
+        self.assertEqual(connection_steps("auth", False), (("ok", "fail"), "login"))
+        self.assertEqual(connection_steps("verified", True), (("ok", "ok"), "done"))
+        self.assertEqual(steps_text(("ok", "fail")), "① 설치 완료 · ② 로그인 필요")
 
     @skipIf(QApplication is None, "Qt requires PySide6")
     def test_op04_engine_choice_is_logged_and_can_be_undone(self):

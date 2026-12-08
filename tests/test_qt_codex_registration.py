@@ -1,6 +1,5 @@
-"""Quick Input uses the shared approval path with a synthetic Codex transport."""
+"""Quick Input uses the shared approval path with a synthetic one-shot Codex call."""
 
-from base64 import b64encode
 from contextlib import contextmanager
 from datetime import date
 import json
@@ -50,7 +49,6 @@ class CodexQuickInputTests(TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        from schedule_helper import claude
         from schedule_helper.desktop import Workspace
         from schedule_helper.desktop_store import DesktopStore
 
@@ -72,9 +70,6 @@ class CodexQuickInputTests(TestCase):
         self.window.open_input(self.source_id)
         self.app.processEvents()
         self.dialog = self.window.dialog
-        session = patch.object(claude, "_SESSION", claude._SessionPolicy())
-        session.start()
-        self.addCleanup(session.stop)
 
     def _close_window(self):
         if self.window.dialog and self.window.dialog.isVisible():
@@ -90,6 +85,24 @@ class CodexQuickInputTests(TestCase):
         with patch.object(codex, "registration_transport_available", return_value=True):
             self.dialog.refresh_analysis_engine()
             yield
+
+    def _fake(self, response, *, before=None):
+        """A stand-in for the one-shot Codex call that records what would be sent and returns a wire-format answer."""
+        from schedule_helper import codex_registration
+
+        sent = []
+
+        def analyze(text, images=(), *, transmission_guard, on_source_attempt=None, **_options):
+            if before is not None:
+                before()
+            transmission_guard()
+            sent.append((text, list(images)))
+            if on_source_attempt is not None:
+                on_source_attempt()
+            return codex_registration.simulate_fixture_receipt(text, images, response=response)
+
+        analyze.sent = sent
+        return analyze
 
     def _analyze(self, submit=None):
         loop = QEventLoop()
@@ -123,26 +136,21 @@ class CodexQuickInputTests(TestCase):
         self.dialog.typed.setText(TYPED_PERIOD)
 
     def _register_typed_period(self, *, keyboard):
-        from schedule_helper import claude, codex
+        from schedule_helper import claude, codex_registration
         from schedule_helper.desktop import Workspace
         from schedule_helper.desktop_store import DesktopStore
         from schedule_helper.operations import resume_analyses
         from schedule_helper.qt_board import CalendarDay
-        from test_codex_registration import THREAD, ScriptedPipe, complete, item
 
         self._open_typed_period()
         ready_to_reply = Event()
 
-        def before_read(_):
+        def hold():
             if not ready_to_reply.wait(5):
                 raise TimeoutError("The UI did not release the synthetic response.")
 
-        pipe = ScriptedPipe(item(PERIOD_RECEIPT), complete(), before_read=before_read, thread_already_open=True)
+        provider = self._fake(PERIOD_RECEIPT, before=hold)
         observed = []
-
-        @contextmanager
-        def verified(deadline, *, max_line, base_instructions):
-            yield pipe, THREAD, 3
 
         def submit():
             try:
@@ -154,15 +162,11 @@ class CodexQuickInputTests(TestCase):
                 observed.append((self.dialog.attempt is not None, self.dialog.typed.isReadOnly(), self.dialog.message.text()))
                 self.dialog.analyze_button.click()
                 QTest.keyClick(self.dialog.typed, Qt.Key.Key_Return)
-                for _ in range(100):
-                    if "전송 시도" in self.dialog.message.text():
-                        break
-                    QTest.qWait(10)
                 observed.append(self.dialog.message.text())
             finally:
                 ready_to_reply.set()
 
-        with (self._synthetic_capability(), patch.object(codex, "open_registration_session", side_effect=verified) as provider,
+        with (self._synthetic_capability(), patch.object(codex_registration, "analyze_receipt", side_effect=provider) as call,
               patch.object(claude, "analyze_receipt") as claude_call,
               patch.object(self.dialog, "approve") as approve):
             self.assertEqual(self.dialog.analyze_button.text(), "Codex로 등록")
@@ -170,14 +174,12 @@ class CodexQuickInputTests(TestCase):
             started, readonly, message = observed[0]
             self.assertTrue(started and readonly)
             self.assertIn("등록 중", message)
-            self.assertIn("전송 시도", observed[1])
-            provider.assert_called_once()
+            call.assert_called_once()
             claude_call.assert_not_called()
             approve.assert_not_called()
             self.dialog.start()
-            self.assertEqual(provider.call_count, 1)
-        self.assertEqual([frame["method"] for frame in pipe.sent], ["turn/start"])
-        self.assertEqual(json.loads(pipe.sent[0]["params"]["input"][0]["text"])["materials"], [TYPED_PERIOD])
+            self.assertEqual(call.call_count, 1)
+        self.assertEqual(json.loads(provider.sent[0][0])["materials"], [TYPED_PERIOD])
         self.dialog.show()  # the window closed itself; the user reopens the source to see its result
         self.assertEqual(self.dialog.message.text(), "자동 등록 1건")
         diagnostic = json.loads(self.store.get_setting("ai_diagnostics:v1:codex:analysis"))
@@ -218,11 +220,11 @@ class CodexQuickInputTests(TestCase):
         self._register_typed_period(keyboard=True)
 
     def test_korean_preedit_enter_does_not_start_a_provider_request(self):
-        from schedule_helper import codex
+        from schedule_helper import codex_registration
 
         self._open_typed_period()
         self.dialog.typed.setFocus()
-        with self._synthetic_capability(), patch.object(codex, "open_registration_session") as provider:
+        with self._synthetic_capability(), patch.object(codex_registration, "analyze_receipt") as provider:
             self.app.sendEvent(self.dialog.typed, QInputMethodEvent("등", []))
             QTest.keyClick(self.dialog.typed, Qt.Key.Key_Return)
             self.assertIsNone(self.dialog.source_id)
@@ -230,11 +232,11 @@ class CodexQuickInputTests(TestCase):
             provider.assert_not_called()
 
     def test_typed_enter_auth_failure_keeps_original_for_manual_registration(self):
-        from schedule_helper import codex
-        from schedule_helper._claude_process import ProcessInterrupted
+        from schedule_helper import codex_registration
 
         self._open_typed_period()
-        with (self._synthetic_capability(), patch.object(codex, "open_registration_session", side_effect=ProcessInterrupted("auth")) as provider):
+        failure = codex_registration.CodexRegistrationError("auth")
+        with self._synthetic_capability(), patch.object(codex_registration, "analyze_receipt", side_effect=failure) as provider:
             self._analyze(lambda: QTest.keyClick(self.dialog.typed, Qt.Key.Key_Return))
             provider.assert_called_once()
         stored = self.store.source(self.dialog.source_id)
@@ -243,108 +245,36 @@ class CodexQuickInputTests(TestCase):
         self.assertTrue(self.dialog.manual.isEnabled())
         self.assertFalse(self.store.tasks())
 
-    def test_typed_registration_protocol_failure_copies_the_preflight_step(self):
-        from schedule_helper import codex
-        from schedule_helper.codex_capabilities import CAPABILITY_CHECKS, CodexCapabilityError
-
-        self._open_typed_period()
-        failure = CodexCapabilityError("protocol_account")
-        with (self._synthetic_capability(),
-              patch.object(codex, "open_registration_session", side_effect=failure) as provider):
-            self._analyze(self.dialog.analyze_button.click)
-            provider.assert_called_once()
-        reason = CAPABILITY_CHECKS["protocol_account"]
-        self.dialog.show()  # reopened after the background failure
-        self.assertIn(reason, self.dialog.message.text())
-        self.assertTrue(self.dialog.copy_diagnostics.isVisible())
-        clipboard = QApplication.clipboard()
-        self.addCleanup(clipboard.setText, clipboard.text())
-        self.dialog.copy_diagnostics.click()
-        copied = clipboard.text()
-        self.assertIn(f"{reason} [protocol_account]", copied)
-        self.assertIn("[preflight]", copied)
-        self.assertIn("CLI 자료 전송 시도 · 없음", copied)
-        self.assertNotIn(TYPED_PERIOD, copied)
-        self.assertEqual(self.store.source(self.dialog.source_id)["input"], TYPED_PERIOD)
-        self.assertFalse(self.store.tasks())
-
-    def test_cv06_version_policy_messages_in_quick_input_and_copied_report(self):
-        from schedule_helper import codex
-        from schedule_helper.codex_capabilities import CAPABILITY_CHECKS, CodexCapabilityError
+    def test_failed_requests_name_the_reason_and_the_copied_report_has_command_and_exit_details(self):
+        from schedule_helper import ai_trace, codex_registration
 
         clipboard = QApplication.clipboard()
         self.addCleanup(clipboard.setText, clipboard.text())
-        for version, check, expected in (("0.180.0", "protocol_features", "아직 앱이 검증하지 않은"),
-                                         ("0.163.0", "version", "0.174.0 이상 필요")):
-            with self.subTest(version=version):
+        for code, expected in (("unsupported_cli", "업데이트"), ("limit", "한도"), ("network", "연결이 끊겼습니다"),
+                               ("invalid_response", "형식"), ("cli_error", "완료하지 못했습니다")):
+            with self.subTest(code=code):
                 self._open_typed_period()
-                failure = CodexCapabilityError(check)
-                failure.cli_version = version
-                with (self._synthetic_capability(), patch.object(codex, "open_registration_session", side_effect=failure)):
+
+                def fail(text, images=(), *, transmission_guard, on_source_attempt=None, **_options):
+                    transmission_guard()
+                    on_source_attempt()
+                    ai_trace.command_kind("codex exec")
+                    ai_trace.command_flags(["exec", "--output-schema", "-c:model_instructions_file"])
+                    ai_trace.exit_status(2, "fixture stderr line")
+                    ai_trace.option_problem("--ignore-rules")
+                    raise codex_registration.CodexRegistrationError(code, cli_version="0.165.0")
+
+                with self._synthetic_capability(), patch.object(codex_registration, "analyze_receipt", side_effect=fail):
                     self._analyze(self.dialog.analyze_button.click)
-                text = self.dialog.message.text()
-                self.assertIn(expected, text)
-                self.assertIn(version, text)
-                self.assertNotIn("npm", text)
-                if check == "version":
-                    self.assertIn("처음 설치한 방법으로 Codex를 업데이트한 뒤 [연결 확인]을 누르세요", text)
-                if check != "version":
-                    self.assertTrue(text.endswith(check), text)
+                self.dialog.show()  # reopened after the background failure
+                self.assertIn(expected, self.dialog.message.text())
+                self.assertTrue(self.dialog.copy_diagnostics.isVisible())
+                self.assertTrue(self.dialog.analyze_button.isEnabled())
                 self.dialog.copy_diagnostics.click()
                 copied = clipboard.text()
-                self.assertIn(f"[{check}]", copied)
-                self.assertIn(version, copied)
-                self.assertNotIn("정확히", copied)
-                self.assertFalse(self.store.tasks())
-
-    def test_response_isolation_and_cli_failure_are_distinct_in_quick_input_and_copied_report(self):
-        from schedule_helper import claude, codex
-        from schedule_helper._claude_process import ProcessInterrupted
-        from test_codex_registration import THREAD, ScriptedPipe
-
-        private = "fixture-private-account-or-path"
-        clipboard = QApplication.clipboard()
-        self.addCleanup(clipboard.setText, clipboard.text())
-        raw_request = {"id": 9, "method": "item/commandExecution/requestApproval", "params": {"cwd": private}}
-        for failure, detail, status in ((False, "셸 명령 실행 또는 승인 요청", "isolation"),
-                                        (True, "Codex 등록 요청을 완료하지 못했습니다", "cli_error")):
-            with self.subTest(status=status), patch.object(claude, "_SESSION", claude._SessionPolicy()):
-                self._open_typed_period()
-
-                def before_read(_):
-                    if failure:
-                        raise ProcessInterrupted("cli_error")
-
-                pipe = ScriptedPipe(raw_request, before_read=before_read, thread_already_open=True)
-
-                @contextmanager
-                def verified(deadline, *, max_line, base_instructions):
-                    yield pipe, THREAD, 3
-
-                with (self._synthetic_capability(),
-                      patch.object(codex, "open_registration_session", side_effect=verified) as gateway):
-                    self._analyze()
-                    gateway.assert_called_once()
-                self.assertEqual([frame["method"] for frame in pipe.sent], ["turn/start"])
-                self.assertIn(detail, self.dialog.message.text())
-                self.assertNotIn(private, self.dialog.message.text())
-                self.assertIsNone(claude.session_block_reason())
-                self.dialog.copy_diagnostics.click()
-                copied = clipboard.text()
-                self.assertIn(f"[{status}]", copied)
-                self.assertIn("[response]", copied)
-                self.assertIn("CLI 자료 전송 시도 · 있음", copied)
-                self.assertIn("등록 응답 수신 · 없음", copied)
-                if not failure:
-                    self.assertIn("Codex 분석 응답 차단 [isolation]", copied)
-                    self.assertIn("응답 차단 사유 ·", copied)
-                    self.assertIn("[response_command]", copied)
-                    self.assertNotIn("로그인", self.dialog.message.text())
-                    self.assertTrue(self.dialog.analyze_button.isEnabled())
-                    self.assertIn("[response_command]", copied)
-                    self.assertIn("차단한 메시지 · item/commandExecution/requestApproval", copied)
-                    self.assertTrue(self.dialog.manual.isEnabled())
-                self.assertNotIn(private, copied)
+                for text in (f"[{code}]", "0.165.0", "실행 · codex exec", "--output-schema", "종료 코드 · 2",
+                             "fixture stderr line", "CLI가 받아들이지 않은 옵션 · --ignore-rules", "CLI 자료 전송 시도 · 있음"):
+                    self.assertIn(text, copied)
                 self.assertNotIn(TYPED_PERIOD, copied)
                 self.assertEqual(self.store.source(self.dialog.source_id)["input"], TYPED_PERIOD)
                 self.assertFalse(self.store.tasks())
@@ -527,38 +457,35 @@ class CodexQuickInputTests(TestCase):
             fixture.assert_not_called()
 
     def test_codex_adapter_refusal_never_falls_back_to_claude(self):
-        from schedule_helper import claude, codex
-        from schedule_helper._claude_process import ProcessInterrupted
+        from schedule_helper import claude, codex_registration
 
+        failure = codex_registration.CodexRegistrationError("unsupported_cli")
         with (self._synthetic_capability(), patch.object(claude, "analyze_receipt") as claude_call,
-              patch.object(codex, "open_registration_session", side_effect=ProcessInterrupted("isolation"))):
+              patch.object(codex_registration, "analyze_receipt", side_effect=failure)):
             self._analyze()
             claude_call.assert_not_called()
         source = self.store.source(self.source_id)
         self.assertEqual(selection_snapshot(self.store)[0], CODEX)
-        self.assertIsNone(claude.session_block_reason())
         self.assertTrue(source["failed"], self.dialog.message.text())
         self.assertEqual((source["state"], source["images"]), ("pending", self.images))
         self.assertFalse(source["has_receipt"])
         self.assertTrue(self.dialog.manual.isEnabled())
         self.assertEqual(self.store.tasks(), [])
 
-    def test_schema_or_protocol_failure_fails_only_that_request_and_keeps_manual_registration(self):
-        from schedule_helper import claude, codex_registration
+    def test_schema_failure_fails_only_that_request_and_keeps_manual_registration(self):
+        from schedule_helper import codex_registration
 
         with self._synthetic_capability(), patch.object(
             codex_registration, "analyze_receipt", side_effect=codex_registration.CodexRegistrationError("invalid_response")
         ):
             self._analyze()
-            self.assertIsNone(claude.session_block_reason())
             self.assertTrue(self.dialog.analyze_button.isEnabled())
             self.assertTrue(self.dialog.manual.isEnabled())
             self.assertFalse(self.store.tasks())
 
-    def test_verified_registration_honors_blocking_and_masking_before_source_frame(self):
-        from schedule_helper import codex
+    def test_verified_registration_honors_blocking_and_masking_before_the_source_is_sent(self):
+        from schedule_helper import codex_registration
         from schedule_helper.transmission import set_policy
-        from test_codex_registration import THREAD, ScriptedPipe, complete, item
 
         private_phone = "010-1234-5678"
         self.store.save_category("과내 업무 구분")
@@ -568,13 +495,9 @@ class CodexQuickInputTests(TestCase):
         source_id = self.store.create_source(TEXT, memo=f"연락처 {private_phone}")
         self.window.open_input(source_id)
         self.dialog = self.window.dialog
-        pipe = ScriptedPipe(item(RECEIPT), complete(), thread_already_open=True)
+        provider = self._fake(RECEIPT)
 
-        @contextmanager
-        def verified(deadline, *, max_line, base_instructions):
-            yield pipe, THREAD, 3
-
-        with self._synthetic_capability(), patch.object(codex, "open_registration_session", side_effect=verified) as start:
+        with self._synthetic_capability(), patch.object(codex_registration, "analyze_receipt", side_effect=provider) as start:
             set_policy(self.store, "blocked")
             self.dialog.start()
             self.assertIsNone(self.dialog.attempt)
@@ -602,7 +525,7 @@ class CodexQuickInputTests(TestCase):
             self._analyze()
             start.assert_called_once()
 
-        frame = pipe.sent[0]["params"]["input"][0]["text"]
+        frame = provider.sent[0][0]
         self.assertIn("[민감정보 가림]", frame)
         self.assertNotIn(private_phone, frame)
         metadata = json.loads(frame)
@@ -614,39 +537,31 @@ class CodexQuickInputTests(TestCase):
         self.assertTrue(self.window.dialog.include_analysis_context.isChecked())  # the last choice is remembered (CH-12)
 
     def test_synthetic_codex_uses_the_common_approval_and_recovery_path(self):
-        from schedule_helper import claude, codex
+        from schedule_helper import claude, codex_registration
         from schedule_helper.desktop import Workspace
         from schedule_helper.desktop_store import DesktopStore
         from schedule_helper.operations import resume_analyses
-        from test_codex_registration import THREAD, ScriptedPipe, complete, item
 
-        pipe = ScriptedPipe(item(RECEIPT), complete(), thread_already_open=True)
+        provider = self._fake(RECEIPT)
         unrelated = self.store.create_source("비공개 별개 원본", memo="보내지 않을 별개 메모")
 
-        @contextmanager
-        def verified_session(deadline, *, max_line, base_instructions):
-            yield pipe, THREAD, 3
-
-        with (self._synthetic_capability(), patch.object(codex, "open_registration_session", side_effect=verified_session) as open_session,
+        with (self._synthetic_capability(), patch.object(codex_registration, "analyze_receipt", side_effect=provider) as open_session,
               patch.object(claude, "analyze_receipt") as claude_call):
             self.assertIn("Codex", self.dialog.analyze_button.text())
             self.dialog.include_analysis_context.setChecked(False)  # on by default now (CH-12); this checks it off
             self._analyze()
             open_session.assert_called_once()
             claude_call.assert_not_called()
-        self.assertEqual([frame["method"] for frame in pipe.sent], ["turn/start"])
-        starts = [frame["params"]["input"] for frame in pipe.sent if frame["method"] == "turn/start"]
-        self.assertEqual(len(starts), 1)
-        content = starts[0]
-        payload = json.loads(content[0]["text"])
+        self.assertEqual(len(provider.sent), 1)
+        text, images = provider.sent[0]
+        payload = json.loads(text)
         self.assertEqual(payload["materials"], [TEXT])
         self.assertEqual(payload["user_instruction"], MEMO)
         self.assertNotIn("candidate_categories", payload)
         self.assertNotIn("application_habits", payload)
-        self.assertNotIn("비공개 별개 원본", content[0]["text"])
-        self.assertNotIn("보내지 않을 별개 메모", content[0]["text"])
-        self.assertEqual(content[1:], [{"type": "image", "url": f"data:{mime};base64,{b64encode(data).decode('ascii')}"}
-                                      for mime, data in self.images])
+        self.assertNotIn("비공개 별개 원본", text)
+        self.assertNotIn("보내지 않을 별개 메모", text)
+        self.assertEqual(images, self.images)
         self.assertEqual(self.store.source(self.source_id)["state"], "ready", self.dialog.message.text())
         self.assertEqual(self.store.tasks(), [])
         self.assertTrue(self.store.dismiss_source(unrelated))
@@ -692,12 +607,10 @@ class CodexQuickInputTests(TestCase):
 
     def test_selection_round_trip_blocks_pending_send_and_drops_late_receipt(self):
         from schedule_helper import claude, codex_registration
-        from test_codex_registration import ScriptedPipe, complete, item
 
         for stage in ("before material", "after response"):
             with self.subTest(stage=stage):
                 initial = selection_snapshot(self.store)
-                pipe = ScriptedPipe(item(RECEIPT), complete())
                 boundary = _Boundary()
                 changed = Event()
                 selected = []
@@ -716,13 +629,10 @@ class CodexQuickInputTests(TestCase):
                     if not changed.wait(5):
                         raise RuntimeError("The UI did not switch agents")
 
-                def dispatch(text, images, *, transmission_guard, **options):
-                    def guarded_send():
-                        if stage == "before material":
-                            wait_for_switch()
-                        transmission_guard()
+                provider = self._fake(RECEIPT, before=wait_for_switch if stage == "before material" else None)
 
-                    receipt = codex_registration._analyze_synthetic(pipe, text, images, transmission_guard=guarded_send, **options)
+                def dispatch(text, images=(), *, transmission_guard, **options):
+                    receipt = provider(text, images, transmission_guard=transmission_guard, **options)
                     if stage == "after response":
                         wait_for_switch()
                     return receipt
@@ -733,10 +643,7 @@ class CodexQuickInputTests(TestCase):
                     claude_call.assert_not_called()
                 self.assertEqual(selected, [CLAUDE, CODEX])
                 self.assertNotEqual(selection_snapshot(self.store), initial)
-                frames = [frame for frame in pipe.sent if frame["method"] == "turn/start"]
-                self.assertEqual(len(frames), int(stage == "after response"))
-                if not frames:
-                    self.assertTrue(all(MEMO not in str(frame) and "data:image/png" not in str(frame) for frame in pipe.sent))
+                self.assertEqual(len(provider.sent), int(stage == "after response"))
                 self.assertIn("선택이 바뀌었습니다", self.dialog.message.text())
                 source = self.store.source(self.source_id)
                 self.assertEqual((source["state"], source["memo"], source["images"]), ("pending", MEMO, self.images))

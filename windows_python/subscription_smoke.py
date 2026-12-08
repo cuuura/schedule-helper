@@ -9,9 +9,11 @@ import subprocess
 import sys
 import tempfile
 
-from schedule_helper.claude import BINARIES, OFFICIAL_VERSION, SUBSCRIPTION_LOGIN_ARGS
+from schedule_helper.claude import SUBSCRIPTION_LOGIN_ARGS
 
-# The baseline takes the pinned-hash path. Other releases exercise Windows publisher verification.
+# Every release is accepted through the Windows publisher signature; the sizes and digests only check each download.
+BASELINE_VERSION = "2.1.332"
+BASELINE = (403083424, "e6652f9170a07df45f1db3e0520f1df0f7b385181ff74f70f49398a67b5fd320")
 SIGNED_UPDATE_VERSION = "2.1.337"
 SIGNED_UPDATE_SIZE = 381035680
 SIGNED_UPDATE_SHA256 = "22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a"
@@ -73,14 +75,14 @@ def verify_signed_out(executable, root, binary, version, expected, *, env):
         report = probe(executable, mode, root / f"{version}-{mode[2:]}.json", 3, env=env)
         if (report.get("subscription_check"), report.get("source_cases_attempted")) != ("auth", 0):
             raise AssertionError(f"{version} {mode}: expected signed-out auth with zero source attempts")
-        if (report.get("cli_version"), report.get("protocol_baseline")) != (version, OFFICIAL_VERSION):
-            raise AssertionError(f"{version} {mode}: installed version and protocol baseline were not retained")
+        if report.get("cli_version") != version:
+            raise AssertionError(f"{version} {mode}: installed version was not retained")
         config = env.get("CLAUDE_CONFIG_DIR")
         if report.get("custom_config_ignored") is not bool(config):
             raise AssertionError(f"{version} {mode}: ignored custom profile indicator is incorrect")
         if config and Path(config).name in json.dumps(report, ensure_ascii=False):
             raise AssertionError(f"{version} {mode}: report contained the custom profile path")
-    print(f"Packaged Claude {version} retained version and signed-out state before sending any fixture", flush=True)
+    print(f"Packaged Claude {version} reported its version and signed-out state before sending any fixture", flush=True)
 
 
 def main(executable):
@@ -102,7 +104,7 @@ def main(executable):
         absent = probe(executable, "--auth-only", root / "unavailable.json", 3, env=env)
         assert absent["subscription_check"] == "unavailable" and absent["source_cases_attempted"] == 0
         binary.parent.mkdir(parents=True, exist_ok=True)
-        verify_signed_out(executable, root, binary, OFFICIAL_VERSION, BINARIES[("win32", "x64")], env=env)
+        verify_signed_out(executable, root, binary, BASELINE_VERSION, BASELINE, env=env)
 
         # A PATH installation must take the same production signer and auth checks.
         path_home = root / "PATH Profile"

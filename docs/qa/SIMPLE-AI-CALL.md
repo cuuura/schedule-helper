@@ -23,3 +23,29 @@
 | SA-09 대화 | AI 대화 경로 | 같은 단순화(일회성 실행 + JSON). 명령 계약 검증은 지금처럼 | 단위 |
 | SA-10 정리 | 쓰지 않게 된 코드·시험 | 제거한다. 남은 시험은 새 계약 기준. 패키지 스모크(구독 진단·등록 시험 단계)와 `live_registration_acceptance.py`도 새 방식에 맞춘다 | 회귀 |
 | SA-11 실측 | Claude가 이 PC의 실제 CLI로 고정 공문 7건(`live_messy.py`)을 새 경로로 처리 | Codex: 이 PC의 기본 로그인 0.165.0과 받은 0.174.0 실행 파일 둘 다. 자동 등록 결과가 이전 실측과 같은 수준 | 실기(Claude) |
+
+## 실행 기록 (SA)
+
+실행 환경: Windows, Python 3.12(py312direct), 가짜 실행 파일(`tests/codex_cli_fixture.py`, `tests/claude_cli_fixture.py`)과 합성 입력만 사용했다. 실제 모델 호출·로그인은 없다. 구현 전 열은 새 시험을 `origin/main`(0bbbbab) 코드에 그대로 돌린 결과이고, 구현 후는 같은 시험의 결과다. SA-11 실측은 Claude가 한다.
+
+사용하는 명령줄(자료는 모두 표준 입력, 앞의 값은 임시 폴더의 파일):
+
+- Codex: `codex exec --skip-git-repo-check --ephemeral -s read-only --output-schema <schema.json> -o <answer.txt> -c model_instructions_file="<instructions.txt>" --ignore-user-config --ignore-rules --color never [-c cli_auth_credentials_store="<사용자 설정 값>"] -c web_search="disabled" --disable shell_tool --disable apps --disable plugins --disable hooks --disable multi_agent --disable browser_use --disable computer_use --disable image_generation [-i <capture-N.png> ...] -`
+- Claude: `claude -p --input-format stream-json --output-format stream-json --verbose --system-prompt-file <instructions.txt> --json-schema <영수증 스키마> --tools "" --strict-mcp-config --mcp-config <mcp.json> --permission-mode dontAsk --permission-prompts none --disable-slash-commands --no-session-persistence --no-chrome --safe-mode --setting-sources "" --max-turns 3` (사용자 메시지 1줄과 캡처 base64를 표준 입력으로, 출력은 마지막 `result` 줄만 읽는다)
+- 필수 옵션(`--output-schema`, `-o`, `-c model_instructions_file`, `-s`, `--system-prompt-file` 등)을 CLI가 모르면 `unsupported_cli`와 "업데이트" 안내, 그 밖의 옵션(기능 끄기 등)을 모른다는 오류가 이름과 함께 오면 그 옵션만 빼고 한 번 더 실행하며 진단 정보에 옵션 이름을 남긴다.
+- 이 PC의 Codex 0.165.0과 받은 0.174.0, Claude 2.1.311에 같은 명령줄을 자료 없이(표준 입력 비움) 실행해 모든 옵션을 받아들이는 것까지 확인했다(Codex는 "No prompt provided via stdin", Claude는 종료 코드 0). 모델 응답 형식(`--json-schema`가 `--tools ""`와 함께 구조화 출력을 돌려주는지)은 실호출이 필요해 미검증이다.
+
+| ID | 구현 전 | 구현 후 | 시험 |
+|---|---|---|---|
+| SA-01 Codex 호출 | 실패(app-server 세션 프로토콜, 새 시험 17건 오류) | 통과: 위 명령, 자료는 stdin, 캡처는 `-i`, 최종 JSON을 저장·재적용·자동 등록 경로로 처리 | `tests/test_codex_registration.py` |
+| SA-02 Claude 호출 | 실패(stream-json 세션과 격리 사전 점검 턴, 16건) | 통과: 위 명령, 시스템 프롬프트·스키마·도구 끄기·MCP 차단·권한 | `tests/test_claude.py`, `tests/test_registration_usability.py` |
+| SA-03 CLI 잡음 | 실패 | 통과: stderr 경고·진행 줄, 코드 펜스, `structured_output`, 앞뒤 일반 출력을 무시하고 JSON만 읽음. 경고는 진단 정보에 남음 | 위 두 파일 |
+| SA-04 잘못된 응답 | 일부(전체 중단) | 통과: JSON 아님·빈 응답·크기 초과·한도·로그인 만료·시간 초과·취소가 그 요청만 실패하고 다음 요청은 정상 실행 | 위 두 파일 |
+| SA-05 버전 | 실패(버전 고정·불일치 차단) | 통과: 0.163/0.174/0.180(Codex), 2.0.1/2.9.9(Claude) 모두 실행하고 진단에 버전 기록. 모르는 옵션은 이름과 함께 안내 | 위 두 파일 |
+| SA-06 연결 확인 | 실패(3단계, 전용 프로필·격리·버전 문구) | 통과: ①설치 ②로그인 두 단계와 다음 행동 하나. 기본 Codex 로그인 사용 | `tests/test_codex.py`, `tests/test_qt_ai_engine_panels.py`, `tests/test_operations_fixes.py`. 실제 캡처는 패키지 스모크에서 |
+| SA-07 전송 정책 | 통과 | 통과(그대로): 가림·확인·금지가 CLI 호출 전에 적용 | `tests/test_qt_codex_registration.py` |
+| SA-08 진단 | RC44 형식(메시지 종류·무시한 알림) | 통과: 시도별 엔진·버전·명령 종류·옵션 이름·소요 시간·종료 코드·표준 오류 요약(앞 500자, 원문과 겹치는 줄 제외)·업무 수·거부 항목·자동 등록/확인 대기. 최근 5회 | `tests/test_ai_attempt_diagnostics.py` |
+| SA-09 대화 | 실패 | 통과: 대화·검색·업무 일지·업무 명령이 같은 `claude -p` 일회성 호출을 쓰고 명령 계약 검증은 그대로 | `tests/test_chat_fixes.py` 외 |
+| SA-10 정리 | 해당 없음 | 제거: `codex_capabilities.py`, app-server/stream-json 세션·이벤트 허용 목록·도구 목록·계정 검증, 버전 고정·`session_block`, 전용 프로필 로그인, `codex_metadata_smoke`·`codex_preflight_auth_smoke`·`codex_turn_contract_smoke`와 해당 CI 단계. 남은 시험은 새 계약 기준으로 고침 | 전체 회귀 |
+
+회귀: `python -m windows_python.test_suite` 1205건 통과(구현 전 1301건 중 옛 프로토콜 시험을 지우고 일회성 호출 시험을 더함), `python -m windows_python.smoke` 통과. `packaged_ui_smoke.ps1`의 Codex 문구와 `tests/test_packaged_smoke_strings.py`를 새 화면 문구에 맞췄다. 패키지 실행 자체는 이 PC에서 돌리지 않았다.

@@ -101,7 +101,7 @@ class SettingsCategoryTests(unittest.TestCase):
         window.ai_settings._display_connection("login", "x", "verified", {"version": "2.1.309"})
         self.assertEqual(window.settings_bar.buttons["ai"].status_label.text(), "Claude Code · 로그인 확인")
         window.ai_settings._display_connection("claude", "x", "verified", {"version": "2.1.309"})
-        checked = "Claude Code · 사전 점검 확인 · 자료 전송 없음"
+        checked = "Claude Code · 로그인 확인"
         self.assertEqual(window.settings_bar.buttons["ai"].status_label.text(), checked)
         self.assertEqual(window.settings_bar.buttons["ai"].accessibleDescription(), checked)
         window.ai_settings.choose_engine("codex")

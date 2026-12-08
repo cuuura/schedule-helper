@@ -43,9 +43,6 @@ class ChatProvenanceTests(TestCase):
         self.chat.show()
         self.chat.set_task(self.task)
         self.addCleanup(self.chat.close)
-        session = patch.object(claude, "_SESSION", claude._SessionPolicy())
-        session.start()
-        self.addCleanup(session.stop)
 
     def _paste(self, text):
         mime = QMimeData()
@@ -88,7 +85,7 @@ class ChatProvenanceTests(TestCase):
 
         for mode in ("risk", "auto"):
             for tail in ("", "\n감사합니다."):
-                with self.subTest(mode=mode, tail=tail), patch.object(claude, "_SESSION", claude._SessionPolicy()):
+                with self.subTest(mode=mode, tail=tail):
                     task_id = self.store.add_manual(f"독립 표본 {mode} {bool(tail)}")
                     self.chat.set_task(task_id)
                     self.store.set_setting("command_review_mode", mode)

@@ -27,20 +27,6 @@ def _succeed_as_local_cli(marker, args):
         send(dict(loggedIn=True, authMethod="claude.ai", apiProvider="firstParty",
                   subscriptionType="pro", apiKeySource="none"))
         return
-    for command, answer in (
-        ("initialize", dict(commands=[], account=dict(apiProvider="firstParty"))),
-        ("mcp_status", dict(mcpServers=[])),
-        ("get_context_usage", dict(memoryFiles=[], mcpTools=[])),
-    ):
-        request = read()
-        assert request["type"] == "control_request" and request["request_id"] == command
-        send(dict(type="control_response", response=dict(subtype="success", request_id=command,
-                  pending_permission_requests=[], pending_user_dialog_requests=[], response=answer)))
-    preflight = read()["message"]["content"]
-    assert len(preflight) == 1 and preflight[0]["text"].startswith("Isolation preflight.")
-    send(dict(type="system", subtype="init", tools=[], plugins=[], mcp_servers=[], skills=[], apiKeySource="none",
-              permissionMode="dontAsk", cwd=os.getcwd()))
-    reply('{"tasks":[]}')
     content = read()["message"]["content"]
     assert len(content) == 1 and json.loads(content[0]["text"])["materials"] == [AI_SOURCE]
     with Path(marker).open("a", encoding="ascii") as log:
@@ -79,9 +65,6 @@ class RegistrationUsabilityTests(TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / "schedule.db"
         self.marker = self.path.with_name("recorded.txt")
-        session = mock.patch.object(claude, "_SESSION", claude._SessionPolicy())
-        session.start()
-        self.addCleanup(session.stop)
 
     @contextmanager
     def window(self):
@@ -111,7 +94,7 @@ class RegistrationUsabilityTests(TestCase):
         def fixture(_deadline):
             yield [sys.executable, "-I", "-S", *command], sys.executable, None
 
-        with mock.patch.object(claude, "_verified_binary", fixture), mock.patch.object(claude, "_check_policy"):
+        with mock.patch.object(claude, "_verified_binary", fixture):
             yield
 
     def paste_new_notice(self, window, source):
@@ -175,9 +158,9 @@ class RegistrationUsabilityTests(TestCase):
             dialog = self.paste_new_notice(window, original)
             source_id = dialog.source_id
             self.assertEqual(store.source(source_id)["input"], original)
-            with self.executable_fixture(available=False):
+            with self.executable_fixture(available=False, failure_mode="analysis_auth"):
                 self.analyze(dialog)
-            self.assertFalse(self.marker.exists())  # Authentication stopped before source input.
+            self.assertFalse(self.marker.exists())  # The CLI refused the login before analyzing the source.
             self.assertEqual(store.source(source_id)["state"], "pending")
             self.assertTrue(store.source(source_id)["failed"])
             self.assertTrue(dialog.manual.isEnabled())
@@ -210,22 +193,22 @@ class RegistrationUsabilityTests(TestCase):
             self.assertFalse(dialog.isVisible())
         self.assert_reopened(source_id, title, due, original)
 
-    def test_isolation_failure_keeps_source_and_explains_the_stopped_request(self):
+    def test_invalid_reply_keeps_source_and_explains_the_failed_request(self):
         notice = "합성 일정 안내\n예비 수강 신청은 2027년 1월 28일부터 29일까지입니다."
         with self.window() as (window, store):
             dialog = self.paste_new_notice(window, notice)
-            with self.executable_fixture(available=False, failure_mode="tool_inventory"):
+            with self.executable_fixture(available=False, failure_mode="malformed"):
                 self.analyze(dialog)
-            self.assertFalse(self.marker.exists())
+            self.assertTrue(self.marker.exists())
             self.assertEqual(store.source(dialog.source_id)["input"], notice)
             dialog.show()  # reopened after the background failure
             self.assertTrue(dialog.analyze_button.isEnabled())
             self.assertTrue(dialog.manual.isEnabled())
-            self.assertIn("도구", dialog.message.text())
+            self.assertIn("응답 형식", dialog.message.text())
             self.assertTrue(dialog.copy_diagnostics.isVisible())
             dialog.copy_diagnostics.click()
             report = self.app.clipboard().text()
-            self.assertIn("tool_inventory", report)
+            self.assertIn("claude -p", report)
             self.assertIn("Codex", report)
             self.assertNotIn(notice, report)
             self.assertNotIn(str(self.path), report)

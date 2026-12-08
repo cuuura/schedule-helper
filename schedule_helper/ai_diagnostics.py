@@ -6,9 +6,9 @@ import sqlite3
 import sys
 
 from . import __version__
-from .ai_trace import REASONS, SENTINELS, is_name
+from .ai_trace import FLAG, MAX_FLAGS, REASONS, SENTINELS, STDERR_LIMIT, is_name
 from .ai_selection import CLAUDE, CODEX, engine_label, engine_problem
-from .claude import ISOLATION_CHECKS, MESSAGES
+from .claude import MESSAGES
 
 _ENGINES = (CLAUDE, CODEX)
 _OPERATIONS = {"connection": "연결 확인", "analysis": "자료 분석", "registration": "합성 등록 시험"}
@@ -41,24 +41,20 @@ _CODEX_STATUSES = {
     "login_unverified": "ChatGPT 구독 로그인 확인 실패",
     "unavailable": "Codex CLI를 실행하지 못함",
     "unsigned_cli": "공식 OpenAI 게시자 서명 확인 실패",
+    "unsupported_cli": "설치된 Codex가 필요한 실행 옵션을 지원하지 않음",
     "native_required": "Windows 네이티브 Codex CLI 필요",
-    "unsupported_cli": "Codex CLI 버전이 낮거나 읽을 수 없음 (0.174.0 이상 필요)",
-    "isolation": "Codex 실행 격리 확인 실패",
     "login_closed": "Codex 구독 로그인 미완료",
     "timeout": "Codex CLI 응답 제한 시간 초과",
     "cancelled": "Codex 요청 취소",
     "cli_error": "Codex CLI 실행 오류",
     "invalid_response": "Codex 응답 형식 확인 실패",
     "limit": "Codex 구독 사용 한도",
-    "version_changed": "Codex CLI 버전 변경",
     "network": "Codex 응답 연결 끊김",
 }
 _PHASES = {
     "connection": "연결 확인", "preparation": "준비", "preflight": "자료 전송 전 점검",
     "response": "응답 수신", "validation": "응답 검증", "storage": "저장 확인", "complete": "완료",
 }
-_METADATA = {"restricted": "등록 사전 점검 확인", "dry_restricted": "무자료 실행 제한 확인", "unsupported": "조회 미지원", "unverified": "격리 미검증", "policy": "설정 또는 정책 제한",
-             "failed": "조회 실패", "cancelled": "취소"}
 _MISMATCHES = {"task_count": "업무 수", "task_identity": "업무 내용", "deadline": "마감일",
                "deadline_evidence": "마감 근거", "unexpected_time": "시각", "unexpected_condition": "조건"}
 _NUMBER = r"(?:0|[1-9][0-9]{0,3})"
@@ -76,14 +72,6 @@ def _member(value, allowed):
     return value if isinstance(value, str) and value in allowed else None
 
 
-def _isolation_checks(engine):
-    if engine == CODEX:
-        from .codex_capabilities import CAPABILITY_CHECKS
-
-        return CAPABILITY_CHECKS
-    return ISOLATION_CHECKS
-
-
 def _version(value):
     return value if isinstance(value, str) and _VERSION.fullmatch(value) else None
 
@@ -99,25 +87,16 @@ def _safe_fields(engine, operation, values):
         fields["cli_version"] = version
     elif operation == "connection" and (version := _version(values.get("previous_cli_version"))):
         fields["previous_cli_version"] = version
-    if status in ("isolation", "isolation_unverified") and values.get("isolation_check") is not None:
-        if isolation_check := _member(values.get("isolation_check"), _isolation_checks(engine)):
-            fields["isolation_check"] = isolation_check
     attempted = values.get("source_attempted")
     if type(attempted) in (bool, int) and attempted in (0, 1):
         fields["source_attempted"] = bool(attempted)
     if type(values.get("receipt_received")) is bool:
         fields["receipt_received"] = values["receipt_received"]
-    rejected_name = values.get("rejected_name")
-    if operation == "analysis" and is_name(rejected_name):
-        fields["rejected_name"] = rejected_name
     registered_count = values.get("registered_count")
     if operation == "analysis" and type(registered_count) is int and 0 <= registered_count <= 20:
         fields["registered_count"] = registered_count
     if operation == "connection" and engine == CLAUDE and type(values.get("custom_config_ignored")) is bool:
         fields["custom_config_ignored"] = values["custom_config_ignored"]
-    metadata = _member(values.get("metadata_status"), _METADATA)
-    if operation == "connection" and engine == CODEX and metadata:
-        fields["metadata_status"] = metadata
     mismatches = values.get("mismatch_fields")
     if operation == "registration" and status == "mismatch" and isinstance(mismatches, (list, tuple)):
         expected = {value for value in mismatches[:len(_MISMATCHES)] if _member(value, _MISMATCHES)}
@@ -127,18 +106,17 @@ def _safe_fields(engine, operation, values):
     return fields
 
 
-def record(store, engine, operation, *, status, phase=None, cli_version=None, isolation_check=None,
-           source_attempted=None, receipt_received=None, metadata_status=None, custom_config_ignored=None,
-           mismatch_fields=None, registered_count=None, rejected_name=None):
+def record(store, engine, operation, *, status, phase=None, cli_version=None,
+           source_attempted=None, receipt_received=None, custom_config_ignored=None,
+           mismatch_fields=None, registered_count=None):
     """Keep the latest observation and, after a recheck, its last failure."""
     if not _member(engine, _ENGINES) or not _member(operation, _OPERATIONS):
         return False
     fields = _safe_fields(engine, operation, {
-        "status": status, "phase": phase, "cli_version": cli_version, "isolation_check": isolation_check,
+        "status": status, "phase": phase, "cli_version": cli_version,
         "source_attempted": source_attempted, "receipt_received": receipt_received,
-        "metadata_status": metadata_status, "custom_config_ignored": custom_config_ignored,
+        "custom_config_ignored": custom_config_ignored,
         "mismatch_fields": mismatch_fields, "registered_count": registered_count,
-        "rejected_name": rejected_name,
     })
     if fields["status"] in _NON_FAILURE or (operation == "connection" and "cli_version" not in fields):
         previous = _read(store, engine, operation) or {}
@@ -222,31 +200,12 @@ def _describe(provider, operation, label, record, connection_version):
     status = record["status"]
     summary = _CODEX_STATUSES.get(status, _STATUSES[status]) if provider == CODEX else _STATUSES[status]
     phase = record.get("phase")
-    response_blocked = provider == CODEX and phase == "response" and status == "isolation"
-    if response_blocked:
-        summary = "Codex 분석 응답 차단"
     version = record.get("cli_version")
     lines = [f"{label} · {summary} [{status}] · {record['utc']} (UTC)",
              f"  단계 · {_PHASES[phase] + ' [' + phase + ']' if phase else _UNOBSERVED}",
              f"  감지한 CLI 버전 · {version or _UNOBSERVED}"]
     if not version and connection_version:
         lines.append(f"  최근 연결 확인에 기록된 버전 · {connection_version}")
-    if (check := record.get("isolation_check")):
-        label = "응답 차단 사유" if response_blocked else "격리 확인"
-        lines.append(f"  {label} · {_isolation_checks(provider)[check]} [{check}]")
-    if (rejected := record.get("rejected_name")):
-        lines.append(f"  차단한 메시지 · {rejected}")
-    if provider == CODEX:
-        from .codex import SUPPORTED_VERSION, parse_version, version_problem
-
-        if status == "unsupported_cli":
-            lines.append(f"  버전 안내 · {version_problem(version) or '0.174.0 이상 필요'}")
-        elif (version and record.get("isolation_check") and (key := parse_version(version))
-              and key > parse_version(SUPPORTED_VERSION)):
-            lines.append(f"  버전 안내 · 설치된 Codex {version}은 앱이 검증하지 않은 버전입니다 "
-                         f"(검증 {SUPPORTED_VERSION}) · {SUPPORTED_VERSION}으로 맞추면 확인할 수 있습니다")
-    if (metadata := record.get("metadata_status")) and not (provider == CODEX and status == "unsupported_cli"):
-        lines.append(f"  Codex 연결 진단 · {_METADATA[metadata]} [{metadata}]")
     if "custom_config_ignored" in record:
         lines.append(f"  사용자 설정 경로 지정 감지 · {_yes_no(record['custom_config_ignored'])}")
     if (mismatches := record.get("mismatch_fields")):
@@ -289,6 +248,7 @@ def format_report(store, engine=None):
 
 
 _ATTEMPTS_KEY = "ai_diagnostics:v1:attempts"
+_COMMANDS = ("codex exec", "claude -p")
 MAX_ATTEMPTS = 5
 _PHASE_KEYS = {"preparation": "준비", "response": "응답 수신", "validation": "검증", "total": "전체"}
 
@@ -311,10 +271,19 @@ def _safe_attempt(values):
     entry = {"engine": engine, "utc": timestamp, "outcome": outcome}
     if version := _version(values.get("cli_version")):
         entry["cli_version"] = version
-    if (check := _member(values.get("isolation_check"), _isolation_checks(engine))):
-        entry["isolation_check"] = check
-    if is_name(values.get("rejected_name")):
-        entry["rejected_name"] = values["rejected_name"]
+    if values.get("command") in _COMMANDS:
+        entry["command"] = values["command"]
+    flags = values.get("flags")
+    if isinstance(flags, list):
+        entry["flags"] = [flag for flag in flags[:MAX_FLAGS] if isinstance(flag, str) and FLAG.fullmatch(flag)]
+    problems = values.get("option_problems")
+    if isinstance(problems, list):
+        entry["option_problems"] = [flag for flag in problems[:8] if isinstance(flag, str)
+                                    and (FLAG.fullmatch(flag) or flag == "(unknown)")]
+    if type(values.get("exit_code")) is int and abs(values["exit_code"]) < 2_000_000_000:
+        entry["exit_code"] = values["exit_code"]
+    if isinstance(values.get("stderr"), str):
+        entry["stderr"] = "".join(char for char in values["stderr"][:STDERR_LIMIT] if char.isprintable())
     if type(values.get("source_attempted")) is bool:
         entry["source_attempted"] = values["source_attempted"]
     durations = values.get("durations")
@@ -323,9 +292,6 @@ def _safe_attempt(values):
     counts = values.get("counts")
     if isinstance(counts, dict):
         entry["counts"] = {name: n for name, n in list(counts.items())[:24] if _kind(name) and _count(n) is not None}
-    ignored = values.get("ignored")
-    if isinstance(ignored, list):
-        entry["ignored"] = [name for name in ignored[:16] if is_name(name)]
     rejected = values.get("rejected")
     if isinstance(rejected, dict):
         entry["rejected"] = {code: n for code, n in rejected.items()
@@ -350,13 +316,14 @@ def read_attempts(store):
     return [entry for row in rows[:MAX_ATTEMPTS] if (entry := _safe_attempt(row))]
 
 
-def record_attempt(store, trace, *, outcome, isolation_check=None, source_attempted=None):
+def record_attempt(store, trace, *, outcome, source_attempted=None):
     """Keep the last five analysis attempts: names, counts and timings only, never content."""
     entry = _safe_attempt({
         "engine": trace.engine, "outcome": outcome, "cli_version": trace.cli_version,
         "utc": datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
-        "isolation_check": isolation_check, "rejected_name": trace.rejected_name, "source_attempted": source_attempted,
-        "durations": trace.durations(), "counts": dict(trace.counts), "ignored": list(trace.ignored),
+        "command": trace.command, "flags": list(trace.flags), "option_problems": list(trace.option_problems),
+        "exit_code": trace.exit_code, "stderr": trace.stderr, "source_attempted": source_attempted,
+        "durations": trace.durations(), "counts": dict(trace.counts),
         "rejected": dict(trace.rejected), "tasks": trace.tasks, "registered": trace.registered, "review": trace.review,
     })
     if entry is None:
@@ -386,12 +353,15 @@ def _attempt_report(attempts, engine=None):
         lines.append(f"   단계별 소요 시간 · {times or _UNOBSERVED}")
         counts = sorted(entry.get("counts", {}).items(), key=lambda pair: (-pair[1], pair[0]))
         lines.append("   주고받은 메시지 · " + (", ".join(f"{name}×{n}" for name, n in counts) or _UNOBSERVED))
-        if entry.get("ignored"):
-            lines.append("   무시한 알림 · " + ", ".join(entry["ignored"]))
-        if (check := entry.get("isolation_check")):
-            lines.append(f"   차단 사유 · {_isolation_checks(provider)[check]} [{check}]")
-        if entry.get("rejected_name"):
-            lines.append(f"   차단한 메시지 · {entry['rejected_name']}")
+        if entry.get("command"):
+            flags = " ".join(entry.get("flags", ())) or _UNOBSERVED
+            lines.append(f"   실행 · {entry['command']} · 옵션 이름 · {flags}")
+        if entry.get("option_problems"):
+            lines.append("   CLI가 받아들이지 않은 옵션 · " + ", ".join(entry["option_problems"]))
+        if "exit_code" in entry:
+            lines.append(f"   종료 코드 · {entry['exit_code']}")
+        if entry.get("stderr"):
+            lines.append(f"   표준 오류 요약(원문 제외, 앞 {STDERR_LIMIT}자) · {entry['stderr']}")
         if "tasks" in entry:
             rejected = ", ".join(f"{code}×{n}" for code, n in sorted(entry.get("rejected", {}).items()))
             lines.append(f"   응답 업무 수 · {entry['tasks']}건 · 거부된 항목 · {rejected or '없음'}")

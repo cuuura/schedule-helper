@@ -43,13 +43,12 @@ class RegistrationCheckTests(TestCase):
         engine.assert_not_called()
         self.assertEqual(report["source_cases_attempted"], 0)
 
-    def test_isolation_report_contains_only_a_known_check_identifier(self):
-        for check, expected in (("tool_inventory", "tool_inventory"), ("private-path", None)):
-            error = ClaudeError("isolation", "private-path", isolation_check=check)
-            with (self.subTest(check=check),
+    def test_a_failed_request_reports_only_its_fixed_code(self):
+        for code in ("auth", "limit", "unsupported_cli", "cli_error"):
+            error = ClaudeError(code, "private-path")
+            with (self.subTest(code=code),
                   patch("schedule_helper.registration_probe.analyze_receipt", side_effect=error)):
                 report = verify_registration(self.case, timeout=5, cancel=self.cancel)
             self.assertEqual(report["source_cases_attempted"], 0)
-            self.assertEqual(report["registration"]["status"], "isolation")
-            self.assertEqual(report["registration"].get("isolation_check"), expected)
+            self.assertEqual(report["registration"]["status"], code)
             self.assertNotIn("private-path", json.dumps(report))

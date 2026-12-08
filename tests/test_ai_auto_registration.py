@@ -43,8 +43,6 @@ class Harness(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.store = DesktopStore(Path(folder.name) / "ar.sqlite3")
         self.addCleanup(self.store.close)
-        claude._SESSION._reason = None
-        self.addCleanup(setattr, claude._SESSION, "_reason", None)
 
     def run_raw(self, text, raw, *, mode=1, reference=REFERENCE, memo="", images=(), wire=False):
         source = self.store.create_source(text, images, memo)
@@ -170,7 +168,6 @@ class PartialRejection(Harness):
         record = self.store.source(source)
         self.assertEqual(len(record["proposals"]), 2 if self.pending(source) else 1)
         self.assertIn(DROPPED, record["dropped_notice"])
-        self.assertIsNone(claude.session_block_reason())
 
     def test_ar04_more_than_twenty_tasks_keeps_twenty(self):
         rows = [task(f"업무 {i}", f"2027-03-{i % 28 + 1:02d}", f"2027-03-{i % 28 + 1:02d}까지") for i in range(21)]
@@ -612,14 +609,11 @@ class QuickInputFlows(Harness):
         ui = self.analyze("\n".join(f"업무 {i} 2027-03-{i % 28 + 1:02d}까지" for i in range(21)), dict(tasks=rows))
         self.assertEqual(ui.results.count(), 20)
         self.assertIn(DROPPED, ui.dropped_notice.text())
-        self.assertIsNone(claude.session_block_reason())
         again = self.analyze("서식 제출 2027-03-15까지", dict(tasks=[task("서식 제출", "2027-03-15", "2027-03-15까지")]))
-        self.assertIsNone(claude.session_block_reason())
         self.assertEqual(again.results.count(), 1)
 
     def test_ar04_a_wrong_shape_fails_only_that_request(self):
         self.analyze("공문", '{"tasks":"x"}')
-        self.assertIsNone(claude.session_block_reason())
 
     def test_ar10_review_dialog_shows_the_dropped_time_and_its_evidence(self):
         raw = dict(tasks=[task("도착분 제출", "2026-12-18", "2026-12-18까지", due_time="17:00",

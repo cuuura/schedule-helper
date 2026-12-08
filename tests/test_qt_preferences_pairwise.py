@@ -76,7 +76,7 @@ class PreferencesIntegrationTests(unittest.TestCase):
                  *((index, "일반 업무", "", "할 일", 0) for index in range(3, 10)))
         visible_ids = [{1}, set(range(1, 10)), {1, 2}, set(range(1, 7))]
 
-        with TemporaryDirectory() as directory, patch("schedule_helper.qt_input.session_block_reason", return_value=None):
+        with TemporaryDirectory() as directory:
             for number, values in enumerate(CASES):
                 with self.subTest(values=values):
                     notice, placement, content, review = values

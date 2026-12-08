@@ -8,7 +8,6 @@ import sys
 
 from schedule_helper.ai_diagnostics import _read as read_diagnostic
 from schedule_helper.ai_selection import CODEX, selected_engine
-from schedule_helper.codex_capabilities import SUPPORTED_VERSION
 from schedule_helper.command_store import registration_review_mode
 from schedule_helper.desktop_lock import database_lock
 from schedule_helper.desktop_store import DesktopStore
@@ -57,11 +56,10 @@ def inspect(path, phase):
             return {"tasks": 0, "sources": 0}
         _check(engine == CODEX, "The selected engine was not Codex")
         connection = read_diagnostic(store, CODEX, "connection") or {}
-        verified = (connection.get("status") == "verified" and connection.get("metadata_status") == "restricted"
-                    and connection.get("cli_version") == SUPPORTED_VERSION and connection.get("source_attempted") is False)
-        _check(verified, f"Codex profile preflight failed: {connection.get('status', 'missing')}, "
-                         f"{connection.get('isolation_check', 'no_detail')}")
-        summary = {"engine": CODEX, "cli_version": connection["cli_version"], "connection_metadata": "restricted",
+        verified = (connection.get("status") in ("verified", "login_verified") and bool(connection.get("cli_version"))
+                    and connection.get("source_attempted") is False)
+        _check(verified, f"Codex install and login check failed: {connection.get('status', 'missing')}")
+        summary = {"engine": CODEX, "cli_version": connection["cli_version"],
                    "tasks": len(tasks), "sources": len(sources)}
         if phase == "preflight":
             return summary

@@ -177,29 +177,28 @@ class AiEnginePanelTests(unittest.TestCase):
             self.assertIsInstance(check.call_args.kwargs["cancel"], Event)
             consent.assert_not_called()
             runner.assert_not_called()
-        self.assertIn("세션 사전 설정 확인", panel.claude_status.text())
+        self.assertIn("개인 구독 로그인 확인", panel.claude_status.text())
         self.assertTrue(panel.claude_registration.isVisible())
         self.assertIn("등록 검증 전", panel.claude_registration.text())
         self.assertIsNone(self.store.get_setting("claude_test_verified_utc"))
         self.assertFalse(panel.registration_check.isVisible())
         self.assertFalse(self.store.tasks())
 
-    def test_claude_preserves_verified_login_when_later_session_check_fails(self):
+    def test_claude_failure_after_a_verified_login_keeps_the_login_and_names_the_failure(self):
         from schedule_helper import claude
 
         panel = self.make_panel("claude-code")
         with patch.object(claude, "check_connection", side_effect=claude.ClaudeError(
-                "isolation", isolation_check="mcp_inventory", cli_version="2.1.309", subscription_verified=True)):
+                "cli_error", cli_version="2.1.309", subscription_verified=True)):
             panel.claude_check.click()
             self.wait(panel.claude_check.isEnabled)
         self.assertIn("구독 로그인 확인", panel.claude_status.text())
-        self.assertIn("MCP", panel.claude_status.text())
-        self.assertIn("분석 점검 실패", panel.status_summary())
+        self.assertIn("완료하지 못했습니다", panel.claude_status.text())
         self.assertIsNotNone(self.store.get_setting("claude_login_verified_utc"))
         self.assertIsNone(self.store.get_setting("claude_test_verified_utc"))
         self.assertIn("등록 검증 전", panel.claude_registration.text())
 
-        with patch.object(claude, "check_connection", side_effect=claude.ClaudeError("isolation", isolation_check="policy")):
+        with patch.object(claude, "check_connection", side_effect=claude.ClaudeError("auth", cli_version="2.1.309")):
             panel.claude_check.click()
             self.wait(panel.claude_check.isEnabled)
         self.assertNotIn("구독 로그인 확인", panel.claude_status.text())
@@ -243,8 +242,7 @@ class AiEnginePanelTests(unittest.TestCase):
         self.assertTrue(panel.codex_details.isVisible())
         self.assertIn("Codex", panel.analysis_engine.text())
 
-        report = codex.CodexStatus(True, True, "0.174.0", "ChatGPT 로그인을 확인했습니다. 전체 도구 목록 조회를 지원하지 않습니다.",
-                                   metadata_status="unsupported")
+        report = codex.CodexStatus(True, True, "0.174.0", "ChatGPT 로그인을 확인했습니다.")
         with (patch.object(codex, "check_subscription", return_value=report) as check,
               patch.object(claude, "check_subscription") as claude_check,
               patch.object(claude, "analyze_receipt") as analyze):
@@ -257,12 +255,9 @@ class AiEnginePanelTests(unittest.TestCase):
             claude_check.assert_not_called()
             analyze.assert_not_called()
         self.assertIn("ChatGPT 구독 로그인 확인", panel.codex_status.text())
-        self.assertNotIn("전체 도구 목록", panel.codex_status.text())
-        self.assertNotIn("전체 도구 목록", panel.codex_runtime.text())
-        self.assertIn("접근 제한", panel.codex_runtime.text())
-        self.assertIn("빠른 입력 등록 보류", panel.codex_runtime.text())
-        self.assertIn("전용 구독 로그인", panel.codex_runtime.text())
-        self.assertIn("빠른 입력 등록 보류", panel.analysis_engine.text())
+        self.assertIn("기본 Codex 로그인", panel.codex_runtime.text())
+        self.assertNotIn("전용", panel.codex_runtime.text())
+        self.assertNotIn("보류", panel.analysis_engine.text())
         self.assertEqual(self.store.get_setting("ai_engine"), "codex")
 
     def test_connection_history_and_login_only_are_reported_precisely(self):
@@ -282,8 +277,7 @@ class AiEnginePanelTests(unittest.TestCase):
 
         def login(*, cancel):
             release.wait(3)
-            return codex.CodexStatus(True, True, "0.174.0", "fixture result", metadata_status="unverified",
-                                     integration_subscription=True)
+            return codex.CodexStatus(True, True, "0.174.0", "fixture result")
 
         signed_out = codex.CodexStatus(True, False, "0.174.0", "기본 Codex CLI는 로그아웃 상태입니다.", status_code="auth")
         with (patch.object(codex, "check_subscription", return_value=signed_out) as check,
@@ -307,9 +301,9 @@ class AiEnginePanelTests(unittest.TestCase):
             self.assertIsInstance(run.call_args.kwargs["cancel"], Event)
             runner.assert_not_called()
         self.assertIn("구독 로그인 확인", panel.codex_status.text())
-        self.assertIn("전용 프로필", panel.codex_status.text())
-        self.assertIn("요청마다 확인", panel.codex_runtime.text())
-        self.assertNotIn("보류", panel.status_summary())
+        self.assertNotIn("전용", panel.codex_status.text())
+        self.assertIn("기본 Codex 로그인", panel.codex_runtime.text())
+        self.assertIn("로그인 확인", panel.status_summary())
         self.assertEqual(self.store.get_setting("ai_engine"), "codex")
 
     def test_cancel_profile_login_does_not_mark_the_account_signed_in(self):
@@ -322,7 +316,7 @@ class AiEnginePanelTests(unittest.TestCase):
             entered.set()
             if cancel.wait(2):
                 stopped.set()
-            return codex.CodexStatus(True, True, "0.174.0", "late success", integration_subscription=True)
+            return codex.CodexStatus(True, True, "0.174.0", "late success")
 
         with patch.object(codex_login, "login_subscription", side_effect=login):
             panel.codex_login.click()
@@ -336,7 +330,7 @@ class AiEnginePanelTests(unittest.TestCase):
         self.assertIsNone(self.store.get_setting("codex_login_verified_utc"))
         self.assertIsNone(panel._stop_login_on_quit)
 
-    def test_restricted_codex_connection_allows_quick_input_without_starting_analysis(self):
+    def test_sa06_codex_login_check_allows_quick_input_without_starting_analysis(self):
         from schedule_helper import codex, codex_registration
         from schedule_helper.desktop import Workspace
 
@@ -346,9 +340,9 @@ class AiEnginePanelTests(unittest.TestCase):
             workspace.clock.stop()
             self.addCleanup(self.delete, workspace)
             panel = workspace.ai_settings
-            self.assertIn("확인 전", panel.analysis_engine.text())
-            report = codex.CodexStatus(True, True, "0.176.0-alpha.25", "fixture", analysis_available=True,
-                                       metadata_status="restricted", integration_subscription=True)
+            self.assertEqual(panel.analysis_engine.text(), "Codex")
+            self.assertIn("① 설치 확인 전 · ② 로그인 확인 전", panel.codex_steps.text())
+            report = codex.CodexStatus(True, True, "0.176.0-alpha.25", "fixture")
             with (patch.object(codex, "check_subscription", return_value=report) as check,
                   patch.object(codex_registration, "analyze_receipt") as analyze):
                 panel.codex_check.click()
@@ -358,37 +352,18 @@ class AiEnginePanelTests(unittest.TestCase):
                 self.addCleanup(self.delete, workspace.dialog)
                 workspace.dialog.refresh_analysis_engine()
                 self.assertTrue(workspace.dialog.analyze_button.isEnabled())
-                self.assertIn("사전 점검 확인", panel.analysis_engine.text())
-                self.assertIn("사전 점검 확인", panel.status_summary())
-                self.assertIn("실제 등록 미시험", panel.codex_runtime.text())
-                self.assertNotIn("보류", panel.status_summary())
+                self.assertIn("① 설치 완료 · ② 로그인 완료", panel.codex_steps.text())
+                self.assertIn("로그인 확인", panel.status_summary())
+                self.assertIn("기본 Codex 로그인", panel.codex_runtime.text())
                 from schedule_helper.ai_diagnostics import format_report
 
                 report_text = format_report(self.store, "codex")
-                self.assertIn("[preflight]", report_text)
+                self.assertIn("[login_verified]", report_text)
+                self.assertNotIn("[preflight]", report_text)
                 self.assertIn("CLI 자료 전송 시도 · 없음", report_text)
-                self.assertIn("응답 수신 · 없음", report_text)
                 self.assertIn("자료 분석 · 미관찰", report_text)
                 check.assert_called_once()
                 analyze.assert_not_called()
-
-    def test_codex_basic_login_with_dry_checks_does_not_claim_registration_preflight(self):
-        from schedule_helper import codex
-        from schedule_helper.ai_diagnostics import format_report
-
-        panel = self.make_panel("codex")
-        report = codex.CodexStatus(True, True, "0.174.0", "fixture", metadata_status="restricted")
-        with patch.object(codex, "check_subscription", return_value=report):
-            panel.codex_check.click()
-            self.wait(panel.codex_check.isEnabled)
-        self.assertIn("로그인 확인", panel.status_summary())
-        self.assertIn("자료 전송 없음", panel.codex_status.text())
-        self.assertNotIn("사전 점검 확인", panel.analysis_engine.text())
-        saved = format_report(self.store, "codex")
-        self.assertIn("[login_verified]", saved)
-        self.assertIn("[dry_restricted]", saved)
-        self.assertNotIn("[preflight]", saved)
-        self.assertIn("자료 분석 · 미관찰", saved)
 
     def test_codex_unsupported_runtime_does_not_look_like_a_login_failure(self):
         from schedule_helper import codex
@@ -424,12 +399,12 @@ class AiEnginePanelTests(unittest.TestCase):
         from schedule_helper import claude, codex
 
         panel = self.make_panel("codex")
-        report = codex.CodexStatus(True, True, "0.174.0", "raw-codex-private-path", metadata_status="unsupported")
+        report = codex.CodexStatus(True, True, "0.174.0", "raw-codex-private-path")
         with patch.object(codex, "check_subscription", return_value=report):
             panel.codex_check.click()
             self.wait(panel.codex_check.isEnabled)
         panel.use_claude_button.click()
-        error = claude.ClaudeError("isolation", "private-claude-detail", cli_version="2.1.309")
+        error = claude.ClaudeError("cli_error", "private-claude-detail", cli_version="2.1.309")
         with patch.object(claude, "check_connection", side_effect=error):
             panel.claude_check.click()
             self.wait(panel.claude_check.isEnabled)
@@ -454,19 +429,6 @@ class AiEnginePanelTests(unittest.TestCase):
         self.assertIn("2.1.309", copied)
         self.assertNotIn("other-private-raw-data", copied)
 
-    def test_codex_preflight_protocol_stage_is_visible_in_the_copied_diagnostics(self):
-        from schedule_helper import codex
-        from schedule_helper.codex_capabilities import CAPABILITY_CHECKS
 
-        panel = self.make_panel("codex")
-        reason = CAPABILITY_CHECKS["protocol_account"]
-        result = codex.CodexStatus(True, False, codex.SUPPORTED_VERSION, reason,
-                                   metadata_status="policy", status_code="isolation", isolation_check="protocol_account")
-        with patch.object(codex, "check_subscription", return_value=result):
-            panel.codex_check.click()
-            self.wait(panel.codex_check.isEnabled)
-        self.assertIn(reason, panel.codex_status.text())
-        panel.copy_diagnostics.click()
-        copied = QApplication.clipboard().text()
-        self.assertIn(f"{reason} [protocol_account]", copied)
-        self.assertIn("CLI 자료 전송 시도 · 없음", copied)
+if __name__ == "__main__":
+    unittest.main()

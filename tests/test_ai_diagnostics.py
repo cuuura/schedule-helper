@@ -16,46 +16,39 @@ class AiDiagnosticsTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "private-workspace.sqlite3"
 
-    def test_response_failure_detail_persists_after_a_successful_recheck(self):
-        forbidden = "fixture-private-rpc-name-and-parameters"
+    def test_failure_detail_persists_after_a_successful_recheck(self):
         with DesktopStore(self.path) as store:
-            diagnostics.record(store, "codex", "analysis", status="isolation", phase="response",
-                               isolation_check="response_attestation", source_attempted=True, receipt_received=False)
+            diagnostics.record(store, "codex", "analysis", status="invalid_response", phase="validation",
+                               source_attempted=True, receipt_received=True)
             diagnostics.record(store, "codex", "analysis", status="complete", phase="complete",
-                               isolation_check=forbidden, source_attempted=True, receipt_received=True)
+                               source_attempted=True, receipt_received=True)
 
         with DesktopStore(self.path) as reopened:
             report = diagnostics.format_report(reopened)
         self.assertIn("[complete]", report)
-        self.assertIn("이전 자료 분석 실패 · Codex 분석 응답 차단 [isolation]", report)
-        self.assertIn("attestation/generate", report)
-        self.assertIn("[response_attestation]", report)
-        self.assertIn("등록 응답 수신 · 없음", report)
-        self.assertNotIn(forbidden, report)
+        self.assertIn("이전 자료 분석 실패 · Codex 응답 형식 확인 실패 [invalid_response]", report)
+        self.assertIn("등록 응답 수신 · 있음", report)
 
     def test_last_observation_per_operation_and_engine_survives_reopen(self):
         with DesktopStore(self.path) as store:
             store.set_setting("ai_engine", "claude-code")
             self.assertTrue(diagnostics.record(store, "claude-code", "analysis", status="verified"))
-            diagnostics.record(store, "claude-code", "analysis", status="isolation", phase="preflight",
-                               isolation_check="tool_inventory", source_attempted=False, receipt_received=False)
+            diagnostics.record(store, "claude-code", "analysis", status="cli_error", phase="preflight",
+                               source_attempted=False, receipt_received=False)
             diagnostics.record(store, "claude-code", "registration", status="mismatch", phase="validation",
                                source_attempted=1, receipt_received=True, mismatch_fields=["deadline_evidence"])
             diagnostics.record(store, "claude-code", "connection", status="verified", cli_version="2.1.309")
-            diagnostics.record(store, "codex", "connection", status="auth", cli_version="0.176.0-alpha.24",
-                               metadata_status="unsupported")
+            diagnostics.record(store, "codex", "connection", status="auth", cli_version="0.176.0-alpha.24")
 
         with DesktopStore(self.path) as reopened:
             self.assertTrue(diagnostics.has_records(reopened, "claude-code"))
             report = diagnostics.format_report(reopened)
             self.assertIn("선택된 AI · Claude Code", report)
-            self.assertIn("[isolation]", report)
-            self.assertIn("[tool_inventory]", report)
+            self.assertIn("[cli_error]", report)
             self.assertIn("[mismatch]", report)
             self.assertIn("[deadline_evidence]", report)
             self.assertIn("[auth]", report)
             self.assertIn("ChatGPT 구독 로그인", report)
-            self.assertIn("[unsupported]", report)
             self.assertIn("최근 연결 확인에 기록된 버전 · 2.1.309", report)
             self.assertIn("0.176.0-alpha.24", report)
             self.assertIn("CLI 자료 전송 시도 · 없음", report)
@@ -67,15 +60,9 @@ class AiDiagnosticsTests(unittest.TestCase):
             self.assertEqual(reopened.tasks(), [])
             self.assertEqual(reopened.sources(), [])
 
-    def test_restricted_codex_profile_is_in_support_report_after_restart(self):
-        with DesktopStore(self.path) as store:
-            diagnostics.record(store, "codex", "connection", status="verified", metadata_status="restricted")
-        with DesktopStore(self.path) as store:
-            self.assertIn("등록 사전 점검 확인 [restricted]", diagnostics.format_report(store, "codex"))
-
     def test_codex_connection_reasons_keep_fixed_codes_and_provider_label(self):
         with DesktopStore(self.path) as store:
-            for status in ("unverified", "unsigned_cli", "login_unverified", "version_unreadable", "unsupported_platform"):
+            for status in ("unverified", "unsigned_cli", "login_unverified", "unsupported_cli", "unsupported_platform"):
                 with self.subTest(status=status):
                     diagnostics.record(store, "codex", "connection", status=status)
                     report = diagnostics.format_report(store, "codex")
@@ -96,8 +83,8 @@ class AiDiagnosticsTests(unittest.TestCase):
     def test_rechecks_keep_only_last_failure_per_operation_after_reopen(self):
         with DesktopStore(self.path) as store:
             diagnostics.record(store, "claude-code", "connection", status="auth", phase="connection")
-            diagnostics.record(store, "claude-code", "connection", status="isolation", phase="preflight",
-                               isolation_check="tool_inventory", source_attempted=False)
+            diagnostics.record(store, "claude-code", "connection", status="cli_error", phase="preflight",
+                               source_attempted=False)
             key = diagnostics._key("claude-code", "connection")
             original = json.loads(store.get_setting(key))
             diagnostics.record(store, "claude-code", "connection", status="verified", cli_version="2.1.309")
@@ -112,7 +99,7 @@ class AiDiagnosticsTests(unittest.TestCase):
             self.assertIn("[cancelled]", report)
             self.assertIn("이전 연결 확인 실패", report)
             self.assertIn(original["utc"], report)
-            self.assertIn("[tool_inventory]", report)
+            self.assertIn("[cli_error]", report)
             self.assertNotIn("[auth]", report)
             self.assertIn("이전 자료 분석 실패", report)
             self.assertIn("[timeout]", report)
@@ -130,14 +117,14 @@ class AiDiagnosticsTests(unittest.TestCase):
             self.assertFalse(diagnostics.record(store, private, "analysis", status="verified"))
             self.assertFalse(diagnostics.record(store, "claude-code", private, status="verified"))
             diagnostics.record(store, "claude-code", "analysis", status=private, phase=private,
-                               cli_version="2.1.309-private-person", isolation_check=private,
-                               source_attempted=57, receipt_received="yes", metadata_status=private,
+                               cli_version="2.1.309-private-person",
+                               source_attempted=57, receipt_received="yes",
                                custom_config_ignored=private, mismatch_fields=[private])
             key = diagnostics._key("claude-code", "analysis")
             stored = json.loads(store.get_setting(key))
             self.assertEqual(set(stored), {"status", "utc"})
             self.assertEqual(stored["status"], "unknown")
-            stored.update(phase=private, isolation_check=private, account=private, raw_source=private,
+            stored.update(phase=private, account=private, raw_source=private,
                           cli_version="2.1.309\n" + private, mismatch_fields=[private])
             stored["last_failure"] = dict(stored, status="isolation", cli_version=private)
             store.set_setting(key, json.dumps(stored))

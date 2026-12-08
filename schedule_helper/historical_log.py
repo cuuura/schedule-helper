@@ -4,7 +4,7 @@ import csv
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 
-from .claude import ClaudeError, MAX_RECEIPT_BYTES, _date, _read_object, _run_request, _text, disable_ai_for_session
+from .claude import ClaudeError, MAX_RECEIPT_BYTES, _date, _read_object, _run_request, _text
 from .task_chat import _mentioned_dates
 
 HEADER = ("업무명", "관측일", "구분", "기준 학사일정")
@@ -80,8 +80,4 @@ def draft_history(original, *, timeout=150.0, cancel=None, transmission_guard=No
     if not isinstance(original, str) or not original.strip() or "\0" in original or len(original) > 8000:
         raise ValueError("읽을 수 있는 업무일지 본문을 8,000자 이내로 선택하세요.")
     response = _run_request(original, (), timeout, cancel, INSTRUCTIONS, transmission_guard=transmission_guard)
-    try:
-        return draft_to_tsv(original, response)
-    except ClaudeError as error:
-        disable_ai_for_session(error.code)
-        raise
+    return draft_to_tsv(original, response)

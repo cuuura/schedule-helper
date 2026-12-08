@@ -11,13 +11,15 @@ from time import monotonic
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_./:-]{0,79}")
 MAX_KINDS = 24
-MAX_IGNORED = 16
 # Dropped-part labels of the lenient receipt parser, as stable reason codes.
 REASONS = {
     "20건 초과": "over_limit", "형식이 맞지 않는 업무 제안": "task_format", "마감 시각·조건": "time_condition",
     "기간·일정": "schedule", "분류 근거": "category", "업무 묶음": "group", "공문 정보": "document",
     "참고용 안내": "notice",
 }
+FLAG = re.compile(r"--?[A-Za-z][A-Za-z0-9-]{0,40}(?::[A-Za-z0-9_.]{1,60})?")
+MAX_FLAGS = 40
+STDERR_LIMIT = 500
 UNKNOWN = "(이름 확인 불가)"
 RESPONSE = "(요청 응답)"
 SENTINELS = (UNKNOWN, RESPONSE)
@@ -37,12 +39,15 @@ class AnalysisTrace:
         self.engine = engine
         self.cli_version = None
         self.counts = {}
-        self.ignored = []
-        self.rejected_name = None
         self.tasks = None
         self.rejected = {}
         self.registered = None
         self.review = None
+        self.command = None
+        self.flags = []
+        self.option_problems = []
+        self.exit_code = None
+        self.stderr = None
         self.marks = {"start": monotonic()}
         self._lock = threading.Lock()
         self._collect = False
@@ -58,15 +63,25 @@ class AnalysisTrace:
             if name in self.counts or len(self.counts) < MAX_KINDS:
                 self.counts[name] = self.counts.get(name, 0) + 1
 
-    def ignore(self, name):
-        with self._lock:
-            if is_name(name) and name not in self.ignored and len(self.ignored) < MAX_IGNORED:
-                self.ignored.append(name)
+    def command_kind(self, kind):
+        if self.command is None and isinstance(kind, str):
+            self.command = kind[:40]
 
-    def reject(self, name):
+    def command_flags(self, flags):
+        """Option names of the latest command line (never their values)."""
         with self._lock:
-            if self.rejected_name is None and is_name(name):
-                self.rejected_name = name
+            self.flags = [flag for flag in flags if isinstance(flag, str) and FLAG.fullmatch(flag)][:MAX_FLAGS]
+
+    def option_problem(self, flag):
+        with self._lock:
+            if (isinstance(flag, str) and (FLAG.fullmatch(flag) or flag == "(unknown)")
+                    and flag not in self.option_problems and len(self.option_problems) < 8):
+                self.option_problems.append(flag)
+
+    def exit_status(self, code, stderr_summary):
+        with self._lock:
+            self.exit_code = code if type(code) is int and -2_000_000_000 < code < 2_000_000_000 else None
+            self.stderr = stderr_summary[:STDERR_LIMIT] if isinstance(stderr_summary, str) else None
 
     def version(self, value):
         if isinstance(value, str) and self.cli_version is None:
@@ -140,20 +155,28 @@ def count(name):
     _call("count", name)
 
 
-def ignore(name):
-    _call("ignore", name)
-
-
-def reject(name):
-    _call("reject", name)
-
-
 def mark(label):
     _call("mark", label)
 
 
 def version(value):
     _call("version", value)
+
+
+def command_kind(kind):
+    _call("command_kind", kind)
+
+
+def command_flags(flags):
+    _call("command_flags", flags)
+
+
+def option_problem(flag):
+    _call("option_problem", flag)
+
+
+def exit_status(code, stderr_summary):
+    _call("exit_status", code, stderr_summary)
 
 
 def drop(label):

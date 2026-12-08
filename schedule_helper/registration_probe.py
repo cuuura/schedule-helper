@@ -4,7 +4,7 @@ import re
 import sqlite3
 from tempfile import TemporaryDirectory
 
-from .claude import ISOLATION_CHECKS, ClaudeError, analyze_receipt, build_source_prompt, disable_ai_for_session, parse_receipt
+from .claude import ClaudeError, analyze_receipt, build_source_prompt, parse_receipt
 from .desktop_store import DesktopStore
 
 
@@ -51,13 +51,11 @@ def verify_registration(case, *, timeout, cancel, transmission_guard=None, progr
         stage = "response"
         report_stage(stage)
 
-    def outcome(status, *, fields=(), isolation_check=None):
+    def outcome(status, *, fields=()):
         registration = {"status": status, "verified": status == "verified", "stage": stage,
                         "receipt_received": received}
         if fields:
             registration["mismatch_fields"] = fields
-        if status == "isolation" and isolation_check in ISOLATION_CHECKS:
-            registration["isolation_check"] = isolation_check
         return {
             "source_cases_attempted": attempted,
             "registration": registration,
@@ -98,7 +96,6 @@ def verify_registration(case, *, timeout, cancel, transmission_guard=None, progr
                 if replay == "no_proposals":
                     return outcome(replay)
                 if replay == "rejected":
-                    disable_ai_for_session("invalid_response")
                     return outcome("invalid_response")
                 if replay != "applied":
                     stage = "storage"
@@ -126,6 +123,6 @@ def verify_registration(case, *, timeout, cancel, transmission_guard=None, progr
                         return outcome("verified")
                 return outcome("storage_failed")
     except ClaudeError as error:
-        return outcome(error.code, isolation_check=error.isolation_check)
+        return outcome(error.code)
     except (OSError, sqlite3.Error, ValueError):
         return outcome("storage_failed")

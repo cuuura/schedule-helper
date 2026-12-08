@@ -111,7 +111,7 @@ class PackagedSmokeStringTests(unittest.TestCase):
 
     def test_the_parser_finds_the_expected_calls(self):
         names = {name for _, name in self.names()}
-        for expected in ("근무 종료 시각", "Codex · 빠른 입력 등록 보류", "현재 Codex는 빠른 입력 등록만 지원합니다.", "찾은 업무가 없습니다.",
+        for expected in ("근무 종료 시각", "ChatGPT 구독 로그인 확인", "현재 Codex는 빠른 입력 등록만 지원합니다.", "찾은 업무가 없습니다.",
                          "업무 기록", "^업무 기록 보기$", "문제 해결", "AI 연결"):
             self.assertIn(expected, names)
         self.assertGreater(len(names), 40)

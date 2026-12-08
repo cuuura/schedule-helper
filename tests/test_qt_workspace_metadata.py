@@ -83,7 +83,7 @@ class WorkspaceMetadataUiTests(unittest.TestCase):
             dialog = QuickInput(store, source_id=source, analyze=engine)
             dialog.include_analysis_context.setChecked(False)  # the box is on by default now (CH-12); this checks it off
             try:
-                with patch("schedule_helper.qt_input.session_block_reason", return_value=None):
+                if True:
                     dialog.show()
                     dialog.analyze_button.click()
                     until = monotonic() + 3
