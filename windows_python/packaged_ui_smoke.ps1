@@ -495,14 +495,19 @@ function Test-CodexPeriod {
     $submit = Wait-ControlById $quick 'quick.submit' $button '^Codex로 등록$'
     Save-Window $quick '02-fixed-input'
     Click-Control $quick $submit
+    # [Codex로 등록] hands the work to the background: Quick Input closes at once and a result notice reports the outcome.
+    [void](Wait-For 'Quick input closes at once after the registration action' { -not (Get-Window $script:quickCaption) } 15)
     [void](Wait-For 'One Codex registration action automatically saves one verified task' {
         if (Get-Window '날짜 확인') { throw 'The exact period requested a separate date confirmation' }
-        if (Find-Control $quick '진단 정보 복사' $button) { throw 'The live provider returned an analysis error' }
-        if (Find-Control $quick '업무 등록 검토' $null) { throw 'The exact period required a second registration action' }
-        Find-Control $quick '자동 등록 1건' $null
+        foreach ($root in (Process-Windows)) {
+            if (Find-Control $root '분석하지 못했습니다' $null) { throw 'The live provider returned an analysis error' }
+            if (Find-Control $root '^확인할 제안 \d+건$' $null -Regex) { throw 'The exact period required a second registration action' }
+            if (Find-Control $root '자동 등록 1건' $null) { $root; break }
+        }
     } 185)
     $before = Check-CodexPeriodDatabase 'registered' $database
-    Save-Window $quick '03-automatic-registration'
+    $window = Wait-Window $script:caption
+    Save-Window $window '03-automatic-registration'
 
     $script:stage = 'restart the same EXE and inspect both calendar dates'
     Stop-Application

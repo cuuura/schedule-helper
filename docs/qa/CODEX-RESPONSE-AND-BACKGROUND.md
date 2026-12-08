@@ -42,3 +42,21 @@
 | CR-06 | 모르는 이름은 진단에 없음 | `차단한 메시지 · 이름`이 분석 기록과 최근 시도에 표시, Claude는 `system/<subtype>`·`assistant/<block type>` | `tests/test_ai_attempt_diagnostics.py` |
 | CR-07 | 없음 | 최근 5회 시도 기록(엔진·CLI 버전·단계별 ms·메시지 종류별 개수·무시한 알림·차단 사유·응답 업무 수·거부 항목 이유 코드·자동 등록/확인 대기), [진단 정보 복사]에 포함 | 같은 파일 + `test_qt_codex_registration.py` |
 | 세션 차단 해제 | 격리·형식 오류 뒤 앱을 다시 열기까지 두 AI 모두 중단 | 실패한 요청만 실패, 다음 요청은 두 엔진 모두 다시 시도 가능 | 관련 시험 갱신 |
+
+## 실행 기록 (BG)
+
+2026-12-08, Claude(Opus 5.5). 시험: `tests/test_background_registration.py`(신규 8건), 전체 `windows_python.test_suite` 1285건 통과, `windows_python.smoke` 통과. 합성 고정 응답(실제 모델·네트워크 없음), Qt offscreen. 구현: `schedule_helper/background_analysis.py`(분석 관리자·결과 알림), `qt_input.py`(`finish_analysis` 단일 완료 처리, 창은 관찰만), `desktop.py`(알림·상태·종료 확인), `qt_overlay.py`(패널 "분석 중" 칩·결과 카드).
+
+| ID | 변경 전 (신규 시험으로 재현) | 변경 후 | 증거 |
+|---|---|---|---|
+| BG-01 | [AI 분석] 뒤 창이 열린 채 남음(`isVisible()` 참). 패널·트레이 표시 없음 | 창이 즉시 닫힘. 작업 화면 제목줄 "분석 중 N건", 패널 칩 "분석 중 N", 트레이 툴팁 "분석 중 N". 다른 화면 사용 가능 | `test_bg01_*`, 캡처 02·03 |
+| BG-02 | 결과는 열린 창 안 문구뿐, 창이 닫히면 알 수 없음 | 카드 "자동 등록 N건 · 되돌리기"(확인 묻기 + `undo_auto`, 창의 취소와 동일). 업무가 바로 반영(`refresh`) | `test_bg02_*`, 캡처 04-registered |
+| BG-03 | 알림 없음 | "확인할 제안 N건 · 확인함에서 보기", 확인함 배지 증가 | `test_bg03_*`, 캡처 04-review |
+| BG-04 | 실패 사유는 열린 창에만 | "분석하지 못했습니다" + 사유 + "미처리 자료함에서 다시 시도"(+ AI 연결 설정 열기, 진단 정보 복사). 자료는 pending 유지. 실패 카드는 닫기 전까지 남음 | `test_bg04_*`, 캡처 04-failed |
+| BG-05 | 종료 확인은 열린 창의 시도만 확인 | 관리자의 실행 목록으로 "빠른 입력 AI 분석" 표시(창이 닫혀도). 재시작은 기존 `resume_analyses` 영수증 재적용(변경 없음) | `test_bg05_*` (재시작은 단위), 일부: 실제 종료 대화상자 조작은 미실행 |
+| BG-06 | 창을 닫으면 분석이 취소되거나 중복 분석 가능 | 같은 자료를 다시 열면 진행 상태("분석 중")와 [분석 취소]만 보이고 분석 버튼 비활성, 호출 1회 | `test_bg06_*` |
+| BG-07 | 창 안에서 검토 | 창이 닫히고 결과는 확인함(자동 등록 0건). 확인함 행으로 자료를 열면 기존 검토·승인 화면 그대로 | `test_bg07_*`, smoke |
+| BG-08 | - | 전체 회귀 1285건 통과. smoke: 독립 창 승인 흐름(그대로) + 데스크톱 배경 등록 2경로 추가. `packaged_ui_smoke.ps1`: Codex 등록 단계를 "창 닫힘 → 결과 카드(자동 등록 1건) 대기"로 변경, 문구 일관성은 `test_packaged_smoke_strings.py`(신규 1건). `verify_workspace_reset.py`: 로컬에서 돌 수 있는 seed·cancelled 통과(requested 이후는 패키지 UI 조작 필요, 미실행). `.ps1`은 실행하지 못함(정적 검토만) | 위 |
+
+기존 시험 수정: 창이 닫히므로 실패·결과를 창에서 읽던 4개 시험(`test_qt_codex_registration`, `test_registration_usability`, `test_two_page_registration`)은 분석 뒤 `dialog.show()`(자료를 다시 연 것)를 먼저 호출한다.
+

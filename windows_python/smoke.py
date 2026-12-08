@@ -43,6 +43,31 @@ def main(folder):
             assert ui.message.text()=="자동 등록 1건", ui.message.text()
             assert len(automatic.tasks())==1 and automatic.tasks()[0]["due"]=="2027-03-15"
             ui.close()
+        # The desktop path: [AI 분석] closes Quick Input and the analysis registers in the background (BG-01..BG-03, BG-07).
+        for mode, kind, title in ((None, "registered", "자동 등록 1건"), ("confirm", "review", "확인할 제안 1건")):
+            with DesktopStore(Path(temp)/f"background-{kind}.sqlite3") as background:
+                set_review_mode(background, mode)
+                background.set_setting("ai_engine", "claude-code")
+                window = Workspace(background)
+                window.clock.stop()
+                window.show()
+                window.open_input()
+                quick = window.dialog
+                quick.add("교무처 공문 · "+quote)
+                quick.engine = lambda *a, **kw: json.dumps(payload, ensure_ascii=False)
+                quick.analyze_button.click()
+                assert not quick.isVisible(), "Quick Input stayed open after [AI 분석]"
+                cutoff = monotonic()+10
+                while (window.analyses.running() or not window.result_notices) and monotonic() < cutoff:
+                    app.processEvents()
+                    sleep(.01)
+                notice = window.result_notices[-1]
+                assert (notice.kind, notice.title) == (kind, title), (notice.kind, notice.title)
+                assert len(background.tasks()) == (1 if kind == "registered" else 0)
+                if kind == "review":  # review stays possible: the source reopens from the review queue
+                    window.open_input(notice.source_id)
+                    assert window.dialog.results.count() == 1
+                window.close()
         db = Path(temp)/"registration.sqlite3"
         with DesktopStore(db) as store:
             # The manual approval flow (time, condition and category dialog) is what this check exercises.

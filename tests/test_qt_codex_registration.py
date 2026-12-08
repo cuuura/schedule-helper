@@ -178,6 +178,7 @@ class CodexQuickInputTests(TestCase):
             self.assertEqual(provider.call_count, 1)
         self.assertEqual([frame["method"] for frame in pipe.sent], ["turn/start"])
         self.assertEqual(json.loads(pipe.sent[0]["params"]["input"][0]["text"])["materials"], [TYPED_PERIOD])
+        self.dialog.show()  # the window closed itself; the user reopens the source to see its result
         self.assertEqual(self.dialog.message.text(), "자동 등록 1건")
         diagnostic = json.loads(self.store.get_setting("ai_diagnostics:v1:codex:analysis"))
         self.assertEqual(tuple(diagnostic[key] for key in ("status", "phase", "source_attempted", "receipt_received")),
@@ -253,6 +254,7 @@ class CodexQuickInputTests(TestCase):
             self._analyze(self.dialog.analyze_button.click)
             provider.assert_called_once()
         reason = CAPABILITY_CHECKS["protocol_account"]
+        self.dialog.show()  # reopened after the background failure
         self.assertIn(reason, self.dialog.message.text())
         self.assertTrue(self.dialog.copy_diagnostics.isVisible())
         clipboard = QApplication.clipboard()
@@ -509,6 +511,7 @@ class CodexQuickInputTests(TestCase):
         with patch.object(claude, "analyze_receipt", side_effect=claude.ClaudeError("auth")) as analyze:
             self._analyze()
             analyze.assert_called_once()
+        self.dialog.show()  # reopened after the background failure
         self.assertEqual(self.dialog.connection_button.text(), "AI 연결 설정 열기")
         self.assertTrue(self.dialog.connection_button.isVisible())
         with (patch.object(claude, "check_subscription") as claude_check,

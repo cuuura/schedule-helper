@@ -272,6 +272,9 @@ class _ReviewCards(QStyledItemDelegate):
         painter.restore()
 
 
+RUNNING_MESSAGE = "분석 중 · 이 자료는 백그라운드에서 분석하고 있습니다. 끝나면 결과를 알려 드립니다."
+
+
 @dataclass(frozen=True)
 class _AnalysisAttempt:
     source_id: int
@@ -281,7 +284,79 @@ class _AnalysisAttempt:
     selection: tuple[str | None, str | None]
     habit_defaults: tuple[int | None, str | None, str | None, str | None] | None = None
     source_attempt: threading.Event = field(default_factory=threading.Event)
-    trace: object = None
+    engine_override: bool = False
+
+
+def report_analysis(store, attempt, status, *, received=False, error=None, registered_count=None):
+    from .ai_diagnostics import record
+
+    observed = not attempt.engine_override and attempt.selection[0] in (CLAUDE, CODEX)
+    sent = attempt.source_attempt.is_set() if observed else None
+    phase = None
+    if status == "storage_failed":
+        phase = "storage"
+    elif status == "complete":
+        phase = "complete"
+    elif received:
+        phase = "validation"
+    elif observed:
+        phase = "response" if sent else "preflight"
+    record(store, attempt.selection[0], "analysis", status=status, phase=phase,
+           source_attempted=sent, receipt_received=received,
+           cli_version=getattr(error, "cli_version", None), isolation_check=getattr(error, "isolation_check", None),
+           registered_count=registered_count)
+
+
+def finish_analysis(store, attempt, raw, error):
+    """The single completion handler of an analysis: save, replay and auto-register the response, report it.
+
+    Runs without any window; returns an AnalysisOutcome that dialogs and the workspace present."""
+    from .background_analysis import AnalysisOutcome
+
+    source = attempt.source_id
+    if attempt.cancel.is_set():
+        report_analysis(store, attempt, "cancelled", received=raw is not None)
+        return AnalysisOutcome(attempt, source, "cancelled", "분석을 취소했습니다. 원본은 미처리 자료함에 남아 있습니다.")
+    if selection_snapshot(store) != attempt.selection:
+        return AnalysisOutcome(attempt, source, "stale", SELECTION_CHANGED)
+    if error:
+        from .codex_registration import CodexRegistrationError
+        if isinstance(error, CodexRegistrationError):
+            disable_ai_for_session(error.code, isolation_check=error.isolation_check, engine=CODEX,
+                                   cli_version=error.cli_version)
+        report_analysis(store, attempt, getattr(error, "code", "failed"), error=error)
+        store.mark_analysis_failed(source, attempt.revision)
+        blocked = session_block_reason()
+        return AnalysisOutcome(attempt, source, "failed", blocked or str(error), diagnostics=True,
+                               connection=not blocked)
+    try:
+        from .command_store import registration_review_mode
+
+        review_mode = attempt.review_mode if (session_block_reason() is None and
+                                              attempt.review_mode == registration_review_mode(store)) else 0
+        if not store.save_receipt(source, raw, expected_revision=attempt.revision, review_mode=review_mode,
+                                  habit_defaults=attempt.habit_defaults, codex_wire=attempt.selection[0] == CODEX):
+            raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
+        replay = store.replay_receipt(source)
+        if replay == "no_proposals":
+            raise ClaudeError("no_proposals")
+        if replay != "applied":
+            if replay == "rejected":
+                disable_ai_for_session("invalid_response")
+                raise ClaudeError("invalid_response", session_block_reason())
+            raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
+        from .operations import apply_auto
+        added = apply_auto(store, source)
+        record = store.source(source)
+        pending = sum(not p.get("approved") for p in record["proposals"]) if record and record["state"] == "ready" else 0
+        attempt.trace.response(raw, wire=attempt.selection[0] == CODEX)
+        attempt.trace.set_results(registered=added, review=pending)
+        report_analysis(store, attempt, "review_pending" if pending else "complete", received=True, registered_count=added)
+        return AnalysisOutcome(attempt, source, "registered" if added else "review" if pending else "no_action",
+                               added=added, pending=pending)
+    except (ValueError, RuntimeError, DatabaseError) as exc:
+        report_analysis(store, attempt, getattr(exc, "code", "storage_failed"), received=raw is not None, error=exc)
+        return AnalysisOutcome(attempt, source, "error", str(exc), diagnostics=True)
 
 
 class _SourceLineEdit(QLineEdit):
@@ -306,15 +381,22 @@ class _SourceLineEdit(QLineEdit):
 
 
 class QuickInput(QDialog):
-    finished_analysis = Signal(object, object, object)
     source_attempt_started = Signal(object)
     updated = Signal()
     analysis_changed = Signal()
     connection_requested = Signal()
 
-    def __init__(self, store, parent=None, source_id=None, analyze=None, voice=None, open_chat=None):
+    def __init__(self, store, parent=None, source_id=None, analyze=None, voice=None, open_chat=None, analyses=None):
         super().__init__(parent)
         self.store = store
+        # With a shared manager (the desktop) [AI 분석] hands the work over and closes this window; on its own the
+        # dialog keeps the analysis in view and finishes it itself.
+        self._background = analyses is not None
+        if analyses is None:
+            from .background_analysis import AnalysisManager
+            analyses = AnalysisManager(store, finish_analysis, self)
+        self.analyses = analyses
+        analyses.completed.connect(self._analysis_completed)
         self.source_id = source_id
         self._context_source_id = source_id
         self._context_selection = None
@@ -519,8 +601,8 @@ class QuickInput(QDialog):
         recovery_actions.addStretch()
         footer_layout.addLayout(recovery_actions)
         self.confirmed = {}
-        self.finished_analysis.connect(self.receive)
         self.source_attempt_started.connect(self._show_source_attempt, Qt.ConnectionType.QueuedConnection)
+        self._adopt_running_analysis()
         for paste_scope in (content, footer):
             paste_key = QShortcut(QKeySequence.StandardKey.Paste, paste_scope)
             paste_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -589,29 +671,6 @@ class QuickInput(QDialog):
 
         QApplication.clipboard().setText(format_report(self.store))
         self.copy_diagnostics.setText("진단 정보 복사됨")
-
-    def _report_analysis(self, attempt, status, *, received=False, error=None, registered_count=None):
-        from .ai_diagnostics import record, record_attempt
-
-        observed = self.engine is None and attempt.selection[0] in (CLAUDE, CODEX)
-        sent = attempt.source_attempt.is_set() if observed else None
-        phase = None
-        if status == "storage_failed":
-            phase = "storage"
-        elif status == "complete":
-            phase = "complete"
-        elif received:
-            phase = "validation"
-        elif observed:
-            phase = "response" if sent else "preflight"
-        record(self.store, attempt.selection[0], "analysis", status=status, phase=phase,
-               source_attempted=sent, receipt_received=received,
-               cli_version=getattr(error, "cli_version", None), isolation_check=getattr(error, "isolation_check", None),
-               registered_count=registered_count, rejected_name=attempt.trace.rejected_name)
-        attempt.trace.version(getattr(error, "cli_version", None))
-        attempt.trace.mark("done")
-        record_attempt(self.store, attempt.trace, outcome=status, source_attempted=sent,
-                       isolation_check=getattr(error, "isolation_check", None))
 
     def commit_typed(self):
         text = self.typed.text().strip()
@@ -1448,15 +1507,18 @@ class QuickInput(QDialog):
         body = build_source_prompt(record["memo"], materials, category_names, habit_rules=habit_rules,
                                    reference_day=reference.isoformat() if reference else None)
         original_id, original_revision = self.source_id, record["revision"]
+        handed_off = []  # once the window is gone only the stored source decides whether the response may be sent
+
         def original_is_current():
             latest = self.store.source(original_id)
-            return (self.source_id == original_id and latest is not None and latest["state"] == "pending"
+            return (latest is not None and latest["state"] == "pending"
                     and selection_snapshot(self.store) == selection
-                    and self.include_analysis_context.isChecked() == include_context
                     and latest["revision"] == original_revision and not latest["has_receipt"]
-                    and not self.voice_capture_active() and not self._editing_voice
                     and not any(item["state"] in ("changed", "unavailable")
-                                for item in latest.get("attachment_files", ())))
+                                for item in latest.get("attachment_files", ()))
+                    and (bool(handed_off) or (self.source_id == original_id
+                                              and self.include_analysis_context.isChecked() == include_context
+                                              and not self.voice_capture_active() and not self._editing_voice)))
         try:
             payload = json.loads(body)
             scope = f"자료 #{original_id}의 본문·메모·캡처"
@@ -1485,6 +1547,7 @@ class QuickInput(QDialog):
 
         attempt = self.attempt = _AnalysisAttempt(self.source_id, record["revision"],
                                                   registration_review_mode(self.store), self.cancel, selection, defaults,
+                                                  engine_override=self.engine is not None,
                                                   trace=ai_trace.AnalysisTrace(selection[0]))
         self.analyze_button.setEnabled(False)
         self.include_analysis_context.setEnabled(False)
@@ -1504,41 +1567,57 @@ class QuickInput(QDialog):
             except RuntimeError:
                 pass
 
+        engine_override = self.engine is not None
+        engine = self.engine
+
         def run():
-            ai_trace.activate(attempt.trace)
             try:
-                if self.engine is None:
-                    engine = attempt.selection[0]
-                    if engine == CLAUDE:
+                if engine is None:
+                    selected = attempt.selection[0]
+                    if selected == CLAUDE:
                         from .claude import analyze_receipt
-                    elif engine == CODEX:
+                    elif selected == CODEX:
                         from .codex_registration import analyze_receipt
                     else:
                         raise ValueError("자료를 분석할 AI를 다시 선택하세요.")
-                    raw = analyze_receipt(body, safe_images, cancel=attempt.cancel, transmission_guard=guard,
-                                          on_source_attempt=started)
-                else:
-                    guard()
-                    raw = self.engine(body, list(safe_images), cancel=attempt.cancel)
-                message = None
+                    return analyze_receipt(body, safe_images, cancel=attempt.cancel, transmission_guard=guard,
+                                           on_source_attempt=started), None
+                guard()
+                return engine(body, list(safe_images), cancel=attempt.cancel), None
             except (ClaudeError, ValueError) as error:
-                raw, message = None, error
-            except Exception:
-                raw, message = None, "분석을 완료하지 못했습니다. 원본은 자료함에 보관했습니다."
-            attempt.trace.mark("received")
-            try:
-                self.finished_analysis.emit(attempt, raw, message)
-            except RuntimeError:
-                pass  # Closing the application can destroy the dialog before the worker returns.
+                return None, error
 
-        threading.Thread(target=run, daemon=True).start()
+        if not self.analyses.submit(attempt, run):
+            self.attempt = self.cancel = None
+            self.reload()
+            self.message.setText(RUNNING_MESSAGE)
+            return
         self.analysis_changed.emit()
+        if self._background:
+            handed_off.append(True)
+            self.accept()  # the analysis continues in the background; the result arrives as a notice
 
     @Slot(object)
     def _show_source_attempt(self, attempt):
         if (self.attempt is attempt and not attempt.cancel.is_set() and not self.store.closed
                 and selection_snapshot(self.store) == attempt.selection):
             self.message.setText("등록 중 · 자료 전송 시도 · 모델 응답을 기다리고 있습니다.")
+
+    def _adopt_running_analysis(self):
+        """Reopening a source whose analysis is still running shows its progress instead of offering a second one."""
+        running = self.analyses.attempt_for(self.source_id) if self.source_id is not None else None
+        if running is None or self.attempt is not None:
+            return
+        self.attempt, self.cancel = running, running.cancel
+        self.reload()
+        self.analyze_button.setEnabled(False)
+        self.include_analysis_context.setEnabled(False)
+        self.voice_correction.setEnabled(False)
+        self.manual.setEnabled(False)
+        self.dismiss_button.setEnabled(False)
+        self.typed.setReadOnly(True)
+        self.memo.setReadOnly(True)
+        self.message.setText(RUNNING_MESSAGE)
 
     def cancel_analysis(self):
         if self.cancel is not None:
@@ -1547,63 +1626,39 @@ class QuickInput(QDialog):
             self.message.setText("분석을 취소하고 있습니다.")
 
     def receive(self, attempt, raw, error):
+        """Synchronous completion (kept for callers that deliver a response directly)."""
         if self.attempt is not attempt or self.store.closed:
             return
+        self._apply_outcome(finish_analysis(self.store, attempt, raw, error))
+
+    @Slot(object)
+    def _analysis_completed(self, outcome):
+        if outcome.attempt is not self.attempt or self.store.closed:
+            return
+        try:
+            self._apply_outcome(outcome)
+        except RuntimeError:
+            pass  # the dialog was destroyed while the analysis finished
+
+    def _apply_outcome(self, outcome):
+        """Show a finished analysis in this window; the work itself was finished by ``finish_analysis``."""
         self.attempt = None
         self.cancel = None
         try:
-            if attempt.cancel.is_set():
-                self._report_analysis(attempt, "cancelled", received=raw is not None)
-                self.reload()
-                self.message.setText("분석을 취소했습니다. 원본은 미처리 자료함에 남아 있습니다.")
-                return
-            if selection_snapshot(self.store) != attempt.selection:
-                self.reload()
-                self.message.setText(SELECTION_CHANGED)
-                return
-            if error:
-                from .codex_registration import CodexRegistrationError
-                if isinstance(error, CodexRegistrationError):
-                    disable_ai_for_session(error.code, isolation_check=error.isolation_check, engine=CODEX,
-                                            cli_version=error.cli_version)
-                self._report_analysis(attempt, getattr(error, "code", "failed"), error=error)
-                self.store.mark_analysis_failed(attempt.source_id, attempt.revision)
-                self.reload()
-                blocked = session_block_reason()
-                self.message.setText(blocked or str(error))
-                self.connection_button.setVisible(not blocked and self.parentWidget() is not None)
+            self.reload()
+            kind = outcome.kind
+            if kind == "failed":
+                self.connection_button.setVisible(outcome.connection and self.parentWidget() is not None)
+                self.message.setText(outcome.message)
                 self.copy_diagnostics.show()
-                return
-            source = attempt.source_id
-            from .command_store import registration_review_mode
-
-            review_mode = attempt.review_mode if (session_block_reason() is None and
-                                                  attempt.review_mode == registration_review_mode(self.store)) else 0
-            if not self.store.save_receipt(source, raw, expected_revision=attempt.revision, review_mode=review_mode,
-                                           habit_defaults=attempt.habit_defaults, codex_wire=attempt.selection[0] == CODEX):
-                raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
-            replay = self.store.replay_receipt(source)
-            if replay == "no_proposals":
-                raise ClaudeError("no_proposals")
-            if replay != "applied":
-                if replay == "rejected":
-                    disable_ai_for_session("invalid_response")
-                    raise ClaudeError("invalid_response", session_block_reason())
-                raise ValueError("원본이 변경되어 응답을 적용할 수 없습니다.")
-            from .operations import apply_auto
-            added = apply_auto(self.store, source)
-            self.reload()
-            status = "review_pending" if self.results.count() else "complete"
-            attempt.trace.response(raw, wire=attempt.selection[0] == CODEX)
-            attempt.trace.set_results(registered=added, review=self.results.count())
-            self._report_analysis(attempt, status, received=True, registered_count=added)
-            self._show_auto_registered(added)
-            self.updated.emit()
-        except (ValueError, RuntimeError, DatabaseError) as exc:
-            self._report_analysis(attempt, getattr(exc, "code", "storage_failed"), received=raw is not None, error=exc)
-            self.reload()
-            self.message.setText(str(exc))
-            self.copy_diagnostics.show()
+            elif kind in ("cancelled", "stale"):
+                self.message.setText(outcome.message)
+            elif kind == "error":
+                self.message.setText(outcome.message)
+                self.copy_diagnostics.show()
+            else:
+                self._show_auto_registered(outcome.added)
+                self.updated.emit()
         finally:
             self.analysis_changed.emit()
 
@@ -1899,8 +1954,11 @@ class QuickInput(QDialog):
             self.attachment_job.deleteLater()
             self.attachment_job = None
             self.attach_button.setEnabled(True)
-        if self.cancel:
+        if self.cancel and not self._background:
             self.cancel_analysis()
+            return
+        if self.cancel:
+            super().reject()  # the background analysis goes on; [분석 취소] stops it
             return
         saved = self.commit_typed()
         if saved:

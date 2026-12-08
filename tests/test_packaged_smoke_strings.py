@@ -38,7 +38,7 @@ ALLOWED_NAMES = {
     "Claude Code로 분석": "engine label with the no-typed-text analysis action in qt_input",
     "Claude Code로 등록": "engine label with the typed registration action in qt_input",
     "Codex로 등록": "engine label with the typed registration action in qt_input",
-    "자동 등록 1건": "f'자동 등록 {added}건{review}' in qt_input",
+    "자동 등록 1건": "f'자동 등록 {outcome.added}건' title of the result notice (background_analysis.describe_outcome); the dialog message in qt_input",
     "미처리 자료함, 1건": "f'{name}, {count}건' in qt_navigation._update_names (checked separately below)",
     "원본 캡처 $Number": "f'원본 캡처 {idx}' in qt_input (checked separately below)",
 }
@@ -226,6 +226,16 @@ class PackagedSmokeStringTests(unittest.TestCase):
         self.assertRegex(match["rest"], r"\$tab\b")
         removed = self.source.replace("검색·기록·보고", "")
         self.assertNotIn("검색·기록·보고", removed)  # a removed title also fails test_every_literal_name_exists_in_product_source
+
+    def test_background_registration_flow_matches_the_result_notice(self):
+        """BG-01/02: the packaged Codex flow waits for Quick Input to close and reads the result notice, not the dialog."""
+        text = smoke_text()
+        section = text[text.index("function Test-CodexPeriod"):text.index("$before = Check-CodexPeriodDatabase 'registered'")]
+        self.assertIn("-not (Get-Window $script:quickCaption)", section)
+        self.assertNotIn("Find-Control $quick '자동 등록 1건'", section)
+        notices = (SOURCE_DIR / "background_analysis.py").read_text(encoding="utf-8")
+        for literal in ("분석하지 못했습니다", "확인할 제안", "자동 등록 {outcome.added}건"):
+            self.assertIn(literal, notices)
 
 
 if __name__ == "__main__":

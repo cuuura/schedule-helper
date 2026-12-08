@@ -23,7 +23,7 @@ from .working_database import reset_selection, selection_broken, validate_existi
 from .desktop_store import DesktopStore
 from .display_text import day_label, schedule_date, schedule_with_relative
 from .desktop_timing import decorate_tasks, holiday_labels, read_workday_calendar
-from .qt_input import QuickInput, button, fit_window_to_screen, heading
+from .qt_input import QuickInput, button, finish_analysis, fit_window_to_screen, heading
 from .qt_navigation import NAVIGATION_STYLE, NavigationBar
 from .qt_settings_nav import SETTINGS_NAV_STYLE, SettingsArea, SettingsCategoryBar, SettingsFooter
 from .settings_changes import SettingsChangeLog
@@ -126,6 +126,12 @@ def today():
     return datetime.now(KST).date()
 
 
+def _notice(kind, title, detail, source_id, actions=()):
+    from .background_analysis import ResultNotice
+
+    return ResultNotice(kind, title, detail, source_id, list(actions))
+
+
 def label(text, name):
     result = QLabel(text)
     result.setTextFormat(Qt.PlainText)
@@ -158,6 +164,11 @@ class Workspace(QMainWindow):
         install(store)
         self.runtime = self.chat = None
         self._chat_return_state = None
+        from .background_analysis import AnalysisManager
+        self.analyses = AnalysisManager(store, finish_analysis, self)
+        self.result_notices = []
+        self.analyses.completed.connect(self._analysis_finished)
+        self.analyses.changed.connect(self._analysis_state_changed)
         self._input_source = None
         self._input_return_pending = False
         self.tray_quick_action = None
@@ -267,6 +278,10 @@ class Workspace(QMainWindow):
         self.summary.setSizePolicy(summary_size)
         bar.addSpacing(6)
         bar.addWidget(self.summary, 1)
+        self.analysis_status = label("", "workspace.analysisStatus")
+        self.analysis_status.setStyleSheet("color:#245c97;font-weight:700")
+        self.analysis_status.hide()
+        bar.addWidget(self.analysis_status)
         from .reference_notices import edit_notices
         self.reference_settings = button("브리핑·학사 알림…", lambda: edit_notices(self))
         bar.addWidget(self.reference_settings)
@@ -675,13 +690,87 @@ class Workspace(QMainWindow):
             if action is not None:
                 action.setText(f"{caption} {count}" if count else caption)
         if self.tray is not None:
-            self.tray.setToolTip(f"업무 비서 · 확인함 {review_count} · 미처리 {pending_count}")
+            self.tray.setToolTip(self.tray_tooltip())
+
+    def tray_tooltip(self):
+        review_count, pending_count = getattr(self, "_tray_counts", (0, 0))
+        running = len(self.analyses.running())
+        analysing = f" · 분석 중 {running}" if running else ""
+        return f"업무 비서{analysing} · 확인함 {review_count} · 미처리 {pending_count}"
+
+    def _analysis_state_changed(self):
+        running = len(self.analyses.running())
+        self.analysis_status.setText(f"분석 중 {running}건" if running else "")
+        self.analysis_status.setVisible(bool(running))
+        self.analysis_status.setAccessibleName(f"백그라운드 분석 중 {running}건" if running else "")
+        if self.tray is not None:
+            self.tray.setToolTip(self.tray_tooltip())
+        if self.overlay is not None:
+            self.overlay.set_analysis_count(running)
+        self.refresh_inbox()
+
+    def _analysis_finished(self, outcome):
+        """A background analysis ended: refresh the boards and tell the user what happened."""
+        self.refresh()
+        quick = self.dialog
+        if quick is not None and quick.isVisible() and quick.source_id == outcome.source_id:
+            return  # the open window shows this result itself
+        from .background_analysis import describe_outcome
+        from .operations import auto_summary
+        from .display_text import current_day, schedule_from_iso
+
+        lines = ()
+        if outcome.kind == "registered":
+            lines = [" · ".join(part for part in (task["title"],
+                     schedule_from_iso(task["due"][:10], current_day()) if task.get("due") else "기한 없음") if part)
+                     for task in auto_summary(self.store, outcome.source_id)]
+        notice = describe_outcome(outcome, undo=lambda: self.undo_background(outcome.source_id),
+                                  review=lambda: self.open_queue("확인함"),
+                                  retry=lambda: self.open_queue("미처리 자료함"), lines=lines,
+                                  connect=self._show_ai_settings, diagnostics=self._copy_diagnostics)
+        if notice is not None:
+            self.show_result_notice(notice)
+
+    def _copy_diagnostics(self):
+        from .ai_diagnostics import format_report
+
+        QApplication.clipboard().setText(format_report(self.store))
+
+    def show_result_notice(self, notice):
+        self.result_notices.append(notice)
+        if self.overlay is not None:
+            self.overlay.show_result_notice(notice.title, notice.detail, notice.actions, persistent=notice.kind == "failed")
+        elif self.tray is not None:
+            self.tray.showMessage(notice.title, notice.detail)
+
+    def undo_background(self, source_id):
+        from .operations import auto_summary, undo_auto
+        from .task_semantics import inferred_label
+        from .display_text import current_day, schedule_from_iso
+
+        lines = [" · ".join(part for part in (task["title"],
+                 schedule_from_iso(task["due"][:10], current_day()) if task.get("due") else "기한 없음",
+                 inferred_label(task)) if part) for task in auto_summary(self.store, source_id)]
+        question = "방금 자동으로 등록된 업무를 취소하고 확인함으로 돌려보낼까요?"
+        if lines:
+            question = "자동으로 등록된 다음 업무를 취소하고 확인함으로 돌려보낼까요?\n" + "\n".join(lines)
+        if QMessageBox.question(self, "자동 등록 취소", question) != QMessageBox.Yes:
+            return
+        try:
+            undo_auto(self.store, source_id)
+        except ValueError as error:
+            self.show_result_notice(_notice("failed", "되돌리지 못했습니다", str(error), source_id))
+            return
+        self.refresh()
+        self.show_result_notice(_notice("undone", f"자동 등록 {len(lines)}건을 취소했습니다",
+                                        "업무 제안은 확인함에 남아 있습니다.", source_id,
+                                        [("확인함에서 보기", lambda: self.open_queue("확인함"))]))
 
     def running_work(self):
         """Names of long-running jobs that quitting would interrupt (AI analysis, attachments, backup, search, login check)."""
         running = []
         quick = self.dialog
-        if quick is not None and quick.attempt is not None:
+        if self.analyses.running() or (quick is not None and quick.attempt is not None):
             running.append("빠른 입력 AI 분석")
         if quick is not None and quick.attachment_job is not None:
             running.append("첨부 파일 읽기")
@@ -1388,7 +1477,8 @@ class Workspace(QMainWindow):
                 self.dialog.activateWindow()
                 return True
         closed = self.dialog
-        self.dialog = QuickInput(self.store,self,ident,voice=getattr(self,"voice",None),open_chat=self._chat_in_quick_input)
+        self.dialog = QuickInput(self.store,self,ident,voice=getattr(self,"voice",None),open_chat=self._chat_in_quick_input,
+                                 analyses=self.analyses)
         if closed is not None and closed is not self.dialog and not closed.isVisible():
             # A closed Quick Input would otherwise stay a hidden child of this window for the whole resident session.
             closed.deleteLater()
@@ -1407,8 +1497,8 @@ class Workspace(QMainWindow):
             return
         if records is None:
             records = self.store.sources(include_dismissed=True)
-        attempt = self.dialog.attempt if self.dialog is not None else None
-        self.inbox.refresh(records, attempt.source_id if attempt else None)
+        running = self.analyses.running()
+        self.inbox.refresh(records, running[0].source_id if running else None)
 
     def process_inbox_source(self, ident):
         record = self.store.source(ident)

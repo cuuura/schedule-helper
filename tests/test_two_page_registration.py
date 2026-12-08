@@ -337,6 +337,7 @@ class TwoPageRegistrationTests(unittest.TestCase):
 
         self._click_and_wait(dialog.analyze_button, dialog.analysis_changed, lambda: dialog.attempt is None,
                              dialog.message.text)
+        dialog.show()  # reopened after the background failure
         self.assertEqual(events(), [{"auth": "signed-out"}])
         self.assertIn("로그인", dialog.message.text())
         self.assertTrue(dialog.connection_button.isVisible())

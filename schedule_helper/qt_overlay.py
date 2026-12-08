@@ -559,6 +559,11 @@ class OverlayController(QObject):
         actions.setSpacing(5)
         self._waiting = _text("대기 0", "waitingChip")
         actions.addWidget(self._waiting)
+        self._analysis_chip = _text("분석 중", "waitingChip")
+        self._analysis_chip.setAccessibleName("백그라운드 분석 중")
+        self._analysis_chip.hide()
+        actions.addWidget(self._analysis_chip)
+        self._result_card = None
         actions.addStretch()
         self._quick_button = _button("빠른 입력…", "footerAction", self._visit_quick)
         actions.addWidget(self._quick_button)
@@ -707,6 +712,8 @@ class OverlayController(QObject):
         self._hotkey_window = 0
         self._body_hwnd = 0
         self._alert_hwnd = 0
+        if self._result_card is not None:
+            self._result_card.close()
         for shortcut in self._fallbacks:
             shortcut.setEnabled(False)
             shortcut.deleteLater()
@@ -1742,6 +1749,53 @@ class OverlayController(QObject):
             if control is not None:
                 control.setText(f"{name} {count}")
                 control.setAccessibleDescription(f"{count}건")
+
+    def set_analysis_count(self, count: int) -> None:
+        """Quick Input analyses running in the background (BG-01)."""
+        self._analysis_chip.setText(f"분석 중 {count}")
+        self._analysis_chip.setAccessibleName(f"백그라운드 분석 중 {count}건")
+        self._analysis_chip.setVisible(count > 0)
+
+    def show_result_notice(self, title: str, detail: str, actions, *, persistent: bool = False) -> None:
+        """A card for the end of a background analysis; its own slot, so a reminder card is never replaced."""
+        old, self._result_card = self._result_card, None
+        if old is not None:
+            old.close()
+            old.deleteLater()
+        card = self._result_card = self._window("분석 결과", "overlayAlert")
+        card.setProperty("tone", "persistent" if persistent else "normal")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(7)
+        band = _text("업무 비서 · 분석 결과", "alertBand", wrap=True)
+        band.setProperty("tone", "persistent" if persistent else "normal")
+        layout.addWidget(band)
+        layout.addWidget(_text(title, "alertTitle", wrap=True))
+        for line in detail.splitlines():
+            if line:
+                layout.addWidget(_text(line, "alertDetail", wrap=True))
+        row = QHBoxLayout()
+        row.setSpacing(5)
+        for index, (label, action) in enumerate(actions):
+            def run(_checked=False, action=action) -> None:
+                card.hide()
+                action()
+            control = _button(label, "completeAction" if index == 0 else "footerAction", run)
+            row.addWidget(control)
+        row.addWidget(_button("닫기", "footerAction", card.hide))
+        layout.addLayout(row)
+        card.resize(_PANEL_WIDTH, max(115, layout.totalHeightForWidth(_PANEL_WIDTH)))
+        screen = self._app.screenAt(QCursor.pos()) or self._app.primaryScreen()
+        area = screen.availableGeometry()
+        lift = self._alert.height() + 8 if self._alert is not None and self._alert.isVisible() else 0
+        card.move(max(area.left(), area.right() - card.width() - 15),
+                  max(area.top(), area.bottom() - card.height() - 15 - lift))
+        card.show()
+        if self._windows:
+            hwnd = int(card.winId())
+            self._windows.style(hwnd, passive=True)
+        if not persistent:
+            QTimer.singleShot(20000, card, lambda: card.hide() if card.isVisible() else None)
 
     def update(self, tasks: Iterable[Mapping[str, Any]]) -> None:
         if self._settings_store is not None:

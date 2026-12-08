@@ -218,6 +218,7 @@ class RegistrationUsabilityTests(TestCase):
                 self.analyze(dialog)
             self.assertFalse(self.marker.exists())
             self.assertEqual(store.source(dialog.source_id)["input"], notice)
+            dialog.show()  # reopened after the background failure
             self.assertTrue(dialog.analyze_button.isEnabled())
             self.assertTrue(dialog.manual.isEnabled())
             self.assertIn("도구", dialog.message.text())
