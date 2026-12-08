@@ -248,7 +248,8 @@ class PackagedSmokeStringTests(unittest.TestCase):
         """windows_python/package_smoke.py waits for exact window titles (RC50 failed on a renamed first-run title)."""
         script = (ROOT / "windows_python" / "package_smoke.py").read_text(encoding="utf-8")
         titles = re.findall(r"wait_for_window\(\w+,\s*\"([^\"]+)\"\)", script)
-        self.assertTrue(titles)
+        titles += re.findall(r"^FIRST_RUN_TITLE = \"([^\"]+)\"", script, re.M)  # LEGACY_FIRST_RUN_TITLE is 0.8.5 text
+        self.assertIn("첫 실행 · 시작 안내", titles)
         for title in titles:
             self.assertIn(title, self.source, f"package_smoke.py waits for a window title the product no longer has: {title}")
 
