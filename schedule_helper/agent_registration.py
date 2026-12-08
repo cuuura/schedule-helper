@@ -463,6 +463,48 @@ def codex_app_running() -> bool:
     return bool(codex_app_processes())
 
 
+def _process_started(image: str, is_ours: Callable[[Any], bool]) -> datetime | None:
+    """Earliest start time (aware UTC) of the matching processes, or None (not running, or the time is unknown)."""
+    result = _powershell("Get-CimInstance Win32_Process -Filter \"Name='" + image + "'\" | "
+                         "Select-Object ExecutablePath,@{n='Started';e={if($_.CreationDate){$_.CreationDate.ToUniversalTime().ToString('o')}}} | "
+                         "ConvertTo-Json -Compress", 20)
+    if not result.ok:
+        return None
+    starts = []
+    for proc in _json_list(result.stdout):
+        if not is_ours(proc.get("ExecutablePath")):
+            continue
+        try:
+            started = datetime.fromisoformat(str(proc.get("Started", "")))
+        except ValueError:
+            continue
+        starts.append(started if started.tzinfo else started.replace(tzinfo=timezone.utc))
+    return min(starts) if starts else None
+
+
+def app_restart_needed(target: str, running: bool | None = None) -> bool:
+    """True when the AI app is running and has probably not read our entry yet.
+
+    Rule (one sentence for the user): the app is running now and our entry was written to its settings file after the app
+    started -- or one of the two times is unknown (then it is safer to say "restart").  An app that is not running reads
+    the entry when it starts, and an app that started after the entry was written already has it.
+    """
+    if target == "claude_desktop":
+        is_running, image, is_ours, path = claude_desktop_running, "claude.exe", is_claude_desktop_path, claude_desktop_config_path()
+    elif target == "codex":
+        is_running, image, is_ours, path = codex_app_running, "ChatGPT.exe", is_codex_app_path, codex_config_path()
+    else:
+        return False
+    if not (is_running() if running is None else running):
+        return False
+    started = _process_started(image, is_ours)
+    try:
+        written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+    except OSError:
+        return True
+    return True if started is None else written > started
+
+
 def quit_codex_app(timeout: float = 15, force: bool = False, settle: float = 1) -> bool:
     """Close the ChatGPT (Codex) app like :func:`quit_claude_desktop`: plain close first, ``force`` finishes with taskkill /F /T.
 

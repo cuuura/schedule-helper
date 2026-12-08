@@ -206,6 +206,7 @@ class CardState:
     stale: bool = False
     blocked: bool = False
     installed: bool = False
+    verified: bool = False  # a tool call of this AI is on record: the only proof that the connection works
 
 
 def card_state(target: str, status: reg.TargetStatus, last: LastClient | None = None, now: datetime | None = None,
@@ -241,13 +242,17 @@ def card_state(target: str, status: reg.TargetStatus, last: LastClient | None = 
                          primary=("reregister", "다시 등록"), **base)
     mine = last if last is not None and last.family == target else None
     seen = loaded if loaded is not None and loaded.family == target else None
-    if mine is not None and mine.at:
-        bits.append(f"마지막 사용 {format_last_used(mine.at, now)}")
-    elif seen is not None and seen.at:
+    if mine is not None:
+        if mine.at:
+            bits.append(f"마지막 사용 {format_last_used(mine.at, now)}")
+        return CardState(chip="연결됨", kind="ok", detail=" · ".join(bits), primary=("open", f"{short.split('(')[0]} 열기"),
+                         verified=True, **base)
+    # registered, but no tool call yet: written is not connected (the wizard's verify step is the next action)
+    if seen is not None and seen.at:
         bits.append(f"{format_last_used(seen.at, now)}에 업무 비서를 불러왔지만 아직 사용 기록 없음")
     else:
-        bits.append("아직 사용 기록 없음")
-    return CardState(chip="연결됨", kind="ok", detail=" · ".join(bits), primary=("open", f"{short.split('(')[0]} 열기"), **base)
+        bits.append("등록됨 · 아직 사용 기록 없음")
+    return CardState(chip="확인 필요", kind="warn", detail=" · ".join(bits), primary=("verify", "연결 확인하기"), **base)
 
 
 def recommended_target(det: reg.Detection) -> str | None:
@@ -265,6 +270,8 @@ def summarize(states: list[CardState]) -> str:
     connected = [SHORT_TITLES[s.target] for s in states if s.chip == "연결됨"]
     if connected:
         return f"{'·'.join(connected)} 연결됨"
+    if any(s.chip == "확인 필요" for s in states):
+        return "연결 확인 필요"
     if states and all(s.blocked for s in states):
         return "사용할 수 없음"
     return "연결 안 됨"
@@ -476,6 +483,10 @@ class Backend:
     def codex_entry_present(self) -> bool | None:
         return reg.codex_entry_present()
 
+    def restart_needed(self, target: str, running: bool | None = None) -> bool:
+        """The AI app runs and has not read our entry yet (the entry is newer than the app's start)."""
+        return reg.app_restart_needed(target, running)
+
     def build_mcpb(self) -> Path:
         return reg.build_mcpb(reg._local_appdata() / "ScheduleHelper" / "mcpb", self.explicit_db)
 
@@ -580,6 +591,8 @@ class PreviewBackend(Backend):
         self.entry_results: list[bool | None] = []  # what the post-relaunch config check finds (default: our entry is there)
         self.codex_entry_results: list[bool | None] = []  # the same for the ChatGPT app's config.toml
         self.log_connected = False  # Claude Desktop's own log shows our server started
+        self.restart_needed_result: bool | None = None  # None: "needed" exactly when the app is running
+        self.restart_checks: list[tuple] = []
         self.launch_ok = True
         self.after_install: reg.Detection | None = None  # detection returned once an install call has happened
         self.log_lines: list[tuple] = []
@@ -630,6 +643,10 @@ class PreviewBackend(Backend):
     def codex_entry_present(self):
         self.calls.append(("codex_entry_check",))
         return self.codex_entry_results.pop(0) if self.codex_entry_results else True
+
+    def restart_needed(self, target, running=None):
+        self.restart_checks.append((target, running))
+        return bool(running) if self.restart_needed_result is None else self.restart_needed_result
 
     def launch(self, target):
         self.calls.append(("launch", target))
@@ -772,11 +789,13 @@ class _AgentCard(QFrame):
         row.setContentsMargins(0, 0, 0, 0)
         self.primary = button("", lambda: self._emit_primary(), True)
         self.reregister = button("다시 등록", lambda: self.action.emit(target, "reregister"))
+        self.guide = button("연결 안내", lambda: self.action.emit(target, "guide"))
         self.disconnect_button = button("연결 해제", lambda: self._ask_disconnect())
         for widget, name in ((self.primary, "primaryAction"), (self.reregister, "reregisterButton"),
-                             (self.disconnect_button, "disconnectButton")):
+                             (self.guide, "guideCardButton"), (self.disconnect_button, "disconnectButton")):
             widget.setObjectName(name)
         row.addWidget(self.primary)
+        row.addWidget(self.guide)
         row.addWidget(self.reregister)
         row.addStretch(1)
         row.addWidget(self.disconnect_button)
@@ -808,9 +827,10 @@ class _AgentCard(QFrame):
             self.primary.setText(state.primary[1])
         registered = state.registered and not state.blocked
         self.reregister.setVisible(registered and not state.stale and not (state.primary and state.primary[0] == "reregister"))
+        self.guide.setVisible(state.chip == "연결됨")  # the connected summary of the wizard (the other states open it by the primary button)
         self.disconnect_button.setVisible(registered)
         self.actions.setVisible(has_primary or registered)
-        for widget in (self.primary, self.reregister, self.disconnect_button):
+        for widget in (self.primary, self.reregister, self.guide, self.disconnect_button):
             widget.setEnabled(not busy)
         self.confirm.hide()
         self.actions.setVisible((has_primary or registered))
@@ -1128,9 +1148,19 @@ class AgentConnectionPage(QWidget):
         return recommended_target(self.detection) if self.detection else None
 
     # --- actions
+    def _forget_use(self, target: str) -> None:
+        """After a disconnect the old tool call proves nothing about the next registration: drop this AI's records."""
+        for key in (LAST_TOOL_CALL_SETTING, LAST_CLIENT_SETTING):
+            try:
+                record = parse_last_client(self.store.get_setting(key))
+                if record is not None and record.family == target:
+                    self.store.set_setting(key, None)
+            except Exception:  # noqa: BLE001
+                pass
+
     def _on_card_action(self, target: str, action: str) -> None:
-        if action in ("install", "login", "connect"):
-            self.open_wizard(target)
+        if action in ("install", "login", "connect", "verify", "guide"):
+            self.open_wizard(target)  # the wizard opens on the step that is next for this state (or the connected summary)
         elif action == "open":
             if target == CODEX:  # a new Codex thread: local servers only work on the app's Codex screen, not in plain chat
                 ok = self.backend.open_url(codex_new_thread_url())
@@ -1138,13 +1168,17 @@ class AgentConnectionPage(QWidget):
                 return
             self._job(lambda: self.backend.launch(target), lambda ok:f"{SHORT_TITLES[target]}을(를) 열었습니다." if ok else f"{SHORT_TITLES[target]}을(를) 열지 못했습니다.", refresh=False)
         elif action == "reregister":
-            if target == CLAUDE and self.detection is not None and self.detection.claude_desktop.running:
-                self.open_wizard(target)  # registering needs a restart: the wizard asks first
+            if self.detection is not None and getattr(self.detection, target).running:
+                self.open_wizard(target, start_step=STEP_REGISTER)  # the app must restart: the wizard asks first, as the first time
                 return
             approval = get_approval(self.store)
             self._job(lambda: self.backend.register(target, "auto", approval), self._reg_message, changed=True)
         elif action == "disconnect":
-            self._job(lambda: self.backend.unregister(target), self._reg_message, changed=True)
+            def message(result: Any) -> str:
+                if getattr(result, "ok", True):
+                    self._forget_use(target)
+                return self._reg_message(result)
+            self._job(lambda: self.backend.unregister(target), message, changed=True)
 
     @staticmethod
     def _reg_message(result: Any) -> str:
@@ -1176,8 +1210,8 @@ class AgentConnectionPage(QWidget):
         self.message.setText(text)
         self.message.setVisible(bool(text))
 
-    def open_wizard(self, target: str) -> QDialog:
-        dialog = self._wizard_factory(target)
+    def open_wizard(self, target: str, **options: Any) -> QDialog:
+        dialog = self._wizard_factory(target, **options)
         self.wizard = dialog
         if hasattr(dialog, "connection_changed"):
             dialog.connection_changed.connect(self.connection_changed)
@@ -1186,12 +1220,24 @@ class AgentConnectionPage(QWidget):
         dialog.open()
         return dialog
 
-    def _default_wizard(self, target: str) -> QDialog:
-        return AgentSetupWizard(self.store, target, backend=self.backend, parent=self)
+    def _default_wizard(self, target: str, **options: Any) -> QDialog:
+        return AgentSetupWizard(self.store, target, backend=self.backend, parent=self, **options)
+
+    def guide_target(self) -> str:
+        """The AI the header button's wizard is about: the one in use (latest tool call), else one waiting for its check,
+        else the recommended one -- so it matches what that AI's card button would open."""
+        states = self.states
+        last = read_last_tool_call(self.store)
+        if last is not None and last.family in states and states[last.family].chip == "연결됨":
+            return last.family
+        for chip in ("연결됨", "확인 필요"):
+            for target in (CLAUDE, CODEX):
+                if target in states and states[target].chip == chip:
+                    return target
+        return self.recommended() or CLAUDE
 
     def _open_guide(self) -> None:
-        target = self.recommended() or CLAUDE
-        self.open_wizard(target)
+        self.open_wizard(self.guide_target())
 
     # --- approval
     def approval(self) -> str:
@@ -1270,9 +1316,11 @@ def restore_last_client(store: Any, previous: str | None) -> None:
 # ==================================================================================================================
 # setup wizard
 # ==================================================================================================================
-STEP_INSTALL, STEP_LOGIN, STEP_REGISTER, STEP_VERIFY, STEP_USAGE = range(5)
+STEP_INSTALL, STEP_LOGIN, STEP_REGISTER, STEP_VERIFY, STEP_USAGE, STEP_CONNECTED = range(6)
 STEP_NAMES = ("① 설치", "② 로그인", "③ 연결 등록", "④ 연결 확인", "⑤ 사용법")
-_PAGE_LOADING, _PAGE_POLICY = 0, 6  # stack index of step n is n + 1
+_PAGE_LOADING, _PAGE_POLICY, _PAGE_CONNECTED = 0, 6, 7  # stack index of step n is n + 1 (STEP_CONNECTED has its own page)
+RESTART_HINTS = {CLAUDE: "Claude를 완전히 종료했다가 다시 열어야 연결이 적용됩니다.",
+                 CODEX: "ChatGPT 앱은 완전히 종료했다가 다시 열어야 연결이 적용됩니다."}
 
 
 def _install_specs(target: str) -> list[dict]:
@@ -1326,7 +1374,8 @@ class AgentSetupWizard(QDialog):
                  explicit_db: str | os.PathLike | None = None, parent: QWidget | None = None,
                  detection: reg.Detection | None = None, poll_ms: int = 4000, verify_poll_ms: int = 2000,
                  verify_timeout_s: float = 180.0, clock: Callable[[], float] = time.monotonic,
-                 now: Callable[[], datetime] | None = None, auto_start: bool = True, entry_check_ms: int = 5000):
+                 now: Callable[[], datetime] | None = None, auto_start: bool = True, entry_check_ms: int = 5000,
+                 start_step: int | None = None):
         super().__init__(parent)
         if target not in (CLAUDE, CODEX, CLAUDE_CODE):
             raise ValueError(f"unknown target {target!r}")
@@ -1358,6 +1407,8 @@ class AgentSetupWizard(QDialog):
         self._wait_t0: float | None = None
         self._self_ok = False
         self._previous_last_client: str | None = None
+        self._start_step = start_step  # an explicit entry point (the card's [다시 등록] with the app running); None: where the state says
+        self._app_fresh = False  # we restarted the AI app after writing the entry: no "restart it" hint
         self.setObjectName("agentSetupWizard")
         self.setWindowTitle(f"{SHORT_TITLES[target]} 연결")
         self.setModal(False)
@@ -1394,6 +1445,7 @@ class AgentSetupWizard(QDialog):
         self.stack.addWidget(self._build_verify())
         self.stack.addWidget(self._build_usage())
         self.stack.addWidget(self._build_policy())
+        self.stack.addWidget(self._build_connected())
         self.status_line = _label("", "acNote")
         self.status_line.hide()
         outer.addWidget(self.status_line)
@@ -1439,7 +1491,7 @@ class AgentSetupWizard(QDialog):
         return get_approval(self.store)
 
     def _page_index(self, step: int) -> int:
-        return step + 1
+        return _PAGE_CONNECTED if step == STEP_CONNECTED else step + 1
 
     # ------------------------------------------------------------------ pages
     def _page(self) -> tuple[QWidget, QVBoxLayout]:
@@ -1625,6 +1677,8 @@ class AgentSetupWizard(QDialog):
     def _build_login(self) -> QWidget:
         page, layout = self._page()
         text = ("열린 창에서 로그인하세요. 무료 계정도 됩니다(확인 중). 계정이 없으면 같은 창에서 가입할 수 있습니다.")
+        if self.target != CODEX:
+            text += "\n이미 로그인되어 있으면 바로 [로그인 했어요]를 누르세요."
         if self.target == CODEX:
             text += "\n로그인한 뒤 ChatGPT 앱에서 Codex를 선택하세요. 일반 채팅이 아니라 Codex 화면에서 연결이 동작합니다."
         self.login_text = _label(text, "acHint")
@@ -1843,6 +1897,7 @@ class AgentSetupWizard(QDialog):
     def _register_finished(self, result: Any) -> None:
         if self.target == CODEX and self._codex_quit_by_us:
             self._codex_quit_by_us = False
+            self._app_fresh = True  # relaunched below, after the entry was written
             index = self._register_cursor
 
             def relaunched(ok, err):
@@ -1856,6 +1911,7 @@ class AgentSetupWizard(QDialog):
         if self.target != CLAUDE:
             self._goto(STEP_VERIFY)
             return
+        self._app_fresh = True  # Claude is started (again) right after the entry was written
         index = self._register_cursor
         wrote_json = self.register_specs[index]["kind"] == "json"
         self._run(lambda: self.backend.launch(CLAUDE), lambda ok, err: self._after_launch(index, wrote_json))
@@ -2121,15 +2177,29 @@ class AgentSetupWizard(QDialog):
         self.timeout_box.hide()
         self.ai_row.set_state("pending", primary=False, enabled=False)
         hint = "먼저 업무 비서 쪽을 점검하고, 이어서 AI 앱에서 시험 대화를 보냅니다."
-        if self.target == CODEX:
-            hint += " ChatGPT 앱은 완전히 종료했다가 다시 열어야 연결이 적용됩니다."
         self.verify_hint.setText(hint)
+        self._restart_hint(hint)
         self.ai_row.sub.setText(("열린 Claude 창에서 전송만 누르세요. 도구 사용 허용 창이 뜨면 \"항상 허용\"을 고르세요." if self.target != CODEX
                                  else "ChatGPT 앱의 Codex 화면에 시험 문장이 들어간 채로 열립니다. 전송을 누르고, 도구 승인 창이 뜨면 허용하세요. "
                                       + CODEX_MODE_NOTE))
         self.ai_row.sub.show()
         self.ai_row.button_label = "시험 대화 열기" if self.target != CODEX else "Codex에서 시험 문장 열기"
         self._run_self_check()
+
+    def _restart_hint(self, base: str) -> None:
+        """Say "restart the AI app" only when the app runs and our entry is newer than its start (it has not read it yet).
+
+        Same rule at the first connection and at a reopen: an app we restarted ourselves, or that is not running, needs nothing.
+        """
+        hint = RESTART_HINTS.get(self.target)
+        if hint is None or self._app_fresh or self.detection is None or not self._status().running:
+            return
+        running = self._status().running
+
+        def done(needed, error):
+            if self.step == STEP_VERIFY and (needed or error is not None):  # unknown: safer to say it
+                self.verify_hint.setText(base + " " + hint)
+        self._run(lambda: self.backend.restart_needed(self.target, running), done)
 
     def _run_self_check(self) -> None:
         self.verify_timer.stop()
@@ -2301,6 +2371,53 @@ class AgentSetupWizard(QDialog):
         layout.addStretch(1)
         return page
 
+    # --- connected summary (a reopen after a tool call was recorded)
+    def _build_connected(self) -> QWidget:
+        page, layout = self._page()
+        self.connected_hint = _label("", "acHint")
+        layout.addWidget(self.connected_hint)
+        self.connected_detail = _label("", "acMuted")
+        layout.addWidget(self.connected_detail)
+        row = QHBoxLayout()
+        self.retest_button = button("시험 다시 하기", self._retest)
+        self.retest_button.setObjectName("retestButton")
+        self.show_usage_button = button("사용법 보기", lambda: self._goto(STEP_USAGE))
+        self.show_usage_button.setObjectName("showUsageButton")
+        self.connected_close = button("닫기", self.accept, True)
+        self.connected_close.setObjectName("connectedClose")
+        row.addWidget(self.retest_button)
+        row.addWidget(self.show_usage_button)
+        row.addStretch(1)
+        row.addWidget(self.connected_close)
+        layout.addLayout(row)
+        layout.addStretch(1)
+        return page
+
+    def _last_tool_call(self) -> LastClient | None:
+        last = read_last_tool_call(self.store)
+        family = CLAUDE if self.target == CLAUDE_CODE else self.target
+        return last if last is not None and last.family == family else None
+
+    def _is_connected(self) -> bool:
+        """Registered with the current exe, the file exists, and this AI has used a tool before: nothing left to do."""
+        st = self._status()
+        return bool(st.registered and not st.stale and not st.missing and self._last_tool_call() is not None)
+
+    def _enter_connected(self) -> None:
+        last = self._last_tool_call()
+        when = format_last_used(last.at, self._now()) if last is not None and last.at else ""
+        self.connected_hint.setText(f"{SHORT_TITLES[self.target]}에 연결되어 있습니다." + (f" 마지막 사용 {when}" if when else ""))
+        self.connected_detail.setText("연결을 다시 확인하려면 [시험 다시 하기], AI 앱에서 말하는 방법은 [사용법 보기]를 누르세요. "
+                                      "이 창을 여는 것만으로 설정이 바뀌거나 앱이 다시 시작되지는 않습니다.")
+
+    def _retest(self) -> None:
+        """A new check on request: needs a NEW tool call after now, exactly like the first connection."""
+        self.started_at = self._now()
+        self._verified = False
+        self._server_loaded = False
+        self.done_steps.discard(STEP_VERIFY)
+        self._goto(STEP_VERIFY)
+
     # ------------------------------------------------------------------ flow
     def start(self) -> None:
         """Detect (unless a detection was passed in), then jump to the first step that is not satisfied yet."""
@@ -2327,7 +2444,13 @@ class AgentSetupWizard(QDialog):
             self.stack.setCurrentIndex(_PAGE_POLICY)
             self._log("blocked", False, "policy")
             return
-        self._goto(self._first_open_step())
+        first = self._first_open_step()
+        if self._start_step is not None:
+            self._goto(self._start_step)
+        elif first == STEP_VERIFY and self._is_connected():
+            self._goto(STEP_CONNECTED)
+        else:
+            self._goto(first)
 
     def _first_open_step(self, start: int = STEP_INSTALL) -> int:
         st = self._status()
@@ -2339,7 +2462,7 @@ class AgentSetupWizard(QDialog):
             elif step == STEP_LOGIN:
                 satisfied = bool(st.logged_in) or st.registered
             else:
-                satisfied = st.registered and not st.stale
+                satisfied = st.registered and not st.stale and not st.missing
             if satisfied:
                 self.done_steps.add(step)
             elif step >= start:
@@ -2352,8 +2475,9 @@ class AgentSetupWizard(QDialog):
         if step != STEP_VERIFY:
             self.verify_timer.stop()
         self.stack.setCurrentIndex(self._page_index(step))
+        self.later_button.setVisible(step != STEP_CONNECTED)  # the summary has its own [닫기]
         for i, label in enumerate(self.step_labels):
-            state = "cur" if i == step else ("done" if i in self.done_steps or i < step else "todo")
+            state = "cur" if i == step else ("done" if i in self.done_steps or i < step or step == STEP_CONNECTED else "todo")
             _set_prop(label, "state", state)
             label.setText(STEP_NAMES[i] + (" ✓" if state == "done" else ""))
         self._say("")
@@ -2366,6 +2490,8 @@ class AgentSetupWizard(QDialog):
             self._enter_register(**kwargs)
         elif step == STEP_VERIFY:
             self._enter_verify()
+        elif step == STEP_CONNECTED:
+            self._enter_connected()
 
     # --- background polling (an install or login done outside the dialog)
     def _poll(self) -> None:
@@ -2458,14 +2584,25 @@ def render_snapshots(out_dir: str | os.PathLike, widths: tuple[int, ...] = (0, 7
                                                   policy=reg.PolicyStatus(False, False)),
         }
         for name, det in scenes.items():
-            store.set_setting(LAST_CLIENT_SETTING, json.dumps({"name": "claude-ai", "version": "1", "at": now.isoformat()})
-                              if name == "page-claude-connected" else None)
+            store.set_setting(LAST_TOOL_CALL_SETTING, json.dumps({"name": "claude-ai", "version": "1", "tool": "today_briefing",
+                                                                  "at": now.isoformat()}) if name == "page-claude-connected" else None)
             for width in widths:
                 page = AgentConnectionPage(store, backend=PreviewBackend(det), runner=InlineRunner(), auto_refresh=False)
                 page.resize(980, 700)
                 page.set_detection(det)
                 save(page, name, width)
                 page.deleteLater()
+
+        # wizard: reopened after a tool call was recorded (summary), and registered but never used (verify, same texts as the first time)
+        store.set_setting(LAST_TOOL_CALL_SETTING, json.dumps({"name": "claude-ai", "version": "1", "tool": "today_briefing",
+                                                              "at": now.isoformat()}))
+        for width in (0, 760):
+            det = make_detection(claude=dict(installed=True, registered=True))
+            wizard = AgentSetupWizard(store, CLAUDE, backend=PreviewBackend(det), runner=InlineRunner(), detection=det)
+            wizard.resize(680, 420)
+            save(wizard, "wizard-connected-summary", width)
+            wizard.deleteLater()
+        store.set_setting(LAST_TOOL_CALL_SETTING, None)
 
         # wizard: install step after the winget failure
         backend = PreviewBackend(make_detection())

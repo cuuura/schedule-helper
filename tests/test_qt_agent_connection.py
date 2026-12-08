@@ -102,8 +102,8 @@ class StatusMappingTests(Base):
             (m.CLAUDE, dict(installed=True), "연결 안 됨", ("connect", "연결하기")),
             (m.CODEX, dict(installed=True, logged_in=True), "연결 안 됨", ("connect", "연결하기")),
             (m.CLAUDE, dict(installed=True, registered=True, stale=True), "연결 안 됨", ("reregister", "다시 등록")),
-            (m.CLAUDE, dict(installed=True, registered=True), "연결됨", ("open", "Claude 열기")),
-            (m.CODEX, dict(installed=True, logged_in=True, registered=True), "연결됨", ("open", "ChatGPT 열기")),
+            (m.CLAUDE, dict(installed=True, registered=True), "확인 필요", ("verify", "연결 확인하기")),
+            (m.CODEX, dict(installed=True, logged_in=True, registered=True), "확인 필요", ("verify", "연결 확인하기")),
             (m.CLAUDE, dict(installed=True, blocked=True), "회사 정책으로 사용할 수 없음", None),
         ]
         for target, kw, chip, primary in cases:
@@ -158,9 +158,14 @@ class StatusMappingTests(Base):
         page, _, _ = self.page(det())
         self.assertEqual(page.status_summary(), "연결 안 됨")
         page.set_detection(det(claude=dict(installed=True, registered=True)))
+        self.assertEqual(page.status_summary(), "연결 확인 필요")  # written, no tool call yet
+        page.store.set_setting("agent.last_tool_call", tool_call("claude-ai", datetime.now(timezone.utc)))
+        page.set_detection(det(claude=dict(installed=True, registered=True)))
         self.assertEqual(page.status_summary(), "Claude 연결됨")
+        page.store.set_setting("agent.last_tool_call", tool_call("codex-mcp-client", datetime.now(timezone.utc)))
         page.set_detection(det(claude=dict(installed=True, registered=True), codex=dict(installed=True, registered=True, logged_in=True)))
-        self.assertEqual(page.status_summary(), "Claude·ChatGPT(Codex) 연결됨")
+        self.assertEqual(page.status_summary(), "ChatGPT(Codex) 연결됨")  # Claude has no tool call of its own on record
+        page.store.set_setting("agent.last_tool_call", None)
         page.set_detection(det(claude=dict(installed=True, blocked=True), codex=dict(blocked=True)))
         self.assertEqual(page.status_summary(), "사용할 수 없음")
 
@@ -179,11 +184,22 @@ class PageTests(Base):
             self.assertFalse(card.reregister.isVisibleTo(page) or card.disconnect_button.isVisibleTo(page))
 
     def test_connected_card_shows_secondary_actions(self):
-        page, _, _ = self.page(self.det(claude=dict(installed=True, registered=True)))
+        page, _, _ = self.page(self.det(claude=dict(installed=True, registered=True)),
+                               store=MemStore(**{"agent.last_tool_call": tool_call("claude-ai", datetime.now(timezone.utc))}))
         card = page.cards[self.m.CLAUDE]
+        self.assertEqual(card.chip.text(), "연결됨")
         self.assertEqual(card.primary.text(), "Claude 열기")
+        self.assertTrue(card.guide.isVisibleTo(page))
         self.assertTrue(card.reregister.isVisibleTo(page))
         self.assertTrue(card.disconnect_button.isVisibleTo(page))
+
+    def test_registered_without_tool_call_is_not_called_connected(self):
+        page, _, _ = self.page(self.det(claude=dict(installed=True, registered=True)))
+        card = page.cards[self.m.CLAUDE]
+        self.assertEqual(card.chip.text(), "확인 필요")
+        self.assertEqual(card.primary.text(), "연결 확인하기")
+        self.assertFalse(card.guide.isVisibleTo(page))
+        self.assertIn("아직 사용 기록 없음", card.detail.text())
 
     def test_policy_blocked_card_has_no_buttons(self):
         page, _, _ = self.page(self.det(claude=dict(installed=True, blocked=True), policy=self.reg.PolicyStatus(False, False)))
@@ -234,10 +250,37 @@ class PageTests(Base):
         class FakeDialog(self.m.QDialog):
             connection_changed = self.m.Signal()
         page, backend, _ = self.page(self.det(claude=dict(installed=True, registered=True, running=True)),
-                                     wizard_factory=lambda t: opened.append(t) or FakeDialog())
+                                     wizard_factory=lambda t, **kw: opened.append((t, kw)) or FakeDialog())
         page.cards[self.m.CLAUDE].reregister.click()
-        self.assertEqual(opened, [self.m.CLAUDE])
+        self.assertEqual(opened, [(self.m.CLAUDE, {"start_step": self.m.STEP_REGISTER})])
         self.assertFalse([c for c in backend.calls if c[0] == "register"])
+
+    def test_reregister_codex_while_running_also_asks_in_the_wizard(self):
+        opened = []
+
+        class FakeDialog(self.m.QDialog):
+            connection_changed = self.m.Signal()
+        page, backend, _ = self.page(self.det(codex=dict(installed=True, logged_in=True, registered=True, running=True)),
+                                     wizard_factory=lambda t, **kw: opened.append((t, kw)) or FakeDialog())
+        page.cards[self.m.CODEX].reregister.click()
+        self.assertEqual(opened, [(self.m.CODEX, {"start_step": self.m.STEP_REGISTER})])
+        self.assertFalse([c for c in backend.calls if c[0] == "register"])  # never rewritten under a running app without the restart question
+
+    def test_disconnect_forgets_the_old_tool_call_of_that_ai(self):
+        now = datetime.now(timezone.utc)
+        store = MemStore(**{"agent.last_tool_call": tool_call("claude-ai", now), "agent.last_client": last_client("claude-ai", now)})
+        page, backend, _ = self.page(self.det(claude=dict(installed=True, registered=True)), store=store)
+        card = page.cards[self.m.CLAUDE]
+        card.disconnect_button.click()
+        self.child(card, "confirmDisconnect").click()
+        self.assertIsNone(store.get_setting("agent.last_tool_call"))
+        self.assertIsNone(store.get_setting("agent.last_client"))
+        store.set_setting("agent.last_tool_call", tool_call("codex-mcp-client", now))  # another AI's record stays
+        page.set_detection(self.det(claude=dict(installed=True, registered=True), codex=dict(installed=True, registered=True, logged_in=True)))
+        card = page.cards[self.m.CLAUDE]
+        card.disconnect_button.click()
+        self.child(card, "confirmDisconnect").click()
+        self.assertIsNotNone(store.get_setting("agent.last_tool_call"))
 
     def test_approval_setting_persists_and_defaults_to_approve(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -305,6 +348,7 @@ class PageTests(Base):
     def test_show_event_refreshes_and_ui_does_not_block_on_slow_detection(self):
         gate = []
         backend = self.m.PreviewBackend(self.det(claude=dict(installed=True, registered=True)))
+        store = MemStore(**{"agent.last_tool_call": tool_call("claude-ai", datetime.now(timezone.utc))})
         original = backend.detect
 
         def slow():
@@ -312,7 +356,7 @@ class PageTests(Base):
                 time.sleep(0.01)
             return original()
         backend.detect = slow
-        page = self.m.AgentConnectionPage(MemStore(), backend=backend, auto_refresh=True)  # ThreadRunner
+        page = self.m.AgentConnectionPage(store, backend=backend, auto_refresh=True)  # ThreadRunner
         self.cleanup.append(page)
         start = time.monotonic()
         page.show()  # returns at once although detection waits
@@ -383,7 +427,7 @@ class FakeProc:
 class CodexCardTests(Base):
     def test_codex_open_action_uses_the_codex_new_thread_link(self):
         det = self.det(codex=dict(installed=True, logged_in=True, registered=True))
-        page, backend, _ = self.page(det)
+        page, backend, _ = self.page(det, store=MemStore(**{"agent.last_tool_call": tool_call("codex-mcp-client", datetime.now(timezone.utc))}))
         page.cards[self.m.CODEX].primary.click()
         self.assertEqual(backend.opened[-1], "codex://new")
         self.assertNotIn(("launch", "codex"), backend.calls)
@@ -923,7 +967,7 @@ class WizardRegisterTests(Base):
         wiz.register_rows[0].button.click()
         self.assertIn(("register", "codex", "toml", "prompt"), backend.calls)
         self.assertEqual(wiz.step, self.m.STEP_VERIFY)
-        self.assertIn("완전히 종료", wiz.verify_hint.text())
+        self.assertNotIn("완전히 종료", wiz.verify_hint.text())  # the app was not running: it reads the entry when it starts
 
 
 class WizardVerifyTests(Base):
@@ -959,7 +1003,8 @@ class WizardVerifyTests(Base):
         m = self.m
         now = datetime.now(timezone.utc)
         store = MemStore(**{"agent.last_tool_call": tool_call("claude-ai", now - timedelta(hours=1))})
-        wiz, backend, _ = self.at_verify(store=store)
+        wiz, backend, _ = self.wizard(detection=self.det(claude=dict(installed=True, registered=True)), store=store,
+                                      start_step=m.STEP_VERIFY)
         wiz.tick_verify()
         self.assertEqual(wiz.step, m.STEP_VERIFY)  # old record: ignored
         store.set_setting("agent.last_tool_call", tool_call("codex-mcp-client", now + timedelta(seconds=5)))
@@ -1237,11 +1282,235 @@ class WizardCommonTests(Base):
         self.assertEqual(wiz.step, self.m.STEP_LOGIN)
 
 
+class ReopenTests(Base):
+    """First connection vs reopen (docs/qa/MCP-CONNECTION-UI.md RO-01..RO-10): the same state opens the same step with the same texts."""
+    CLIENT = {"claude_desktop": "claude-ai", "codex": "codex-mcp-client"}
+    UNSAFE = ("register", "quit", "quit_codex", "launch", "install")
+
+    def detection(self, target, **kw):
+        if target == "claude_desktop":
+            return self.det(claude=dict(installed=True, **kw))
+        return self.det(codex=dict(installed=True, logged_in=True, **kw))
+
+    def used_store(self, target, hours=3):
+        return MemStore(**{"agent.last_tool_call": tool_call(self.CLIENT[target], datetime.now(timezone.utc) - timedelta(hours=hours))})
+
+    def buttons(self, wiz):
+        return [b.text() for b in wiz.findChildren(QPushButton) if b.isVisibleTo(wiz) and b.text()]
+
+    def marks(self, wiz):
+        return [label.text() for label in wiz.step_labels]
+
+    def untouched(self, backend):
+        self.assertFalse([c for c in backend.calls if c[0] in self.UNSAFE], backend.calls)
+
+    # RO-01
+    def test_reopen_when_connected_shows_the_summary_without_retest_or_restart_text(self):
+        m = self.m
+        for target in (m.CLAUDE, m.CODEX):
+            for running in (False, True):
+                wiz, backend, _ = self.wizard(target, detection=self.detection(target, registered=True, running=running),
+                                              store=self.used_store(target))
+                self.assertEqual(wiz.step, m.STEP_CONNECTED, (target, running))
+                self.assertEqual(self.marks(wiz), [n + " ✓" for n in m.STEP_NAMES], target)
+                self.assertIn("마지막 사용 ", wiz.connected_hint.text())
+                self.assertEqual(self.buttons(wiz)[:3], ["시험 다시 하기", "사용법 보기", "닫기"], target)
+                self.assertIn("문제 보고 복사", self.buttons(wiz))
+                self.assertNotIn("나중에", self.buttons(wiz))
+                self.assertNotIn("종료", wiz.connected_hint.text() + wiz.connected_detail.text())
+                self.assertFalse(wiz.verify_timer.isActive())
+                self.assertNotIn(("self_check",), backend.calls)  # no forced re-test
+                self.assertEqual(backend.restart_checks, [])
+                self.untouched(backend)
+
+    # RO-02
+    def test_summary_buttons_retest_usage_and_close(self):
+        m = self.m
+        now = datetime.now(timezone.utc)
+        for target in (m.CLAUDE, m.CODEX):
+            store = self.used_store(target)
+            wiz, backend, _ = self.wizard(target, detection=self.detection(target, registered=True), store=store)
+            wiz.show_usage_button.click()
+            self.assertEqual(wiz.step, m.STEP_USAGE)
+            wiz2, backend2, _ = self.wizard(target, detection=self.detection(target, registered=True), store=store)
+            wiz2.retest_button.click()
+            self.assertEqual(wiz2.step, m.STEP_VERIFY)
+            self.assertEqual(wiz2.step_labels[m.STEP_VERIFY].text(), m.STEP_NAMES[m.STEP_VERIFY])  # current step, not a check mark
+            self.assertEqual(self.marks(wiz2)[:3], [n + " ✓" for n in m.STEP_NAMES[:3]])
+            wiz2.tick_verify()
+            self.assertEqual(wiz2.step, m.STEP_VERIFY)  # the old record does not count: a NEW tool call is needed
+            store.set_setting("agent.last_tool_call", tool_call(self.CLIENT[target], now + timedelta(seconds=30)))
+            wiz2.tick_verify()
+            self.assertEqual(wiz2.step, m.STEP_USAGE)
+            self.untouched(backend2)
+            wiz3, _, _ = self.wizard(target, detection=self.detection(target, registered=True), store=store)
+            wiz3.connected_close.click()
+            self.assertEqual(wiz3.result(), wiz3.DialogCode.Accepted)
+
+    # RO-03
+    def test_reopen_registered_but_never_used_goes_to_verify_with_the_first_time_texts(self):
+        m = self.m
+        for target in (m.CLAUDE, m.CODEX):
+            wiz, backend, _ = self.wizard(target, detection=self.detection(target, registered=True, running=False))
+            self.assertEqual(wiz.step, m.STEP_VERIFY, target)
+            self.assertEqual(self.marks(wiz), [n + " ✓" for n in m.STEP_NAMES[:3]] + list(m.STEP_NAMES[3:]), target)
+            self.assertEqual(wiz.verify_hint.text(), "먼저 업무 비서 쪽을 점검하고, 이어서 AI 앱에서 시험 대화를 보냅니다.")
+            self.assertEqual(self.buttons(wiz), ["시험 대화 열기" if target == m.CLAUDE else "Codex에서 시험 문장 열기", "문제 보고 복사", "나중에"])
+            self.untouched(backend)
+
+    def test_first_connection_and_reopen_show_the_same_verify_page(self):
+        m = self.m
+        for target in (m.CLAUDE, m.CODEX):
+            wiz, backend, _ = self.wizard(target, detection=self.detection(target, running=False))
+            self.to_register(wiz).register_rows[0].button.click()
+            self.assertEqual(wiz.step, m.STEP_VERIFY)
+            reopened, _, _ = self.wizard(target, detection=self.detection(target, registered=True, running=False))
+            self.assertEqual(reopened.step, m.STEP_VERIFY)
+            self.assertEqual(wiz.verify_hint.text(), reopened.verify_hint.text())
+            self.assertEqual(self.marks(wiz), self.marks(reopened))
+            self.assertEqual(self.buttons(wiz), self.buttons(reopened))
+            self.assertEqual(wiz.ai_row.sub.text(), reopened.ai_row.sub.text())
+
+    def to_register(self, wiz):
+        if wiz.step == self.m.STEP_LOGIN:
+            wiz.logged_in_button.click()
+        self.assertEqual(wiz.step, self.m.STEP_REGISTER)
+        return wiz
+
+    # RO-04
+    def test_restart_hint_only_when_the_running_app_has_not_read_the_entry(self):
+        m = self.m
+        for target in (m.CLAUDE, m.CODEX):
+            hint = m.RESTART_HINTS[target]
+            wiz, backend, _ = self.wizard(target, detection=self.detection(target, registered=True, running=True))
+            self.assertIn(hint, wiz.verify_hint.text(), target)  # running, entry newer than the app (the fake says "needed")
+            self.assertEqual(backend.restart_checks, [(target, True)])
+            backend = self.m.PreviewBackend(self.detection(target, registered=True, running=True))
+            backend.restart_needed_result = False  # the app started after the entry was written
+            wiz, _, _ = self.wizard(target, backend=backend)
+            self.assertNotIn(hint, wiz.verify_hint.text())
+            wiz, backend, _ = self.wizard(target, detection=self.detection(target, registered=True, running=False))
+            self.assertNotIn(hint, wiz.verify_hint.text())  # not running: it reads the entry when it starts
+            self.assertEqual(backend.restart_checks, [])
+
+    def test_no_restart_hint_after_we_restarted_the_app_ourselves(self):
+        m = self.m
+        for target in (m.CLAUDE, m.CODEX):
+            wiz, backend, _ = self.wizard(target, detection=self.detection(target, running=True))
+            self.to_register(wiz).register_rows[0].button.click()
+            self.assertEqual(wiz.step, m.STEP_VERIFY, target)
+            self.assertNotIn(m.RESTART_HINTS[target], wiz.verify_hint.text())
+            self.assertEqual(backend.restart_checks, [])
+
+    def test_restart_rule_compares_the_entry_time_with_the_app_start(self):
+        import os
+        from schedule_helper import agent_registration as reg
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"CODEX_HOME": folder}):
+            config = Path(folder) / "config.toml"
+            config.write_text("", encoding="utf-8")
+            os.utime(config, (1_700_000_100, 1_700_000_100))
+            before = datetime.fromtimestamp(1_700_000_000, timezone.utc)
+            after = datetime.fromtimestamp(1_700_000_200, timezone.utc)
+            with mock.patch.object(reg, "_process_started", return_value=before):
+                self.assertTrue(reg.app_restart_needed("codex", True))    # entry written after the app started
+            with mock.patch.object(reg, "_process_started", return_value=after):
+                self.assertFalse(reg.app_restart_needed("codex", True))   # the app started after the entry
+            with mock.patch.object(reg, "_process_started", return_value=None):
+                self.assertTrue(reg.app_restart_needed("codex", True))    # start unknown: say it
+            with mock.patch.object(reg, "_process_started", side_effect=AssertionError("not running: no probe")):
+                self.assertFalse(reg.app_restart_needed("codex", False))
+            config.unlink()
+            with mock.patch.object(reg, "_process_started", return_value=after):
+                self.assertTrue(reg.app_restart_needed("codex", True))    # file unreadable: say it
+
+    # RO-05
+    def test_reopen_never_registers_restarts_or_launches_on_its_own(self):
+        m = self.m
+        cases = [dict(registered=True), dict(registered=True, running=True), dict(registered=True, stale=True),
+                 dict(registered=True, stale=True, running=True), dict(registered=True, missing=True)]
+        for target in (m.CLAUDE, m.CODEX):
+            for kw in cases:
+                for store in (MemStore(), self.used_store(target)):
+                    wiz, backend, _ = self.wizard(target, detection=self.detection(target, **kw), store=store)
+                    self.untouched(backend)
+                    self.assertFalse(wiz._register_busy)
+
+    def test_stale_or_missing_entry_reopens_at_the_registration_step(self):
+        m = self.m
+        for target in (m.CLAUDE, m.CODEX):
+            for kw in (dict(registered=True, stale=True), dict(registered=True, missing=True)):
+                wiz, backend, _ = self.wizard(target, detection=self.detection(target, **kw), store=self.used_store(target))
+                self.assertEqual(wiz.step, m.STEP_REGISTER, (target, kw))
+                self.assertEqual(self.marks(wiz)[:2], [n + " ✓" for n in m.STEP_NAMES[:2]])
+                self.untouched(backend)
+
+    # RO-06
+    def test_card_actions_open_the_wizard_at_the_matching_step(self):
+        m = self.m
+        for target in (m.CLAUDE, m.CODEX):
+            expected = [
+                (dict(), "install", m.STEP_INSTALL, None),
+                (dict(registered=True), "verify", m.STEP_VERIFY, None),
+                (dict(registered=True), "guide", m.STEP_CONNECTED, "used"),
+            ]
+            for kw, action, step, used in expected:
+                det = self.detection(target, **kw) if action != "install" else self.det()
+                store = self.used_store(target) if used else MemStore()
+                made = []
+                page, _, _ = self.page(det, store=store, wizard_factory=lambda t, **o: made.append(
+                    self.m.AgentSetupWizard(store, t, backend=self.m.PreviewBackend(det), runner=self.m.InlineRunner(),
+                                            detection=det, entry_check_ms=0, **o)) or made[-1])
+                page.cards[target].action.emit(target, action)
+                self.cleanup.append(made[-1])
+                self.assertEqual(made[-1].step, step, (target, action))
+            # the card's primary button and the wizard agree
+            page, _, _ = self.page(self.detection(target, registered=True), store=MemStore())
+            self.assertEqual(page.states[target].primary, ("verify", "연결 확인하기"))
+
+    def test_header_guide_button_opens_the_ai_in_use(self):
+        m = self.m
+        det = self.det(claude=dict(installed=True), codex=dict(installed=True, logged_in=True, registered=True))
+        self.assertEqual(self.page(det)[0].recommended(), m.CLAUDE)  # installed first
+        page, _, _ = self.page(det)
+        self.assertEqual(page.guide_target(), m.CODEX)  # registered, waiting for its check
+        page, _, _ = self.page(det, store=self.used_store(m.CODEX))
+        self.assertEqual(page.guide_target(), m.CODEX)
+        det2 = self.det(claude=dict(installed=True, registered=True), codex=dict(installed=True, logged_in=True, registered=True))
+        store = MemStore(**{"agent.last_tool_call": tool_call("claude-ai", datetime.now(timezone.utc))})
+        page, _, _ = self.page(det2, store=store)
+        self.assertEqual(page.guide_target(), m.CLAUDE)  # the latest tool call decides
+        page, _, _ = self.page(self.det())
+        self.assertEqual(page.guide_target(), m.CLAUDE)  # nothing registered: the recommended one
+
+    # RO-07: an app restart is a new page object on the same store and detection: the same answer
+    def test_new_page_after_an_app_restart_shows_the_same_state(self):
+        m = self.m
+        for target in (m.CLAUDE, m.CODEX):
+            for store, chip in ((MemStore(), "확인 필요"), (self.used_store(target), "연결됨")):
+                det = self.detection(target, registered=True)
+                first, _, _ = self.page(det, store=store)
+                second, _, _ = self.page(det, store=store)
+                self.assertEqual((first.cards[target].chip.text(), first.cards[target].detail.text()),
+                                 (second.cards[target].chip.text(), second.cards[target].detail.text()))
+                self.assertEqual(first.cards[target].chip.text(), chip)
+
+    # RO-08
+    def test_claude_login_step_says_what_to_do_when_already_logged_in(self):
+        wiz, _, _ = self.wizard("claude_desktop", detection=self.det(claude=dict(installed=True)))
+        self.assertEqual(wiz.step, self.m.STEP_LOGIN)
+        self.assertIn("이미 로그인되어 있으면", wiz.login_text.text())
+
+    def test_connected_summary_not_shown_for_an_other_ais_tool_call(self):
+        m = self.m
+        wiz, _, _ = self.wizard(m.CODEX, detection=self.detection(m.CODEX, registered=True), store=self.used_store(m.CLAUDE))
+        self.assertEqual(wiz.step, m.STEP_VERIFY)
+
+
 class SnapshotTests(Base):
     def test_render_snapshots_writes_pngs(self):
         with tempfile.TemporaryDirectory() as folder:
             files = self.m.render_snapshots(folder)
-            self.assertEqual(len(files), 14)
+            self.assertEqual(len(files), 16)
             for path in files:
                 self.assertGreater(path.stat().st_size, 2000, path.name)
 
