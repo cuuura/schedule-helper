@@ -349,7 +349,7 @@ class LogImportTests(_Base):
         with patch("schedule_helper.historical_log._run_request", return_value='{"tasks":[]}'):
             with self.assertRaises(ClaudeError):
                 draft_history(LOG)
-        self.assertIsNotNone(claude.session_block_reason())  # a truly malformed reply still stops AI
+        self.assertIsNone(claude.session_block_reason())  # a malformed reply fails only its own request
 
 
 @skipIf(QApplication is None, "PySide6가 필요합니다.")

@@ -178,7 +178,6 @@ class CodexRegistrationTests(unittest.TestCase):
             (notice('item/started', threadId=THREAD, turnId=TURN,
                     item=dict(type='mcpToolCall', id='fixture-private')), 'response_mcp'),
             (dict(id=44, method='fixture-private', params={}), 'response_server_request'),
-            (notice('fixture-private', threadId=THREAD, turnId=TURN), 'response_notification'),
         )
         for event, check in cases:
             pipe = ScriptedPipe(event, item(), complete())
@@ -187,6 +186,85 @@ class CodexRegistrationTests(unittest.TestCase):
             self.assertEqual((failure.exception.code, failure.exception.isolation_check), ('isolation', check))
             self.assertNotIn('fixture-private', str(failure.exception))
             self.assertFalse(any(frame.get('id') == 44 for frame in pipe.sent))
+
+    def test_cr00_remote_control_status_notice_is_explicitly_passive(self):
+        from schedule_helper import codex_registration as adapter
+
+        status = notice('remoteControl/status/changed', status='disabled', serverName='fixture-host',
+                        installationId='fixture-install', environmentId=None)
+        self.assertIn('remoteControl/status/changed', adapter._PASSIVE)
+        for placement in ('before_ack', 'after_ack', 'before_completed'):
+            with self.subTest(placement=placement):
+                pipe = ScriptedPipe(thread_already_open=True)
+                ack = next(pipe.events)
+                pipe.events = iter({'before_ack': (status, ack, item(), complete()),
+                                    'after_ack': (ack, status, item(), complete()),
+                                    'before_completed': (ack, item(), status, complete())}[placement])
+                raw = adapter._read_source_receipt(adapter._JsonLines(pipe, adapter._RegistrationDeadline(3, None)),
+                                                   THREAD, 3, adapter._input_parts(TEXT, ()), lambda: None)
+                self.assertEqual(raw, adapter._fixture_wire_receipt(RECEIPT))
+        broken = dict(method='remoteControl/status/changed', params=['disabled'])
+        with self.assertRaises(adapter.CodexRegistrationError) as failure:
+            adapter._analyze_synthetic(ScriptedPipe(broken, item(), complete()), TEXT)
+        self.assertEqual(failure.exception.code, 'invalid_response')
+
+    def test_cr00_full_0174_stream_with_remote_control_registers(self):
+        from schedule_helper import codex_registration as adapter
+
+        stream = (notice('remoteControl/status/changed', status='disabled', serverName='h', installationId='i',
+                         environmentId=None),
+                  notice('thread/started', thread=dict(id=THREAD)),
+                  notice('turn/started', threadId=THREAD, turn=dict(id=TURN)),
+                  item(), complete())
+        self.assertEqual(adapter._analyze_synthetic(ScriptedPipe(*stream), TEXT), adapter._fixture_wire_receipt(RECEIPT))
+
+    def test_cr01_unknown_notifications_without_id_are_ignored_and_named(self):
+        from schedule_helper import ai_trace
+        from schedule_helper import codex_registration as adapter
+
+        trace = ai_trace.AnalysisTrace('codex')
+        with ai_trace.active(trace):
+            raw = adapter._analyze_synthetic(ScriptedPipe(
+                notice('thread/foo/updated', threadId=THREAD, value='fixture-private'),
+                notice('item/plan/delta', threadId=THREAD, turnId=TURN, delta='fixture-private'),
+                item(), dict(method='mcpServer/startupStatus/updated', params=None),
+                notice('thread/foo/updated', threadId='foreign'), complete()), TEXT)
+        self.assertEqual(raw, adapter._fixture_wire_receipt(RECEIPT))
+        self.assertEqual(trace.ignored, ['thread/foo/updated', 'item/plan/delta', 'mcpServer/startupStatus/updated'])
+        self.assertNotIn('fixture-private', repr(vars(trace)))
+
+    def test_cr02_cr03_unknown_requests_and_risky_methods_still_block(self):
+        from schedule_helper import codex_registration as adapter
+
+        cases = ((dict(id=7, method='thread/foo/updated', params={}), 'response_server_request'),
+                 (dict(id=7, method='remoteControl/status/changed', params={}), 'response_server_request'),
+                 (notice('item/commandExecution/outputDelta', threadId=THREAD), 'response_command'),
+                 (notice('item/fileChange/patchUpdated', threadId=THREAD), 'response_file'),
+                 (notice('item/mcpToolCall/progress', threadId=THREAD), 'response_mcp'),
+                 (notice('account/login/completed'), 'response_account'),
+                 (dict(method=5, params={}), 'response_notification'),
+                 (dict(method='x' * 200, params={}), 'response_notification'))
+        for event, check in cases:
+            with self.subTest(check=check), self.assertRaises(adapter.CodexRegistrationError) as failure:
+                adapter._analyze_synthetic(ScriptedPipe(event, item(), complete()), TEXT)
+            self.assertEqual((failure.exception.code, failure.exception.isolation_check), ('isolation', check))
+
+    def test_cr04_malformed_display_notice_and_warning_still_block(self):
+        from schedule_helper import codex_registration as adapter
+
+        for method in ('turn/moderationMetadata', 'model/verification', 'warning'):
+            with self.subTest(method=method), self.assertRaises(adapter.CodexRegistrationError) as failure:
+                adapter._analyze_synthetic(ScriptedPipe(dict(method=method, params=['x']), item(), complete()), TEXT)
+            self.assertEqual((failure.exception.code, failure.exception.isolation_check),
+                             ('isolation', 'response_notification'))
+
+    def test_cr05_flood_of_unknown_notifications_hits_the_event_limit(self):
+        from schedule_helper import codex_registration as adapter
+
+        pipe = ScriptedPipe(*([notice('thread/foo/updated', threadId=THREAD)] * 12), item(), complete())
+        with patch.object(adapter, '_MAX_EVENTS', 8), self.assertRaises(adapter.CodexRegistrationError) as failure:
+            adapter._analyze_synthetic(pipe, TEXT)
+        self.assertEqual(failure.exception.code, 'invalid_response')
 
     def test_only_verified_disabled_code_mode_notice_can_precede_turn_ack(self):
         from schedule_helper import codex_registration as adapter

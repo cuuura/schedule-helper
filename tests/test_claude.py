@@ -170,11 +170,12 @@ class ClaudeTransportTests(unittest.TestCase):
                 self.assertNotIn("fixture-", str(raised.exception))
                 self.assertFalse(self.marker.exists())
 
-    def test_tool_isolation_blocks_next_workflow_without_sending_source(self):
+    def test_tool_isolation_fails_only_that_request_and_the_next_one_may_run(self):
         self.assert_failure("tool_inventory", "isolation")
-        self.assert_failure("ok", "session_disabled")
         self.assertFalse(self.marker.exists())
-        self.assertIn("수동", claude.session_block_reason())
+        self.assertIsNone(claude.session_block_reason())
+        self.assertTrue(claude.parse_receipt(self.call("ok"))["tasks"])
+        self.assertTrue(self.marker.exists())
 
     def test_isolation_failure_reports_only_the_check_and_keeps_it_visible_until_restart(self):
         cases = {"fixture_control": "initialize_control", "fixture_pending": "pending_requests",
@@ -190,10 +191,8 @@ class ClaudeTransportTests(unittest.TestCase):
                 self.assertEqual((error.code, error.isolation_check), ("isolation", expected))
                 reason = claude.ISOLATION_CHECKS[expected]
                 self.assertIn(reason, str(error))
-                self.assertIn(reason, claude.session_block_reason())
+                self.assertIsNone(claude.session_block_reason())
                 self.assertNotIn("fixture", str(error))
-                self.assertNotIn("fixture", claude.session_block_reason())
-                self.assert_failure("ok", "session_disabled")
                 self.assertFalse(self.marker.exists())
 
     def test_isolation_diagnostic_report_contains_the_check_only(self):
@@ -227,13 +226,13 @@ class ClaudeTransportTests(unittest.TestCase):
         self.assertEqual(len(checks), 3)
         self.assertFalse(self.marker.exists())
 
-    def test_active_schema_failure_blocks_later_workflow(self):
+    def test_active_schema_failure_does_not_block_later_workflow(self):
         with patch.object(claude, "analyze_receipt", return_value="{malformed"):
             with self.assertRaises(claude.ClaudeError) as error:
                 claude.analyze(self.source, self.images)
             self.assertEqual(error.exception.code, "invalid_response")
-        self.assert_failure("ok", "session_disabled")
-        self.assertFalse(self.marker.exists())
+        self.assertIsNone(claude.session_block_reason())
+        self.assertTrue(claude.parse_receipt(self.call("ok"))["tasks"])
 
     def test_limit_and_oversized_output(self):
         self.assert_failure("limit", "limit")
@@ -388,7 +387,7 @@ class ClaudeTransportTests(unittest.TestCase):
     def test_malformed_retry_does_not_make_unsafe_protocol_events_passive(self):
         self.assert_failure("bad_retry", "isolation")
         self.assertFalse(self.marker.exists())
-        self.assertIsNotNone(claude.session_block_reason())
+        self.assertIsNone(claude.session_block_reason())
 
     def test_cancelled_write_does_not_put_payload_on_cli_stdin(self):
         from schedule_helper._claude_process import CliProcess, Deadline, ProcessInterrupted

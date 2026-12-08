@@ -617,9 +617,9 @@ class QuickInputFlows(Harness):
         self.assertIsNone(claude.session_block_reason())
         self.assertEqual(again.results.count(), 1)
 
-    def test_ar04_a_wrong_shape_still_stops_the_session(self):
+    def test_ar04_a_wrong_shape_fails_only_that_request(self):
         self.analyze("공문", '{"tasks":"x"}')
-        self.assertIsNotNone(claude.session_block_reason())
+        self.assertIsNone(claude.session_block_reason())
 
     def test_ar10_review_dialog_shows_the_dropped_time_and_its_evidence(self):
         raw = dict(tasks=[task("도착분 제출", "2026-12-18", "2026-12-18까지", due_time="17:00",

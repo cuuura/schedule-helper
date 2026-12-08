@@ -44,7 +44,7 @@ class SubscribedRegistrationTests(TestCase):
         from test_codex_registration import ScriptedPipe
 
         with TemporaryDirectory() as directory:
-            pipe = ScriptedPipe({"method": "unrecognized", "params": {}}, thread_already_open=True)
+            pipe = ScriptedPipe({"id": 9, "method": "unrecognized", "params": {}}, thread_already_open=True)
             session = (pipe, "synthetic-thread", 3)
             sent = Mock()
             with (patch.object(codex, "_signed_installation", return_value=nullcontext(Path(directory) / "codex.exe")),

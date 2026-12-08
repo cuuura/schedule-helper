@@ -23,6 +23,7 @@ from .deadline_evidence import requires_date_confirmation
 from .transmission import TransmissionError, authorize
 from .desktop_store import MAX_MEMO, MAX_SOURCE_TEXT, _bounded
 from .ai_selection import CLAUDE, CODEX, SELECTION_CHANGED, codex_diagnostic_notice, engine_label, engine_problem, selection_snapshot
+from . import ai_trace
 
 
 def button(label, action, primary=False):
@@ -280,6 +281,7 @@ class _AnalysisAttempt:
     selection: tuple[str | None, str | None]
     habit_defaults: tuple[int | None, str | None, str | None, str | None] | None = None
     source_attempt: threading.Event = field(default_factory=threading.Event)
+    trace: object = None
 
 
 class _SourceLineEdit(QLineEdit):
@@ -589,7 +591,7 @@ class QuickInput(QDialog):
         self.copy_diagnostics.setText("진단 정보 복사됨")
 
     def _report_analysis(self, attempt, status, *, received=False, error=None, registered_count=None):
-        from .ai_diagnostics import record
+        from .ai_diagnostics import record, record_attempt
 
         observed = self.engine is None and attempt.selection[0] in (CLAUDE, CODEX)
         sent = attempt.source_attempt.is_set() if observed else None
@@ -605,7 +607,11 @@ class QuickInput(QDialog):
         record(self.store, attempt.selection[0], "analysis", status=status, phase=phase,
                source_attempted=sent, receipt_received=received,
                cli_version=getattr(error, "cli_version", None), isolation_check=getattr(error, "isolation_check", None),
-               registered_count=registered_count)
+               registered_count=registered_count, rejected_name=attempt.trace.rejected_name)
+        attempt.trace.version(getattr(error, "cli_version", None))
+        attempt.trace.mark("done")
+        record_attempt(self.store, attempt.trace, outcome=status, source_attempted=sent,
+                       isolation_check=getattr(error, "isolation_check", None))
 
     def commit_typed(self):
         text = self.typed.text().strip()
@@ -1478,7 +1484,8 @@ class QuickInput(QDialog):
         from .command_store import registration_review_mode
 
         attempt = self.attempt = _AnalysisAttempt(self.source_id, record["revision"],
-                                                  registration_review_mode(self.store), self.cancel, selection, defaults)
+                                                  registration_review_mode(self.store), self.cancel, selection, defaults,
+                                                  trace=ai_trace.AnalysisTrace(selection[0]))
         self.analyze_button.setEnabled(False)
         self.include_analysis_context.setEnabled(False)
         self.voice_correction.setEnabled(False)
@@ -1498,6 +1505,7 @@ class QuickInput(QDialog):
                 pass
 
         def run():
+            ai_trace.activate(attempt.trace)
             try:
                 if self.engine is None:
                     engine = attempt.selection[0]
@@ -1517,6 +1525,7 @@ class QuickInput(QDialog):
                 raw, message = None, error
             except Exception:
                 raw, message = None, "분석을 완료하지 못했습니다. 원본은 자료함에 보관했습니다."
+            attempt.trace.mark("received")
             try:
                 self.finished_analysis.emit(attempt, raw, message)
             except RuntimeError:
@@ -1585,6 +1594,8 @@ class QuickInput(QDialog):
             added = apply_auto(self.store, source)
             self.reload()
             status = "review_pending" if self.results.count() else "complete"
+            attempt.trace.response(raw, wire=attempt.selection[0] == CODEX)
+            attempt.trace.set_results(registered=added, review=self.results.count())
             self._report_analysis(attempt, status, received=True, registered_count=added)
             self._show_auto_registered(added)
             self.updated.emit()

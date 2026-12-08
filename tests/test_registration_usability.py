@@ -210,7 +210,7 @@ class RegistrationUsabilityTests(TestCase):
             self.assertFalse(dialog.isVisible())
         self.assert_reopened(source_id, title, due, original)
 
-    def test_isolation_failure_keeps_source_and_explains_disabled_analysis(self):
+    def test_isolation_failure_keeps_source_and_explains_the_stopped_request(self):
         notice = "합성 일정 안내\n예비 수강 신청은 2027년 1월 28일부터 29일까지입니다."
         with self.window() as (window, store):
             dialog = self.paste_new_notice(window, notice)
@@ -218,9 +218,9 @@ class RegistrationUsabilityTests(TestCase):
                 self.analyze(dialog)
             self.assertFalse(self.marker.exists())
             self.assertEqual(store.source(dialog.source_id)["input"], notice)
-            self.assertFalse(dialog.analyze_button.isEnabled())
+            self.assertTrue(dialog.analyze_button.isEnabled())
             self.assertTrue(dialog.manual.isEnabled())
-            self.assertIn("다시 열기", dialog.message.text())
+            self.assertIn("도구", dialog.message.text())
             self.assertTrue(dialog.copy_diagnostics.isVisible())
             dialog.copy_diagnostics.click()
             report = self.app.clipboard().text()

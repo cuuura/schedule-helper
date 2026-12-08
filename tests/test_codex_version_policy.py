@@ -288,12 +288,13 @@ class SettingsAndQuickInputTests(TestCase):
         self.assertIn("아직 앱이 검증하지 않은", runtime)
         self.assertNotIn("확인됨", settings.codex_status.text().split("·")[1] if "·" in settings.codex_status.text() else "")
 
-    def test_cv06_session_block_names_the_unverified_version_and_the_failed_check(self):
+    def test_cv06_isolation_failure_names_the_unverified_version_and_the_check_without_blocking_the_session(self):
         session = patch.object(claude, "_SESSION", claude._SessionPolicy())
         session.start()
         self.addCleanup(session.stop)
         claude.disable_ai_for_session("isolation", isolation_check="response_command", engine="codex", cli_version="0.180.0")
-        reason = claude.session_block_reason()
-        self.assertIn("아직 앱이 검증하지 않은", reason)
-        self.assertIn("response_command", reason)
-        self.assertIn("앱을 다시 열기까지", reason)
+        self.assertIsNone(claude.session_block_reason())
+        from schedule_helper.codex_registration import CodexRegistrationError
+
+        message = str(CodexRegistrationError("isolation", isolation_check="response_command", cli_version="0.180.0"))
+        self.assertIn("아직 앱이 검증하지 않은", message)

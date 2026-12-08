@@ -322,14 +322,11 @@ class CodexQuickInputTests(TestCase):
                 with (self._synthetic_capability(),
                       patch.object(codex, "open_registration_session", side_effect=verified) as gateway):
                     self._analyze()
-                    if not failure:
-                        self.dialog.start()
-                        self.assertIsNone(self.dialog.attempt)
                     gateway.assert_called_once()
                 self.assertEqual([frame["method"] for frame in pipe.sent], ["turn/start"])
                 self.assertIn(detail, self.dialog.message.text())
                 self.assertNotIn(private, self.dialog.message.text())
-                self.assertEqual(bool(claude.session_block_reason()), not failure)
+                self.assertIsNone(claude.session_block_reason())
                 self.dialog.copy_diagnostics.click()
                 copied = clipboard.text()
                 self.assertIn(f"[{status}]", copied)
@@ -341,8 +338,9 @@ class CodexQuickInputTests(TestCase):
                     self.assertIn("응답 차단 사유 ·", copied)
                     self.assertIn("[response_command]", copied)
                     self.assertNotIn("로그인", self.dialog.message.text())
-                    self.assertFalse(self.dialog.connection_button.isVisible())
-                    self.assertFalse(self.dialog.analyze_button.isEnabled())
+                    self.assertTrue(self.dialog.analyze_button.isEnabled())
+                    self.assertIn("[response_command]", copied)
+                    self.assertIn("차단한 메시지 · item/commandExecution/requestApproval", copied)
                     self.assertTrue(self.dialog.manual.isEnabled())
                 self.assertNotIn(private, copied)
                 self.assertNotIn(TYPED_PERIOD, copied)
@@ -542,15 +540,15 @@ class CodexQuickInputTests(TestCase):
         self.assertTrue(self.dialog.manual.isEnabled())
         self.assertEqual(self.store.tasks(), [])
 
-    def test_schema_or_protocol_failure_disables_ai_but_preserves_manual_registration(self):
+    def test_schema_or_protocol_failure_fails_only_that_request_and_keeps_manual_registration(self):
         from schedule_helper import claude, codex_registration
 
         with self._synthetic_capability(), patch.object(
             codex_registration, "analyze_receipt", side_effect=codex_registration.CodexRegistrationError("invalid_response")
         ):
             self._analyze()
-            self.assertIsNotNone(claude.session_block_reason())
-            self.assertFalse(self.dialog.analyze_button.isEnabled())
+            self.assertIsNone(claude.session_block_reason())
+            self.assertTrue(self.dialog.analyze_button.isEnabled())
             self.assertTrue(self.dialog.manual.isEnabled())
             self.assertFalse(self.store.tasks())
 

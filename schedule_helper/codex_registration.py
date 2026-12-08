@@ -6,6 +6,7 @@ from collections import deque
 import json
 import math
 
+from . import ai_trace
 from ._claude_process import Deadline, ProcessInterrupted
 from .claude import (
     ClaudeError, INSTRUCTIONS, MAX_IMAGE_TOTAL, MAX_INPUT_CHARS,
@@ -39,8 +40,11 @@ _PASSIVE = {
     'account/updated', 'account/rateLimits/updated', 'thread/started', 'thread/status/changed',
     'thread/tokenUsage/updated', 'turn/started', 'item/reasoning/summaryTextDelta',
     'item/reasoning/summaryPartAdded', 'item/reasoning/textDelta',
+    # Codex 0.174 announces its remote-control state (params: status, serverName, installationId, environmentId).
+    'remoteControl/status/changed',
 }
-_PRELUDE = {'account/updated', 'account/rateLimits/updated', 'thread/started', 'thread/status/changed'}
+_PRELUDE = {'account/updated', 'account/rateLimits/updated', 'thread/started', 'thread/status/changed',
+            'remoteControl/status/changed'}
 _ITEM_EVENTS = {'item/started', 'item/completed'}
 _DISPLAY_NOTICES = {'turn/moderationMetadata', 'model/verification', 'model/safetyBuffering/updated'}
 _NOTIFICATION_TYPES = _PASSIVE | _ITEM_EVENTS | _DISPLAY_NOTICES | {'item/agentMessage/delta', 'turn/completed', 'error', 'warning'}
@@ -121,6 +125,7 @@ def analyze_receipt(text, images=(), *, timeout=150.0, cancel=None, transmission
                                              base_instructions=_REGISTRATION_INSTRUCTIONS,
                                              **profile_options) as (pipe, thread_id, next_request_id):
             observed_version = getattr(pipe, "verified_cli_version", None)
+            ai_trace.version(observed_version)
             if type(next_request_id) is not int or next_request_id <= 0:
                 raise CodexRegistrationError('isolation', isolation_check='response_turn')
             if not callable(transmission_guard):
@@ -338,10 +343,12 @@ def _bounded_text(value):
     return size
 
 
-def _passive_item(value):
+def _passive_item(value, method=None):
     if not isinstance(value, dict) or not isinstance(value.get('type'), str):
         raise CodexRegistrationError('invalid_response')
     if value['type'] not in _PASSIVE_ITEMS:
+        if method and ai_trace.is_name(value['type']):
+            ai_trace.reject(f"{method}:{value['type']}")
         raise CodexRegistrationError('isolation', isolation_check=_REJECTED_ITEMS.get(value['type'], 'response_item'))
     return value
 
@@ -423,6 +430,12 @@ class _JsonLines:
         self.deadline.check()
 
     def receive(self):
+        while True:
+            if (frame := self._receive_one()) is not None:
+                return frame
+
+    def _receive_one(self):
+        """The next frame, or None for an unknown notification that is ignored (and named for diagnostics)."""
         self.deadline.check()
         try:
             raw = self.pipe.read()
@@ -441,28 +454,39 @@ class _JsonLines:
             frame = _read_object(raw, _MAX_FRAME)
         except (ClaudeError, ValueError, TypeError, RecursionError):
             raise CodexRegistrationError('invalid_response') from None
-        if 'method' in frame:
+        if 'method' not in frame:
+            ai_trace.count(ai_trace.RESPONSE)
+        else:
             method = frame['method']
-            if 'id' in frame or not isinstance(method, str) or method not in _NOTIFICATION_TYPES:
+            ai_trace.count(method)
+            if 'id' in frame or not isinstance(method, str) or method in _REJECTED_METHODS:
                 fallback = 'response_server_request' if 'id' in frame else 'response_notification'
                 check = _REJECTED_METHODS.get(method, fallback) if isinstance(method, str) else fallback
+                ai_trace.reject(method)
                 raise CodexRegistrationError('isolation', isolation_check=check)
+            if method not in _NOTIFICATION_TYPES:
+                # A notification the app does not know asks for nothing; only its name is kept.
+                if not ai_trace.is_name(method):
+                    raise CodexRegistrationError('isolation', isolation_check='response_notification')
+                ai_trace.ignore(method)
+                return None
             params = frame.get('params')
             if not isinstance(params, dict):
                 if method in _DISPLAY_NOTICES or method == 'warning':
+                    ai_trace.reject(method)
                     raise CodexRegistrationError('isolation', isolation_check='response_notification')
                 raise CodexRegistrationError('invalid_response')
             if method == 'account/updated':
                 if self.subscription_plan is None or _workspace_routing_plan(params) != self.subscription_plan:
                     raise CodexRegistrationError('isolation', isolation_check='response_account')
             elif method in _ITEM_EVENTS:
-                _passive_item(params.get('item'))
+                _passive_item(params.get('item'), method)
             elif method == 'turn/completed':
                 turn = params.get('turn')
                 if not isinstance(turn, dict) or not isinstance(turn.get('items'), list):
                     raise CodexRegistrationError('invalid_response')
                 for item in turn['items']:
-                    _passive_item(item)
+                    _passive_item(item, method)
         return frame
 
     def request(self, identifier, method, params, pending, *, before_send=None):
@@ -506,6 +530,7 @@ def _read_source_receipt(wire, thread_id, identifier, source, transmission_guard
         if transmission_guard is not None:
             transmission_guard()
         wire.deadline.check()
+        ai_trace.mark('sent')
         if on_source_attempt is not None:
             on_source_attempt()
 
@@ -535,12 +560,19 @@ def _read_turn(wire, thread_id, turn_id, pending):
             # Pinned CLI models can request Code Mode independently of the feature
             # defaults. Consume only the exact notice for our intentionally disabled host.
             if not wire.code_mode_host_disabled or params != {'threadId': thread_id, 'message': _DISABLED_CODE_MODE_WARNING}:
+                ai_trace.reject('warning')
                 raise CodexRegistrationError('isolation', isolation_check='response_notification')
             continue
         if method in _DISPLAY_NOTICES:
             if params.get('threadId') != thread_id or params.get('turnId') != turn_id:
                 raise CodexRegistrationError('isolation', isolation_check='response_turn')
-            if not _has_display_notice_shape(method, params):
+            try:
+                shaped = _has_display_notice_shape(method, params)
+            except CodexRegistrationError:
+                ai_trace.reject(method)
+                raise
+            if not shaped:
+                ai_trace.reject(method)
                 raise CodexRegistrationError('isolation', isolation_check='response_notification')
             continue
         if method in _PASSIVE or params.get('threadId') != thread_id:

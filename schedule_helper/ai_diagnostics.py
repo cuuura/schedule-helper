@@ -6,6 +6,7 @@ import sqlite3
 import sys
 
 from . import __version__
+from .ai_trace import REASONS, SENTINELS, is_name
 from .ai_selection import CLAUDE, CODEX, engine_label, engine_problem
 from .claude import ISOLATION_CHECKS, MESSAGES
 
@@ -106,6 +107,9 @@ def _safe_fields(engine, operation, values):
         fields["source_attempted"] = bool(attempted)
     if type(values.get("receipt_received")) is bool:
         fields["receipt_received"] = values["receipt_received"]
+    rejected_name = values.get("rejected_name")
+    if operation == "analysis" and is_name(rejected_name):
+        fields["rejected_name"] = rejected_name
     registered_count = values.get("registered_count")
     if operation == "analysis" and type(registered_count) is int and 0 <= registered_count <= 20:
         fields["registered_count"] = registered_count
@@ -125,7 +129,7 @@ def _safe_fields(engine, operation, values):
 
 def record(store, engine, operation, *, status, phase=None, cli_version=None, isolation_check=None,
            source_attempted=None, receipt_received=None, metadata_status=None, custom_config_ignored=None,
-           mismatch_fields=None, registered_count=None):
+           mismatch_fields=None, registered_count=None, rejected_name=None):
     """Keep the latest observation and, after a recheck, its last failure."""
     if not _member(engine, _ENGINES) or not _member(operation, _OPERATIONS):
         return False
@@ -134,6 +138,7 @@ def record(store, engine, operation, *, status, phase=None, cli_version=None, is
         "source_attempted": source_attempted, "receipt_received": receipt_received,
         "metadata_status": metadata_status, "custom_config_ignored": custom_config_ignored,
         "mismatch_fields": mismatch_fields, "registered_count": registered_count,
+        "rejected_name": rejected_name,
     })
     if fields["status"] in _NON_FAILURE or (operation == "connection" and "cli_version" not in fields):
         previous = _read(store, engine, operation) or {}
@@ -172,7 +177,7 @@ def _snapshot(engine, operation, values):
 
 def _read(store, engine, operation):
     raw = _setting(store, _key(engine, operation))
-    if not isinstance(raw, str) or len(raw) > 1024:
+    if not isinstance(raw, str) or len(raw) > 2048:
         return None
     try:
         values = json.loads(raw)
@@ -229,6 +234,8 @@ def _describe(provider, operation, label, record, connection_version):
     if (check := record.get("isolation_check")):
         label = "응답 차단 사유" if response_blocked else "격리 확인"
         lines.append(f"  {label} · {_isolation_checks(provider)[check]} [{check}]")
+    if (rejected := record.get("rejected_name")):
+        lines.append(f"  차단한 메시지 · {rejected}")
     if provider == CODEX:
         from .codex import SUPPORTED_VERSION, parse_version, version_problem
 
@@ -277,4 +284,117 @@ def format_report(store, engine=None):
             lines.extend(_operation_report(provider, "registration", _read(store, provider, "registration"), version))
         else:
             lines.append(engine_problem(CODEX))
+    lines.extend(_attempt_report(read_attempts(store), engine))
     return "\n".join(lines) + "\n"
+
+
+_ATTEMPTS_KEY = "ai_diagnostics:v1:attempts"
+MAX_ATTEMPTS = 5
+_PHASE_KEYS = {"preparation": "준비", "response": "응답 수신", "validation": "검증", "total": "전체"}
+
+
+def _count(value, limit=1_000_000):
+    return value if type(value) is int and 0 <= value <= limit else None
+
+
+def _kind(value):
+    return isinstance(value, str) and (is_name(value) or value in SENTINELS)
+
+
+def _safe_attempt(values):
+    if not isinstance(values, dict):
+        return None
+    engine, timestamp = values.get("engine"), values.get("utc")
+    if (not _member(engine, _ENGINES) or not isinstance(timestamp, str) or not _TIMESTAMP.fullmatch(timestamp)
+            or not (outcome := _member(values.get("outcome"), _STATUSES))):
+        return None
+    entry = {"engine": engine, "utc": timestamp, "outcome": outcome}
+    if version := _version(values.get("cli_version")):
+        entry["cli_version"] = version
+    if (check := _member(values.get("isolation_check"), _isolation_checks(engine))):
+        entry["isolation_check"] = check
+    if is_name(values.get("rejected_name")):
+        entry["rejected_name"] = values["rejected_name"]
+    if type(values.get("source_attempted")) is bool:
+        entry["source_attempted"] = values["source_attempted"]
+    durations = values.get("durations")
+    if isinstance(durations, dict):
+        entry["durations"] = {key: ms for key in _PHASE_KEYS if (ms := _count(durations.get(key), 3_600_000)) is not None}
+    counts = values.get("counts")
+    if isinstance(counts, dict):
+        entry["counts"] = {name: n for name, n in list(counts.items())[:24] if _kind(name) and _count(n) is not None}
+    ignored = values.get("ignored")
+    if isinstance(ignored, list):
+        entry["ignored"] = [name for name in ignored[:16] if is_name(name)]
+    rejected = values.get("rejected")
+    if isinstance(rejected, dict):
+        entry["rejected"] = {code: n for code, n in rejected.items()
+                             if code in REASONS.values() and _count(n, 1000) is not None}
+    for key, limit in (("tasks", 1000), ("registered", 20), ("review", 20)):
+        if (number := _count(values.get(key), limit)) is not None:
+            entry[key] = number
+    return entry
+
+
+def read_attempts(store):
+    """The saved analysis attempts, newest first, rebuilt only from finite fields."""
+    raw = _setting(store, _ATTEMPTS_KEY)
+    if not isinstance(raw, str) or len(raw) > 65536:
+        return []
+    try:
+        rows = json.loads(raw)
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(rows, list):
+        return []
+    return [entry for row in rows[:MAX_ATTEMPTS] if (entry := _safe_attempt(row))]
+
+
+def record_attempt(store, trace, *, outcome, isolation_check=None, source_attempted=None):
+    """Keep the last five analysis attempts: names, counts and timings only, never content."""
+    entry = _safe_attempt({
+        "engine": trace.engine, "outcome": outcome, "cli_version": trace.cli_version,
+        "utc": datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
+        "isolation_check": isolation_check, "rejected_name": trace.rejected_name, "source_attempted": source_attempted,
+        "durations": trace.durations(), "counts": dict(trace.counts), "ignored": list(trace.ignored),
+        "rejected": dict(trace.rejected), "tasks": trace.tasks, "registered": trace.registered, "review": trace.review,
+    })
+    if entry is None:
+        return False
+    try:
+        store.set_setting(_ATTEMPTS_KEY, json.dumps([entry, *read_attempts(store)][:MAX_ATTEMPTS],
+                                                    ensure_ascii=False, separators=(",", ":")))
+    except sqlite3.Error:
+        return False
+    return True
+
+
+def _attempt_report(attempts, engine=None):
+    attempts = [entry for entry in attempts if engine is None or entry["engine"] == engine]
+    if not attempts:
+        return []
+    lines = ["", f"최근 분석 시도 (최대 {MAX_ATTEMPTS}회, 최신순 · 메시지 이름과 개수만 기록)"]
+    for number, entry in enumerate(attempts, 1):
+        provider, outcome = entry["engine"], entry["outcome"]
+        summary = _CODEX_STATUSES.get(outcome, _STATUSES[outcome]) if provider == CODEX else _STATUSES[outcome]
+        lines.append(f"{number}. {engine_label(provider)} · {entry['utc']} (UTC) · {summary} [{outcome}]")
+        lines.append(f"   CLI 버전 · {entry.get('cli_version') or _UNOBSERVED}")
+        if "source_attempted" in entry:
+            lines.append(f"   CLI 자료 전송 시도 · {_yes_no(entry['source_attempted'])}")
+        times = " · ".join(f"{label} {entry['durations'][key]}ms" for key, label in _PHASE_KEYS.items()
+                           if key in entry.get("durations", {}))
+        lines.append(f"   단계별 소요 시간 · {times or _UNOBSERVED}")
+        counts = sorted(entry.get("counts", {}).items(), key=lambda pair: (-pair[1], pair[0]))
+        lines.append("   주고받은 메시지 · " + (", ".join(f"{name}×{n}" for name, n in counts) or _UNOBSERVED))
+        if entry.get("ignored"):
+            lines.append("   무시한 알림 · " + ", ".join(entry["ignored"]))
+        if (check := entry.get("isolation_check")):
+            lines.append(f"   차단 사유 · {_isolation_checks(provider)[check]} [{check}]")
+        if entry.get("rejected_name"):
+            lines.append(f"   차단한 메시지 · {entry['rejected_name']}")
+        if "tasks" in entry:
+            rejected = ", ".join(f"{code}×{n}" for code, n in sorted(entry.get("rejected", {}).items()))
+            lines.append(f"   응답 업무 수 · {entry['tasks']}건 · 거부된 항목 · {rejected or '없음'}")
+        if "registered" in entry or "review" in entry:
+            lines.append(f"   자동 등록 · {entry.get('registered', 0)}건 · 확인 대기 · {entry.get('review', 0)}건")
+    return lines

@@ -499,7 +499,7 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
                     self.delete_widget(dialog)
                     self.delete_widget(panel)
 
-    def test_blocked_session_leaves_authentication_and_offline_diagnostics_available(self):
+    def test_stopped_response_does_not_block_other_registration_tests_or_diagnostics(self):
         from schedule_helper import claude
 
         with patch.object(claude, "_SESSION", claude._SessionPolicy()), \
@@ -507,8 +507,7 @@ class SubscriptionProbeDialogTests(unittest.TestCase):
                 patch("schedule_helper.registration_probe.analyze_receipt") as analyze:
             claude.disable_ai_for_session("invalid_response")
             dialog = self.make_dialog()
-            self.assertFalse(dialog.registration.isEnabled())
-            self.assertFalse(dialog.live.isEnabled())
+            self.assertTrue(dialog.registration.isEnabled())
             dialog.auth.click()
             self.wait_for(lambda: dialog._report is not None, dialog)
             self.assertEqual(dialog._report["subscription_check"], "verified")

@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 from threading import Lock
 import unicodedata
 
+from . import ai_trace
 from ._claude_process import CliProcess, Deadline, MAX_LINE, ProcessInterrupted, open_executable
 from ._windows_signer import verify_publisher
 from .deadline_evidence import DETAIL_KEYS, _quote, normalize_details
@@ -161,16 +162,8 @@ class _SessionPolicy:
         self._reason = None
 
     def record_failure(self, code, *, isolation_check=None, engine=None, cli_version=None):
-        if code in ("isolation", "invalid_response"):
-            with self._lock:
-                if self._reason is None:
-                    if engine == "codex":
-                        from .codex_registration import CodexRegistrationError
-
-                        detail = CodexRegistrationError(code, isolation_check=isolation_check, cli_version=cli_version)
-                    else:
-                        detail = ClaudeError(code, isolation_check=isolation_check)
-                    self._reason = f"{detail} 앱을 다시 열기까지 AI 분석은 중단되며 업무는 수동으로 처리할 수 있습니다."
+        """A stopped response fails only its own request; later requests, for either engine, may try again."""
+        return None
 
     def reason(self):
         with self._lock:
@@ -306,6 +299,7 @@ def _guarded(lenient, dropped, reason, build, *, default=None):
         if not lenient:
             raise ClaudeError("invalid_response") from None
         dropped.append(reason)
+        ai_trace.drop(reason)
         return default
 
 
@@ -325,6 +319,7 @@ def parse_receipt(raw, *, lenient=False):
     dropped = []
     if len(tasks) > 20:
         dropped.append("20건 초과")
+        ai_trace.drop("20건 초과")
         tasks = tasks[:20]
     proposals, seen = [], set()
     for task in tasks:
@@ -348,6 +343,7 @@ def parse_receipt(raw, *, lenient=False):
             if not lenient:
                 raise ClaudeError("invalid_response") from None
             dropped.append("형식이 맞지 않는 업무 제안")
+            ai_trace.drop("형식이 맞지 않는 업무 제안")
             continue
         seen.add(key)
         proposal = dict(title=title, due_date=due, date_status=status, date_evidence=evidence)
@@ -411,6 +407,7 @@ def parse_receipt(raw, *, lenient=False):
             if not lenient:
                 raise ClaudeError("invalid_response")
             dropped.append("참고용 안내")
+            ai_trace.drop("참고용 안내")
         else:
             result["no_action_required"] = _text(reply["no_action_required"], 300)
     if dropped:
@@ -595,7 +592,18 @@ def _stream_message(session):
     line = session.read()
     if line is None:
         raise ClaudeError("cli_error")
-    return _read_object(line)
+    message = _read_object(line)
+    ai_trace.count(_kind_name(message))
+    return message
+
+
+def _kind_name(message):
+    """The event type and subtype names only; never any value from the event."""
+    kind, subtype = message.get("type"), message.get("subtype")
+    name = kind if isinstance(kind, str) else "(unknown)"
+    if isinstance(subtype, str):
+        name += "/" + subtype
+    return name if ai_trace.is_name(name) else "(unknown)"
 
 
 def _control(session, command):
@@ -714,6 +722,9 @@ def _turn(session, work, require_inventory, *, allow_unlisted_tools=False):
                 not isinstance(block, dict) or block.get("type") not in ("text", "thinking", "redacted_thinking")
                 for block in content
             ):
+                blocked = next((block.get("type") for block in content if isinstance(block, dict)
+                                and block.get("type") not in ("text", "thinking", "redacted_thinking")), None)                     if isinstance(content, list) else None
+                ai_trace.reject(f"assistant/{blocked}" if isinstance(blocked, str) else "assistant")
                 raise ClaudeError("isolation", isolation_check="tool_event")
             error = message.get("error")
             if error is not None:
@@ -725,6 +736,7 @@ def _turn(session, work, require_inventory, *, allow_unlisted_tools=False):
                 raise ClaudeError("isolation", isolation_check="init_event")
             return receipt
         elif not _passive(message, allow_retry=True):
+            ai_trace.reject(_kind_name(message))
             raise ClaudeError("isolation", isolation_check="stream_event")
 
 
@@ -763,7 +775,10 @@ def _restricted_session(command, program, fd, work, deadline, *, instructions):
 
 def _finish_session(session, deadline):
     while (line := session.read()) is not None:
-        if not _passive(_read_object(line)):
+        message = _read_object(line)
+        ai_trace.count(_kind_name(message))
+        if not _passive(message):
+            ai_trace.reject(_kind_name(message))
             raise ClaudeError("isolation", isolation_check="stream_event")
     if session.wait() != 0:
         raise ClaudeError("cli_error")
@@ -788,6 +803,7 @@ def _exchange(command, program, fd, work, text, images, deadline, *, instruction
         if transmission_guard is not None:
             transmission_guard()
         source = _encode(_user(text, images))
+        ai_trace.mark("sent")
         if on_source_attempt is not None:
             on_source_attempt()
         session.send(source)
@@ -824,6 +840,7 @@ def _run_request(text, images, timeout, cancel, instructions, *, required_versio
         _check_policy()
         with _verified_binary(deadline) as (command, program, fd), TemporaryDirectory(prefix="schedule-claude-") as work:
             version = _installed_version(command, program, fd, work, deadline)
+            ai_trace.version(version)
             if required_version is not None and version != required_version:
                 raise ClaudeError("version_changed")
             if version is None:

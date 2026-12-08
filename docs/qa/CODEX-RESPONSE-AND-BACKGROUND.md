@@ -28,3 +28,17 @@
 | BG-06 | 분석 중 같은 자료를 다시 열기 | 진행 상태를 보여 주고 중복 분석을 시작하지 않는다 | Qt |
 | BG-07 | "항상 확인" 모드 | 창은 닫히고, 결과는 확인함으로 간다(자동 등록 없음) | Qt |
 | BG-08 | 회귀 | 전체 회귀, `windows_python.smoke`(승인 흐름은 창을 계속 쓰는 경로로 남겨야 하면 시험을 맞게 고친다), `packaged_ui_smoke.ps1` 흐름·문구, `verify_workspace_reset.py` | 회귀 |
+
+## 실행 기록 (CR)
+
+실행 환경: Windows, Python 3.12(py312direct), 합성 파이프만 사용(실제 모델 호출·로그인 없음). 구현 전에 시험을 먼저 추가해 실패를 확인했다.
+
+| ID | 구현 전 | 구현 후 | 시험 |
+|---|---|---|---|
+| CR-00 | 실패(`remoteControl/status/changed`가 `response_notification`으로 차단) | 통과(정보성, params가 객체가 아니면 `invalid_response`) | `test_cr00_*` |
+| CR-01 | 실패(차단) | 통과(무시하고 이름을 `trace.ignored`에 기록) | `test_cr01_*` |
+| CR-02/03/04 | 통과 | 통과(그대로 차단) | `test_cr02_cr03_*`, `test_cr04_*` |
+| CR-05 | 실패(한도 대신 알림 차단) | 통과(`_MAX_EVENTS` 한도로 `invalid_response`) | `test_cr05_*` |
+| CR-06 | 모르는 이름은 진단에 없음 | `차단한 메시지 · 이름`이 분석 기록과 최근 시도에 표시, Claude는 `system/<subtype>`·`assistant/<block type>` | `tests/test_ai_attempt_diagnostics.py` |
+| CR-07 | 없음 | 최근 5회 시도 기록(엔진·CLI 버전·단계별 ms·메시지 종류별 개수·무시한 알림·차단 사유·응답 업무 수·거부 항목 이유 코드·자동 등록/확인 대기), [진단 정보 복사]에 포함 | 같은 파일 + `test_qt_codex_registration.py` |
+| 세션 차단 해제 | 격리·형식 오류 뒤 앱을 다시 열기까지 두 AI 모두 중단 | 실패한 요청만 실패, 다음 요청은 두 엔진 모두 다시 시도 가능 | 관련 시험 갱신 |
