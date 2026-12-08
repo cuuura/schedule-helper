@@ -1,0 +1,2253 @@
+"""Settings page "AI 연결" and the AI connection setup wizard (design docs/design/AGENT-MCP.md section 4, step M3).
+
+Standalone widgets: nothing here is wired into the main window yet.  The backend (``agent_registration``) is reached
+only through :class:`Backend`, so tests and snapshots inject fakes (:class:`PreviewBackend`).  Slow work (detection,
+install, registration, self-check) always runs through a runner (:class:`ThreadRunner`) and never blocks the UI.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import quote
+
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QApplication, QBoxLayout, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+    QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+from . import agent_registration as reg
+
+# --- UI helper shim -----------------------------------------------------------------------------------------------
+# ``button`` and ``heading`` live in qt_input.py today and are being moved.  Update ONLY this block when they move.
+try:  # pragma: no cover - depends on where the helpers currently live
+    from .qt_input import button, heading
+except ImportError:  # pragma: no cover
+    def button(label, action, primary=False):
+        widget = QPushButton(label)
+        widget.setProperty("primary", primary)
+        widget.clicked.connect(action)
+        return widget
+
+    def heading(text):
+        label = QLabel(text)
+        label.setObjectName("heading")
+        return label
+# ------------------------------------------------------------------------------------------------------------------
+
+APPROVAL_SETTING = "agent.codex_approval"
+LAST_CLIENT_SETTING = "agent.last_client"
+SELF_CHECK_CLIENT = "schedule-helper-selfcheck"
+EXPECTED_TOOLS = len(reg.MCP_TOOLS)
+VERIFY_SENTENCE = "업무 비서 연결 확인해줘. 오늘 할 일 보여줘"
+CLAUDE, CODEX, CLAUDE_CODE = "claude_desktop", "codex", "claude_code"
+TITLES = {CLAUDE: "Claude", CODEX: "ChatGPT (Codex)", CLAUDE_CODE: "Claude Code"}
+SHORT_TITLES = {CLAUDE: "Claude", CODEX: "ChatGPT(Codex)", CLAUDE_CODE: "Claude Code"}
+POLICY_MESSAGE = "회사 관리 PC라 Claude 연결이 막혀 있습니다. ChatGPT를 쓰거나 IT 담당자에게 문의하세요."
+DOWNLOAD_PAGE = {CLAUDE: "https://claude.com/download", CODEX: "https://chatgpt.com/download"}
+# (text shown, text copied)
+EXAMPLES = (
+    ("업무 비서에 오늘 할 일 보여줘", "업무 비서에 오늘 할 일 보여줘"),
+    ("이 공문 업무 비서에 등록해줘 (공문 붙여넣기)", "이 공문 업무 비서에 등록해줘"),
+    ("업무 비서 입력함 정리해줘", "업무 비서 입력함 정리해줘"),
+)
+CHECKLIST = ("AI 앱을 트레이 아이콘까지 완전히 종료했다가 다시 열었나요?",
+             "AI 앱에 로그인했나요?",
+             "ChatGPT라면 Codex 화면에서 말하고 있나요?",
+             "도구 사용 허용 창이 떴다면 허용했나요?")
+
+STYLE = """
+QLabel#acTitle {font-size:12pt;font-weight:700;color:#172b43;}
+QLabel#acMuted {color:#54667b;font-size:9pt;}
+QLabel#acNote {color:#245c97;font-size:9pt;}
+QLabel#acHint {background:#eef4fc;border:1px solid #c9d9ef;border-radius:6px;padding:8px 10px;color:#1d4a7e;}
+QLabel#acWarn {background:#fff4dc;border:1px solid #e6cf9b;border-radius:6px;padding:8px 10px;color:#6b4700;}
+QFrame#agentCard {background:#fbfcfe;border:1px solid #d0dbe7;border-radius:8px;}
+QFrame#agentCard[recommended="true"] {border:2px solid #7f9cc9;background:#f6f9fd;}
+QFrame#agentCard[blocked="true"] {background:#f1f3f6;}
+QFrame#acPanel {background:#ffffff;border:1px solid #d0dbe7;border-radius:8px;}
+QFrame#acRow {background:#ffffff;border:1px solid #e1e6ee;border-radius:6px;}
+QFrame#acRow[state="current"] {border:1px solid #7f9cc9;background:#f5f8fd;}
+QFrame#acRow[state="failed"] {background:#fdf6f5;}
+QFrame#exRow {background:#f3f6fa;border:1px solid #e1e6ee;border-radius:6px;}
+QLabel#acChip {border-radius:10px;padding:1px 9px;font-size:9pt;font-weight:700;background:#eef0f3;color:#4a5668;}
+QLabel#acChip[kind="ok"] {background:#e1f2e6;color:#175a30;}
+QLabel#acChip[kind="warn"] {background:#fff1d6;color:#7a5000;}
+QLabel#acChip[kind="bad"] {background:#fbe3e1;color:#9a231b;}
+QLabel#acNum {border-radius:11px;background:#eef0f3;color:#4a5668;font-weight:700;font-size:9pt;}
+QFrame#acRow[state="failed"] QLabel#acNum {background:#fbe3e1;color:#9a231b;}
+QFrame#acRow[state="current"] QLabel#acNum {background:#245c97;color:#ffffff;}
+QFrame#acRow[state="done"] QLabel#acNum {background:#e1f2e6;color:#175a30;}
+QLabel#wizStep {color:#54667b;font-size:9pt;border-bottom:3px solid #d9dee6;padding:2px 0 5px;}
+QLabel#wizStep[state="done"] {color:#175a30;border-bottom:3px solid #4c9a66;}
+QLabel#wizStep[state="cur"] {color:#245c97;font-weight:700;border-bottom:3px solid #245c97;}
+QPushButton#acLink {border:0;background:transparent;color:#205889;padding:3px 4px;}
+QPushButton#acLink:hover {text-decoration:underline;}
+QPlainTextEdit#acCode {background:#f7f9fc;border:1px solid #d3dde8;border-radius:6px;font-family:Consolas,'Malgun Gothic',monospace;font-size:9pt;}
+"""
+
+
+# ==================================================================================================================
+# pure helpers
+# ==================================================================================================================
+@dataclass
+class LastClient:
+    name: str
+    at: datetime | None
+    version: str = ""
+
+    @property
+    def family(self) -> str | None:
+        return client_family(self.name)
+
+
+def client_family(name: str | None) -> str | None:
+    """claude-ai / claude-code -> claude_desktop (the "Claude" card); codex-mcp-client -> codex."""
+    text = (name or "").lower()
+    if text.startswith("schedule-helper"):
+        return None
+    if "claude" in text:
+        return CLAUDE
+    if "codex" in text or "chatgpt" in text or "openai" in text:
+        return CODEX
+    return None
+
+
+def parse_last_client(raw: str | None) -> LastClient | None:
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not data.get("name"):
+        return None
+    at = None
+    try:
+        at = datetime.fromisoformat(str(data.get("at", "")))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+    except ValueError:
+        at = None
+    return LastClient(str(data["name"]), at, str(data.get("version", "")))
+
+
+def read_last_client(store: Any) -> LastClient | None:
+    try:
+        return parse_last_client(store.get_setting(LAST_CLIENT_SETTING))
+    except Exception:  # noqa: BLE001 - a settings read must never break the UI
+        return None
+
+
+def format_last_used(at: datetime | None, now: datetime | None = None) -> str:
+    if at is None:
+        return ""
+    local = at.astimezone()
+    today = (now or datetime.now().astimezone()).astimezone()
+    if local.date() == today.date():
+        return f"오늘 {local:%H:%M}"
+    if local.date() == (today - timedelta(days=1)).date():
+        return f"어제 {local:%H:%M}"
+    return f"{local.month}월 {local.day}일 {local:%H:%M}"
+
+
+@dataclass
+class CardState:
+    target: str
+    title: str
+    chip: str
+    kind: str  # ok / warn / bad / no
+    detail: str
+    primary: tuple[str, str] | None  # (action id, label)
+    registered: bool = False
+    stale: bool = False
+    blocked: bool = False
+    installed: bool = False
+
+
+def card_state(target: str, status: reg.TargetStatus, last: LastClient | None = None, now: datetime | None = None) -> CardState:
+    """Status chip, detail line and the one next action of a card (design 4.2 step 1)."""
+    title = TITLES[target]
+    base = dict(target=target, title=title, registered=status.registered, stale=status.stale, blocked=status.blocked,
+                installed=status.installed)
+    short = SHORT_TITLES[target]
+    if status.blocked:
+        return CardState(chip="회사 정책으로 사용할 수 없음", kind="bad", detail=POLICY_MESSAGE, primary=None, **base)
+    if not status.installed:
+        detail = "Claude 앱이 필요합니다." if target == CLAUDE else "ChatGPT 앱의 Codex 화면에서 사용합니다."
+        return CardState(chip="설치 안 됨", kind="no", detail=detail, primary=("install", "설치하고 연결"), **base)
+    bits = ["설치됨"]
+    if target == CODEX and status.logged_in is False:
+        return CardState(chip="로그인 필요", kind="warn", detail="설치됨 · ChatGPT 앱에서 로그인해야 합니다.",
+                         primary=("login", "로그인하기"), **base)
+    if status.logged_in:
+        bits.append("로그인됨")
+    if not status.registered:
+        return CardState(chip="연결 안 됨", kind="no", detail=" · ".join(bits + ["업무 비서와 연결되지 않았습니다"]),
+                         primary=("connect", "연결하기"), **base)
+    if status.stale:
+        return CardState(chip="연결 안 됨", kind="warn", detail=" · ".join(bits + ["등록된 앱 경로가 달라 다시 등록해야 합니다"]),
+                         primary=("reregister", "다시 등록"), **base)
+    mine = last if last is not None and last.family == target else None
+    bits.append(f"마지막 사용 {format_last_used(mine.at, now)}" if mine is not None and mine.at else "아직 사용 기록 없음")
+    return CardState(chip="연결됨", kind="ok", detail=" · ".join(bits), primary=("open", f"{short.split('(')[0]} 열기"), **base)
+
+
+def recommended_target(det: reg.Detection) -> str | None:
+    """The installed (usable) AI first, else Claude; a blocked one is never recommended."""
+    usable = [t for t in (CLAUDE, CODEX) if not getattr(det, t).blocked]
+    if not usable:
+        return None
+    for target in usable:
+        if getattr(det, target).installed:
+            return target
+    return usable[0]
+
+
+def summarize(states: list[CardState]) -> str:
+    connected = [SHORT_TITLES[s.target] for s in states if s.chip == "연결됨"]
+    if connected:
+        return f"{'·'.join(connected)} 연결됨"
+    if states and all(s.blocked for s in states):
+        return "사용할 수 없음"
+    return "연결 안 됨"
+
+
+@dataclass
+class SelfCheck:
+    ok: bool
+    reason: str = ""  # machine code: exe_missing / db_missing / timeout / exited / protocol / tools
+    message_ko: str = ""
+    tools: int = 0
+    detail: str = ""
+
+
+SELF_CHECK_ADVICE = {
+    "exe_missing": "업무 비서 실행 파일을 찾지 못했습니다. 앱을 옮겼거나 지웠다면 연결을 다시 등록하세요.",
+    "db_missing": "업무 DB 파일이 없습니다. 업무 비서를 한 번 실행해 주세요.",
+    "timeout": "응답이 없습니다. 보안 프로그램에서 ScheduleHelper를 허용했는지 확인하세요.",
+    "exited": "서버가 바로 종료됐습니다. 보안 프로그램에서 ScheduleHelper를 허용했는지 확인하세요.",
+    "protocol": "서버 응답이 올바르지 않습니다. 앱을 최신 버전으로 업데이트하세요.",
+    "tools": "도구 목록이 예상과 다릅니다. 앱을 최신 버전으로 업데이트하세요.",
+}
+
+
+def parse_tools_reply(reply: dict | None) -> SelfCheck:
+    """Judge a ``tools/list`` reply: needs ``len(reg.MCP_TOOLS)`` tools."""
+    if not isinstance(reply, dict):
+        return SelfCheck(False, "protocol", SELF_CHECK_ADVICE["protocol"])
+    if "error" in reply:
+        text = str((reply.get("error") or {}).get("message", ""))[:120]
+        return SelfCheck(False, "protocol", f"{SELF_CHECK_ADVICE['protocol']} ({text})", detail=text)
+    tools = ((reply.get("result") or {}).get("tools")) if isinstance(reply.get("result"), dict) else None
+    if not isinstance(tools, list):
+        return SelfCheck(False, "protocol", SELF_CHECK_ADVICE["protocol"])
+    if len(tools) != EXPECTED_TOOLS:
+        return SelfCheck(False, "tools", f"도구 {len(tools)}개 (필요 {EXPECTED_TOOLS}개). {SELF_CHECK_ADVICE['tools']}", len(tools))
+    return SelfCheck(True, "", f"정상 (도구 {len(tools)}개)", len(tools))
+
+
+def _expected_db(db_path: str | os.PathLike | None) -> Path | None:
+    if db_path:
+        return Path(db_path)
+    try:
+        from .working_database import default_database_path, selected_database_path
+        return selected_database_path(default_database_path())
+    except Exception:  # noqa: BLE001 - cannot tell: skip the check
+        return None
+
+
+def run_self_check(command: str, args: list[str], *, timeout: float = 10.0, db_path: str | os.PathLike | None = None,
+                   popen: Callable[..., Any] | None = None) -> SelfCheck:
+    """Spawn the server exactly as the AI app would and do initialize + tools/list (design 4.7 step 1)."""
+    import queue
+    import subprocess
+
+    database = _expected_db(db_path)
+    if database is not None and not database.exists():
+        return SelfCheck(False, "db_missing", SELF_CHECK_ADVICE["db_missing"], detail=str(database))
+    if os.path.isabs(command) and not Path(command).exists():
+        return SelfCheck(False, "exe_missing", SELF_CHECK_ADVICE["exe_missing"], detail=command)
+    try:
+        proc = (popen or subprocess.Popen)([command, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                           stderr=subprocess.PIPE, creationflags=reg._NO_WINDOW)
+    except FileNotFoundError:
+        return SelfCheck(False, "exe_missing", SELF_CHECK_ADVICE["exe_missing"], detail=command)
+    except OSError as error:
+        return SelfCheck(False, "exited", f"{SELF_CHECK_ADVICE['exited']} ({type(error).__name__})", detail=str(error))
+    lines: "queue.Queue[bytes | None]" = queue.Queue()
+    errors: list[bytes] = []
+
+    def pump_out():
+        try:
+            for raw in iter(proc.stdout.readline, b""):
+                lines.put(raw)
+        except Exception:  # noqa: BLE001
+            pass
+        lines.put(None)
+
+    def pump_err():
+        try:
+            for raw in iter(proc.stderr.readline, b""):
+                if sum(map(len, errors)) < 2000:
+                    errors.append(raw)
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.Thread(target=pump_out, daemon=True).start()
+    threading.Thread(target=pump_err, daemon=True).start()
+    deadline = time.monotonic() + timeout
+
+    def send(message: dict) -> None:
+        proc.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
+        proc.stdin.flush()
+
+    def read_reply(want_id: int) -> dict | None | str:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return "timeout"
+            try:
+                raw = lines.get(timeout=left)
+            except queue.Empty:
+                return "timeout"
+            if raw is None:
+                return "exited"
+            try:
+                message = json.loads(raw.decode("utf-8", errors="replace"))
+            except ValueError:
+                continue
+            if isinstance(message, dict) and message.get("id") == want_id:
+                return message
+
+    try:
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+              "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                         "clientInfo": {"name": SELF_CHECK_CLIENT, "version": "1"}}})
+        first = read_reply(1)
+        if first in ("timeout", "exited"):
+            return _self_check_failure(first, errors, timeout)
+        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        second = read_reply(2)
+        if second in ("timeout", "exited"):
+            return _self_check_failure(second, errors, timeout)
+        return parse_tools_reply(second)  # type: ignore[arg-type]
+    except (OSError, ValueError):
+        return _self_check_failure("exited", errors, timeout)
+    finally:
+        try:
+            proc.stdin.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            proc.wait(timeout=2)
+        except Exception:  # noqa: BLE001
+            reg._kill_tree(proc)
+
+
+def _self_check_failure(kind: str, errors: list[bytes], timeout: float) -> SelfCheck:
+    tail = b"".join(errors).decode("utf-8", errors="replace").strip()[-300:]
+    if kind == "timeout":
+        return SelfCheck(False, "timeout", f"{int(timeout)}초 안에 응답이 없습니다. {SELF_CHECK_ADVICE['timeout']}", detail=tail)
+    return SelfCheck(False, "exited", SELF_CHECK_ADVICE["exited"], detail=tail)
+
+
+# ==================================================================================================================
+# backend (injectable) and runners
+# ==================================================================================================================
+class Backend:
+    """Everything the widgets do to the outside world.  Defaults delegate to ``agent_registration``."""
+
+    def __init__(self, explicit_db: str | os.PathLike | None = None):
+        self.explicit_db = str(explicit_db) if explicit_db else None
+
+    def command_args(self) -> tuple[str, list[str]]:
+        return reg.server_entry(self.explicit_db)
+
+    def detect(self) -> reg.Detection:
+        return reg.detect(command_args=self.command_args())
+
+    def register(self, target: str, method: str = "auto", approval: str = "approve") -> reg.RegResult:
+        if target == CLAUDE:
+            return reg.register_claude_desktop_json(self.explicit_db)
+        if target == CODEX:
+            if method == "command":
+                return reg.register_codex_command(approval, self.explicit_db)
+            return reg.register_codex_toml(approval, self.explicit_db)
+        return reg.register_claude_code(self.explicit_db)
+
+    def unregister(self, target: str) -> reg.RegResult:
+        if target == CLAUDE:
+            return reg.unregister_claude_desktop_json()
+        if target == CODEX:
+            return reg.unregister_codex_toml()
+        return reg.unregister_claude_code()
+
+    def install(self, target: str, step: int, cancel: threading.Event | None = None) -> reg.InstallResult:
+        return reg.run_install(target, step, cancel=cancel)
+
+    def self_check(self) -> SelfCheck:
+        command, args = self.command_args()
+        return run_self_check(command, args, db_path=self.explicit_db)
+
+    def quit_claude(self, force: bool = False) -> bool:
+        return reg.quit_claude_desktop(force=force)
+
+    def launch(self, target: str) -> bool:
+        if target == CLAUDE:
+            return reg.launch_claude_desktop()
+        if target == CODEX:
+            try:
+                os.startfile(f"shell:AppsFolder\\{reg.CODEX_FAMILY}!App")  # type: ignore[attr-defined]
+                reg._log("launch_codex", True, "appsfolder")
+                return True
+            except (OSError, AttributeError) as error:
+                reg._log("launch_codex", False, str(error))
+        return False
+
+    def build_mcpb(self) -> Path:
+        return reg.build_mcpb(reg._local_appdata() / "ScheduleHelper" / "mcpb", self.explicit_db)
+
+    def manual(self, target: str, approval: str = "approve") -> reg.ManualGuide:
+        if target == CODEX:
+            return reg.codex_manual(self.explicit_db, approval)
+        if target == CLAUDE_CODE:
+            command, args = self.command_args()
+            text = " ".join(["claude", "mcp", "add", "-s", "user", reg.SERVER_NAME, "--", f'"{command}"', *args])
+            return reg.ManualGuide(text, "", "터미널(PowerShell)에 아래 명령을 붙여 넣어 실행하세요.", {})
+        return reg.claude_desktop_manual(self.explicit_db)
+
+    def report(self, detection: reg.Detection | None) -> str:
+        return reg.setup_report(detection)
+
+    def store_uri(self, target: str) -> str | None:
+        return reg.store_uri(target)
+
+    def download_url(self, target: str) -> str | None:
+        return reg.download_url(target)
+
+    def open_url(self, url: str) -> bool:
+        return QDesktopServices.openUrl(QUrl(url))
+
+    def open_folder(self, path: str | os.PathLike) -> bool:
+        return QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def log(self, event: str, ok: bool | None, detail: str = "") -> None:
+        reg._log(event, ok, detail)
+
+
+class InlineRunner:
+    """Runs jobs immediately on the calling thread (tests)."""
+
+    def run(self, fn: Callable[[], Any], callback: Callable[[Any, BaseException | None], None]) -> None:
+        try:
+            result, error = fn(), None
+        except Exception as exc:  # noqa: BLE001
+            result, error = None, exc
+        callback(result, error)
+
+
+class ThreadRunner(QObject):
+    """Runs jobs on a daemon thread and delivers the callback on the Qt thread that owns the runner."""
+    _finished = Signal(int)
+
+    def __init__(self, parent: QObject | None = None):
+        super().__init__(parent)
+        self._jobs: dict[int, list] = {}
+        self._next = 0
+        self._lock = threading.Lock()
+        self._finished.connect(self._deliver)
+
+    def run(self, fn, callback) -> None:
+        with self._lock:
+            self._next += 1
+            job = self._next
+            self._jobs[job] = [callback, None, None]
+
+        def work():
+            try:
+                outcome = (fn(), None)
+            except Exception as exc:  # noqa: BLE001
+                outcome = (None, exc)
+            with self._lock:
+                if job in self._jobs:
+                    self._jobs[job][1:] = outcome
+            try:
+                self._finished.emit(job)
+            except RuntimeError:  # the runner was destroyed with its window
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    @Slot(int)
+    def _deliver(self, job: int) -> None:
+        with self._lock:
+            entry = self._jobs.pop(job, None)
+        if entry is not None:
+            entry[0](entry[1], entry[2])
+
+
+class PreviewBackend(Backend):
+    """Fake backend for snapshots and tests: nothing touches the machine; every call is recorded in ``calls``."""
+
+    def __init__(self, detection: reg.Detection | None = None):
+        super().__init__(None)
+        self.detection = detection or make_detection()
+        self.calls: list[tuple] = []
+        self.install_results: list[reg.InstallResult] = []
+        self.register_result = reg.RegResult(True, "claude_desktop_json", "연결을 추가했습니다", changed=True)
+        self.register_results: list[reg.RegResult] = []
+        self.unregister_result = reg.RegResult(True, "x", "연결을 지웠습니다", changed=True)
+        self.self_check_result = SelfCheck(True, "", "정상 (도구 11개)", EXPECTED_TOOLS)
+        self.quit_results: list[bool] = [True]
+        self.launch_ok = True
+        self.after_install: reg.Detection | None = None  # detection returned once an install call has happened
+        self.log_lines: list[tuple] = []
+        self.opened: list[str] = []
+
+    def command_args(self):
+        return r"C:\Program Files\ScheduleHelper\ScheduleHelper.exe", ["--mcp"]
+
+    def detect(self):
+        self.calls.append(("detect",))
+        if self.after_install is not None and any(c[0] == "install" for c in self.calls):
+            return self.after_install
+        return self.detection
+
+    def register(self, target, method="auto", approval="approve"):
+        self.calls.append(("register", target, method, approval))
+        return self.register_results.pop(0) if self.register_results else self.register_result
+
+    def unregister(self, target):
+        self.calls.append(("unregister", target))
+        return self.unregister_result
+
+    def install(self, target, step, cancel=None):
+        self.calls.append(("install", target, step))
+        if self.install_results:
+            return self.install_results.pop(0)
+        return reg.InstallResult(True, 0, "", message_ko="설치했습니다")
+
+    def self_check(self):
+        self.calls.append(("self_check",))
+        return self.self_check_result
+
+    def quit_claude(self, force=False):
+        self.calls.append(("quit", force))
+        return self.quit_results.pop(0) if self.quit_results else True
+
+    def launch(self, target):
+        self.calls.append(("launch", target))
+        return self.launch_ok
+
+    def build_mcpb(self):
+        self.calls.append(("mcpb",))
+        return Path(r"C:\Users\me\AppData\Local\ScheduleHelper\mcpb\schedule-helper.mcpb")
+
+    def manual(self, target, approval="approve"):
+        self.calls.append(("manual", target))
+        if target == CODEX:
+            command, args = self.command_args()
+            return reg.ManualGuide(reg.codex_toml_block(command, args, approval), r"C:\Users\me\.codex",
+                                   "설정 > MCP 서버 > 서버 추가에 아래 값을 넣거나, config.toml 끝에 TOML 블록을 붙여 넣으세요.",
+                                   {"이름": reg.SERVER_NAME, "명령": command, "인수": " ".join(args)})
+        return reg.ManualGuide('{\n  "mcpServers": {\n    "schedule-helper": {"command": "..."}\n  }\n}',
+                               r"C:\Users\me\AppData\Roaming\Claude", "붙여 넣을 내용입니다.",
+                               {"파일": r"C:\Users\me\AppData\Roaming\Claude\claude_desktop_config.json"})
+
+    def report(self, detection):
+        self.calls.append(("report",))
+        return "REPORT " + (detection.summary() if detection else "no detection")
+
+    def store_uri(self, target):
+        return reg.store_uri(target)
+
+    def download_url(self, target):
+        return reg.download_url(target)
+
+    def open_url(self, url):
+        self.opened.append(url)
+        return True
+
+    def open_folder(self, path):
+        self.opened.append(str(path))
+        return True
+
+    def log(self, event, ok, detail=""):
+        self.log_lines.append((event, ok, detail))
+
+
+def make_detection(claude: dict | None = None, codex: dict | None = None, claude_code: dict | None = None,
+                   policy: reg.PolicyStatus | None = None, winget: bool = True) -> reg.Detection:
+    return reg.Detection(reg.TargetStatus(CLAUDE, **(claude or {})), reg.TargetStatus(CODEX, **(codex or {})),
+                         reg.TargetStatus(CLAUDE_CODE, **(claude_code or {})), policy or reg.PolicyStatus(), winget)
+
+
+# ==================================================================================================================
+# small widgets
+# ==================================================================================================================
+def _label(text: str = "", name: str | None = None, wrap: bool = True) -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(wrap)
+    label.setTextFormat(Qt.PlainText)
+    if name:
+        label.setObjectName(name)
+    return label
+
+
+def _repolish(widget: QWidget) -> None:
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+    widget.update()
+
+
+def _set_prop(widget: QWidget, name: str, value: Any) -> None:
+    widget.setProperty(name, value)
+    _repolish(widget)
+
+
+def _make_chip() -> QLabel:
+    chip = QLabel("")
+    chip.setObjectName("acChip")
+    chip.setProperty("kind", "no")
+    chip.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+    return chip
+
+
+def copy_to_clipboard(text: str) -> None:
+    QApplication.clipboard().setText(text)
+
+
+def copy_button(get_text: Callable[[], str] | str, label: str = "복사") -> QPushButton:
+    """A button that copies text; it says 복사됨 for a moment."""
+    widget = QPushButton(label)
+    widget.setObjectName("copyButton")
+    timer = QTimer(widget)
+    timer.setSingleShot(True)
+    timer.setInterval(1500)
+    timer.timeout.connect(lambda: widget.setText(label))
+
+    def run():
+        copy_to_clipboard(get_text() if callable(get_text) else get_text)
+        widget.setText("복사됨")
+        timer.start()
+    widget.clicked.connect(run)
+    return widget
+
+
+def _clear_layout(layout) -> None:
+    while layout.count():
+        item = layout.takeAt(0)
+        if item.widget() is not None:
+            item.widget().deleteLater()
+        elif item.layout() is not None:
+            _clear_layout(item.layout())
+
+
+class _AgentCard(QFrame):
+    """One AI app: status chip, detail line, the next action and the two secondary actions."""
+    action = Signal(str, str)  # target, action id
+
+    def __init__(self, target: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.target = target
+        self.setObjectName("agentCard")
+        self.setProperty("recommended", False)
+        self.setProperty("blocked", False)
+        self.state: CardState | None = None
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(8)
+        top = QHBoxLayout()
+        self.title = _label(TITLES[target], "acTitle", wrap=False)
+        self.chip = _make_chip()
+        self.badge = _label("추천", "acNote", wrap=False)
+        top.addWidget(self.title)
+        top.addWidget(self.chip)
+        top.addWidget(self.badge)
+        top.addStretch(1)
+        outer.addLayout(top)
+        self.detail = _label("", "acMuted")
+        outer.addWidget(self.detail)
+        self.note = _label("", "acNote")
+        self.note.hide()
+        outer.addWidget(self.note)
+        self.actions = QWidget()
+        row = QHBoxLayout(self.actions)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.primary = button("", lambda: self._emit_primary(), True)
+        self.reregister = button("다시 등록", lambda: self.action.emit(target, "reregister"))
+        self.disconnect_button = button("연결 해제", lambda: self._ask_disconnect())
+        for widget, name in ((self.primary, "primaryAction"), (self.reregister, "reregisterButton"),
+                             (self.disconnect_button, "disconnectButton")):
+            widget.setObjectName(name)
+        row.addWidget(self.primary)
+        row.addWidget(self.reregister)
+        row.addStretch(1)
+        row.addWidget(self.disconnect_button)
+        outer.addWidget(self.actions)
+        self.confirm = QWidget()
+        crow = QHBoxLayout(self.confirm)
+        crow.setContentsMargins(0, 0, 0, 0)
+        crow.addWidget(_label("이 AI 앱과의 연결을 해제할까요? 다시 연결할 수 있습니다.", "acNote"), 1)
+        self.confirm_yes = button("해제", lambda: self._confirm(True), True)
+        self.confirm_no = button("취소", lambda: self._confirm(False))
+        self.confirm_yes.setObjectName("confirmDisconnect")
+        self.confirm_no.setObjectName("cancelDisconnect")
+        crow.addWidget(self.confirm_yes)
+        crow.addWidget(self.confirm_no)
+        self.confirm.hide()
+        outer.addWidget(self.confirm)
+
+    def apply(self, state: CardState, recommended: bool, busy: bool = False) -> None:
+        self.state = state
+        self.chip.setText(state.chip)
+        _set_prop(self.chip, "kind", state.kind)
+        self.detail.setText(state.detail)
+        self.badge.setVisible(recommended)
+        _set_prop(self, "recommended", recommended)
+        _set_prop(self, "blocked", state.blocked)
+        has_primary = state.primary is not None
+        self.primary.setVisible(has_primary)
+        if state.primary:
+            self.primary.setText(state.primary[1])
+        registered = state.registered and not state.blocked
+        self.reregister.setVisible(registered and not state.stale and not (state.primary and state.primary[0] == "reregister"))
+        self.disconnect_button.setVisible(registered)
+        self.actions.setVisible(has_primary or registered)
+        for widget in (self.primary, self.reregister, self.disconnect_button):
+            widget.setEnabled(not busy)
+        self.confirm.hide()
+        self.actions.setVisible((has_primary or registered))
+
+    def set_note(self, text: str) -> None:
+        self.note.setText(text)
+        self.note.setVisible(bool(text))
+
+    def _emit_primary(self) -> None:
+        if self.state and self.state.primary:
+            self.action.emit(self.target, self.state.primary[0])
+
+    def _ask_disconnect(self) -> None:
+        self.actions.hide()
+        self.confirm.show()
+
+    def _confirm(self, yes: bool) -> None:
+        self.confirm.hide()
+        self.actions.show()
+        if yes:
+            self.action.emit(self.target, "disconnect")
+
+
+class _AltRow(QFrame):
+    """One numbered fallback: number, title (+ small text), status chip, action button."""
+    clicked = Signal(int)
+    LABELS = {"failed": ("실패", "bad"), "done": ("완료", "ok"), "running": ("진행 중", "warn"), "opened": ("열었음", "no")}
+
+    def __init__(self, index: int, title: str, sub: str = "", button_label: str = "진행", parent: QWidget | None = None):
+        super().__init__(parent)
+        self.index = index
+        self.state = "pending"
+        self.setObjectName("acRow")
+        self.setProperty("state", "pending")
+        self.button_label = button_label
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 7, 10, 7)
+        layout.setSpacing(10)
+        self.number = QLabel("①②③④⑤"[index] if index < 5 else str(index + 1))
+        self.number.setObjectName("acNum")
+        self.number.setAlignment(Qt.AlignCenter)
+        self.number.setFixedSize(24, 24)
+        layout.addWidget(self.number, 0, Qt.AlignTop)
+        text = QVBoxLayout()
+        text.setSpacing(1)
+        self.title = _label(title)
+        self.sub = _label(sub, "acMuted")
+        self.sub.setVisible(bool(sub))
+        self.reason = _label("", "acMuted")
+        self.reason.hide()
+        text.addWidget(self.title)
+        text.addWidget(self.sub)
+        text.addWidget(self.reason)
+        layout.addLayout(text, 1)
+        self.status = _make_chip()
+        self.status.hide()
+        layout.addWidget(self.status, 0, Qt.AlignTop)
+        self.button = button(button_label, lambda: self.clicked.emit(self.index))
+        layout.addWidget(self.button, 0, Qt.AlignTop)
+
+    def set_state(self, state: str, reason: str = "", *, primary: bool = False, enabled: bool = True,
+                  label: str | None = None) -> None:
+        self.state = state
+        shown = "current" if (primary and state == "pending") else state
+        _set_prop(self, "state", shown)
+        self.number.setText({"done": "✓", "running": "…"}.get(state, "①②③④⑤"[self.index] if self.index < 5 else str(self.index + 1)))
+        chip = self.LABELS.get(state)
+        self.status.setVisible(chip is not None)
+        if chip:
+            self.status.setText(chip[0])
+            _set_prop(self.status, "kind", chip[1])
+        self.reason.setText(reason)
+        self.reason.setVisible(bool(reason))
+        text = label or (("다시 시도" if state == "failed" else self.button_label))
+        self.button.setText(text)
+        self.button.setProperty("primary", primary)
+        _repolish(self.button)
+        self.button.setEnabled(enabled and state not in ("running", "done"))
+        self.button.setVisible(state != "done")
+
+
+def _scrolling(widget: QWidget) -> QScrollArea:
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    area.setWidget(widget)
+    return area
+
+
+def _set_approval(store: Any, value: str) -> None:
+    if value in reg.APPROVAL_MODES:
+        store.set_setting(APPROVAL_SETTING, value)
+
+
+def get_approval(store: Any) -> str:
+    try:
+        value = store.get_setting(APPROVAL_SETTING, "approve")
+    except Exception:  # noqa: BLE001
+        value = "approve"
+    return value if value in reg.APPROVAL_MODES else "approve"
+
+
+# ==================================================================================================================
+# settings page
+# ==================================================================================================================
+class AgentConnectionPage(QWidget):
+    """Settings > AI 연결 (mockup section 1).
+
+    ``store`` is the DesktopStore (settings ``agent.codex_approval`` and ``agent.last_client``; only touched on the Qt
+    thread).  ``explicit_db`` is the ``--db`` value the app was started with (``agent_registration.explicit_db_from_argv()``),
+    or None for the default workspace; it ends up in the registered server command.
+    """
+    connection_changed = Signal()      # a registration was added, repaired or removed
+    summary_changed = Signal(str)      # new text for the settings category button
+    wizard_opened = Signal(str)        # target
+
+    def __init__(self, store: Any, explicit_db: str | os.PathLike | None = None, *, backend: Backend | None = None,
+                 runner: Any = None, wizard_factory: Callable[..., QDialog] | None = None, parent: QWidget | None = None,
+                 auto_refresh: bool = True):
+        super().__init__(parent)
+        self.setObjectName("agentConnectionPage")
+        self.store = store
+        self.backend = backend or Backend(explicit_db)
+        self.runner = runner or ThreadRunner(self)
+        self._wizard_factory = wizard_factory or self._default_wizard
+        self._auto_refresh = auto_refresh
+        self.detection: reg.Detection | None = None
+        self.states: dict[str, CardState] = {}
+        self._detecting = False
+        self._again = False
+        self._busy = False
+        self._alive = True
+        self.wizard: QDialog | None = None
+        self.setStyleSheet(STYLE)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        content = QWidget()
+        content.setObjectName("page")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(2, 2, 6, 8)
+        layout.setSpacing(12)
+        root.addWidget(_scrolling(content))
+
+        # --- connection panel
+        panel, inner = self._panel()
+        head = QHBoxLayout()
+        head.addWidget(_label("AI 앱과 연결", "acTitle", wrap=False))
+        head.addStretch(1)
+        self.guide_button = button("연결 안내 다시 보기", self._open_guide)
+        self.guide_button.setObjectName("guideButton")
+        self.refresh_button = button("새로 확인", self.refresh)
+        self.refresh_button.setObjectName("refreshButton")
+        head.addWidget(self.refresh_button)
+        head.addWidget(self.guide_button)
+        inner.addLayout(head)
+        inner.addWidget(_label("Claude나 ChatGPT 앱 대화창에서 \"업무 비서\"에게 일을 맡깁니다. 연결은 이 PC 안에서만 이루어지고 "
+                               "업무 비서가 자료를 밖으로 보내지 않습니다.", "acMuted"))
+        self.cards_layout = QBoxLayout(QBoxLayout.LeftToRight)
+        self.cards_layout.setSpacing(12)
+        self.cards = {CLAUDE: _AgentCard(CLAUDE), CODEX: _AgentCard(CODEX)}
+        for card in self.cards.values():
+            card.action.connect(self._on_card_action)
+            self.cards_layout.addWidget(card, 1)
+            card.hide()
+        inner.addLayout(self.cards_layout)
+        self.loading = _label("AI 앱 설치 상태를 확인하는 중…", "acMuted")
+        inner.addWidget(self.loading)
+        self.message = _label("", "acNote")
+        self.message.hide()
+        inner.addWidget(self.message)
+        layout.addWidget(panel)
+
+        # --- examples
+        panel, inner = self._panel()
+        inner.addWidget(_label("이렇게 말해 보세요", "acTitle", wrap=False))
+        self.example_buttons: list[QPushButton] = []
+        for shown, copied in EXAMPLES:
+            row = QFrame()
+            row.setObjectName("exRow")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(10, 5, 8, 5)
+            rl.addWidget(_label(shown), 1)
+            copy = copy_button(copied)
+            self.example_buttons.append(copy)
+            rl.addWidget(copy)
+            inner.addWidget(row)
+        layout.addWidget(panel)
+
+        # --- approval and checks
+        panel, inner = self._panel()
+        head = QHBoxLayout()
+        head.addWidget(_label("AI가 바꿀 때", "acTitle", wrap=False))
+        head.addStretch(1)
+        head.addWidget(_label("ChatGPT(Codex) 등록 시 적용", "acMuted", wrap=False))
+        inner.addLayout(head)
+        row = QHBoxLayout()
+        self.approve_button = QPushButton("묻지 않고 실행 (되돌리기 가능)")
+        self.prompt_button = QPushButton("매번 확인")
+        self.approval_group = QButtonGroup(self)
+        self.approval_group.setExclusive(True)
+        for value, widget, name in (("approve", self.approve_button, "approvalApprove"), ("prompt", self.prompt_button, "approvalPrompt")):
+            widget.setObjectName(name)
+            widget.setCheckable(True)
+            self.approval_group.addButton(widget)
+            widget.clicked.connect(lambda _=False, v=value: self.set_approval(v))
+            row.addWidget(widget)
+        row.addStretch(1)
+        inner.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(_label("연결이 안 되나요?", "acMuted", wrap=False))
+        self.check_button = button("연결 점검", self.run_check)
+        self.check_button.setObjectName("checkButton")
+        self.report_button = button("문제 보고 복사", self.copy_report)
+        self.report_button.setObjectName("reportButton")
+        row.addWidget(self.check_button)
+        row.addWidget(self.report_button)
+        row.addStretch(1)
+        inner.addLayout(row)
+        self.check_result = _label("", "acNote")
+        self.check_result.hide()
+        inner.addWidget(self.check_result)
+        layout.addWidget(panel)
+        layout.addStretch(1)
+        self._sync_approval_buttons()
+        self._relayout()
+
+    # --- construction helpers
+    def _panel(self) -> tuple[QFrame, QVBoxLayout]:
+        panel = QFrame()
+        panel.setObjectName("acPanel")
+        inner = QVBoxLayout(panel)
+        inner.setContentsMargins(14, 12, 14, 12)
+        inner.setSpacing(9)
+        return panel, inner
+
+    def _relayout(self) -> None:
+        wide = self.width() >= 820 or self.width() <= 0
+        self.cards_layout.setDirection(QBoxLayout.LeftToRight if wide else QBoxLayout.TopToBottom)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._relayout()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._auto_refresh:
+            self.refresh()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._alive = False
+        super().closeEvent(event)
+
+    def _guard(self, callback: Callable[[Any, Any], None]) -> Callable[[Any, Any], None]:
+        def run(result, error):
+            if self._alive:
+                callback(result, error)
+        return run
+
+    # --- state
+    def refresh(self) -> None:
+        """Detect in the background; the cards update when it finishes."""
+        if self._detecting:
+            self._again = True
+            return
+        self._detecting = True
+        self.loading.setVisible(self.detection is None)
+        self.refresh_button.setEnabled(False)
+        self.runner.run(self.backend.detect, self._guard(self._on_detected))
+
+    def _on_detected(self, detection: reg.Detection | None, error: BaseException | None) -> None:
+        self._detecting = False
+        self.refresh_button.setEnabled(True)
+        self.loading.hide()
+        if detection is None:
+            self.loading.setText(f"상태를 확인하지 못했습니다 ({type(error).__name__ if error else '알 수 없음'}). [새로 확인]을 눌러 보세요.")
+            self.loading.show()
+        else:
+            self.detection = detection
+            self._apply()
+        if self._again:
+            self._again = False
+            self.refresh()
+
+    def set_detection(self, detection: reg.Detection) -> None:
+        """Show a detection result directly (used by snapshots and tests)."""
+        self.detection = detection
+        self.loading.hide()
+        self._apply()
+
+    def _apply(self) -> None:
+        det = self.detection
+        if det is None:
+            return
+        last = read_last_client(self.store)
+        recommended = recommended_target(det)
+        self.states = {t: card_state(t, getattr(det, t), last) for t in (CLAUDE, CODEX)}
+        for target, card in self.cards.items():
+            card.apply(self.states[target], target == recommended, self._busy)
+            card.show()
+        self.summary_changed.emit(self.status_summary())
+
+    def status_summary(self) -> str:
+        """Short text for the settings category button ("Claude 연결됨", "연결 안 됨" ...)."""
+        if not self.states:
+            return "확인 중"
+        return summarize(list(self.states.values()))
+
+    def recommended(self) -> str | None:
+        return recommended_target(self.detection) if self.detection else None
+
+    # --- actions
+    def _on_card_action(self, target: str, action: str) -> None:
+        if action in ("install", "login", "connect"):
+            self.open_wizard(target)
+        elif action == "open":
+            self._job(lambda: self.backend.launch(target), lambda ok: f"{SHORT_TITLES[target]}을(를) 열었습니다." if ok else f"{SHORT_TITLES[target]}을(를) 열지 못했습니다.", refresh=False)
+        elif action == "reregister":
+            if target == CLAUDE and self.detection is not None and self.detection.claude_desktop.running:
+                self.open_wizard(target)  # registering needs a restart: the wizard asks first
+                return
+            approval = get_approval(self.store)
+            self._job(lambda: self.backend.register(target, "auto", approval), self._reg_message, changed=True)
+        elif action == "disconnect":
+            self._job(lambda: self.backend.unregister(target), self._reg_message, changed=True)
+
+    @staticmethod
+    def _reg_message(result: Any) -> str:
+        return getattr(result, "message_ko", "") or str(result)
+
+    def _job(self, fn: Callable[[], Any], message: Callable[[Any], str], *, changed: bool = False, refresh: bool = True) -> None:
+        self._set_busy(True)
+
+        def done(result, error):
+            self._set_busy(False)
+            if error is not None:
+                self._show_message(f"실패했습니다 ({type(error).__name__})")
+            else:
+                self._show_message(message(result))
+                ok = getattr(result, "ok", True)
+                if changed and ok:
+                    self.connection_changed.emit()
+            if refresh:
+                self.refresh()
+        self.runner.run(fn, self._guard(done))
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        for card in self.cards.values():
+            if card.state is not None:
+                card.apply(card.state, card.property("recommended") is True, busy)
+
+    def _show_message(self, text: str) -> None:
+        self.message.setText(text)
+        self.message.setVisible(bool(text))
+
+    def open_wizard(self, target: str) -> QDialog:
+        dialog = self._wizard_factory(target)
+        self.wizard = dialog
+        if hasattr(dialog, "connection_changed"):
+            dialog.connection_changed.connect(self.connection_changed)
+        dialog.finished.connect(lambda _=0: self.refresh() if self._alive else None)
+        self.wizard_opened.emit(target)
+        dialog.open()
+        return dialog
+
+    def _default_wizard(self, target: str) -> QDialog:
+        return AgentSetupWizard(self.store, target, backend=self.backend, parent=self)
+
+    def _open_guide(self) -> None:
+        target = self.recommended() or CLAUDE
+        self.open_wizard(target)
+
+    # --- approval
+    def approval(self) -> str:
+        return get_approval(self.store)
+
+    def _sync_approval_buttons(self) -> None:
+        current = get_approval(self.store)
+        for value, widget in (("approve", self.approve_button), ("prompt", self.prompt_button)):
+            widget.setChecked(value == current)
+            _set_prop(widget, "primary", value == current)
+
+    def set_approval(self, value: str) -> None:
+        if value not in reg.APPROVAL_MODES:
+            return
+        changed = get_approval(self.store) != value
+        _set_approval(self.store, value)
+        self._sync_approval_buttons()
+        if not changed:
+            return
+        self.backend.log("approval_changed", None, value)
+        codex = self.detection.codex if self.detection else None
+        if codex is not None and codex.registered:
+            label = "매번 확인" if value == "prompt" else "묻지 않고 실행"
+            self._job(lambda: self.backend.register(CODEX, "toml", value),
+                      lambda r: f"ChatGPT(Codex) 연결을 '{label}'으로 다시 등록했습니다." if r.ok else f"다시 등록하지 못했습니다. {r.message_ko}",
+                      changed=True)
+        else:
+            self._show_message("ChatGPT(Codex)를 등록할 때 적용됩니다.")
+
+    # --- checks
+    def run_check(self) -> None:
+        self.check_button.setEnabled(False)
+        self.check_result.setText("업무 비서 자체 점검 중…")
+        self.check_result.show()
+        previous = self._raw_last_client()
+
+        def done(result, error):
+            self.check_button.setEnabled(True)
+            self._restore_last_client(previous)
+            if error is not None or result is None:
+                text = f"점검하지 못했습니다 ({type(error).__name__ if error else '알 수 없음'})"
+            else:
+                text = ("업무 비서 자체 점검: " + result.message_ko) if result.ok else ("업무 비서 자체 점검 실패: " + result.message_ko)
+            self.check_result.setText(text)
+            self.backend.log("page_self_check", bool(result and result.ok), text)
+        self.runner.run(self.backend.self_check, self._guard(done))
+
+    def _raw_last_client(self) -> str | None:
+        try:
+            return self.store.get_setting(LAST_CLIENT_SETTING)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _restore_last_client(self, previous: str | None) -> None:
+        restore_last_client(self.store, previous)
+
+    def copy_report(self) -> None:
+        det = self.detection
+
+        def done(result, error):
+            copy_to_clipboard(result if isinstance(result, str) else f"보고서를 만들지 못했습니다 ({type(error).__name__})")
+            self._show_message("문제 보고 내용을 복사했습니다. 지원 요청에 붙여 넣으세요.")
+        self.runner.run(lambda: self.backend.report(det), self._guard(done))
+
+
+def restore_last_client(store: Any, previous: str | None) -> None:
+    """The server records every client that connects, including our own self-check; put the real value back."""
+    try:
+        current = parse_last_client(store.get_setting(LAST_CLIENT_SETTING))
+        if current is not None and current.name == SELF_CHECK_CLIENT and previous != store.get_setting(LAST_CLIENT_SETTING):
+            store.set_setting(LAST_CLIENT_SETTING, previous)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ==================================================================================================================
+# setup wizard
+# ==================================================================================================================
+STEP_INSTALL, STEP_LOGIN, STEP_REGISTER, STEP_VERIFY, STEP_USAGE = range(5)
+STEP_NAMES = ("① 설치", "② 로그인", "③ 연결 등록", "④ 연결 확인", "⑤ 사용법")
+_PAGE_LOADING, _PAGE_POLICY = 0, 6  # stack index of step n is n + 1
+
+
+def _install_specs(target: str) -> list[dict]:
+    """Design 4.3: the ordered install fallbacks."""
+    if target == CLAUDE:
+        return [dict(kind="auto", step=1, title="자동 설치 (winget)", sub="관리자 권한 없이 설치합니다. 1분쯤 걸립니다.", button="진행"),
+                dict(kind="auto", step=2, title="공식 설치 파일 받아서 실행", sub="claude.ai에서 받은 파일의 서명(Anthropic)을 확인한 뒤 실행합니다.", button="진행"),
+                dict(kind="store", step=0, title="Microsoft Store에서 설치", sub="", button="Store 열기"),
+                dict(kind="manual", step=0, title="직접 설치하기 (안내)", sub="", button="안내 보기")]
+    return [dict(kind="auto", step=1, title="자동 설치 (winget)", sub="관리자 권한 없이 설치합니다. 10초에서 1분쯤 걸립니다.", button="진행"),
+            dict(kind="auto", step=2, title="Microsoft Store 경로로 설치 (winget)", sub="", button="진행"),
+            dict(kind="store", step=0, title="Microsoft Store에서 설치", sub="", button="Store 열기"),
+            dict(kind="manual", step=0, title="직접 설치하기 (안내)", sub="", button="안내 보기")]
+
+
+def _register_specs(target: str) -> list[dict]:
+    """Design 4.5: the ordered registration fallbacks (Claude Code CLI is not a Claude Desktop fallback)."""
+    if target == CLAUDE:
+        return [dict(kind="json", title="설정 파일에 연결 추가", sub="Claude를 한 번 종료했다가 다시 시작합니다. 기존 설정은 백업하고 유지합니다.", button="다시 시작하고 연결"),
+                dict(kind="mcpb", title="Claude 안에서 확장 파일로 설치", sub=".mcpb 파일을 만들어 폴더를 열어 드립니다.", button="파일 만들기"),
+                dict(kind="manual", title="직접 편집 안내", sub="설정 파일에 붙여 넣을 내용을 복사합니다.", button="안내 보기")]
+    if target == CODEX:
+        return [dict(kind="toml", title="설정 파일에 연결 추가", sub="config.toml에 업무 비서 항목만 추가합니다. 기존 설정은 백업하고 유지합니다.", button="연결하기"),
+                dict(kind="command", title="ChatGPT 앱의 등록 명령 사용", sub="앱에 들어 있는 codex 명령으로 등록합니다.", button="진행"),
+                dict(kind="values", title="앱 안에서 서버 추가", sub="설정 > MCP 서버 > 서버 추가에 넣을 값을 복사합니다.", button="값 보기"),
+                dict(kind="manual", title="직접 편집 안내", sub="config.toml 끝에 붙여 넣을 내용을 복사합니다.", button="안내 보기")]
+    return [dict(kind="cli", title="Claude Code 명령으로 등록", sub="claude mcp add 명령을 실행합니다.", button="연결하기"),
+            dict(kind="manual", title="직접 명령 안내", sub="터미널에 붙여 넣을 명령을 복사합니다.", button="안내 보기")]
+
+
+def _install_reason(result: Any) -> str:
+    if result is None:
+        return "예상하지 못한 오류"
+    if getattr(result, "cancelled", False):
+        return "취소했습니다"
+    if getattr(result, "timed_out", False):
+        return "시간이 초과됐습니다"
+    code = getattr(result, "exit_code", None)
+    if code is None:
+        return getattr(result, "message_ko", "") or "실행하지 못했습니다"
+    shown = f"0x{code & 0xFFFFFFFF:X}" if code < 0 or code > 255 else str(code)
+    return f"오류 코드 {shown}"
+
+
+class AgentSetupWizard(QDialog):
+    """AI connection wizard (mockup section 2).  ``target``: "claude_desktop", "codex" (or "claude_code")."""
+    connection_changed = Signal()  # a registration was written (also emitted when the dialog closes after one)
+    verified = Signal(str)         # target connected and seen by the server
+
+    def __init__(self, store: Any, target: str = CLAUDE, *, backend: Backend | None = None, runner: Any = None,
+                 explicit_db: str | os.PathLike | None = None, parent: QWidget | None = None,
+                 detection: reg.Detection | None = None, poll_ms: int = 4000, verify_poll_ms: int = 2000,
+                 verify_timeout_s: float = 180.0, clock: Callable[[], float] = time.monotonic,
+                 now: Callable[[], datetime] | None = None, auto_start: bool = True):
+        super().__init__(parent)
+        if target not in (CLAUDE, CODEX, CLAUDE_CODE):
+            raise ValueError(f"unknown target {target!r}")
+        self.store = store
+        self.target = target
+        self.backend = backend or Backend(explicit_db)
+        self.runner = runner or ThreadRunner(self)
+        self._clock = clock
+        self._now = now or (lambda: datetime.now(timezone.utc))
+        self.started_at = self._now()
+        self.verify_timeout_s = verify_timeout_s
+        self.detection: reg.Detection | None = detection
+        self.step = -1
+        self.done_steps: set[int] = set()
+        self._alive = True
+        self._changed = False
+        self._busy_detect = False
+        self._install_busy = False
+        self._cancel = threading.Event()
+        self._install_cursor = 0
+        self._register_cursor = 0
+        self._register_busy = False
+        self._launched = False
+        self._quit_by_us = False
+        self._verified = False
+        self._wait_t0: float | None = None
+        self._self_ok = False
+        self._previous_last_client: str | None = None
+        self.setObjectName("agentSetupWizard")
+        self.setWindowTitle(f"{SHORT_TITLES[target]} 연결")
+        self.setModal(False)
+        self.setStyleSheet(STYLE)
+        self.resize(680, 640)
+        self.setMinimumWidth(520)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(18, 16, 18, 14)
+        outer.setSpacing(10)
+        self.title = heading(f"{SHORT_TITLES[target]} 연결")
+        self.title.setObjectName("wizardTitle")
+        self.title.setStyleSheet("font-size:16pt;font-weight:700;color:#172b43;")
+        outer.addWidget(self.title)
+        self.stepbar = QWidget()
+        sb = QHBoxLayout(self.stepbar)
+        sb.setContentsMargins(0, 0, 0, 0)
+        sb.setSpacing(4)
+        self.step_labels = []
+        for name in STEP_NAMES:
+            label = QLabel(name)
+            label.setObjectName("wizStep")
+            label.setAlignment(Qt.AlignCenter)
+            label.setProperty("state", "todo")
+            sb.addWidget(label, 1)
+            self.step_labels.append(label)
+        outer.addWidget(self.stepbar)
+        self.stack = QStackedWidget()
+        outer.addWidget(_scrolling(self.stack), 1)
+        self.stack.addWidget(self._build_loading())
+        self.stack.addWidget(self._build_install())
+        self.stack.addWidget(self._build_login())
+        self.stack.addWidget(self._build_register())
+        self.stack.addWidget(self._build_verify())
+        self.stack.addWidget(self._build_usage())
+        self.stack.addWidget(self._build_policy())
+        self.status_line = _label("", "acNote")
+        self.status_line.hide()
+        outer.addWidget(self.status_line)
+        bottom = QHBoxLayout()
+        self.report_button = button("문제 보고 복사", self.copy_report)
+        self.report_button.setObjectName("wizardReport")
+        self.later_button = button("나중에", self.reject)
+        self.later_button.setObjectName("wizardLater")
+        bottom.addWidget(self.report_button)
+        bottom.addStretch(1)
+        bottom.addWidget(self.later_button)
+        outer.addLayout(bottom)
+
+        self.poll_timer = QTimer(self)
+        self.poll_timer.setInterval(poll_ms)
+        self.poll_timer.timeout.connect(self._poll)
+        self.verify_timer = QTimer(self)
+        self.verify_timer.setInterval(verify_poll_ms)
+        self.verify_timer.timeout.connect(self.tick_verify)
+        self.stack.setCurrentIndex(_PAGE_LOADING)
+        if auto_start:
+            self.start()
+
+    # ------------------------------------------------------------------ helpers
+    def _log(self, event: str, ok: bool | None, detail: str = "") -> None:
+        self.backend.log(f"wizard:{self.target}:{event}", ok, detail)
+
+    def _run(self, fn: Callable[[], Any], callback: Callable[[Any, BaseException | None], None]) -> None:
+        def guarded(result, error):
+            if self._alive:
+                callback(result, error)
+        self.runner.run(fn, guarded)
+
+    def _status(self) -> reg.TargetStatus:
+        assert self.detection is not None
+        return getattr(self.detection, self.target)
+
+    def _say(self, text: str) -> None:
+        self.status_line.setText(text)
+        self.status_line.setVisible(bool(text))
+
+    def _approval(self) -> str:
+        return get_approval(self.store)
+
+    def _page_index(self, step: int) -> int:
+        return step + 1
+
+    # ------------------------------------------------------------------ pages
+    def _page(self) -> tuple[QWidget, QVBoxLayout]:
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(0, 2, 6, 2)
+        layout.setSpacing(9)
+        return widget, layout
+
+    def _build_loading(self) -> QWidget:
+        page, layout = self._page()
+        self.loading_label = _label("AI 앱 설치 상태를 확인하는 중…", "acHint")
+        layout.addWidget(self.loading_label)
+        layout.addStretch(1)
+        return page
+
+    def _build_policy(self) -> QWidget:
+        page, layout = self._page()
+        self.policy_label = _label(POLICY_MESSAGE, "acWarn")
+        layout.addWidget(self.policy_label)
+        close = button("닫기", self.reject, True)
+        close.setObjectName("policyClose")
+        layout.addWidget(close, 0, Qt.AlignLeft)
+        layout.addStretch(1)
+        return page
+
+    # --- install
+    def _build_install(self) -> QWidget:
+        page, layout = self._page()
+        self.install_hint = _label("", "acHint")
+        layout.addWidget(self.install_hint)
+        self.install_specs = _install_specs(self.target) if self.target != CLAUDE_CODE else []
+        self.install_rows: list[_AltRow] = []
+        for i, spec in enumerate(self.install_specs):
+            row = _AltRow(i, spec["title"], spec["sub"], spec["button"])
+            row.clicked.connect(self._install_action)
+            layout.addWidget(row)
+            self.install_rows.append(row)
+        self.install_info = _label("", "acHint")
+        self.install_info.hide()
+        layout.addWidget(self.install_info)
+        row = QHBoxLayout()
+        self.install_cancel = button("설치 취소", self.cancel_install)
+        self.install_cancel.setObjectName("installCancel")
+        self.install_cancel.hide()
+        self.installed_button = button("설치했어요", self.recheck_install)
+        self.installed_button.setObjectName("installedButton")
+        row.addWidget(self.install_cancel)
+        row.addStretch(1)
+        row.addWidget(self.installed_button)
+        layout.addLayout(row)
+        layout.addStretch(1)
+        return page
+
+    def _enter_install(self) -> None:
+        det = self.detection
+        if not getattr(self, "_install_inited", False):
+            self._install_inited = True
+            self._install_cursor = 0
+            if det is not None and not det.winget:
+                for i, spec in enumerate(self.install_specs):
+                    if spec["kind"] == "auto" and (spec["step"] == 1 or self.target == CODEX):
+                        self.install_rows[i].set_state("failed", "winget이 없는 PC입니다")
+                        self._install_cursor = max(self._install_cursor, i + 1)
+            self._refresh_install_rows()
+            self.install_hint.setText(f"{SHORT_TITLES[self.target]} 앱이 아직 설치되어 있지 않습니다. 자동으로 설치합니다."
+                                      if self._install_cursor == 0 else "자동 설치(winget)를 쓸 수 없어 다음 방법으로 이어서 설치합니다.")
+            if self._install_cursor == 0:
+                self._run_install(0)
+        self.poll_timer.start()
+
+    def _refresh_install_rows(self) -> None:
+        for i, row in enumerate(self.install_rows):
+            if row.state in ("running", "done"):
+                continue
+            current = i == self._install_cursor
+            state = row.state if row.state in ("failed", "opened") else "pending"
+            row.set_state(state, row.reason.text(), primary=current, enabled=not self._install_busy)
+
+    def _install_action(self, index: int) -> None:
+        if self._install_busy:
+            return
+        spec = self.install_specs[index]
+        kind = spec["kind"]
+        if kind == "auto":
+            self._run_install(index)
+        elif kind == "store":
+            uri = self.backend.store_uri(self.target)
+            ok = bool(uri) and self.backend.open_url(uri)
+            self._log(f"install_store", ok, uri or "")
+            self.install_rows[index].set_state("opened" if ok else "failed", "" if ok else "Store를 열지 못했습니다", primary=True)
+            if not ok:
+                self._install_cursor = index + 1
+            self.install_info.setText("Store에서 설치한 뒤 이 창으로 돌아오면 자동으로 알아차립니다. 안 되면 [설치했어요]를 누르세요.")
+            self.install_info.show()
+            self._refresh_install_rows()
+        else:
+            self._show_manual_install(index)
+
+    def _show_manual_install(self, index: int) -> None:
+        url = DOWNLOAD_PAGE.get(self.target, "")
+        ok = self.backend.open_url(url)
+        self._log("install_manual", ok, url)
+        name = SHORT_TITLES[self.target]
+        self.install_rows[index].set_state("opened", primary=True)
+        self.install_cursor_manual = True
+        self.install_info.setText(f"1. 열린 웹 페이지에서 {name} 설치 파일을 내려받으세요.\n"
+                                  "2. 내려받은 파일을 실행해 설치하세요.\n"
+                                  "3. 설치가 끝나면 이 창의 [설치했어요]를 누르세요.\n"
+                                  "회사 PC라서 설치가 막히면 IT 담당자에게 설치를 요청하세요.")
+        self.install_info.show()
+        self._refresh_install_rows()
+
+    def _run_install(self, index: int) -> None:
+        spec = self.install_specs[index]
+        row = self.install_rows[index]
+        self._install_busy = True
+        self._cancel = threading.Event()
+        cancel = self._cancel
+        row.set_state("running")
+        self.install_cancel.show()
+        self._refresh_install_rows()
+        self._say(f"{spec['title']} 실행 중… 끝날 때까지 이 창을 닫지 마세요.")
+        self._log(f"install_{spec['step']}", None, "start")
+        self._run(lambda: self.backend.install(self.target, spec["step"], cancel),
+                  lambda result, error: self._on_install_done(index, result, error))
+
+    def _on_install_done(self, index: int, result: Any, error: BaseException | None) -> None:
+        row = self.install_rows[index]
+        self._install_busy = False
+        self.install_cancel.hide()
+        self._say("")
+        if error is None and result is not None and result.ok:
+            self._log(f"install_{self.install_specs[index]['step']}", True, "ok")
+            self._run(self.backend.detect, lambda det, err: self._after_install_detect(index, det, err))
+            return
+        reason = _install_reason(result) if error is None else f"예상하지 못한 오류 ({type(error).__name__})"
+        self._log(f"install_{self.install_specs[index]['step']}", False, reason)
+        self._install_failed(index, reason)
+
+    def _install_failed(self, index: int, reason: str) -> None:
+        self.install_rows[index].set_state("failed", reason)
+        self._install_cursor = max(self._install_cursor, index + 1)
+        self._install_cursor = min(self._install_cursor, len(self.install_rows) - 1)
+        self.install_hint.setText(f"{self.install_specs[index]['title']}이(가) 끝나지 않았습니다 · {reason}. 다음 방법으로 이어서 설치할게요.")
+        self._refresh_install_rows()
+
+    def _after_install_detect(self, index: int, det: Any, error: BaseException | None) -> None:
+        if det is not None:
+            self.detection = det
+        if det is not None and self._status().installed:
+            self.install_rows[index].set_state("done")
+            self.done_steps.add(STEP_INSTALL)
+            self._advance_after_install()
+        else:
+            self._install_failed(index, "설치 뒤에도 앱의 실행 파일을 찾지 못했습니다")
+
+    def cancel_install(self) -> None:
+        self._cancel.set()
+        self._log("install_cancel", None, "requested")
+        self._say("설치를 취소하는 중…")
+
+    def recheck_install(self) -> None:
+        self._say("설치된 앱을 확인하는 중…")
+
+        def done(det, error):
+            if det is not None:
+                self.detection = det
+            if det is not None and self._status().installed:
+                self._say("")
+                self._advance_after_install()
+            else:
+                self._say("아직 설치된 앱을 찾지 못했습니다. 설치가 끝난 뒤 다시 눌러 보세요.")
+        self._run(self.backend.detect, done)
+
+    def _advance_after_install(self) -> None:
+        if self.step == STEP_INSTALL:
+            st = self._status()
+            self.done_steps.add(STEP_INSTALL)
+            self._goto(STEP_LOGIN if not (st.registered or st.logged_in) else self._first_open_step(start=STEP_LOGIN))
+
+    # --- login
+    def _build_login(self) -> QWidget:
+        page, layout = self._page()
+        text = ("열린 창에서 로그인하세요. 무료 계정도 됩니다(확인 중). 계정이 없으면 같은 창에서 가입할 수 있습니다.")
+        if self.target == CODEX:
+            text += "\n로그인한 뒤 ChatGPT 앱에서 Codex를 선택하세요. 일반 채팅이 아니라 Codex 화면에서 연결이 동작합니다."
+        self.login_text = _label(text, "acHint")
+        layout.addWidget(self.login_text)
+        self.login_note = _label("로그인을 마치면 아래 [로그인 했어요]를 누르세요." + (" (로그인 파일이 생기면 자동으로 넘어갑니다)" if self.target == CODEX else ""), "acMuted")
+        layout.addWidget(self.login_note)
+        row = QHBoxLayout()
+        self.launch_button = button(f"{SHORT_TITLES[self.target]} 열기", self._launch_app)
+        self.launch_button.setObjectName("launchButton")
+        self.logged_in_button = button("로그인 했어요", lambda: self._login_done(manual=True), True)
+        self.logged_in_button.setObjectName("loggedInButton")
+        row.addWidget(self.launch_button)
+        row.addStretch(1)
+        row.addWidget(self.logged_in_button)
+        layout.addLayout(row)
+        layout.addStretch(1)
+        return page
+
+    def _enter_login(self) -> None:
+        if not self._launched:
+            self._launched = True
+            self._launch_app()
+        self.poll_timer.start()
+
+    def _launch_app(self) -> None:
+        self._log("launch", None, "request")
+        self._run(lambda: self.backend.launch(self.target),
+                  lambda ok, err: self._say("" if ok else f"{SHORT_TITLES[self.target]}을(를) 열지 못했습니다. 시작 메뉴에서 직접 열어 주세요."))
+
+    def _login_done(self, manual: bool = False) -> None:
+        if self.step != STEP_LOGIN:
+            return
+        self._log("login_done", True, "manual" if manual else "auto")
+        self.done_steps.add(STEP_LOGIN)
+        self._goto(STEP_REGISTER)
+
+    # --- register
+    def _build_register(self) -> QWidget:
+        page, layout = self._page()
+        self.register_hint = _label("", "acHint")
+        layout.addWidget(self.register_hint)
+        self.register_specs = _register_specs(self.target)
+        self.register_rows: list[_AltRow] = []
+        for i, spec in enumerate(self.register_specs):
+            row = _AltRow(i, spec["title"], spec["sub"], spec["button"])
+            row.clicked.connect(self._register_action)
+            layout.addWidget(row)
+            self.register_rows.append(row)
+        self.force_box = QFrame()
+        self.force_box.setObjectName("acPanel")
+        fl = QVBoxLayout(self.force_box)
+        self.force_text = _label("Claude가 아직 종료되지 않았습니다. 강제로 종료하면 저장하지 않은 내용이 사라질 수 있습니다. 계속할까요?", "acWarn")
+        fl.addWidget(self.force_text)
+        frow = QHBoxLayout()
+        self.force_yes = button("강제 종료하고 연결", self._force_quit, True)
+        self.force_yes.setObjectName("forceQuit")
+        self.force_no = button("취소", lambda: self.force_box.hide())
+        self.force_no.setObjectName("forceCancel")
+        frow.addWidget(self.force_yes)
+        frow.addWidget(self.force_no)
+        frow.addStretch(1)
+        fl.addLayout(frow)
+        self.force_box.hide()
+        layout.addWidget(self.force_box)
+        if self.target == CODEX:
+            panel = QFrame()
+            panel.setObjectName("acPanel")
+            pl = QVBoxLayout(panel)
+            pl.addWidget(_label("AI가 바꿀 때 (ChatGPT(Codex) 등록에 적용)", "acMuted"))
+            arow = QHBoxLayout()
+            self.wiz_approve = QPushButton("묻지 않고 실행 (되돌리기 가능)")
+            self.wiz_prompt = QPushButton("매번 확인")
+            self.wiz_group = QButtonGroup(self)
+            for value, widget, name in (("approve", self.wiz_approve, "wizApprove"), ("prompt", self.wiz_prompt, "wizPrompt")):
+                widget.setObjectName(name)
+                widget.setCheckable(True)
+                self.wiz_group.addButton(widget)
+                widget.clicked.connect(lambda _=False, v=value: self._wizard_set_approval(v))
+                arow.addWidget(widget)
+            arow.addStretch(1)
+            pl.addLayout(arow)
+            layout.addWidget(panel)
+            self._sync_wizard_approval()
+        self.guide_box = QFrame()
+        self.guide_box.setObjectName("acPanel")
+        self.guide_layout = QVBoxLayout(self.guide_box)
+        self.guide_layout.setSpacing(6)
+        self.guide_box.hide()
+        layout.addWidget(self.guide_box)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.registered_button = button("등록했어요", self._manual_registered, True)
+        self.registered_button.setObjectName("registeredButton")
+        self.registered_button.hide()
+        row.addWidget(self.registered_button)
+        layout.addLayout(row)
+        layout.addStretch(1)
+        return page
+
+    def _sync_wizard_approval(self) -> None:
+        if self.target != CODEX:
+            return
+        current = self._approval()
+        for value, widget in (("approve", self.wiz_approve), ("prompt", self.wiz_prompt)):
+            widget.setChecked(value == current)
+            _set_prop(widget, "primary", value == current)
+
+    def _wizard_set_approval(self, value: str) -> None:
+        _set_approval(self.store, value)
+        self._sync_wizard_approval()
+
+    def _enter_register(self, from_verify: bool = False) -> None:
+        self.poll_timer.stop()
+        self.force_box.hide()
+        self.guide_box.hide()
+        self.registered_button.hide()
+        det = self.detection
+        if not from_verify:
+            self._register_cursor = 0
+            for row in self.register_rows:
+                row.set_state("pending")
+            if self.target == CLAUDE and det is not None:
+                if det.policy.json_blocked:
+                    self.register_rows[0].set_state("failed", "회사 정책으로 막혀 있습니다")
+                    self._register_cursor = 1
+                if det.policy.mcpb_blocked:
+                    self.register_rows[1].set_state("failed", "회사 정책으로 막혀 있습니다")
+                    if self._register_cursor == 1:
+                        self._register_cursor = 2
+        running = bool(self.target == CLAUDE and det is not None and det.claude_desktop.running)
+        if self.target == CLAUDE:
+            self.register_specs[0]["button"] = "다시 시작하고 연결" if running else "연결하기"
+            self.register_rows[0].button_label = self.register_specs[0]["button"]
+            self.register_hint.setText("Claude를 다시 시작해야 연결됩니다. 저장하지 않은 대화가 있으면 먼저 저장하세요." if running
+                                       else "설정 파일에 연결을 추가하고 Claude를 시작합니다.")
+        elif self.target == CODEX:
+            self.register_hint.setText("설정 파일에 연결을 추가합니다. 등록 뒤에는 ChatGPT 앱을 완전히 종료했다가 다시 열어야 적용됩니다.")
+        else:
+            self.register_hint.setText("Claude Code에 연결을 등록합니다. (Claude Desktop에는 영향이 없습니다.)")
+        self._refresh_register_rows()
+
+    def _refresh_register_rows(self) -> None:
+        for i, row in enumerate(self.register_rows):
+            if row.state in ("running", "done"):
+                continue
+            state = "failed" if row.state == "failed" else "pending"
+            row.set_state(state, row.reason.text(), primary=(i == self._register_cursor), enabled=not self._register_busy,
+                          label=None)
+
+    def _register_failed(self, index: int, reason: str) -> None:
+        self._register_busy = False
+        self.register_rows[index].set_state("failed", reason)
+        self._register_cursor = min(max(self._register_cursor, index + 1), len(self.register_rows) - 1)
+        self._say("")
+        self.register_hint.setText(f"{self.register_specs[index]['title']}에 실패했습니다 · {reason}. 다음 방법으로 이어서 해 볼게요.")
+        self._refresh_register_rows()
+
+    def _register_action(self, index: int) -> None:
+        if self._register_busy:
+            return
+        kind = self.register_specs[index]["kind"]
+        self.guide_box.hide()
+        self.registered_button.hide()
+        if kind == "json":
+            self._claude_json_begin(index)
+        elif kind in ("toml", "command", "cli"):
+            self._register_call(index, kind)
+        elif kind == "mcpb":
+            self._register_mcpb(index)
+        elif kind == "values":
+            self._show_values(index)
+        else:
+            self._show_manual(index)
+
+    # automatic registration
+    def _register_call(self, index: int, method: str) -> None:
+        self._register_busy = True
+        self.register_rows[index].set_state("running")
+        self._refresh_register_rows()
+        self._say("연결을 등록하는 중…")
+        approval = self._approval()
+        self._run(lambda: self.backend.register(self.target, method, approval),
+                  lambda result, error: self._on_registered(index, result, error))
+
+    def _on_registered(self, index: int, result: Any, error: BaseException | None) -> None:
+        self._register_busy = False
+        self._say("")
+        if error is not None or result is None:
+            self._log(f"register_{self.register_specs[index]['kind']}", False, f"{type(error).__name__}" if error else "no result")
+            self._register_failed(index, "예상하지 못한 오류")
+        elif not result.ok:
+            self._register_failed(index, result.message_ko or "등록하지 못했습니다")
+        else:
+            self._changed = True
+            self.register_rows[index].set_state("done")
+            self.done_steps.add(STEP_REGISTER)
+            self._register_cursor = index
+            self.connection_changed.emit()
+            self._register_finished(result)
+
+    def _register_finished(self, result: Any) -> None:
+        if self.target == CLAUDE:
+            self._run(lambda: self.backend.launch(CLAUDE),
+                      lambda ok, err: self._goto(STEP_VERIFY))
+        else:
+            self._goto(STEP_VERIFY)
+
+    # Claude Desktop JSON: ask -> quit (graceful) -> [force after a second confirmation] -> write -> relaunch
+    def _claude_json_begin(self, index: int) -> None:
+        self._json_index = index
+        det = self.detection
+        running = bool(det is not None and det.claude_desktop.running)
+        if not running:
+            self._claude_json_write(index)
+            return
+        self._register_busy = True
+        self.register_rows[index].set_state("running")
+        self._refresh_register_rows()
+        self._say("Claude를 종료하는 중…")
+        self._log("quit_claude", None, "graceful")
+        self._run(lambda: self.backend.quit_claude(False), lambda ok, err: self._after_graceful_quit(index, ok, err))
+
+    def _after_graceful_quit(self, index: int, ok: Any, error: BaseException | None) -> None:
+        self._register_busy = False
+        self._say("")
+        if error is None and ok:
+            self._quit_by_us = True
+            self._claude_json_write(index)
+            return
+        self.register_rows[index].set_state("pending")
+        self._refresh_register_rows()
+        self.force_box.show()
+
+    def _force_quit(self) -> None:
+        index = getattr(self, "_json_index", 0)
+        self.force_box.hide()
+        self._register_busy = True
+        self.register_rows[index].set_state("running")
+        self._refresh_register_rows()
+        self._say("Claude를 강제로 종료하는 중…")
+        self._log("quit_claude", None, "force (user confirmed)")
+        self._run(lambda: self.backend.quit_claude(True), lambda ok, err: self._after_force_quit(index, ok, err))
+
+    def _after_force_quit(self, index: int, ok: Any, error: BaseException | None) -> None:
+        self._register_busy = False
+        if error is None and ok:
+            self._quit_by_us = True
+            self._claude_json_write(index)
+        else:
+            self._register_failed(index, "Claude를 종료하지 못했습니다")
+
+    def _claude_json_write(self, index: int) -> None:
+        self._register_call(index, "json")
+
+    # manual routes
+    def _register_mcpb(self, index: int) -> None:
+        self._register_busy = True
+        self.register_rows[index].set_state("running")
+        self._refresh_register_rows()
+        self._say("확장 파일을 만드는 중…")
+
+        def done(path, error):
+            self._register_busy = False
+            self._say("")
+            if error is not None or path is None:
+                self._log("mcpb", False, type(error).__name__ if error else "none")
+                self._register_failed(index, "확장 파일을 만들지 못했습니다")
+                return
+            self._log("mcpb", True, str(path))
+            self.register_rows[index].set_state("opened", primary=True)
+            self.backend.open_folder(Path(path).parent)
+            self._show_guide("확장 파일을 만들었습니다",
+                             "Claude에서 설정 > 데스크톱 앱 > 확장 프로그램 관리 > 고급 설정 > 확장 설치… 를 눌러 아래 파일을 고르세요.",
+                             values={"파일": str(path)}, folder=str(Path(path).parent))
+            self._refresh_register_rows()
+        self._run(self.backend.build_mcpb, done)
+
+    def _show_values(self, index: int) -> None:
+        guide = self.backend.manual(self.target, self._approval())
+        self.register_rows[index].set_state("opened", primary=True)
+        self._show_guide("앱 안에서 서버 추가", "ChatGPT 앱의 설정 > MCP 서버 > 서버 추가에 아래 값을 넣으세요.",
+                         values=guide.values, folder=None)
+        self._log("manual_values", True, "")
+        self._refresh_register_rows()
+
+    def _show_manual(self, index: int) -> None:
+        guide = self.backend.manual(self.target, self._approval())
+        self.register_rows[index].set_state("opened", primary=True)
+        self._show_guide("직접 편집", guide.message_ko, text=guide.text, values=None, folder=guide.folder or None)
+        self._log("manual_text", True, "")
+        self._refresh_register_rows()
+
+    def _show_guide(self, title: str, intro: str, *, text: str | None = None, values: dict[str, str] | None = None,
+                    folder: str | None = None) -> None:
+        _clear_layout(self.guide_layout)
+        self.guide_layout.addWidget(_label(title, "acTitle"))
+        self.guide_layout.addWidget(_label(intro, "acMuted"))
+        for key, value in (values or {}).items():
+            row = QHBoxLayout()
+            row.addWidget(_label(key, "acMuted", wrap=False))
+            shown = _label(value)
+            shown.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            row.addWidget(shown, 1)
+            row.addWidget(copy_button(value))
+            self.guide_layout.addLayout(row)
+        if text:
+            box = QPlainTextEdit(text)
+            box.setObjectName("acCode")
+            box.setReadOnly(True)
+            box.setMaximumHeight(120)
+            self.guide_layout.addWidget(box)
+            row = QHBoxLayout()
+            row.addWidget(copy_button(text, "전체 복사"))
+            row.addStretch(1)
+            if folder:
+                row.addWidget(button("폴더 열기", lambda: self.backend.open_folder(folder)))
+            self.guide_layout.addLayout(row)
+        elif folder:
+            row = QHBoxLayout()
+            row.addStretch(1)
+            row.addWidget(button("폴더 열기", lambda: self.backend.open_folder(folder)))
+            self.guide_layout.addLayout(row)
+        self.guide_box.show()
+        self.registered_button.show()
+
+    def _manual_registered(self) -> None:
+        self._log("manual_registered", True, "user confirmed")
+        self._changed = True
+        self.done_steps.add(STEP_REGISTER)
+        self.connection_changed.emit()
+        self._goto(STEP_VERIFY)
+
+    # --- verify
+    def _build_verify(self) -> QWidget:
+        page, layout = self._page()
+        self.verify_hint = _label("", "acHint")
+        layout.addWidget(self.verify_hint)
+        self.self_row = _AltRow(0, "업무 비서 자체 점검", "AI 없이 업무 비서 서버를 직접 띄워 도구 목록을 확인합니다.", "다시 점검")
+        self.self_row.clicked.connect(lambda _i: self._run_self_check())
+        layout.addWidget(self.self_row)
+        self.self_detail = _label("", "acMuted")
+        self.self_detail.hide()
+        layout.addWidget(self.self_detail)
+        self.ai_row = _AltRow(1, f"{SHORT_TITLES[self.target]}에서 시험 대화 보내기", "", "시험 대화 열기")
+        self.ai_row.clicked.connect(lambda _i: self.open_test_chat())
+        layout.addWidget(self.ai_row)
+        self.wait_label = _label("", "acMuted")
+        layout.addWidget(self.wait_label)
+        self.timeout_box = QFrame()
+        self.timeout_box.setObjectName("acPanel")
+        tl = QVBoxLayout(self.timeout_box)
+        tl.addWidget(_label("3분이 지나도 연결 기록이 없습니다. 아래를 확인해 보세요.", "acWarn"))
+        for line in CHECKLIST:
+            tl.addWidget(_label("□ " + line))
+        trow = QHBoxLayout()
+        self.wait_more = button("계속 기다리기", self._wait_again)
+        self.wait_more.setObjectName("waitMore")
+        self.other_method = button("다른 등록 방법 보기", self._back_to_register, True)
+        self.other_method.setObjectName("otherMethod")
+        trow.addWidget(self.wait_more)
+        trow.addStretch(1)
+        trow.addWidget(self.other_method)
+        tl.addLayout(trow)
+        self.timeout_box.hide()
+        layout.addWidget(self.timeout_box)
+        layout.addStretch(1)
+        return page
+
+    def _enter_verify(self) -> None:
+        self.poll_timer.stop()
+        self.timeout_box.hide()
+        self.ai_row.set_state("pending", primary=False, enabled=False)
+        hint = "먼저 업무 비서 쪽을 점검하고, 이어서 AI 앱에서 시험 대화를 보냅니다."
+        if self.target == CODEX:
+            hint += " ChatGPT 앱은 완전히 종료했다가 다시 열어야 연결이 적용됩니다."
+        self.verify_hint.setText(hint)
+        self.ai_row.sub.setText(("열린 Claude 창에서 전송만 누르세요. 도구 사용 허용 창이 뜨면 \"항상 허용\"을 고르세요." if self.target != CODEX
+                                 else "ChatGPT 앱의 Codex 화면에 시험 문장을 붙여 넣고 전송하세요. 도구 승인 창이 뜨면 허용하세요."))
+        self.ai_row.sub.show()
+        self.ai_row.button_label = "시험 대화 열기" if self.target != CODEX else "시험 문장 복사"
+        self._run_self_check()
+
+    def _run_self_check(self) -> None:
+        self.verify_timer.stop()
+        self._self_ok = False
+        self.self_row.set_state("running")
+        self.self_detail.hide()
+        self._previous_last_client = self._raw_last_client()
+        self._log("self_check", None, "start")
+        self._run(self.backend.self_check, self._on_self_check)
+
+    def _raw_last_client(self) -> str | None:
+        try:
+            return self.store.get_setting(LAST_CLIENT_SETTING)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _on_self_check(self, result: Any, error: BaseException | None) -> None:
+        restore_last_client(self.store, self._previous_last_client)
+        if error is not None or result is None:
+            result = SelfCheck(False, "protocol", f"점검하지 못했습니다 ({type(error).__name__ if error else '알 수 없음'})")
+        self._log("self_check", result.ok, f"{result.reason} {result.message_ko}")
+        if result.ok:
+            self._self_ok = True
+            self.self_row.set_state("done")
+            self.self_detail.setText(result.message_ko)
+            self.self_detail.show()
+            self.ai_row.set_state("current", primary=True, enabled=True)
+            self.ai_row.button.setText(self.ai_row.button_label)
+            self._start_wait()
+        else:
+            self.self_row.set_state("failed", result.message_ko, enabled=True, primary=True)
+            self.wait_label.setText("업무 비서 쪽 문제를 먼저 해결해야 합니다. 해결한 뒤 [다시 점검]을 누르세요.")
+
+    def _start_wait(self) -> None:
+        self._wait_t0 = self._clock()
+        self.timeout_box.hide()
+        self._update_wait_label(0.0)
+        self.verify_timer.start()
+
+    def _wait_again(self) -> None:
+        self._start_wait()
+
+    def _update_wait_label(self, elapsed: float) -> None:
+        total = int(self.verify_timeout_s)
+        e = int(elapsed)
+        self.wait_label.setText(f"기다리는 중 · {e // 60}:{e % 60:02d} / {total // 60}:{total % 60:02d} — "
+                                "시간이 지나도 응답이 없으면 원인 점검표와 다른 연결 방법을 보여 드립니다.")
+
+    def open_test_chat(self) -> None:
+        if self.target == CODEX:
+            copy_to_clipboard(VERIFY_SENTENCE)
+            self._log("test_sentence", True, "copied")
+            self._run(lambda: self.backend.launch(CODEX), lambda ok, err: None)
+            self._say("시험 문장을 복사했습니다. ChatGPT 앱의 Codex 화면에 붙여 넣고 전송하세요.")
+        else:
+            url = verify_chat_url()
+            ok = self.backend.open_url(url)
+            self._log("test_chat", ok, "claude://")
+            self._say("Claude에서 시험 대화를 열었습니다. 전송만 누르세요." if ok else "Claude를 열지 못했습니다. 앱을 직접 열어 위 문장을 보내 보세요.")
+
+    def matching_client(self) -> LastClient | None:
+        """The server's last client if it connected after the wizard started and belongs to this wizard's AI."""
+        last = read_last_client(self.store)
+        if last is None or last.at is None:
+            return None
+        family = CLAUDE if self.target == CLAUDE_CODE else self.target
+        if last.family != family:
+            return None
+        return last if last.at >= self.started_at.replace(microsecond=0) else None
+
+    def tick_verify(self) -> None:
+        """One 2-second poll: success, still waiting, or the 3-minute timeout."""
+        if self.step != STEP_VERIFY or self._wait_t0 is None or self._verified:
+            return
+        if self.matching_client() is not None:
+            self._verify_success()
+            return
+        elapsed = self._clock() - self._wait_t0
+        if elapsed >= self.verify_timeout_s:
+            self.verify_timer.stop()
+            self.wait_label.setText("3분 동안 기다렸지만 AI 앱의 연결 기록이 없습니다.")
+            self.timeout_box.show()
+            self._log("verify_timeout", False, "no last_client within timeout")
+            return
+        self._update_wait_label(elapsed)
+
+    def _verify_success(self) -> None:
+        self._verified = True
+        self.verify_timer.stop()
+        self.done_steps.add(STEP_VERIFY)
+        self._log("verify", True, "last_client seen")
+        self.verified.emit(self.target)
+        self.connection_changed.emit()
+        self._goto(STEP_USAGE)
+
+    def _back_to_register(self) -> None:
+        self.verify_timer.stop()
+        self.timeout_box.hide()
+        cursor = min(self._register_cursor + 1, len(self.register_rows) - 1)
+        self.register_rows[self._register_cursor].set_state("failed", "연결 확인이 되지 않았습니다")
+        self._register_cursor = cursor
+        self._goto(STEP_REGISTER, from_verify=True)
+
+    # --- usage
+    def _build_usage(self) -> QWidget:
+        page, layout = self._page()
+        layout.addWidget(_label("연결됐습니다. AI 앱 대화창에서 이렇게 말해 보세요.", "acHint"))
+        self.usage_buttons = []
+        for shown, copied in EXAMPLES:
+            row = QFrame()
+            row.setObjectName("exRow")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(10, 5, 8, 5)
+            rl.addWidget(_label(shown), 1)
+            copy = copy_button(copied)
+            self.usage_buttons.append(copy)
+            rl.addWidget(copy)
+            layout.addWidget(row)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.finish_button = button("완료", self.accept, True)
+        self.finish_button.setObjectName("finishButton")
+        row.addWidget(self.finish_button)
+        layout.addLayout(row)
+        layout.addStretch(1)
+        return page
+
+    # ------------------------------------------------------------------ flow
+    def start(self) -> None:
+        """Detect (unless a detection was passed in), then jump to the first step that is not satisfied yet."""
+        self._log("open", None, "start")
+        if self.detection is not None:
+            self._begin()
+            return
+        self.stack.setCurrentIndex(_PAGE_LOADING)
+
+        def done(det, error):
+            if det is None:
+                self.loading_label.setText(f"AI 앱 상태를 확인하지 못했습니다 ({type(error).__name__ if error else '알 수 없음'}). 문제 보고를 복사해 알려 주세요.")
+                return
+            self.detection = det
+            self._begin()
+        self._run(self.backend.detect, done)
+
+    def _begin(self) -> None:
+        det = self.detection
+        assert det is not None
+        if self.target != CLAUDE_CODE and self._status().blocked:
+            self.stepbar.hide()
+            self.policy_label.setText(POLICY_MESSAGE)
+            self.stack.setCurrentIndex(_PAGE_POLICY)
+            self._log("blocked", False, "policy")
+            return
+        self._goto(self._first_open_step())
+
+    def _first_open_step(self, start: int = STEP_INSTALL) -> int:
+        st = self._status()
+        for step in range(STEP_INSTALL, STEP_REGISTER + 1):
+            if self.target == CLAUDE_CODE and step < STEP_REGISTER:
+                satisfied = True
+            elif step == STEP_INSTALL:
+                satisfied = st.installed
+            elif step == STEP_LOGIN:
+                satisfied = bool(st.logged_in) or st.registered
+            else:
+                satisfied = st.registered and not st.stale
+            if satisfied:
+                self.done_steps.add(step)
+            elif step >= start:
+                return step
+        return STEP_VERIFY
+
+    def _goto(self, step: int, **kwargs: Any) -> None:
+        self.step = step
+        self.poll_timer.stop()
+        if step != STEP_VERIFY:
+            self.verify_timer.stop()
+        self.stack.setCurrentIndex(self._page_index(step))
+        for i, label in enumerate(self.step_labels):
+            state = "cur" if i == step else ("done" if i in self.done_steps or i < step else "todo")
+            _set_prop(label, "state", state)
+            label.setText(STEP_NAMES[i] + (" ✓" if state == "done" else ""))
+        self._say("")
+        self._log(f"step_{step}", None, "enter")
+        if step == STEP_INSTALL:
+            self._enter_install()
+        elif step == STEP_LOGIN:
+            self._enter_login()
+        elif step == STEP_REGISTER:
+            self._enter_register(**kwargs)
+        elif step == STEP_VERIFY:
+            self._enter_verify()
+
+    # --- background polling (an install or login done outside the dialog)
+    def _poll(self) -> None:
+        if not self._alive or self._busy_detect or self._install_busy or self._register_busy:
+            return
+        self._busy_detect = True
+
+        def done(det, error):
+            self._busy_detect = False
+            if det is None:
+                return
+            self.detection = det
+            st = self._status()
+            if self.step == STEP_INSTALL and st.installed and not self._install_busy:
+                self._log("poll", True, "installed")
+                self._advance_after_install()
+            elif self.step == STEP_LOGIN and self.target == CODEX and st.logged_in:
+                self._login_done(manual=False)
+        self._run(self.backend.detect, done)
+
+    # --- misc buttons
+    def copy_report(self) -> None:
+        det = self.detection
+        self._log("copy_report", None, "")
+
+        def done(result, error):
+            copy_to_clipboard(result if isinstance(result, str) else f"보고서를 만들지 못했습니다 ({type(error).__name__})")
+            self._say("문제 보고 내용을 복사했습니다. 지원 요청에 붙여 넣으세요.")
+        self._run(lambda: self.backend.report(det), done)
+
+    def done(self, result: int) -> None:  # noqa: A003 - Qt override: runs for accept, reject and close
+        self._alive = False
+        self._cancel.set()
+        self.poll_timer.stop()
+        self.verify_timer.stop()
+        if self._changed:
+            self.connection_changed.emit()
+        self._log("close", None, f"step={self.step} result={result}")
+        super().done(result)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._alive = False
+        self._cancel.set()
+        self.poll_timer.stop()
+        self.verify_timer.stop()
+        super().closeEvent(event)
+
+
+def verify_chat_url(sentence: str = VERIFY_SENTENCE) -> str:
+    return "claude://claude.ai/new?q=" + quote(sentence, safe="")
+
+
+# ==================================================================================================================
+# snapshots for review
+# ==================================================================================================================
+def render_snapshots(out_dir: str | os.PathLike, widths: tuple[int, ...] = (0, 760)) -> list[Path]:
+    """Build the page and the wizard in representative states with fake backends and save ``widget.grab()`` PNGs."""
+    import tempfile
+
+    from .desktop import apply_theme
+    from .desktop_store import DesktopStore
+
+    app = QApplication.instance() or QApplication(["agent-connection-snapshots"])
+    apply_theme(app)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    saved: list[Path] = []
+    now = datetime.now(timezone.utc)
+
+    def settle():
+        for _ in range(5):
+            app.processEvents()
+
+    def save(widget: QWidget, name: str, width: int) -> None:
+        widget.resize(width or widget.width() or 980, widget.height())
+        widget.show()
+        settle()
+        path = out / (name + (f"-{width}" if width else "") + ".png")
+        widget.grab().save(str(path))
+        saved.append(path)
+        widget.hide()
+
+    with tempfile.TemporaryDirectory() as folder, DesktopStore(Path(folder) / "snap.sqlite") as store:
+        installed = dict(installed=True, config_path="x")
+        scenes = {
+            "page-nothing-installed": make_detection(),
+            "page-claude-connected": make_detection(
+                claude=dict(installed=True, registered=True, running=False), codex={}),
+            "page-policy-blocked": make_detection(claude=dict(installed=True, blocked=True), codex={},
+                                                  policy=reg.PolicyStatus(False, False)),
+        }
+        for name, det in scenes.items():
+            store.set_setting(LAST_CLIENT_SETTING, json.dumps({"name": "claude-ai", "version": "1", "at": now.isoformat()})
+                              if name == "page-claude-connected" else None)
+            for width in widths:
+                page = AgentConnectionPage(store, backend=PreviewBackend(det), runner=InlineRunner(), auto_refresh=False)
+                page.resize(980, 700)
+                page.set_detection(det)
+                save(page, name, width)
+                page.deleteLater()
+
+        # wizard: install step after the winget failure
+        backend = PreviewBackend(make_detection())
+        backend.install_results = [reg.InstallResult(False, -1978335215, "", message_ko="설치가 실패했습니다")]
+        for width in (0, 760):
+            backend.calls.clear()
+            backend.install_results = [reg.InstallResult(False, -1978335215, "", message_ko="설치가 실패했습니다")]
+            wizard = AgentSetupWizard(store, CLAUDE, backend=backend, runner=InlineRunner(), detection=make_detection())
+            wizard.resize(680, 640)
+            save(wizard, "wizard-install-winget-failed", width)
+            wizard.deleteLater()
+
+        # wizard: verify step waiting
+        for width in (0, 760):
+            det = make_detection(claude=dict(installed=True, registered=True, running=True))
+            ticks = iter(range(10_000))
+            wizard = AgentSetupWizard(store, CLAUDE, backend=PreviewBackend(det), runner=InlineRunner(), detection=det,
+                                      clock=lambda: 42.0)
+            wizard._wait_t0 = 0.0
+            wizard._update_wait_label(42.0)
+            wizard.resize(680, 640)
+            save(wizard, "wizard-verify-waiting", width)
+            wizard.deleteLater()
+
+        # wizard: Codex registration, manual fallbacks open; verify step after the 3 minutes
+        for width in (0, 760):
+            det = make_detection(codex=dict(installed=True, logged_in=True))
+            wizard = AgentSetupWizard(store, CODEX, backend=PreviewBackend(det), runner=InlineRunner(), detection=det)
+            wizard.register_rows[0].set_state("failed", "설정 파일을 읽을 수 없습니다")
+            wizard.register_rows[1].set_state("failed", "등록 명령이 실패했습니다(종료 코드 1)")
+            wizard._register_cursor = 2
+            wizard._register_action(3)
+            wizard._refresh_register_rows()
+            wizard.resize(680, 760)
+            save(wizard, "wizard-register-codex-manual", width)
+            wizard.deleteLater()
+            det = make_detection(claude=dict(installed=True, registered=True))
+            wizard = AgentSetupWizard(store, CLAUDE, backend=PreviewBackend(det), runner=InlineRunner(), detection=det,
+                                      clock=lambda: 500.0)
+            wizard._wait_t0 = 0.0
+            wizard.tick_verify()
+            wizard.resize(680, 700)
+            save(wizard, "wizard-verify-timeout", width)
+            wizard.deleteLater()
+    return saved
+
+
+if __name__ == "__main__":  # pragma: no cover
+    import sys
+
+    target = sys.argv[1] if len(sys.argv) > 1 else "m3_shots"
+    for item in render_snapshots(target):
+        print(item)

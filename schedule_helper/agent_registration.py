@@ -83,10 +83,11 @@ class RunResult:
     stderr: str = ""
     timed_out: bool = False
     error: str = ""
+    cancelled: bool = False
 
     @property
     def ok(self) -> bool:
-        return self.returncode == 0 and not self.timed_out
+        return self.returncode == 0 and not self.timed_out and not self.cancelled
 
 
 @dataclass
@@ -150,6 +151,7 @@ class InstallResult:
     tail: str
     timed_out: bool = False
     message_ko: str = ""
+    cancelled: bool = False
 
 
 @dataclass
@@ -266,15 +268,35 @@ def _done(result: RegResult, event: str) -> RegResult:
 # ---------------------------------------------------------------------------------------------------------------
 # subprocess with a hard timeout
 # ---------------------------------------------------------------------------------------------------------------
-def _run(cmd: Sequence[str], timeout: float = 30, env: dict[str, str] | None = None) -> RunResult:
-    """Run a command; never raises and never hangs past ``timeout`` (the whole process tree is killed)."""
+def _run(cmd: Sequence[str], timeout: float = 30, env: dict[str, str] | None = None, cancel: Any = None) -> RunResult:
+    """Run a command; never raises and never hangs past ``timeout`` (the whole process tree is killed).
+
+    ``cancel`` is an optional ``threading.Event``: when set, the process tree is killed and ``cancelled`` is reported.
+    """
     try:
         proc = subprocess.Popen(list(cmd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env=env, creationflags=_NO_WINDOW)
     except (OSError, ValueError) as error:
         return RunResult(None, error=f"{type(error).__name__}: {error}")
+    deadline = time.monotonic() + timeout
     try:
-        out, err = proc.communicate(timeout=timeout)
+        while True:
+            remaining = deadline - time.monotonic()
+            if cancel is not None and cancel.is_set():
+                _kill_tree(proc)
+                try:
+                    out, err = proc.communicate(timeout=3)
+                except Exception:  # noqa: BLE001
+                    out = err = b""
+                return RunResult(None, _decode(out), _decode(err), error="취소했습니다", cancelled=True)
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(list(cmd), timeout)
+            try:
+                out, err = proc.communicate(timeout=min(0.3, remaining) if cancel is not None else remaining)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel is None:
+                    raise
     except subprocess.TimeoutExpired:
         _kill_tree(proc)
         try:
@@ -1154,16 +1176,18 @@ def _download(url: str, dest: Path, timeout: float) -> None:
 
 
 def run_install(target: str, step: int = 1, timeout: float = 600, *, downloader: Callable[[str, Path, float], None] | None = None,
-                work_dir: str | os.PathLike | None = None) -> InstallResult:
+                work_dir: str | os.PathLike | None = None, cancel: Any = None) -> InstallResult:
     """Run one install step.  winget steps return exit code + output tail; Claude step 2 downloads, verifies the signer, runs."""
     if target == "claude_desktop" and step == 2:
-        return _install_claude_download(timeout, downloader or _download, work_dir)
+        return _install_claude_download(timeout, downloader or _download, work_dir, cancel)
     command = install_command(target, step)
     if command is None:
         return InstallResult(False, None, "", message_ko="이 단계는 자동 설치를 지원하지 않습니다")
-    result = _run(command, timeout)
+    result = _run(command, timeout, cancel=cancel)
     tail = ((result.stdout + "\n" + result.stderr).strip())[-1200:]
-    if result.timed_out:
+    if result.cancelled:
+        outcome = InstallResult(False, None, tail, False, "설치를 취소했습니다", cancelled=True)
+    elif result.timed_out:
         outcome = InstallResult(False, None, tail, True, "설치가 시간 안에 끝나지 않았습니다")
     elif result.returncode is None:
         outcome = InstallResult(False, None, result.error, False, "winget을 실행하지 못했습니다")
@@ -1175,7 +1199,8 @@ def run_install(target: str, step: int = 1, timeout: float = 600, *, downloader:
     return outcome
 
 
-def _install_claude_download(timeout: float, downloader: Callable[[str, Path, float], None], work_dir: str | os.PathLike | None) -> InstallResult:
+def _install_claude_download(timeout: float, downloader: Callable[[str, Path, float], None], work_dir: str | os.PathLike | None,
+                             cancel: Any = None) -> InstallResult:
     url = download_url("claude_desktop")
     folder = Path(work_dir) if work_dir else Path(tempfile.mkdtemp(prefix="schedulehelper-claude-"))
     folder.mkdir(parents=True, exist_ok=True)
@@ -1192,7 +1217,11 @@ def _install_claude_download(timeout: float, downloader: Callable[[str, Path, fl
         except OSError:
             pass
         return InstallResult(False, None, "", False, "설치 파일의 서명을 확인하지 못해 실행하지 않았습니다")
-    result = _run([str(installer)], timeout)
+    if cancel is not None and cancel.is_set():
+        return InstallResult(False, None, "", False, "설치를 취소했습니다", cancelled=True)
+    result = _run([str(installer)], timeout, cancel=cancel)
+    if result.cancelled:
+        return InstallResult(False, None, "", False, "설치를 취소했습니다", cancelled=True)
     ok = result.ok
     _log("install:claude_desktop:2", ok, f"exit={result.returncode} timed_out={result.timed_out}")
     return InstallResult(ok, result.returncode, ((result.stdout + result.stderr).strip())[-1200:], result.timed_out,
