@@ -162,22 +162,6 @@ python -m schedule_helper --db demo.sqlite3 list --all
 
 `python score_image_poc.py results.json`은 이미지별 `id`, `document_number`, `deadline`을 대조하고 항목별 분모와 허위 날짜 수를 집계합니다. `deadline`은 `YYYY-MM-DD` 또는 `null`을 사용합니다. 읽을 수 없는 이미지에 날짜를 만든 경우 종료 코드 1, 입력 형식이 잘못된 경우 2를 반환합니다. 합성 자료는 채점 경로를 확인하는 데 사용합니다.
 
-### 비식별 공문 배치의 실제 응답 기록
+### 비식별 공문 배치의 실제 응답 기록 (삭제됨)
 
-자료 목록과 정답 파일을 나눠 작성합니다. 자료 목록은 `schema_version` 1, `provenance`가 `real_redacted`인 UTF-8 JSON입니다. `notices`에 공문 ID와 `text` 또는 `images`를 넣습니다. 두 항목을 함께 넣을 수 있고, 이미지 순서는 목록의 순서를 따릅니다. 목록 파일의 폴더를 기준으로 PNG·JPEG 상대 경로를 작성합니다. 공문 1~500건을 기록할 수 있으며 공문 한 건의 이미지는 최대 5장, 장당 5 MiB, 합계 20 MiB입니다. [공개 비식별 자료 예시](examples/field-quality/materials.json) · [별도 정답 예시](examples/field-quality/labels.json)
-
-본문과 이미지를 검토해 개인 식별정보를 제거하고 외부 전송이 허용된 자료로 목록을 만듭니다. `--confirm-deidentified`를 지정하면 공식 Claude Code CLI가 각 공문의 본문과 이미지를 구독 서비스에 전송합니다. 케이스별 격리 확인과 실제 분석에 구독 사용량이 들 수 있습니다. 정답 파일은 응답을 기록한 뒤 오프라인 품질 비교에서 선택합니다.
-
-```powershell
-py -3.12 schedule_helper_app.py --quality-capture --manifest "C:\field\materials.json" --output "C:\field\receipts.json" --confirm-deidentified
-```
-
-설치형과 포터블에서 같은 옵션으로 실행할 수 있습니다.
-
-```powershell
-$argsForCapture = '--quality-capture --manifest "C:\field\materials.json" --output "C:\field\receipts.json" --confirm-deidentified --cancel-file "C:\field\cancel.flag"'
-$capture = Start-Process -FilePath ".\ScheduleHelper.exe" -ArgumentList $argsForCapture -Wait -PassThru
-$capture.ExitCode
-```
-
-콘솔에서는 `Ctrl+C`로, 패키지에서는 다른 창에서 지정한 `cancel.flag` 파일을 만들어 취소합니다. 완료된 공문의 응답은 지정한 JSON 파일에 차례로 저장합니다. 이어서 기록하려면 취소 파일을 지우고 같은 자료 목록과 출력 경로를 지정합니다. 자료 또는 CLI 버전이 바뀌면 새 응답 파일을 사용합니다. 종료 코드 0은 전체 응답 기록, 130은 취소, 1은 CLI·응답 오류, 2는 경로·형식 오류입니다.
+앱이 직접 Claude·Codex CLI를 실행하던 `--quality-capture`, `--subscription-check` 진입점과 정답 대조 도구는 MCP 전환의 M5 정리에서 삭제했습니다([정리 내용](docs/qa/MCP-CLEANUP.md)). 이제 AI 앱이 MCP 서버(`--mcp`)로 업무를 등록하므로 앱이 공문을 외부로 보내는 경로가 없습니다. 위 PoC 자료와 `examples/field-quality`는 기록으로만 남아 있습니다.

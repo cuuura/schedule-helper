@@ -2,7 +2,7 @@
 
 - 근거: [에이전트 연결(MCP) 설계](../design/AGENT-MCP.md) §5(사용자가 2026-12-08에 "화면은 지금 걷어 낸다"로 확정), 화면 목업 `mcp-ui.html` §3·4·5·6·7. 구현: `schedule_helper/qt_common.py`(공용 위젯), `qt_input.py`, `qt_inbox.py`, `confirmations.py`, `desktop.py`, `agent_notice.py`, `onboarding.py`, `qt_overlay.py`.
 - 자동 시험: `tests/test_mcp_ui_removal.py`(새 시험 21건), `tests/test_packaged_smoke_strings.py`(UIA 이름 정적 검사), 고친 기존 시험 모듈. 화면 확인: `--snapshot` 캡처.
-- 범위: 화면과 진입점만 걷어 냈다. `claude.py`·`codex.py`·`ai_cli.py` 같은 엔진 모듈과 시험은 M5에서 지운다(화면에서 닿는 길은 없음).
+- 범위: 화면과 진입점만 걷어 냈다. `claude.py`·`codex.py`·`ai_cli.py` 같은 엔진 모듈과 시험은 M5에서 지웠다([MCP-CLEANUP](MCP-CLEANUP.md)).
 - 사용자 결정: ① 예전 AI 제안 자료는 화면에 카드로 보이지 않는다(다른 담당이 `ready`를 `pending`으로 되돌리는 이관을 넣는다) ② 설정의 "AI가 바꿀 때"는 지운다(저장된 키는 그대로 두고 쓰지 않는다) ③ "AI 업무 습관"은 "업무 습관"으로 이름만 바꾼다.
 
 **공통 시작 상태:** LOCALAPPDATA·APPDATA는 임시 폴더, DB는 합성 DB. 기준 날짜는 시험 실행일.

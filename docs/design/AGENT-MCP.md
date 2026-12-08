@@ -161,13 +161,15 @@ ScheduleHelper.exe --mcp          ← 같은 설치 파일, 창 없이 실행되
 
 1차에서는 새 경로를 추가하고, 기존 경로는 설정에서 끌 수 있게 남긴다. 2차에서 실사용을 확인한 뒤 제거한다.
 
+**2차(M5)는 2026-12-08에 끝났다.** 아래 표의 "2차" 열이 실제로 한 일이다. 자세한 삭제 목록·남긴 것·시험은 [MCP-CLEANUP](../qa/MCP-CLEANUP.md)에 있다.
+
 | 대상 | 1차 | 2차 |
 |---|---|---|
 | 빠른 입력 창 | AI 분석 대신 "입력함에 보관"이 기본. 안내 문구: "AI 앱에서 '입력함 정리해줘'라고 말하세요" | 직접 입력과 보관 전용으로 정리 |
-| `claude.py`, `codex.py`, `ai_cli.py`, `codex_registration.py`, `codex_login.py`, `background_analysis.py`, `ai_trace.py` | 유지(설정에서 "앱이 직접 분석"을 켠 경우만 사용) | 제거 검토(약 1,800줄) |
-| `subscription_probe.py`, `qt_subscription_probe.py`, `registration_probe.py`, `ai_diagnostics.py`, `qt_ai_settings.py` | "AI 연결" 화면으로 교체 | 제거 검토(약 2,400줄) |
-| 채팅 창(`qt_chat.py`, `task_chat.py`) | 유지 | AI 앱 대화로 대체 여부 결정 |
-| `operations.apply_auto`, `relative_dates` | 유지 | 2차에서 함께 판단(자동 등록 규칙이 서버 쪽에 필요 없음) |
+| `claude.py`, `codex.py`, `ai_cli.py`, `codex_registration.py`, `codex_login.py`, `background_analysis.py`, `ai_trace.py` | 유지(설정에서 "앱이 직접 분석"을 켠 경우만 사용) | **삭제 완료**(약 1,800줄) |
+| `subscription_probe.py`, `qt_subscription_probe.py`, `registration_probe.py`, `ai_diagnostics.py`, `qt_ai_settings.py` | "AI 연결" 화면으로 교체 | **삭제 완료**(Qt 화면 두 개는 M4에서 이미 없어짐. 전송 정책·엔진 선택·`capture_ocr.py`·품질 수집 도구까지 함께 삭제, 합계 약 4,700줄) |
+| 채팅 창(`qt_chat.py`, `task_chat.py`) | 유지 | 창은 M4에서 삭제. `task_chat.py`는 날짜 언급 추출만 남기고 `command_store.py`의 대화 명령 접수·재생·승인 실행을 삭제. 되돌리기·초기화 확인은 유지 |
+| `operations.apply_auto`, `relative_dates` | 유지 | `apply_auto`·`undo_auto`·`resume_analyses`와 날짜 근거 판정(`explicit_grounded` 등)은 삭제. `relative_dates`의 날짜 해석은 수동 등록이 써서 유지 |
 
 ## 6. 안전·데이터
 
@@ -186,7 +188,7 @@ ScheduleHelper.exe --mcp          ← 같은 설치 파일, 창 없이 실행되
 | M2 | 등록기 `agent_registration.py`(Claude Desktop JSON, Codex TOML, Claude Code CLI 병합·해제·경로 갱신) | 임시 APPDATA·HOME에서 병합, 백업, 깨진 파일, 해제 시험 |
 | M3 | "AI 연결" 안내 창(§4 전체: 감지, 설치 대안 ①~④, 로그인 안내, 등록 대안 ①~④, 사전 점검, 연결 확인) | widget.grab 화면 검수, 깨끗한 사용자 프로필에서 실제 설치 |
 | M4 | 빠른 입력을 "입력함 보관" 중심으로 바꾸고 기존 AI 설정을 숨김, 설치 프로그램의 제거 처리 | 기존 회귀 테스트, 스모크, 초기화 검증 |
-| M5 | 2차 정리(기존 CLI 경로 제거) | 사용자 실사용 확인 뒤 별도 결정 |
+| M5 | 2차 정리(기존 CLI 경로 제거) — 완료(2026-12-08, `claude/mcp-m5`) | 시험 1246 → 961건 통과, `smoke`·`placement_smoke`·`verify_workspace_reset`, 패키지 exe `--mcp`·PDF 작업자, 실제 Claude Code 등록·완료·되돌리기. [MCP-CLEANUP](../qa/MCP-CLEANUP.md) |
 
 ## 8. 미확인 사항과 확인 방법
 

@@ -1,5 +1,7 @@
 # RC11 이후 기능별 개발 순서
 
+> **2026-12-08 갱신:** 앱이 직접 Claude·Codex CLI를 실행하는 방식은 MCP 전환으로 없어졌다. 아래 ① Claude 등록·연결 복구, ④ 대화·설정, ⑤ Codex 분석과 3절의 대화·실구독 단계는 해당 코드(`claude.py`, `codex.py`, `registration_probe.py`, `subscription_probe.py`, `qt_chat.py` 등)가 M5에서 삭제되어 더 진행하지 않는다. 대신 AI 앱 연결은 [MCP-SERVER](MCP-SERVER.md)·[MCP-REGISTRATION](MCP-REGISTRATION.md)·[MCP-CONNECTION-UI](MCP-CONNECTION-UI.md), 정리 내용은 [MCP-CLEANUP](MCP-CLEANUP.md)를 본다. ② 승인과 영구 작업은 데이터 초기화 확인(`command_store.py`)만 남았고, ③ 구형 문서 추출은 그대로 유효하다. 남은 일: 실제 현장 장비 시험([DEVICE-CHECKLIST](DEVICE-CHECKLIST.md)), MCP 서버를 쓰는 AI 앱(Claude Desktop·Codex) 실사용 확인.
+
 기준 제품은 RC11, 계획 기준 커밋은 `a6bf320`이다. 아래는 다음 개발 배정표다. 합격 기준은 구현 전에 정하며 모든 행의 이번 회차 판정은 미실행이다. 기존 기능 판정과 기존 빌드의 실행 증거는 각각 [A~S 인수표](../../PLAN_ACCEPTANCE.md)와 [RC11 결과](RC11-RESULTS.md)에 있다.
 
 ## 1. 공통 준비 — Astra
