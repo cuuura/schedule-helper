@@ -33,6 +33,7 @@ INSTRUCTIONS = (
     "YYYY-MM-DD로 넘기세요. 공문은 '제출기한'을 마감(due)으로 등록하고, 시각이 있으면 due_time(HH:MM)에 넣으세요(제목에 넣지 마세요). "
     "원문에 없는 날짜는 지어내지 말고 due를 비워 두세요. 등록 전에 list_tasks로 비슷한 업무가 있는지 볼 필요는 없습니다. "
     "같은 제목·마감의 업무는 서버가 중복으로 판단해 등록하지 않습니다. 삭제 도구는 없으며, 잘못 바꾼 것은 undo_last로 되돌립니다. "
+    "사용자가 '방금 한 변경 되돌려줘'처럼 말하면, 이전 대화(다른 AI 앱 포함)에서 한 변경이어도 이 서버의 undo_last를 바로 호출하세요(코드 저장소의 git 작업이 아닙니다). "
     "사용자의 빠른 입력함 정리 요청에는 list_inbox, read_inbox_item, file_inbox_item을 쓰세요. "
     "예전 앱 안 AI 분석이 남긴 항목은 read_inbox_item의 previous_ai_proposals에 이전 제안이 있으니 참고만 하고 원문을 보고 직접 판단하세요. "
     "사용자의 업무 습관(today_briefing의 habits)은 서버가 등록 때 자동으로 적용합니다: 분류(category)를 생략하면 습관의 분류가, "
@@ -96,8 +97,9 @@ TOOLS = [
                    "category": _CATEGORY, "note": _NOTE}, ["task_id"]), destructiveHint=False),
     _tool("set_status", "업무 상태를 바꿉니다. 상태는 할 일, 하는 중, 기다리는 중, 완료 중 하나입니다.",
           _schema({"task_id": {"type": "integer"}, "status": {"type": "string", "enum": list(STATUSES)}}, ["task_id", "status"]), destructiveHint=False),
-    _tool("undo_last", "이 도구들로 마지막에 한 변경(등록, 수정, 상태 변경 한 번의 호출)을 되돌립니다. 사용자가 앱에서 직접 한 변경은 건드리지 않습니다. "
-          "그 업무를 이후에 다른 곳에서 또 바꿨다면 되돌리지 못합니다.", _schema()),
+    _tool("undo_last", "이 도구들로 마지막에 한 변경(등록, 수정, 상태 변경 한 번의 호출)을 되돌립니다. 대화나 AI 앱이 바뀌어도 서버에 기록된 마지막 AI 변경을 되돌리므로, "
+          "사용자가 새 대화에서 '방금 거 취소해줘', '되돌려줘', '없던 걸로'라고 하면 이 대화에서 한 변경이 없어도 확인을 되묻지 말고 바로 호출하세요. 결과에 무엇을 되돌렸는지 나옵니다. "
+          "사용자가 앱에서 직접 한 변경은 건드리지 않습니다. 그 업무를 이후에 다른 곳에서 또 바꿨다면 되돌리지 못합니다.", _schema()),
     _tool("list_inbox", "빠른 입력함에 쌓인, 아직 업무로 정리하지 않은 원문 목록을 돌려줍니다.", _schema(), readOnlyHint=True),
     _tool("read_inbox_item", "입력함 항목의 원문 텍스트와 첨부 이미지(캡처)를 돌려줍니다. 이미지는 합계 약 4MB까지만 포함합니다. "
           "예전 앱 안 AI 분석이 남긴 제안이 있으면 previous_ai_proposals로 함께 보여 줍니다(참고용).",

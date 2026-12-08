@@ -615,3 +615,52 @@ class LegacyMigrationTests(Base):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM ai_registration_requests WHERE state='ready'").fetchone()[0], 2)
         with DesktopStore(self.path, product_profile=True) as store:
             self.assertIsNone(store.migration_backup)
+
+
+class CrossProcessUndoTests(SubprocessTests):
+    """undo_last / the panel's [되돌리기] must not depend on which server process made the change (a new process per chat)."""
+
+    def calls(self, *calls):
+        lines = [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "t"}}}) + "\n"]
+        for number, (name, arguments) in enumerate(calls, 2):
+            lines.append(json.dumps({"jsonrpc": "2.0", "id": number, "method": "tools/call", "params": {"name": name, "arguments": arguments}}) + "\n")
+        code, replies, err = self.run_server(lines)
+        self.assertEqual(code, 0, err)
+        return [reply["result"] for reply in replies[1:]]
+
+    def test_a_new_server_process_undoes_the_batch_an_earlier_process_wrote(self):
+        self.calls(("add_task", {"title": "하나", "due": "2026-12-10"}), ("add_task", {"title": "둘", "due": "2026-12-11"}))
+        task_id = next(t["id"] for t in self.tasks() if t["title"] == "둘")
+        self.calls(("set_status", {"task_id": task_id, "status": "완료"}))
+        (result,) = self.calls(("undo_last", {}))
+        self.assertFalse(result.get("isError"), result)
+        self.assertEqual({t["title"]: t["status"] for t in self.tasks()}, {"하나": "할 일", "둘": "할 일"})
+        (result,) = self.calls(("undo_last", {}))
+        self.assertFalse(result.get("isError"), result)
+        self.assertEqual([t["title"] for t in self.tasks()], ["하나"])
+
+    def test_two_server_instances_share_the_undo_history_in_both_directions(self):
+        other = McpServer(self.path, today=lambda: TODAY, notify=lambda: None)
+        self.ok("add_task", title="첫째", due="2026-12-10")
+        self.assertIn("되돌림", json.dumps(self.rpc("tools/call", {"name": "undo_last", "arguments": {}}, server=other)["result"], ensure_ascii=False))
+        self.assertEqual(self.tasks(), [])
+        self.rpc("tools/call", {"name": "add_task", "arguments": {"title": "둘째", "due": "2026-12-10"}}, server=other)
+        self.assertIn("되돌림", self.ok("undo_last"))
+
+    def test_a_later_user_change_still_blocks_the_undo_across_processes(self):
+        self.calls(("add_task", {"title": "업무", "due": "2026-12-10"}))
+        with DesktopStore(self.path, product_profile=True) as store:
+            store.set_status(store.tasks()[0]["id"], "하는 중")
+        (result,) = self.calls(("undo_last", {}))
+        self.assertTrue(result.get("isError"), result)
+        self.assertEqual(self.tasks()[0]["status"], "하는 중")
+
+    def test_the_panel_undo_reverts_a_batch_written_by_another_process(self):
+        from schedule_helper import agent_notice
+
+        self.calls(("add_tasks", {"tasks": [{"title": "하나", "due": "2026-12-10"}, {"title": "둘", "due": "2026-12-11"}]}))
+        with DesktopStore(self.path, product_profile=True) as store:  # the app opens its own connection afterwards
+            batch = store._connection.execute("SELECT id FROM command_batches WHERE state='applied'").fetchone()[0]
+            agent_notice.undo_batch(store, batch)
+            self.assertEqual(store.tasks(), [])
+        self.calls(("add_task", {"title": "셋", "due": "2026-12-12"}))
