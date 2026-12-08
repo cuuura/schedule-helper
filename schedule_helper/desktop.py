@@ -1713,7 +1713,9 @@ class Workspace(QMainWindow):
 
 
 def default_path():
-    return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ScheduleHelper" / "data" / "schedule.db"
+    from .working_database import default_database_path
+
+    return default_database_path()
 
 
 def legacy_default_path():
@@ -1853,7 +1855,7 @@ def main(argv=None):
         if instance is not None:
             from .single_instance import InstanceServer
 
-            window.instance_server = InstanceServer(instance, window.open_dashboard, window)
+            window.instance_server = InstanceServer(instance, window.open_dashboard, window, refresh=window.refresh)
             app.aboutToQuit.connect(window.instance_server.close)  # a quitting app must not accept (and swallow) a new launch
             if selected.notice:
                 QTimer.singleShot(0, lambda: QMessageBox.information(window if window.isVisible() else None,

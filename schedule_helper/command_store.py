@@ -1371,6 +1371,7 @@ def _restore_entity(db, kind, key, before, after):
             db.execute("DELETE FROM workspace_cancelled WHERE task_id=?", (key,))
             db.execute("DELETE FROM task_archive WHERE task_id=?", (key,))
             db.execute("DELETE FROM task_deadlines WHERE task_id=?", (key,))
+            db.execute("DELETE FROM ai_task_sources WHERE task_id=?", (key,))  # a registration that was linked to its source text
             db.execute("DELETE FROM tasks WHERE id=?", (key,))
             # Undoing a registration means the task was never registered: no record of it stays (AR-08).
             db.execute("DELETE FROM task_history WHERE task_id=?", (key,))
@@ -1440,7 +1441,9 @@ def _restore(db, task_id, state):
         if not record:
             db.execute(f"DELETE FROM {table} WHERE task_id=?", (task_id,))
             continue
-        if table == "task_deadline_data" and record["source_id"] is not None:
+        if table == "task_deadline_data" and record["source_id"] is not None and record["source_position"] is None:
+            record = {**record, "raw_expression": None}  # a manual registration from a source text keeps no proposal row
+        elif table == "task_deadline_data" and record["source_id"] is not None:
             source = db.execute("""SELECT i.date_evidence FROM ai_registration_items i
                 WHERE i.request_id=? AND i.position=? AND NOT EXISTS (
                     SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=i.request_id)""",

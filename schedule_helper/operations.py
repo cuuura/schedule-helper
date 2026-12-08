@@ -159,7 +159,7 @@ def _unchanged(store, original, title, due, cutoff, internal, details, category,
     return details.get("importance", original.get("importance")) == original.get("importance")
 
 
-def save_details(store,original,title,due,details,category,recheck=None,reminder=None,status=None, *, recheck_time=None, auto_return=None):
+def save_details(store,original,title,due,details,category,recheck=None,reminder=None,status=None, *, recheck_time=None, auto_return=None, actor="detail"):
     from .command_store import record_task_change, task_change_before
     from .task_semantics import save_deadline, save_importance
 
@@ -236,7 +236,7 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
             save_memo(db, task_id, details["memo"])
         db.execute("INSERT INTO task_history(task_id,title,event,at_utc) VALUES(?,?,?,?)",
                    (task_id,title,event,_utc_now()))
-        return record_task_change(db, task_id, before, "detail")
+        return record_task_change(db, task_id, before, actor)
 
 
 def _identity_value(text: str) -> str:
