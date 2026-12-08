@@ -16,6 +16,11 @@ def run():
         from schedule_helper.mcp_server import main
 
         return main(sys.argv[2:])
+    elif sys.argv[1:2] == ["--mcp-unregister"]:
+        # Called by the uninstaller: no Qt, silent, never fails the uninstall.
+        from schedule_helper.agent_registration import main_unregister
+
+        return main_unregister()
     elif sys.argv[1:2] == ["--quality-capture"]:
         from schedule_helper.quality_runner import main
 
@@ -29,7 +34,7 @@ if __name__ == "__main__":
     import os
 
     diagnostic = os.environ.get("SCHEDULEHELPER_SNAPSHOT_LOG")
-    if diagnostic and sys.argv[1:2] not in (["--local-pdf-worker"], ["--local-document-worker"], ["--subscription-check"], ["--quality-capture"], ["--mcp"]):
+    if diagnostic and sys.argv[1:2] not in (["--local-pdf-worker"], ["--local-document-worker"], ["--subscription-check"], ["--quality-capture"], ["--mcp"], ["--mcp-unregister"]):
         import faulthandler
         from contextlib import ExitStack, redirect_stderr, redirect_stdout
 
