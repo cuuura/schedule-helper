@@ -222,18 +222,40 @@ class TitleChipTests(Base):
     def test_chip_states(self):
         window = self.window()
         self.assertEqual(self.chip(window), ("AI 연결 안 됨", False))
-        self.store.set_setting("agent.last_client", client_info("claude-ai"))
+        self.store.set_setting("agent.last_tool_call", client_info("claude-ai"))
         self.assertEqual(self.chip(window), ("● Claude 연결됨", True))
-        self.store.set_setting("agent.last_client", client_info("codex-mcp-client"))
+        self.store.set_setting("agent.last_tool_call", client_info("codex-mcp-client"))
         self.assertEqual(self.chip(window), ("● ChatGPT(Codex) 연결됨", True))
-        self.store.set_setting("agent.last_client", client_info("some-new-client"))
+        self.store.set_setting("agent.last_tool_call", client_info("some-new-client"))
         self.assertEqual(self.chip(window), ("● AI 앱 연결됨", True))
-        self.store.set_setting("agent.last_client", client_info("claude-ai", days_ago=13))
+        self.store.set_setting("agent.last_tool_call", client_info("claude-ai", days_ago=13))
         self.assertTrue(self.chip(window)[1])
-        self.store.set_setting("agent.last_client", client_info("claude-ai", days_ago=15))
+        self.store.set_setting("agent.last_tool_call", client_info("claude-ai", days_ago=15))
         self.assertEqual(self.chip(window), ("AI 연결 안 됨", False))
-        self.store.set_setting("agent.last_client", "not json")
+        self.store.set_setting("agent.last_tool_call", "not json")
         self.assertEqual(self.chip(window), ("AI 연결 안 됨", False))
+
+    def test_initialize_only_shows_loaded_not_connected(self):
+        window = self.window()
+        self.store.set_setting("agent.last_client", client_info("codex-mcp-client"))
+        self.assertEqual(self.chip(window), ("ChatGPT(Codex) 불러옴 · 사용 전", False))
+        self.store.set_setting("agent.last_client", client_info("codex-mcp-client", days_ago=15))
+        self.assertEqual(self.chip(window), ("AI 연결 안 됨", False))
+        self.store.set_setting("agent.last_client", client_info("codex-mcp-client"))
+        self.store.set_setting("agent.last_tool_call", client_info("claude-ai", days_ago=1))  # a tool call wins over a newer initialize
+        self.assertEqual(self.chip(window), ("● Claude 연결됨", True))
+        self.store.set_setting("agent.last_tool_call", client_info("claude-ai", days_ago=20))  # an expired tool call falls back
+        self.assertEqual(self.chip(window), ("ChatGPT(Codex) 불러옴 · 사용 전", False))
+
+    def test_connection_state_compares_aware_datetimes(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+        kst = timezone(timedelta(hours=9))
+        for at, expected in ((now - timedelta(days=13, hours=23), "used"), (now - timedelta(days=14, hours=1), ""),
+                             (now + timedelta(hours=30), ""), (now + timedelta(hours=2), "used")):
+            for value in (at, at.astimezone(kst), at.replace(tzinfo=None) if at.tzinfo == timezone.utc else at):
+                self.store.set_setting("agent.last_tool_call", json.dumps({"name": "claude-ai", "at": value.isoformat()}))
+                self.assertEqual(agent_notice.connection_state(self.store, now=now)[1], expected, value)
 
     def test_chip_opens_settings_ai_connection(self):
         window = self.window()

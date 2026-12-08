@@ -12,7 +12,8 @@ from datetime import datetime, timedelta, timezone
 from sqlite3 import DatabaseError
 
 SEEN_KEY = "agent.last_notice_batch"
-CLIENT_KEY = "agent.last_client"
+CLIENT_KEY = "agent.last_client"  # initialize: the AI app loaded the server (it does so for every configured server when it starts)
+TOOL_KEY = "agent.last_tool_call"  # a tool call: the AI app really used the server (the only proof of a working connection)
 CONNECTED_DAYS = 14
 _MAX_TITLES = 3
 
@@ -52,12 +53,16 @@ def _mcp_tables(db) -> bool:
     return {"command_batches", "change_transactions", "change_log"} <= names
 
 
-def _client_info(store) -> dict:
+def _setting_info(store, key: str) -> dict:
     try:
-        value = json.loads(store.get_setting(CLIENT_KEY, "") or "{}")
+        value = json.loads(store.get_setting(key, "") or "{}")
     except (TypeError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _client_info(store) -> dict:
+    return _setting_info(store, CLIENT_KEY)
 
 
 def client_label(name: str | None) -> str:
@@ -69,19 +74,38 @@ def client_label(name: str | None) -> str:
     return "AI 앱"
 
 
-def connected_client(store, *, now: datetime | None = None) -> str | None:
-    """Label of the AI app that connected within the last two weeks, else None (the title-bar chip)."""
-    info = _client_info(store)
+def _recent(info: dict, now: datetime) -> bool:
+    """The record's ``at`` is within two weeks (aware UTC datetimes, never strings; a clock far in the future is not trusted)."""
     try:
         at = datetime.fromisoformat(info["at"])
     except (KeyError, TypeError, ValueError):
-        return None
+        return False
     if at.tzinfo is None:
         at = at.replace(tzinfo=timezone.utc)
+    return not (now - at > timedelta(days=CONNECTED_DAYS) or at - now > timedelta(days=1))
+
+
+def connection_state(store, *, now: datetime | None = None) -> tuple[str | None, str]:
+    """(label, state) for the title-bar chip.
+
+    ``used``   an AI app called a tool within the last two weeks ("● Claude 연결됨");
+    ``loaded`` it only connected (initialize) within two weeks, no tool call yet ("Claude 불러옴", not "connected");
+    otherwise (None, "").
+    """
     now = now or datetime.now(timezone.utc)
-    if now - at > timedelta(days=CONNECTED_DAYS) or at - now > timedelta(days=1):
-        return None
-    return client_label(info.get("name"))
+    tool = _setting_info(store, TOOL_KEY)
+    if _recent(tool, now):
+        return client_label(tool.get("name")), "used"
+    info = _client_info(store)
+    if _recent(info, now):
+        return client_label(info.get("name")), "loaded"
+    return None, ""
+
+
+def connected_client(store, *, now: datetime | None = None) -> str | None:
+    """Label of the AI app that used a tool within the last two weeks, else None."""
+    label, state = connection_state(store, now=now)
+    return label if state == "used" else None
 
 
 def _agent_batch_ids(db, after: int = 0) -> list[int]:
@@ -142,7 +166,7 @@ def new_batches(store, *, advance: bool = True) -> list[AgentBatch]:
     if seen is None:
         baseline(store)
         return []
-    client = client_label(_client_info(store).get("name"))
+    client = client_label((_setting_info(store, TOOL_KEY).get("name") or _client_info(store).get("name")))
     found = []
     for ident in _agent_batch_ids(db, seen):
         row = db.execute("SELECT summary FROM command_batches WHERE id=?", (ident,)).fetchone()

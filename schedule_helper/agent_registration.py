@@ -34,6 +34,9 @@ SERVER_NAME = "schedule-helper"
 DISPLAY_NAME = "업무 비서"
 CODEX_PACKAGE_NAME = "OpenAI.Codex"
 CODEX_FAMILY = "OpenAI.Codex_2p2nqsd0c76g0"
+CODEX_APP_ID = CODEX_FAMILY + "!App"
+CODEX_NEW_THREAD_URL = "codex://new"  # + ?prompt=<urlencoded text>: a new Codex thread (the app's URL handler: host "new", search only "prompt")
+CODEX_SETTINGS_URL = "codex://settings/connections"  # a known settings section of the app; whether it shows MCP servers is not verified
 CLAUDE_STORE_ID = "9P6K58THS811"
 CODEX_STORE_ID = "9PLM9XGG6VKS"
 CLAUDE_DOWNLOAD = "https://claude.ai/api/desktop/win32/{arch}/setup/latest/redirect"
@@ -398,15 +401,10 @@ def claude_desktop_running() -> bool:
     return bool(claude_desktop_processes())
 
 
-def quit_claude_desktop(timeout: float = 15, force: bool = False, settle: float = 1) -> bool:
-    """Ask Claude Desktop to close (taskkill without /F); with ``force`` finish stragglers with /F.  True when gone.
-
-    Claude Desktop usually hides to the tray instead of exiting on a plain close, so callers that must restart it
-    use ``force``.  After /F the processes are polled for up to ``settle`` seconds.  The caller must have asked the
-    user first.
-    """
+def _quit_app(processes: Callable[[], list[dict]], log_name: str, timeout: float, force: bool, settle: float) -> bool:
+    """Shared by the Claude Desktop and ChatGPT app helpers: plain close, then (``force``) taskkill /F /T, polling for ``settle`` s."""
     def pids() -> list[int]:
-        return [int(p["ProcessId"]) for p in claude_desktop_processes() if str(p.get("ProcessId", "")).isdigit()]
+        return [int(p["ProcessId"]) for p in processes() if str(p.get("ProcessId", "")).isdigit()]
     current = pids()
     if not current:
         return True
@@ -416,7 +414,7 @@ def quit_claude_desktop(timeout: float = 15, force: bool = False, settle: float 
     while time.monotonic() < deadline:
         time.sleep(0.5)
         if not pids():
-            _log("quit_claude_desktop", True, "graceful")
+            _log(log_name, True, "graceful")
             return True
     if force:
         for pid in pids():
@@ -427,10 +425,62 @@ def quit_claude_desktop(timeout: float = 15, force: bool = False, settle: float 
             gone = not pids()
             if gone or time.monotonic() >= end:
                 break
-        _log("quit_claude_desktop", gone, "forced")
+        _log(log_name, gone, "forced")
         return gone
-    _log("quit_claude_desktop", False, "still running after graceful close")
+    _log(log_name, False, "still running after graceful close")
     return False
+
+
+def quit_claude_desktop(timeout: float = 15, force: bool = False, settle: float = 1) -> bool:
+    """Ask Claude Desktop to close (taskkill without /F); with ``force`` finish stragglers with /F.  True when gone.
+
+    Claude Desktop usually hides to the tray instead of exiting on a plain close, so callers that must restart it
+    use ``force``.  After /F the processes are polled for up to ``settle`` seconds.  The caller must have asked the
+    user first.
+    """
+    return _quit_app(lambda: claude_desktop_processes(), "quit_claude_desktop", timeout, force, settle)
+
+
+def is_codex_app_path(path: str | os.PathLike | None) -> bool:
+    """True for the ChatGPT (Codex) Store app's ``ChatGPT.exe`` (package OpenAI.Codex), not any other ChatGPT.exe."""
+    if not path:
+        return False
+    parts = [p.lower() for p in re.split(r"[\\/]+", str(path)) if p]
+    if not parts or parts[-1] != "chatgpt.exe" or "windowsapps" not in parts:
+        return False
+    return any(part.startswith("openai.codex_") for part in parts[parts.index("windowsapps") + 1:-1])
+
+
+def codex_app_processes() -> list[dict]:
+    result = _powershell("Get-CimInstance Win32_Process -Filter \"Name='ChatGPT.exe'\" | "
+                         "Select-Object ProcessId,ExecutablePath | ConvertTo-Json -Compress", 20)
+    if not result.ok:
+        return []
+    return [p for p in _json_list(result.stdout) if is_codex_app_path(p.get("ExecutablePath"))]
+
+
+def codex_app_running() -> bool:
+    return bool(codex_app_processes())
+
+
+def quit_codex_app(timeout: float = 15, force: bool = False, settle: float = 1) -> bool:
+    """Close the ChatGPT (Codex) app like :func:`quit_claude_desktop`: plain close first, ``force`` finishes with taskkill /F /T.
+
+    The app reads its MCP servers when it starts and may rewrite ``config.toml`` while it runs; a registration therefore wants
+    it closed.  The caller must have asked the user first.
+    """
+    return _quit_app(lambda: codex_app_processes(), "quit_codex_app", timeout, force, settle)
+
+
+def launch_codex_app() -> bool:
+    """Start the ChatGPT (Codex) Store app through its AppsFolder entry."""
+    try:
+        os.startfile(f"shell:AppsFolder\\{CODEX_APP_ID}")  # type: ignore[attr-defined]
+        _log("launch_codex", True, "appsfolder")
+        return True
+    except (OSError, AttributeError) as error:
+        _log("launch_codex", False, str(error))
+        return False
 
 
 def _claude_desktop_exe() -> Path | None:
@@ -564,6 +614,76 @@ def _read_toml_config(path: Path) -> tuple[dict | None, str, str]:
     return data, "", text
 
 
+@dataclass
+class CodexConfigState:
+    """What ``config.toml`` says about our entry right now (for the post-launch re-check and the support report)."""
+    path: str
+    codex_home: str  # the CODEX_HOME environment value ("" when not set)
+    exists: bool
+    size: int = 0
+    modified: str = ""  # local ISO time of the file's mtime
+    reason: str = ""  # registered / file_missing / read_error / toml_error / no_mcp_servers / entry_absent
+    error: str = ""
+    other_servers: list[str] = field(default_factory=list)
+    entry: dict[str, Any] | None = None
+
+    @property
+    def registered(self) -> bool:
+        return self.reason == "registered"
+
+    @property
+    def readable(self) -> bool:
+        return self.reason not in ("read_error", "toml_error")
+
+    def explain(self) -> str:
+        return {"registered": "등록됨", "file_missing": "설정 파일이 없음", "read_error": "설정 파일을 읽지 못함",
+                "toml_error": "설정 파일이 올바른 TOML이 아님", "no_mcp_servers": "설정 파일에 [mcp_servers] 표가 없음",
+                "entry_absent": "다른 서버만 있고 schedule-helper 항목이 없음"}.get(self.reason, self.reason)
+
+
+def codex_config_state(config: Path | None = None) -> CodexConfigState:
+    """Read ``config.toml`` fresh and say why our entry is or is not there.  Never raises, never returns other servers' values."""
+    path = config or codex_config_path()
+    state = CodexConfigState(str(path), os.environ.get("CODEX_HOME", ""), False)
+    try:
+        info = path.stat()
+        state.exists = True
+        state.size = info.st_size
+        state.modified = datetime.fromtimestamp(info.st_mtime).isoformat(timespec="seconds")
+    except FileNotFoundError:
+        state.reason = "file_missing"
+        return state
+    except OSError as error:
+        state.reason, state.error = "read_error", f"{type(error).__name__}: {error}"
+        return state
+    data, error, _ = _read_toml_config(path)
+    if data is None:
+        state.reason = "toml_error" if error.startswith("TOML") or "mcp_servers" in error else "read_error"
+        state.error = error
+        return state
+    servers = data.get("mcp_servers")
+    if servers is None:
+        state.reason = "no_mcp_servers"
+        return state
+    state.other_servers = sorted(name for name in servers if name != SERVER_NAME)
+    entry = servers.get(SERVER_NAME)
+    if isinstance(entry, dict):
+        state.reason = "registered"
+        state.entry = {key: entry[key] for key in ("command", "args", APPROVAL_KEY) if key in entry}
+        state.entry["other_keys"] = sorted(key for key in entry if key not in ("command", "args", APPROVAL_KEY))
+    else:
+        state.reason = "entry_absent"
+    return state
+
+
+def codex_entry_present(config: Path | None = None) -> bool | None:
+    """Our entry is in Codex's config.toml right now (None when the file cannot be read)."""
+    state = codex_config_state(config)
+    if not state.readable:
+        return None
+    return state.registered
+
+
 def detect(*, registry_reader: Callable[[str, str, str], Any] | None = None, appx: tuple[list[dict], str] | None = None,
            command_args: tuple[str, list[str]] | None = None) -> Detection:
     """Snapshot of the three targets.  Every external probe has a timeout."""
@@ -600,6 +720,7 @@ def detect(*, registry_reader: Callable[[str, str, str], Any] | None = None, app
     bundled = codex_exe_from_package(codex_pkg)
     codex.exe_path = str(bundled) if bundled else ""
     codex.logged_in = codex_auth_path().exists()
+    codex.running = codex_app_running() if codex.installed else False
     tdata, terror, _ = _read_toml_config(codex_config_path())
     if tdata is None:
         codex.detail = f"설정 파일을 읽을 수 없음({terror})"
@@ -1347,13 +1468,52 @@ def _scrub(text: str) -> str:
     return text
 
 
-def setup_report(detection: Detection | None = None, log_lines: int = 50) -> str:
-    """Text for the "문제 보고 복사" button: detection summary + the last log lines.  No file contents, no secrets."""
+def codex_report_lines(config: Path | None = None) -> list[str]:
+    """The Codex section of the support report: path, CODEX_HOME, mtime, why the entry is or is not there (no other servers' values)."""
+    state = codex_config_state(config)
+    lines = ["--- Codex 설정 파일 (방금 다시 읽음) ---",
+             f"경로: {state.path}",
+             f"CODEX_HOME: {state.codex_home or '(설정 안 됨)'}",
+             "파일: " + (f"있음 {state.size}바이트 · 수정 {state.modified}" if state.exists else "없음"),
+             f"판정: {state.explain()} ({state.reason})"]
+    if state.error:
+        lines.append(f"오류: {state.error}")
+    if state.reason not in ("file_missing", "read_error", "toml_error"):
+        lines.append("다른 MCP 서버 이름: " + (", ".join(state.other_servers) if state.other_servers else "(없음)"))
+    if state.entry is not None:
+        entry = dict(state.entry)
+        extra = entry.pop("other_keys", [])
+        lines.append(codex_toml_block(str(entry.get("command", "")), [str(a) for a in entry.get("args", [])],
+                                      str(entry.get(APPROVAL_KEY, ""))).rstrip())
+        if extra:
+            lines.append("(항목에 다른 키도 있음: " + ", ".join(extra) + ")")
+    return lines
+
+
+def setup_report(detection: Detection | None = None, log_lines: int = 50, *, settings: dict[str, str | None] | None = None,
+                 codex_config: Path | None = None) -> str:
+    """Text for the "문제 보고 복사" button: detection summary, a fresh Codex config reading, the last log lines.
+
+    ``settings`` carries ``agent.last_client`` / ``agent.last_tool_call`` from the workspace.  A passed ``detection`` may be older
+    than the registration it is reported next to, so the Codex section is always read again.  No other servers' values, no secrets.
+    """
     lines = [f"ScheduleHelper AI 연결 진단 · 앱 {__version__} · {datetime.now().isoformat(timespec='seconds')}"]
     try:
         lines.append((detection or detect()).summary())
+        if detection is not None:
+            lines.append("(위 감지 결과는 마법사를 연 시점일 수 있습니다. Codex 설정은 아래에서 다시 읽은 값이 기준입니다.)")
     except Exception as error:  # noqa: BLE001 - the report must always be producible
         lines.append(f"감지 실패: {type(error).__name__}")
+    try:
+        fresh = codex_config_state(codex_config)
+        if detection is not None and fresh.readable and detection.codex.registered != fresh.registered:
+            lines.append(f"※ 감지 값과 다름: 위 codex registered={detection.codex.registered}, 방금 읽은 값 registered={fresh.registered}")
+        lines.extend(codex_report_lines(codex_config))
+    except Exception as error:  # noqa: BLE001
+        lines.append(f"Codex 설정 읽기 실패: {type(error).__name__}")
+    if settings is not None:
+        for key in ("agent.last_client", "agent.last_tool_call"):
+            lines.append(f"{key}: {settings.get(key) or '(없음)'}")
     lines.append("--- agent_setup.log (마지막 %d줄) ---" % log_lines)
     try:
         lines.extend(log_path().read_text(encoding="utf-8", errors="replace").splitlines()[-log_lines:])

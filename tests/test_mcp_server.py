@@ -90,6 +90,48 @@ class ProtocolTests(Base):
         self.assertEqual((saved["name"], saved["version"]), ("codex-mcp-client", "0.174"))
         self.assertTrue(saved["at"])
 
+    def test_a_tool_call_records_last_tool_call_but_initialize_alone_does_not(self):
+        self.rpc("initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "codex-mcp-client", "version": "0.174"}})
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertIsNone(store.get_setting("agent.last_tool_call"))
+            self.assertTrue(store.get_setting("agent.last_client"))
+        self.ok("today_briefing")
+        with DesktopStore(self.path, product_profile=True) as store:
+            saved = json.loads(store.get_setting("agent.last_tool_call"))
+        self.assertEqual((saved["name"], saved["version"], saved["tool"]), ("codex-mcp-client", "0.174", "today_briefing"))
+        from datetime import datetime
+        self.assertEqual(datetime.fromisoformat(saved["at"]).utcoffset().total_seconds(), 0)
+        self.ok("list_tasks")
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertEqual(json.loads(store.get_setting("agent.last_tool_call"))["tool"], "list_tasks")
+
+    def test_self_check_client_never_records_a_tool_call_and_tools_list_is_not_a_call(self):
+        self.rpc("initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "schedule-helper-selfcheck", "version": "1"}})
+        self.rpc("tools/list")
+        self.ok("today_briefing")
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertIsNone(store.get_setting("agent.last_tool_call"))
+            self.assertIsNone(store.get_setting("agent.last_client"))
+        server = McpServer(self.path, today=lambda: TODAY, notify=lambda: None)
+        self.rpc("tools/list", server=server)
+        self.rpc("tools/call", {"name": "today_briefing", "arguments": {}}, server=server)  # no initialize at all
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertEqual(json.loads(store.get_setting("agent.last_tool_call"))["name"], "")
+
+    def test_failed_calls_and_unknown_tools_do_not_record_a_tool_call(self):
+        self.rpc("initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-ai", "version": "1"}})
+        self.fails("get_task", "찾을 수 없습니다", task_id=999)
+        self.assertIn("error", self.rpc("tools/call", {"name": "nope", "arguments": {}}))
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertIsNone(store.get_setting("agent.last_tool_call"))
+
+    def test_tool_call_without_a_database_creates_nothing(self):
+        missing = self.root / "never" / "schedule.db"
+        server = McpServer(missing, notify=lambda: None)
+        server.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "claude-ai"}}})
+        server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "today_briefing", "arguments": {}}})
+        self.assertFalse(missing.exists() or missing.parent.exists())
+
     def test_initialize_without_a_database_creates_nothing(self):
         missing = self.root / "never" / "schedule.db"
         server = McpServer(missing, notify=lambda: None)

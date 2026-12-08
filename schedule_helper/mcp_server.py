@@ -228,6 +228,7 @@ class McpServer:
         self._today = today or (lambda: datetime.now(KST).date())
         self._notify = notify if notify is not None else self._notify_app
         self._wrote = False
+        self._client = {}  # clientInfo of the last initialize (name, version); empty until a client introduced itself
         self._habit_notes = {}
 
     # -- workspace file and app notification
@@ -304,7 +305,9 @@ class McpServer:
     def _initialize(self, params):
         requested = params.get("protocolVersion") if isinstance(params, dict) else None
         info = params.get("clientInfo") if isinstance(params, dict) else None
-        self._remember_client(info if isinstance(info, dict) else {})
+        info = info if isinstance(info, dict) else {}
+        self._client = {"name": str(info.get("name", ""))[:100], "version": str(info.get("version", ""))[:50]}
+        self._remember_client(info)
         return {"protocolVersion": requested if requested in SUPPORTED_PROTOCOLS else "2025-06-18",
                 "capabilities": {"tools": {}}, "serverInfo": {"name": "schedule-helper", "version": __version__},
                 "instructions": INSTRUCTIONS}
@@ -325,6 +328,26 @@ class McpServer:
         except Exception as error:  # a settings write must never block the handshake
             _log("agent.last_client:", error)
 
+    def _remember_tool_call(self, tool):
+        """``agent.last_tool_call``: proof that an AI app really used a tool (initialize alone only means it loaded us).
+
+        The setup wizard and the title-bar chip read it.  Self-check clients are skipped; a failed write never affects the call.
+        """
+        name = self._client.get("name", "")
+        if name.startswith("schedule-helper"):
+            return
+        try:
+            store = self._open()
+        except ToolError:
+            return
+        try:
+            with store:
+                store.set_setting("agent.last_tool_call", json.dumps(
+                    {"name": name, "version": self._client.get("version", ""), "tool": tool,
+                     "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}, ensure_ascii=False))
+        except Exception as error:
+            _log("agent.last_tool_call:", error)
+
     def _call(self, params):
         name = params.get("name") if isinstance(params, dict) else None
         if name not in _TOOL_SCHEMAS:
@@ -339,6 +362,7 @@ class McpServer:
                     self._notify()
                 except Exception as error:
                     _log("refresh notification failed:", error)
+            self._remember_tool_call(name)
             return result
         except ToolError as error:
             return {"content": [{"type": "text", "text": str(error)}], "isError": True}

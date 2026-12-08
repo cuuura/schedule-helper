@@ -43,7 +43,8 @@ except ImportError:  # pragma: no cover
 # ------------------------------------------------------------------------------------------------------------------
 
 APPROVAL_SETTING = "agent.codex_approval"
-LAST_CLIENT_SETTING = "agent.last_client"
+LAST_CLIENT_SETTING = "agent.last_client"  # initialize only: the AI app loaded the server (it does so for every server when it starts)
+LAST_TOOL_CALL_SETTING = "agent.last_tool_call"  # a successful tools/call: the only proof that the AI really used it
 SELF_CHECK_CLIENT = "schedule-helper-selfcheck"
 EXPECTED_TOOLS = len(reg.MCP_TOOLS)
 VERIFY_SENTENCE = "업무 비서 연결 확인해줘. 오늘 할 일 보여줘"
@@ -60,8 +61,12 @@ EXAMPLES = (
 )
 CHECKLIST = ("AI 앱을 트레이 아이콘까지 완전히 종료했다가 다시 열었나요?",
              "AI 앱에 로그인했나요?",
-             "ChatGPT라면 Codex 화면에서 말하고 있나요?",
+             "ChatGPT라면 Codex 화면에서 전송했나요? (일반 ChatGPT 대화창에서는 업무 비서를 쓸 수 없습니다)",
              "도구 사용 허용 창이 떴다면 허용했나요?")
+CODEX_TEST_NOTE = ("ChatGPT 앱의 Codex 화면에 시험 문장이 들어가 있습니다. 전송을 누르세요. "
+                   "(일반 ChatGPT 대화창에서는 업무 비서를 쓸 수 없습니다.)")
+CODEX_MODE_NOTE = "(일반 ChatGPT 대화창에서는 업무 비서를 쓸 수 없습니다.)"
+CODEX_LOST_NOTE = "ChatGPT 앱이 설정 파일을 다시 써서 연결 항목이 사라졌습니다"
 
 STYLE = """
 QLabel#acTitle {font-size:12pt;font-weight:700;color:#172b43;}
@@ -102,6 +107,7 @@ class LastClient:
     name: str
     at: datetime | None
     version: str = ""
+    tool: str = ""  # the tool that was called (``agent.last_tool_call`` only)
 
     @property
     def family(self) -> str | None:
@@ -136,7 +142,7 @@ def parse_last_client(raw: str | None) -> LastClient | None:
             at = at.replace(tzinfo=timezone.utc)
     except ValueError:
         at = None
-    return LastClient(str(data["name"]), at, str(data.get("version", "")))
+    return LastClient(str(data["name"]), at, str(data.get("version", "")), str(data.get("tool", "")))
 
 
 def read_last_client(store: Any) -> LastClient | None:
@@ -144,6 +150,29 @@ def read_last_client(store: Any) -> LastClient | None:
         return parse_last_client(store.get_setting(LAST_CLIENT_SETTING))
     except Exception:  # noqa: BLE001 - a settings read must never break the UI
         return None
+
+
+def read_last_tool_call(store: Any) -> LastClient | None:
+    try:
+        return parse_last_client(store.get_setting(LAST_TOOL_CALL_SETTING))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def aware_utc(value: datetime) -> datetime:
+    """Compare times as aware UTC datetimes, never as strings; a naive value is taken as UTC."""
+    return (value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value).astimezone(timezone.utc)
+
+
+def codex_new_thread_url(prompt: str | None = None) -> str:
+    """``codex://new?prompt=...``: the ChatGPT app opens a new Codex thread with the text typed in (the user still presses send)."""
+    return reg.CODEX_NEW_THREAD_URL + (f"?prompt={quote(prompt, safe='')}" if prompt else "")
+
+
+def loaded_note(target: str) -> str:
+    name = "Claude" if target != CODEX else "ChatGPT 앱"
+    josa = "가" if target != CODEX else "이"
+    return (LOADED_NOTE if target != CODEX else f"{name}{josa} 업무 비서를 불러왔습니다 — 이제 Codex 화면에서 시험 문장을 전송하세요")
 
 
 def format_last_used(at: datetime | None, now: datetime | None = None) -> str:
@@ -179,8 +208,13 @@ class CardState:
     installed: bool = False
 
 
-def card_state(target: str, status: reg.TargetStatus, last: LastClient | None = None, now: datetime | None = None) -> CardState:
-    """Status chip, detail line and the one next action of a card (design 4.2 step 1)."""
+def card_state(target: str, status: reg.TargetStatus, last: LastClient | None = None, now: datetime | None = None,
+               loaded: LastClient | None = None) -> CardState:
+    """Status chip, detail line and the one next action of a card (design 4.2 step 1).
+
+    ``last`` is the last tool call (``agent.last_tool_call``); ``loaded`` the last initialize (``agent.last_client``), shown
+    only while there is no tool call of this AI: it means "loaded the server, not used yet".
+    """
     title = TITLES[target]
     base = dict(target=target, title=title, registered=status.registered, stale=status.stale, blocked=status.blocked,
                 installed=status.installed)
@@ -206,7 +240,13 @@ def card_state(target: str, status: reg.TargetStatus, last: LastClient | None = 
         return CardState(chip="연결 안 됨", kind="warn", detail=" · ".join(bits + ["등록된 앱 경로가 달라 다시 등록해야 합니다"]),
                          primary=("reregister", "다시 등록"), **base)
     mine = last if last is not None and last.family == target else None
-    bits.append(f"마지막 사용 {format_last_used(mine.at, now)}" if mine is not None and mine.at else "아직 사용 기록 없음")
+    seen = loaded if loaded is not None and loaded.family == target else None
+    if mine is not None and mine.at:
+        bits.append(f"마지막 사용 {format_last_used(mine.at, now)}")
+    elif seen is not None and seen.at:
+        bits.append(f"{format_last_used(seen.at, now)}에 업무 비서를 불러왔지만 아직 사용 기록 없음")
+    else:
+        bits.append("아직 사용 기록 없음")
     return CardState(chip="연결됨", kind="ok", detail=" · ".join(bits), primary=("open", f"{short.split('(')[0]} 열기"), **base)
 
 
@@ -424,13 +464,17 @@ class Backend:
         if target == CLAUDE:
             return reg.launch_claude_desktop()
         if target == CODEX:
-            try:
-                os.startfile(f"shell:AppsFolder\\{reg.CODEX_FAMILY}!App")  # type: ignore[attr-defined]
-                reg._log("launch_codex", True, "appsfolder")
-                return True
-            except (OSError, AttributeError) as error:
-                reg._log("launch_codex", False, str(error))
+            return reg.launch_codex_app()
         return False
+
+    def quit_codex(self, force: bool = False) -> bool:
+        """Graceful close for at most 3 s; force: kill the app and wait up to 15 s."""
+        if force:
+            return reg.quit_codex_app(timeout=0.5, force=True, settle=15)
+        return reg.quit_codex_app(timeout=3, force=False)
+
+    def codex_entry_present(self) -> bool | None:
+        return reg.codex_entry_present()
 
     def build_mcpb(self) -> Path:
         return reg.build_mcpb(reg._local_appdata() / "ScheduleHelper" / "mcpb", self.explicit_db)
@@ -444,8 +488,15 @@ class Backend:
             return reg.ManualGuide(text, "", "터미널(PowerShell)에 아래 명령을 붙여 넣어 실행하세요.", {})
         return reg.claude_desktop_manual(self.explicit_db)
 
-    def report(self, detection: reg.Detection | None) -> str:
-        return reg.setup_report(detection)
+    def report(self, detection: reg.Detection | None, store: Any = None) -> str:
+        """The report reads the Codex config again; the detection of the dialog may be older than the registration."""
+        settings = None
+        if store is not None:
+            try:
+                settings = {key: store.get_setting(key) for key in (LAST_CLIENT_SETTING, LAST_TOOL_CALL_SETTING)}
+            except Exception:  # noqa: BLE001
+                settings = {}
+        return reg.setup_report(None if detection is None else detection, settings=settings)
 
     def store_uri(self, target: str) -> str | None:
         return reg.store_uri(target)
@@ -527,6 +578,7 @@ class PreviewBackend(Backend):
         self.self_check_result = SelfCheck(True, "", "정상 (도구 11개)", EXPECTED_TOOLS)
         self.quit_results: list[bool] = [True]
         self.entry_results: list[bool | None] = []  # what the post-relaunch config check finds (default: our entry is there)
+        self.codex_entry_results: list[bool | None] = []  # the same for the ChatGPT app's config.toml
         self.log_connected = False  # Claude Desktop's own log shows our server started
         self.launch_ok = True
         self.after_install: reg.Detection | None = None  # detection returned once an install call has happened
@@ -571,6 +623,14 @@ class PreviewBackend(Backend):
     def claude_log_connected(self, since):
         return self.log_connected
 
+    def quit_codex(self, force=False):
+        self.calls.append(("quit_codex", force))
+        return self.quit_results.pop(0) if self.quit_results else True
+
+    def codex_entry_present(self):
+        self.calls.append(("codex_entry_check",))
+        return self.codex_entry_results.pop(0) if self.codex_entry_results else True
+
     def launch(self, target):
         self.calls.append(("launch", target))
         return self.launch_ok
@@ -590,7 +650,7 @@ class PreviewBackend(Backend):
                                r"C:\Users\me\AppData\Roaming\Claude", "붙여 넣을 내용입니다.",
                                {"파일": r"C:\Users\me\AppData\Roaming\Claude\claude_desktop_config.json"})
 
-    def report(self, detection):
+    def report(self, detection, store=None):
         self.calls.append(("report",))
         return "REPORT " + (detection.summary() if detection else "no detection")
 
@@ -1049,9 +1109,9 @@ class AgentConnectionPage(QWidget):
         det = self.detection
         if det is None:
             return
-        last = read_last_client(self.store)
+        last, loaded = read_last_tool_call(self.store), read_last_client(self.store)
         recommended = recommended_target(det)
-        self.states = {t: card_state(t, getattr(det, t), last) for t in (CLAUDE, CODEX)}
+        self.states = {t: card_state(t, getattr(det, t), last, loaded=loaded) for t in (CLAUDE, CODEX)}
         for target, card in self.cards.items():
             card.apply(self.states[target], target == recommended, self._busy)
             card.set_note(RESTART_NOTE if target == CLAUDE and self.states[target].stale and reg.claude_restart_pending() else "")
@@ -1072,7 +1132,11 @@ class AgentConnectionPage(QWidget):
         if action in ("install", "login", "connect"):
             self.open_wizard(target)
         elif action == "open":
-            self._job(lambda: self.backend.launch(target), lambda ok: f"{SHORT_TITLES[target]}을(를) 열었습니다." if ok else f"{SHORT_TITLES[target]}을(를) 열지 못했습니다.", refresh=False)
+            if target == CODEX:  # a new Codex thread: local servers only work on the app's Codex screen, not in plain chat
+                ok = self.backend.open_url(codex_new_thread_url())
+                self._show_message("ChatGPT 앱의 Codex 화면을 열었습니다." if ok else "ChatGPT(Codex)을(를) 열지 못했습니다.")
+                return
+            self._job(lambda: self.backend.launch(target), lambda ok:f"{SHORT_TITLES[target]}을(를) 열었습니다." if ok else f"{SHORT_TITLES[target]}을(를) 열지 못했습니다.", refresh=False)
         elif action == "reregister":
             if target == CLAUDE and self.detection is not None and self.detection.claude_desktop.running:
                 self.open_wizard(target)  # registering needs a restart: the wizard asks first
@@ -1190,7 +1254,7 @@ class AgentConnectionPage(QWidget):
         def done(result, error):
             copy_to_clipboard(result if isinstance(result, str) else f"보고서를 만들지 못했습니다 ({type(error).__name__})")
             self._show_message("문제 보고 내용을 복사했습니다. 지원 요청에 붙여 넣으세요.")
-        self.runner.run(lambda: self.backend.report(det), self._guard(done))
+        self.runner.run(lambda: self.backend.report(det, self.store), self._guard(done))
 
 
 def restore_last_client(store: Any, previous: str | None) -> None:
@@ -1288,6 +1352,7 @@ class AgentSetupWizard(QDialog):
         self._register_busy = False
         self._launched = False
         self._quit_by_us = False
+        self._codex_quit_by_us = False  # we closed the ChatGPT app for the registration: relaunch it afterwards
         self._server_loaded = False
         self._verified = False
         self._wait_t0: float | None = None
@@ -1586,8 +1651,11 @@ class AgentSetupWizard(QDialog):
 
     def _launch_app(self) -> None:
         self._log("launch", None, "request")
-        self._run(lambda: self.backend.launch(self.target),
-                  lambda ok, err: self._say("" if ok else f"{SHORT_TITLES[self.target]}을(를) 열지 못했습니다. 시작 메뉴에서 직접 열어 주세요."))
+        def done(ok, err):
+            if ok and self.target == CODEX and self.detection is not None:
+                self.detection.codex.running = True  # the registration step then asks for a restart first
+            self._say("" if ok else f"{SHORT_TITLES[self.target]}을(를) 열지 못했습니다. 시작 메뉴에서 직접 열어 주세요.")
+        self._run(lambda: self.backend.launch(self.target), done)
 
     def _login_done(self, manual: bool = False) -> None:
         if self.step != STEP_LOGIN:
@@ -1627,6 +1695,23 @@ class AgentSetupWizard(QDialog):
             pl.addLayout(arow)
             layout.addWidget(panel)
             self._sync_wizard_approval()
+        self.lost_box = QFrame()
+        self.lost_box.setObjectName("acPanel")
+        ll = QVBoxLayout(self.lost_box)
+        self.lost_label = _label(CODEX_LOST_NOTE + ". 앱이 실행 중일 때 설정 파일을 다시 쓰면 이런 일이 생깁니다. "
+                                 "앱을 완전히 닫은 뒤 다시 등록하거나, 앱 안에서 직접 서버를 추가하세요.", "acWarn")
+        ll.addWidget(self.lost_label)
+        lrow = QHBoxLayout()
+        self.lost_retry = button("ChatGPT 앱 종료 후 다시 등록", self._codex_lost_retry, True)
+        self.lost_retry.setObjectName("lostRetry")
+        self.lost_manual = button("직접 등록 안내", self._codex_lost_manual)
+        self.lost_manual.setObjectName("lostManual")
+        lrow.addWidget(self.lost_retry)
+        lrow.addStretch(1)
+        lrow.addWidget(self.lost_manual)
+        ll.addLayout(lrow)
+        self.lost_box.hide()
+        layout.addWidget(self.lost_box)
         self.guide_box = QFrame()
         self.guide_box.setObjectName("acPanel")
         self.guide_layout = QVBoxLayout(self.guide_box)
@@ -1658,6 +1743,7 @@ class AgentSetupWizard(QDialog):
     def _enter_register(self, from_verify: bool = False) -> None:
         self.poll_timer.stop()
         self.guide_box.hide()
+        self.lost_box.hide()
         self.registered_button.hide()
         det = self.detection
         if not from_verify:
@@ -1680,7 +1766,15 @@ class AgentSetupWizard(QDialog):
                                        "Claude에서 보내지 않은 메시지는 사라질 수 있으니 먼저 보내거나 저장하세요." if running
                                        else "설정 파일에 연결을 추가하고 Claude를 시작합니다.")
         elif self.target == CODEX:
-            self.register_hint.setText("설정 파일에 연결을 추가합니다. 등록 뒤에는 ChatGPT 앱을 완전히 종료했다가 다시 열어야 적용됩니다.")
+            if self._codex_running():
+                self.register_hint.setText("ChatGPT 앱이 실행 중입니다. 앱은 시작할 때 연결 설정을 읽고, 실행 중에 설정 파일을 다시 쓰기도 합니다. "
+                                           "[다시 시작하고 연결]을 누르면 ChatGPT 앱을 닫은 뒤 연결을 등록하고 다시 엽니다. "
+                                           "앱에서 보내지 않은 입력은 사라질 수 있으니 먼저 보내거나 저장하세요.")
+            else:
+                self.register_hint.setText("설정 파일에 연결을 추가합니다. ChatGPT 앱은 시작할 때 연결 설정을 읽으므로, 등록 뒤 앱을 여는 것으로 적용됩니다.")
+            for spec, row in list(zip(self.register_specs, self.register_rows))[:2]:
+                spec["button"] = "다시 시작하고 연결" if self._codex_running() else ("연결하기" if spec["kind"] == "toml" else "진행")
+                row.button_label = spec["button"]
         else:
             self.register_hint.setText("Claude Code에 연결을 등록합니다. (Claude Desktop에는 영향이 없습니다.)")
         self._refresh_register_rows()
@@ -1709,6 +1803,8 @@ class AgentSetupWizard(QDialog):
         self.registered_button.hide()
         if kind == "json":
             self._claude_json_begin(index)
+        elif kind in ("toml", "command") and self.target == CODEX:
+            self._codex_begin(index, kind)
         elif kind in ("toml", "command", "cli"):
             self._register_call(index, kind)
         elif kind == "mcpb":
@@ -1745,6 +1841,18 @@ class AgentSetupWizard(QDialog):
             self._register_finished(result)
 
     def _register_finished(self, result: Any) -> None:
+        if self.target == CODEX and self._codex_quit_by_us:
+            self._codex_quit_by_us = False
+            index = self._register_cursor
+
+            def relaunched(ok, err):
+                if self.detection is not None:
+                    self.detection.codex.running = bool(ok)
+                self._say("ChatGPT 앱이 시작되는 동안 연결 설정을 확인하는 중…")
+                self._later(lambda: self._check_codex_entry(index, to_verify=True))
+            self._say("ChatGPT 앱을 다시 여는 중…")
+            self._run(lambda: self.backend.launch(CODEX), relaunched)
+            return
         if self.target != CLAUDE:
             self._goto(STEP_VERIFY)
             return
@@ -1775,6 +1883,86 @@ class AgentSetupWizard(QDialog):
             return
         self._log("entry_check", True, "")
         self._goto(STEP_VERIFY)
+
+    # ChatGPT (Codex) app: it reads config.toml when it starts and may rewrite the file while it runs or when it closes, so a
+    # running app is closed first (graceful <= 3 s, else force), the entry is written, the app is started again and the
+    # file is read again 5 s later (and once more at the verify timeout) to see whether our entry survived.
+    def _codex_running(self) -> bool:
+        return bool(self.target == CODEX and self.detection is not None and self.detection.codex.running)
+
+    def _later(self, fn: Callable[[], None]) -> None:
+        if self.entry_check_ms <= 0:
+            fn()
+        else:
+            QTimer.singleShot(self.entry_check_ms, lambda: fn() if self._alive else None)
+
+    def _codex_begin(self, index: int, method: str, *, force_quit: bool = False) -> None:
+        if not (force_quit or self._codex_running()):
+            self._register_call(index, method)
+            return
+        self._register_busy = True
+        self.register_rows[index].set_state("running")
+        self._refresh_register_rows()
+        self._say("ChatGPT 앱을 종료하는 중…")
+        self._log("quit_codex", None, "graceful then force (confirmed by the restart button)")
+
+        def quit_app() -> str | None:
+            if self.backend.quit_codex(False):
+                return "graceful"
+            return "force" if self.backend.quit_codex(True) else None
+
+        def after(how, err):
+            self._register_busy = False
+            if err is None and how:
+                self._log("quit_codex", True, str(how))
+                self._codex_quit_by_us = True
+                if self.detection is not None:
+                    self.detection.codex.running = False
+                self._register_call(index, method)
+            else:
+                self._log("quit_codex", False, "still running")
+                self._register_failed(index, "ChatGPT 앱을 종료하지 못했습니다. 앱을 직접 완전히 종료한 뒤 다시 시도하거나 다음 방법을 쓰세요")
+        self._run(quit_app, after)
+
+    def _check_codex_entry(self, index: int, *, to_verify: bool = False) -> None:
+        def done(present, err):
+            self._say("")
+            if err is None and present is False:  # unreadable (None) is not proof of a lost entry
+                self._codex_lost(index, "entry missing after launch")
+            elif to_verify:
+                self._log("codex_entry_check", True, "")
+                self._goto(STEP_VERIFY)
+        self._run(self.backend.codex_entry_present, done)
+
+    def _codex_lost(self, index: int, why: str) -> None:
+        """Our entry is gone from config.toml: say so and offer the restart-and-register or the manual route."""
+        self._log("codex_entry_check", False, why)
+        self.done_steps.discard(STEP_REGISTER)
+        self._register_cursor = min(index, len(self.register_rows) - 1)
+        self.register_rows[self._register_cursor].set_state("failed", CODEX_LOST_NOTE)
+        self._goto(STEP_REGISTER, from_verify=True)
+        self.register_hint.setText(CODEX_LOST_NOTE + ".")
+        self.lost_box.show()
+
+    def _codex_lost_retry(self) -> None:
+        if self._register_busy:
+            return
+        self.lost_box.hide()
+        self._codex_begin(0, "toml", force_quit=True)
+
+    def _codex_lost_manual(self) -> None:
+        self.lost_box.hide()
+        self._show_values(min(2, len(self.register_rows) - 1))
+
+    def _recheck_codex_entry(self) -> None:
+        """Re-read config.toml (after the app was started by the test link, and at the verify timeout)."""
+        if self.target != CODEX or self.step != STEP_VERIFY:
+            return
+
+        def done(present, err):
+            if err is None and present is False and self.step == STEP_VERIFY:
+                self._codex_lost(self._register_cursor, "entry missing during verify")
+        self._run(self.backend.codex_entry_present, done)
 
     # Claude Desktop JSON: one confirmation ([다시 시작하고 연결]) -> quit (graceful <= 3 s, else force, wait <= 15 s)
     # -> write -> relaunch -> look at the config again -> verify
@@ -1837,9 +2025,12 @@ class AgentSetupWizard(QDialog):
     def _show_values(self, index: int) -> None:
         guide = self.backend.manual(self.target, self._approval())
         self.register_rows[index].set_state("opened", primary=True)
-        self._show_guide("앱 안에서 서버 추가", "ChatGPT 앱의 설정 > MCP 서버 > 서버 추가에 아래 값을 넣으세요.",
-                         values=guide.values, folder=None)
-        self._log("manual_values", True, "")
+        opened = self.backend.open_url(reg.CODEX_SETTINGS_URL) if self.target == CODEX else False
+        intro = "ChatGPT 앱의 설정 > MCP 서버 > 서버 추가에 아래 값을 넣으세요."
+        if opened:
+            intro = "ChatGPT 앱의 설정 화면을 열었습니다. " + intro + " (열린 화면에 MCP 서버 항목이 없으면 설정 목록에서 직접 찾아 주세요.)"
+        self._show_guide("앱 안에서 서버 추가", intro, values=guide.values, folder=None)
+        self._log("manual_values", True, f"settings link {'opened' if opened else 'not opened'}")
         self._refresh_register_rows()
 
     def _show_manual(self, index: int) -> None:
@@ -1908,7 +2099,7 @@ class AgentSetupWizard(QDialog):
         self.timeout_box = QFrame()
         self.timeout_box.setObjectName("acPanel")
         tl = QVBoxLayout(self.timeout_box)
-        tl.addWidget(_label("3분이 지나도 연결 기록이 없습니다. 아래를 확인해 보세요.", "acWarn"))
+        tl.addWidget(_label("3분이 지나도 도구 사용 기록이 없습니다. 아래를 확인해 보세요.", "acWarn"))
         for line in CHECKLIST:
             tl.addWidget(_label("□ " + line))
         trow = QHBoxLayout()
@@ -1934,9 +2125,10 @@ class AgentSetupWizard(QDialog):
             hint += " ChatGPT 앱은 완전히 종료했다가 다시 열어야 연결이 적용됩니다."
         self.verify_hint.setText(hint)
         self.ai_row.sub.setText(("열린 Claude 창에서 전송만 누르세요. 도구 사용 허용 창이 뜨면 \"항상 허용\"을 고르세요." if self.target != CODEX
-                                 else "ChatGPT 앱의 Codex 화면에 시험 문장을 붙여 넣고 전송하세요. 도구 승인 창이 뜨면 허용하세요."))
+                                 else "ChatGPT 앱의 Codex 화면에 시험 문장이 들어간 채로 열립니다. 전송을 누르고, 도구 승인 창이 뜨면 허용하세요. "
+                                      + CODEX_MODE_NOTE))
         self.ai_row.sub.show()
-        self.ai_row.button_label = "시험 대화 열기" if self.target != CODEX else "시험 문장 복사"
+        self.ai_row.button_label = "시험 대화 열기" if self.target != CODEX else "Codex에서 시험 문장 열기"
         self._run_self_check()
 
     def _run_self_check(self) -> None:
@@ -1989,46 +2181,70 @@ class AgentSetupWizard(QDialog):
 
     def open_test_chat(self) -> None:
         if self.target == CODEX:
-            copy_to_clipboard(VERIFY_SENTENCE)
-            self._log("test_sentence", True, "copied")
-            self._run(lambda: self.backend.launch(CODEX), lambda ok, err: None)
-            self._say("시험 문장을 복사했습니다. ChatGPT 앱의 Codex 화면에 붙여 넣고 전송하세요.")
+            copy_to_clipboard(VERIFY_SENTENCE)  # fallback when the link does not fill the Codex screen
+            url = codex_new_thread_url(VERIFY_SENTENCE)
+            ok = self.backend.open_url(url)
+            self._log("test_sentence", ok, "codex://new?prompt (also copied)")
+            if ok:
+                self._say(CODEX_TEST_NOTE)
+                if self.detection is not None:
+                    self.detection.codex.running = True
+                self._later(self._recheck_codex_entry)
+            else:
+                self._run(lambda: self.backend.launch(CODEX), lambda ok2, err: None)
+                self._say("Codex 화면을 바로 열지 못했습니다. 시험 문장을 복사했으니 ChatGPT 앱의 Codex 화면에 붙여 넣고 전송하세요. " + CODEX_MODE_NOTE)
         else:
             url = verify_chat_url()
             ok = self.backend.open_url(url)
             self._log("test_chat", ok, "claude://")
             self._say("Claude에서 시험 대화를 열었습니다. 전송만 누르세요." if ok else "Claude를 열지 못했습니다. 앱을 직접 열어 위 문장을 보내 보세요.")
 
-    def matching_client(self) -> LastClient | None:
-        """The server's last client if it connected after the wizard started and belongs to this wizard's AI."""
-        last = read_last_client(self.store)
+    def _since_start(self, last: LastClient | None) -> LastClient | None:
+        """``last`` if it belongs to this wizard's AI and is newer than the wizard start (aware UTC datetimes, never strings)."""
         if last is None or last.at is None:
             return None
         family = CLAUDE if self.target == CLAUDE_CODE else self.target
         if last.family != family:
             return None
-        return last if last.at >= self.started_at.replace(microsecond=0) else None
+        return last if aware_utc(last.at) >= aware_utc(self.started_at).replace(microsecond=0) else None
+
+    def matching_tool_call(self) -> LastClient | None:
+        """The AI's last tool call if it happened after the wizard started: the only thing that completes the verify step."""
+        return self._since_start(read_last_tool_call(self.store))
+
+    def matching_client(self) -> LastClient | None:
+        """The AI's last initialize after the wizard started: the app loaded the server (intermediate state, not a success)."""
+        return self._since_start(read_last_client(self.store))
 
     def tick_verify(self) -> None:
         """One 2-second poll: success, still waiting, or the 3-minute timeout."""
         if self.step != STEP_VERIFY or self._wait_t0 is None or self._verified:
             return
-        if self.matching_client() is not None:
+        if self.matching_tool_call() is not None:
             self._verify_success()
             return
+        if not self._server_loaded and self.matching_client() is not None:
+            self._server_loaded = True  # the app connected (initialize) but has not used a tool yet
+            self._log("verify", None, "initialize seen, no tool call yet")
         if self.target == CLAUDE and not self._server_loaded and self._log_connected():
             self._server_loaded = True  # Claude Desktop's own log: it started our server (no tool call yet)
             self._log("verify", None, "claude log: server started")
         elapsed = self._clock() - self._wait_t0
         if elapsed >= self.verify_timeout_s:
             self.verify_timer.stop()
-            self.wait_label.setText("3분 동안 기다렸지만 AI 앱의 연결 기록이 없습니다.")
+            text = "3분 동안 기다렸지만 AI 앱이 업무 비서 도구를 사용한 기록이 없습니다."
+            if self._server_loaded:
+                text += " 앱이 업무 비서를 불러오기는 했습니다. "
+                text += ("시험 문장을 ChatGPT 앱의 Codex 화면에서 전송했는지 확인하세요. " + CODEX_MODE_NOTE if self.target == CODEX
+                         else "시험 문장을 전송했는지 확인하세요.")
+            self.wait_label.setText(text)
             self.timeout_box.show()
-            self._log("verify_timeout", False, "no last_client within timeout")
+            self._log("verify_timeout", False, "no last_tool_call within timeout" + (" (initialize seen)" if self._server_loaded else ""))
+            self._recheck_codex_entry()
             return
         self._update_wait_label(elapsed)
         if self._server_loaded:
-            self.wait_label.setText(LOADED_NOTE)
+            self.wait_label.setText(loaded_note(self.target))
 
     def _log_connected(self) -> bool:
         try:
@@ -2040,7 +2256,7 @@ class AgentSetupWizard(QDialog):
         self._verified = True
         self.verify_timer.stop()
         self.done_steps.add(STEP_VERIFY)
-        self._log("verify", True, "last_client seen")
+        self._log("verify", True, "last_tool_call seen")
         self.verified.emit(self.target)
         self.connection_changed.emit()
         self._goto(STEP_USAGE)
@@ -2056,14 +2272,22 @@ class AgentSetupWizard(QDialog):
     # --- usage
     def _build_usage(self) -> QWidget:
         page, layout = self._page()
-        layout.addWidget(_label("연결됐습니다. AI 앱 대화창에서 이렇게 말해 보세요.", "acHint"))
+        intro = ("연결됐습니다. AI 앱 대화창에서 이렇게 말해 보세요." if self.target != CODEX
+                 else "연결됐습니다. ChatGPT 앱의 Codex 화면에서 이렇게 말해 보세요. " + CODEX_MODE_NOTE)
+        layout.addWidget(_label(intro, "acHint"))
         self.usage_buttons = []
+        self.usage_open_buttons = []
         for shown, copied in EXAMPLES:
             row = QFrame()
             row.setObjectName("exRow")
             rl = QHBoxLayout(row)
             rl.setContentsMargins(10, 5, 8, 5)
             rl.addWidget(_label(shown), 1)
+            if self.target == CODEX:
+                opener = button("Codex에서 열기", lambda _=False, text=copied: self.backend.open_url(codex_new_thread_url(text)))
+                opener.setObjectName("codexOpenExample")
+                self.usage_open_buttons.append(opener)
+                rl.addWidget(opener)
             copy = copy_button(copied)
             self.usage_buttons.append(copy)
             rl.addWidget(copy)
@@ -2170,7 +2394,7 @@ class AgentSetupWizard(QDialog):
         def done(result, error):
             copy_to_clipboard(result if isinstance(result, str) else f"보고서를 만들지 못했습니다 ({type(error).__name__})")
             self._say("문제 보고 내용을 복사했습니다. 지원 요청에 붙여 넣으세요.")
-        self._run(lambda: self.backend.report(det), done)
+        self._run(lambda: self.backend.report(det, self.store), done)
 
     def done(self, result: int) -> None:  # noqa: A003 - Qt override: runs for accept, reject and close
         self._alive = False

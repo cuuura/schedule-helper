@@ -23,7 +23,8 @@
 | MCP-13 입력함 | list_inbox, read_inbox_item, file_inbox_item | 처리 전 원문 목록, 원문 텍스트와 이미지(MCP image content, 합계 약 4MB 제한), 업무 여러 건을 원문에 연결하고 처리 완료로 표시. undo_last는 원문을 입력함으로 되돌린다 | 합성 |
 | MCP-14 DB 위치 | `--db` 지정 / 미지정 / 파일 없음 | 미지정은 앱과 같은 규칙(LOCALAPPDATA 기본 경로, 선택 기록). 파일이 없으면 "업무 비서를 한 번 실행해 주세요" 오류만 내고 폴더·파일을 만들지 않는다. initialize는 파일이 없어도 성공 | 하위 프로세스 |
 | MCP-15 화면 갱신 | 쓰기 뒤 알림 | 앱의 로컬 소켓(`\\.\pipe\ScheduleHelper-…`)에 `refresh`를 보내 `Workspace.refresh`(상시 패널 포함)를 부르고 `ok`를 받는다. `show` 동작은 그대로. 알림 실패는 무시 | Qt 합성 |
-| MCP-16 마지막 연결 | initialize | DB가 있으면 설정 `agent.last_client`에 이름·버전·시각(JSON) | 합성 |
+| MCP-16 마지막 연결 | initialize | DB가 있으면 설정 `agent.last_client`에 이름·버전·시각(JSON). 자체 점검 이름(`schedule-helper-…`)은 기록 안 함. 이것은 "앱이 서버를 불러옴"일 뿐 사용 증거가 아니다(Codex 앱은 시작할 때 모든 서버에 initialize를 보냄) | 합성 |
+| MCP-16b 마지막 도구 호출 | 성공한 `tools/call` | DB가 있으면 설정 `agent.last_tool_call`에 {name(initialize의 clientInfo), version, tool, at(UTC)}. initialize·tools/list·실패한 호출·알 수 없는 도구·자체 점검 이름은 기록 안 함. DB가 없으면 아무것도 만들지 않음. 마법사 확인 단계와 제목줄 칩이 쓴다 | 합성 |
 | MCP-17 창 없는 exe | `ScheduleHelper.exe --mcp --db <DB>` | `--windowed` 빌드에서 sys.stdin/stdout이 없어도 상속된 표준 핸들로 initialize·tools/list·add_task·list_tasks 성공 | 패키지 |
 | MCP-18 실제 AI | Claude Code, Codex에서 공문 1건·"이번주 금요일까지"·완료 처리·브리핑·되돌리기 | 마감 2026-12-18 17:00(시각은 due_time), 2026-12-11. DB 반영 | 실제 구독 |
 

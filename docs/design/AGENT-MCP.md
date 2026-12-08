@@ -152,9 +152,9 @@ ScheduleHelper.exe --mcp          ← 같은 설치 파일, 창 없이 실행되
 
 ### 4.7 연결 확인
 1. **자체 점검**(AI 없이): 안내 창이 `ScheduleHelper.exe --mcp`를 직접 띄워 initialize → tools/list를 주고받는다. 실패하면 우리 쪽 문제(exe 경로, 백신, DB 열기)로 판정하고 해당 안내를 보여 준다.
-2. **AI 연결 점검**: 서버는 접속한 클라이언트 이름과 시각을 DB 설정값 `agent.last_client`에 기록한다(예: `claude-ai`, `codex-mcp-client`). 안내 창은 이 값을 2초마다 확인한다.
+2. **AI 연결 점검**: 서버는 접속(initialize)한 클라이언트 이름과 시각을 `agent.last_client`에, **성공한 도구 호출**의 클라이언트 이름·도구·시각을 `agent.last_tool_call`에 기록한다(예: `claude-ai`, `codex-mcp-client`). 안내 창은 이 값을 2초마다 확인하고 **도구 호출만** 연결 성공으로 본다(initialize는 AI 앱이 시작할 때 설정된 모든 서버에 보내므로 "불러옴"일 뿐이다).
    - Claude: `claude://claude.ai/new?q=업무 비서 연결 확인해줘` 딥링크로 시험 대화를 연다(공식 지원 링크). 사용자는 전송만 누르면 된다.
-   - ChatGPT: 앱을 열고 Codex 화면에 붙여 넣을 시험 문장을 복사해 준다(`codex://` 링크의 매개변수는 미확인).
+   - ChatGPT: 로컬 MCP는 앱의 **Codex 화면**에서만 동작한다(ChatGPT 대화는 원격 MCP만). `codex://new?prompt=<시험 문장>`으로 문장이 채워진 Codex 새 대화를 열고(앱의 URL 처리에서 확인), 문장을 클립보드에도 복사한다. 사용자는 전송만 누르면 된다.
 3. 3분 안에 기록이 없으면 원인 점검표를 보여 준다: AI 앱을 완전히 재시작했는지, 로그인했는지, (ChatGPT) Codex 화면인지, 도구 승인 창을 허용했는지. 그리고 §4.5의 다음 대안 버튼을 보여 준다.
 
 ## 5. 기존 AI 경로 정리 범위

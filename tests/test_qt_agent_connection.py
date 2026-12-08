@@ -33,6 +33,10 @@ def last_client(name, at):
     return json.dumps({"name": name, "version": "1", "at": at.isoformat(timespec="seconds")})
 
 
+def tool_call(name, at, tool="today_briefing"):
+    return json.dumps({"name": name, "version": "1", "tool": tool, "at": at.isoformat(timespec="seconds")})
+
+
 @unittest.skipIf(QApplication is None, "Qt requires PySide6")
 class Base(unittest.TestCase):
     @classmethod
@@ -376,6 +380,44 @@ class FakeProc:
         pass
 
 
+class CodexCardTests(Base):
+    def test_codex_open_action_uses_the_codex_new_thread_link(self):
+        det = self.det(codex=dict(installed=True, logged_in=True, registered=True))
+        page, backend, _ = self.page(det)
+        page.cards[self.m.CODEX].primary.click()
+        self.assertEqual(backend.opened[-1], "codex://new")
+        self.assertNotIn(("launch", "codex"), backend.calls)
+
+    def test_card_detail_distinguishes_loaded_from_used(self):
+        m = self.m
+        now = datetime.now(timezone.utc)
+        loaded = m.parse_last_client(last_client("codex-mcp-client", now))
+        used = m.parse_last_client(tool_call("codex-mcp-client", now))
+        st = self.reg.TargetStatus("codex", installed=True, registered=True, logged_in=True)
+        text = m.card_state(m.CODEX, st, None, loaded=loaded).detail
+        self.assertIn("불러왔지만 아직 사용 기록 없음", text)
+        self.assertNotIn("마지막 사용", text)
+        text = m.card_state(m.CODEX, st, used, loaded=loaded).detail
+        self.assertIn("마지막 사용 오늘", text)
+        self.assertEqual(used.tool, "today_briefing")
+
+    def test_page_reads_the_tool_call_setting_for_the_last_use(self):
+        det = self.det(codex=dict(installed=True, logged_in=True, registered=True))
+        now = datetime.now(timezone.utc)
+        store = MemStore(**{"agent.last_client": last_client("codex-mcp-client", now)})
+        page, _, _ = self.page(det, store=store)
+        self.assertIn("불러왔지만", page.states[self.m.CODEX].detail)
+        store.set_setting("agent.last_tool_call", tool_call("codex-mcp-client", now))
+        page.set_detection(det)
+        self.assertIn("마지막 사용 오늘", page.states[self.m.CODEX].detail)
+
+    def test_report_gets_the_store_and_rereads_the_config(self):
+        det = self.det(codex=dict(installed=True, logged_in=True, registered=True))
+        page, backend, store = self.page(det)
+        page.copy_report()
+        self.assertIn(("report",), backend.calls)
+
+
 class SelfCheckTests(Base):
     def run_check(self, proc=None, **kw):
         with tempfile.TemporaryDirectory() as folder:
@@ -714,7 +756,7 @@ class WizardRegisterTests(Base):
         backend.log_connected = True
         wiz.tick_verify()
         self.assertEqual(wiz.wait_label.text(), self.m.LOADED_NOTE)
-        self.assertEqual(wiz.step, self.m.STEP_VERIFY)  # only a real tool call (last_client) completes the step
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)  # only a real tool call (last_tool_call) completes the step
 
     def test_claude_not_running_registers_without_quitting(self):
         det = self.det(claude=dict(installed=True, running=False))
@@ -793,6 +835,87 @@ class WizardRegisterTests(Base):
         wiz.registered_button.click()
         self.assertEqual(wiz.step, self.m.STEP_VERIFY)
 
+    def test_codex_running_asks_for_a_restart_then_quits_registers_relaunches_and_rereads(self):
+        det = self.det(codex=dict(installed=True, logged_in=True, running=True))
+        wiz, backend, _ = self.wizard("codex", detection=det)
+        self.assertEqual(wiz.step, self.m.STEP_REGISTER)
+        self.assertEqual(wiz.register_rows[0].button.text(), "다시 시작하고 연결")
+        self.assertIn("실행 중", wiz.register_hint.text())
+        backend.calls.clear()
+        wiz.register_rows[0].button.click()
+        names = [c[0] for c in backend.calls if c[0] in ("quit_codex", "register", "launch", "codex_entry_check")]
+        self.assertEqual(names, ["quit_codex", "register", "launch", "codex_entry_check"])
+        self.assertNotIn(("quit_codex", True), backend.calls)
+        self.assertNotIn(("quit", False), backend.calls)  # Claude's helper is never used for the ChatGPT app
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+
+    def test_codex_not_running_registers_without_quitting_and_without_launching(self):
+        wiz, backend, _ = self.at_register("codex")
+        self.assertEqual(wiz.register_rows[0].button.text(), "연결하기")
+        backend.calls.clear()
+        wiz.register_rows[0].button.click()
+        self.assertFalse([c for c in backend.calls if c[0] in ("quit_codex", "launch")])
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+
+    def test_app_started_by_the_login_step_is_restarted_before_registering(self):
+        backend = self.m.PreviewBackend(self.det(codex=dict(installed=True, logged_in=False)))
+        wiz, _, _ = self.wizard("codex", backend=backend)
+        self.assertEqual(wiz.step, self.m.STEP_LOGIN)
+        backend.detection = self.det(codex=dict(installed=True, logged_in=True))
+        wiz.logged_in_button.click()
+        self.assertEqual(wiz.step, self.m.STEP_REGISTER)
+        self.assertTrue(wiz.detection.codex.running)
+        self.assertEqual(wiz.register_rows[0].button.text(), "다시 시작하고 연결")
+
+    def test_codex_force_quit_failure_falls_to_the_next_method(self):
+        det = self.det(codex=dict(installed=True, logged_in=True, running=True))
+        wiz, backend, _ = self.wizard("codex", detection=det)
+        backend.quit_results = [False, False]
+        backend.calls.clear()
+        wiz.register_rows[0].button.click()
+        self.assertEqual(wiz.register_rows[0].state, "failed")
+        self.assertIn("종료하지 못했습니다", wiz.register_rows[0].reason.text())
+        self.assertFalse([c for c in backend.calls if c[0] in ("register", "launch")])
+
+    def test_entry_lost_after_relaunch_shows_the_panel_and_retry_quits_registers_again(self):
+        det = self.det(codex=dict(installed=True, logged_in=True, running=True))
+        wiz, backend, _ = self.wizard("codex", detection=det)
+        backend.codex_entry_results = [False, True]
+        wiz.register_rows[0].button.click()
+        self.assertEqual(wiz.step, self.m.STEP_REGISTER)
+        self.assertTrue(wiz.lost_box.isVisibleTo(wiz))
+        self.assertIn("연결 항목이 사라졌습니다", wiz.register_hint.text())
+        self.assertEqual(wiz.register_rows[0].state, "failed")
+        self.assertNotIn(self.m.STEP_REGISTER, wiz.done_steps)
+        backend.calls.clear()
+        wiz.lost_retry.click()  # the label is the question: it says what happens
+        names = [c[0] for c in backend.calls if c[0] in ("quit_codex", "register", "launch", "codex_entry_check")]
+        self.assertEqual(names, ["quit_codex", "register", "launch", "codex_entry_check"])
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+        self.assertFalse(wiz.lost_box.isVisibleTo(wiz))
+
+    def test_lost_panel_manual_route_opens_the_settings_link_and_shows_the_values(self):
+        det = self.det(codex=dict(installed=True, logged_in=True, running=True))
+        wiz, backend, _ = self.wizard("codex", detection=det)
+        backend.codex_entry_results = [False]
+        wiz.register_rows[0].button.click()
+        wiz.lost_manual.click()
+        self.assertIn("codex://settings/connections", backend.opened)
+        self.assertTrue(wiz.guide_box.isVisibleTo(wiz) and wiz.registered_button.isVisibleTo(wiz))
+        self.assertFalse(wiz.lost_box.isVisibleTo(wiz))
+        self.assertEqual(len(wiz.guide_box.findChildren(QPushButton, "copyButton")), 3)
+        wiz.registered_button.click()
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+
+    def test_codex_entry_check_waits_for_the_configured_delay(self):
+        det = self.det(codex=dict(installed=True, logged_in=True, running=True))
+        wiz, backend, _ = self.wizard("codex", detection=det, entry_check_ms=50)
+        wiz.register_rows[0].button.click()
+        self.assertNotIn(("codex_entry_check",), backend.calls)
+        self.assertEqual(wiz.step, self.m.STEP_REGISTER)
+        self.assertTrue(self.wait_for(lambda: wiz.step == self.m.STEP_VERIFY))
+        self.assertIn(("codex_entry_check",), backend.calls)
+
     def test_codex_registration_uses_the_chosen_approval(self):
         wiz, backend, store = self.at_register("codex")
         wiz.wiz_prompt.click()
@@ -832,32 +955,77 @@ class WizardVerifyTests(Base):
         self.assertEqual(wiz.self_row.state, "done")
         self.assertTrue(wiz.verify_timer.isActive())
 
-    def test_last_client_after_start_connects_and_before_start_does_not(self):
+    def test_tool_call_after_start_connects_and_before_start_does_not(self):
         m = self.m
         now = datetime.now(timezone.utc)
-        store = MemStore(**{"agent.last_client": last_client("claude-ai", now - timedelta(hours=1))})
+        store = MemStore(**{"agent.last_tool_call": tool_call("claude-ai", now - timedelta(hours=1))})
         wiz, backend, _ = self.at_verify(store=store)
         wiz.tick_verify()
         self.assertEqual(wiz.step, m.STEP_VERIFY)  # old record: ignored
-        store.set_setting("agent.last_client", last_client("codex-mcp-client", now + timedelta(seconds=5)))
+        store.set_setting("agent.last_tool_call", tool_call("codex-mcp-client", now + timedelta(seconds=5)))
         wiz.tick_verify()
         self.assertEqual(wiz.step, m.STEP_VERIFY)  # another AI's record: ignored
-        store.set_setting("agent.last_client", last_client(m.SELF_CHECK_CLIENT, now + timedelta(seconds=5)))
+        store.set_setting("agent.last_tool_call", tool_call(m.SELF_CHECK_CLIENT, now + timedelta(seconds=5)))
         wiz.tick_verify()
         self.assertEqual(wiz.step, m.STEP_VERIFY)  # our own self-check: ignored
         seen = []
         wiz.verified.connect(seen.append)
-        store.set_setting("agent.last_client", last_client("claude-ai", now + timedelta(seconds=5)))
+        store.set_setting("agent.last_tool_call", tool_call("claude-ai", now + timedelta(seconds=5)))
         wiz.tick_verify()
         self.assertEqual(wiz.step, m.STEP_USAGE)
         self.assertEqual(seen, ["claude_desktop"])
         self.assertFalse(wiz.verify_timer.isActive())
 
-    def test_codex_wizard_accepts_codex_client(self):
+    def test_initialize_alone_never_completes_the_step_but_shows_the_loaded_note(self):
+        m = self.m
+        now = datetime.now(timezone.utc)
+        for target, client, note in (("claude_desktop", "claude-ai", m.LOADED_NOTE), ("codex", "codex-mcp-client", m.loaded_note("codex"))):
+            store = MemStore()
+            wiz, _, _ = self.at_verify(target, store=store)
+            store.set_setting("agent.last_client", last_client(client, now + timedelta(seconds=5)))
+            wiz.tick_verify()
+            self.assertEqual(wiz.step, m.STEP_VERIFY, target)
+            self.assertEqual(wiz.wait_label.text(), note)
+            self.assertIn("불러왔습니다", note)
+            store.set_setting("agent.last_tool_call", tool_call(client, now + timedelta(seconds=9)))
+            wiz.tick_verify()
+            self.assertEqual(wiz.step, m.STEP_USAGE, target)
+
+    def test_initialize_only_timeout_says_the_app_loaded_it_but_nothing_was_used(self):
+        clock = [0.0]
+        store = MemStore()
+        wiz, _, _ = self.at_verify("codex", clock=lambda: clock[0], store=store)
+        store.set_setting("agent.last_client", last_client("codex-mcp-client", datetime.now(timezone.utc) + timedelta(seconds=5)))
+        clock[0] = 500
+        wiz.tick_verify()
+        self.assertTrue(wiz.timeout_box.isVisibleTo(wiz))
+        self.assertIn("불러오기는 했습니다", wiz.wait_label.text())
+        self.assertIn("Codex", wiz.wait_label.text())
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+
+    def test_timestamps_are_compared_as_aware_datetimes_not_strings(self):
+        m = self.m
+        start = datetime.now(timezone.utc)
+        kst = timezone(timedelta(hours=9))
+        wiz, _, _ = self.at_verify(store=MemStore(), now=lambda: start)
+        store = wiz.store
+        # 1 hour before the start, written in +09:00: the string "…T…+09:00" would sort after the UTC start string
+        before = (start - timedelta(hours=1)).astimezone(kst)
+        store.set_setting("agent.last_tool_call", tool_call("claude-ai", before))
+        wiz.tick_verify()
+        self.assertEqual(wiz.step, m.STEP_VERIFY)
+        after = (start + timedelta(seconds=30)).astimezone(kst)
+        store.set_setting("agent.last_tool_call", tool_call("claude-ai", after))
+        wiz.tick_verify()
+        self.assertEqual(wiz.step, m.STEP_USAGE)
+        naive = json.dumps({"name": "claude-ai", "tool": "x", "at": (start + timedelta(seconds=30)).replace(tzinfo=None).isoformat()})
+        self.assertEqual(m.aware_utc(m.parse_last_client(naive).at).tzinfo, timezone.utc)
+
+    def test_codex_wizard_accepts_codex_tool_call(self):
         now = datetime.now(timezone.utc)
         store = MemStore()
         wiz, _, _ = self.at_verify("codex", store=store)
-        store.set_setting("agent.last_client", last_client("codex-mcp-client", now + timedelta(seconds=3)))
+        store.set_setting("agent.last_tool_call", tool_call("codex-mcp-client", now + timedelta(seconds=3)))
         wiz.tick_verify()
         self.assertEqual(wiz.step, self.m.STEP_USAGE)
 
@@ -903,7 +1071,7 @@ class WizardVerifyTests(Base):
         self.assertFalse(wiz.timeout_box.isVisibleTo(wiz))
         self.assertTrue(wiz.verify_timer.isActive())
 
-    def test_claude_test_chat_opens_deep_link_and_codex_copies_sentence(self):
+    def test_claude_test_chat_opens_deep_link(self):
         wiz, backend, _ = self.at_verify()
         wiz.ai_row.button.click()
         url = backend.opened[-1]
@@ -911,11 +1079,77 @@ class WizardVerifyTests(Base):
         from urllib.parse import unquote
         self.assertEqual(unquote(url.split("q=", 1)[1]), "업무 비서 연결 확인해줘. 오늘 할 일 보여줘")
         self.assertNotIn(" ", url)
+
+    def test_codex_test_opens_the_codex_new_thread_link_and_keeps_the_copy_fallback(self):
+        from urllib.parse import unquote
         wiz, backend, _ = self.at_verify("codex")
         QApplication.clipboard().setText("")
         wiz.ai_row.button.click()
+        url = backend.opened[-1]
+        self.assertTrue(url.startswith("codex://new?prompt="), url)
+        self.assertEqual(unquote(url.split("prompt=", 1)[1]), "업무 비서 연결 확인해줘. 오늘 할 일 보여줘")
+        self.assertTrue(url.isascii() and " " not in url and "&" not in url)
         self.assertEqual(QApplication.clipboard().text(), "업무 비서 연결 확인해줘. 오늘 할 일 보여줘")
+        self.assertEqual(wiz.status_line.text(), self.m.CODEX_TEST_NOTE)
+        self.assertIn("전송을 누르세요", wiz.status_line.text())
+        self.assertIn("일반 ChatGPT 대화창에서는 업무 비서를 쓸 수 없습니다", wiz.status_line.text())
         self.assertFalse([u for u in backend.opened if u.startswith("claude://")])
+        self.assertNotIn(("launch", "codex"), backend.calls)
+
+    def test_codex_link_failure_falls_back_to_launch_and_paste_instructions(self):
+        backend = self.m.PreviewBackend(self.det(codex=dict(installed=True, logged_in=True, registered=True)))
+        backend.open_url = lambda url: backend.opened.append(url) or False
+        wiz, _, _ = self.wizard("codex", backend=backend)
+        QApplication.clipboard().setText("")
+        wiz.ai_row.button.click()
+        self.assertIn(("launch", "codex"), backend.calls)
+        self.assertIn("붙여 넣고 전송", wiz.status_line.text())
+        self.assertEqual(QApplication.clipboard().text(), "업무 비서 연결 확인해줘. 오늘 할 일 보여줘")
+
+    def test_deep_link_encoding(self):
+        from urllib.parse import parse_qs, urlsplit
+        m = self.m
+        self.assertEqual(m.codex_new_thread_url(), "codex://new")
+        sentence = "이 공문 업무 비서에 등록해줘 & \"저장\"? 100% #1"
+        url = m.codex_new_thread_url(sentence)
+        parts = urlsplit(url)
+        self.assertEqual((parts.scheme, parts.netloc, parts.path), ("codex", "new", ""))
+        self.assertEqual(parse_qs(parts.query), {"prompt": [sentence]})
+        self.assertTrue(url.isascii())
+        for raw in (" ", "&", "#", '"', "?", "+"):
+            self.assertNotIn(raw, url.split("prompt=", 1)[1])
+
+    def test_codex_entry_is_rechecked_after_the_test_link_and_at_the_timeout(self):
+        clock = [0.0]
+        backend = self.m.PreviewBackend(self.det(codex=dict(installed=True, logged_in=True, registered=True)))
+        wiz, _, _ = self.wizard("codex", backend=backend, clock=lambda: clock[0])
+        backend.calls.clear()
+        wiz.ai_row.button.click()
+        self.assertEqual(backend.calls.count(("codex_entry_check",)), 1)
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
+        clock[0] = 500
+        wiz.tick_verify()
+        self.assertEqual(backend.calls.count(("codex_entry_check",)), 2)
+        self.assertTrue(wiz.timeout_box.isVisibleTo(wiz))
+        self.assertFalse(wiz.lost_box.isVisibleTo(wiz))
+
+    def test_entry_vanishing_while_the_app_runs_shows_the_lost_panel(self):
+        backend = self.m.PreviewBackend(self.det(codex=dict(installed=True, logged_in=True, registered=True)))
+        backend.codex_entry_results = [False]
+        wiz, _, _ = self.wizard("codex", backend=backend)
+        wiz.ai_row.button.click()
+        self.assertEqual(wiz.step, self.m.STEP_REGISTER)
+        self.assertTrue(wiz.lost_box.isVisibleTo(wiz))
+        self.assertIn("ChatGPT 앱이 설정 파일을 다시 써서 연결 항목이 사라졌습니다", wiz.lost_label.text())
+        self.assertEqual(wiz.lost_retry.text(), "ChatGPT 앱 종료 후 다시 등록")
+        self.assertNotIn(self.m.STEP_REGISTER, wiz.done_steps)
+
+    def test_unreadable_config_is_not_reported_as_lost(self):
+        backend = self.m.PreviewBackend(self.det(codex=dict(installed=True, logged_in=True, registered=True)))
+        backend.codex_entry_results = [None]
+        wiz, _, _ = self.wizard("codex", backend=backend)
+        wiz.ai_row.button.click()
+        self.assertEqual(wiz.step, self.m.STEP_VERIFY)
 
 
 class WizardCommonTests(Base):
@@ -928,6 +1162,19 @@ class WizardCommonTests(Base):
             self.assertEqual(QApplication.clipboard().text(), copied)
         wiz.finish_button.click()
         self.assertEqual(wiz.result(), self.m.QDialog.Accepted)
+
+    def test_codex_usage_step_opens_each_example_in_codex(self):
+        from urllib.parse import unquote
+        wiz, backend, _ = self.wizard("codex", detection=self.det(codex=dict(installed=True, logged_in=True, registered=True)))
+        wiz._goto(self.m.STEP_USAGE)
+        self.assertEqual(len(wiz.usage_open_buttons), len(self.m.EXAMPLES))
+        for button, (_, copied) in zip(wiz.usage_open_buttons, self.m.EXAMPLES):
+            self.assertEqual(button.text(), "Codex에서 열기")
+            button.click()
+            self.assertEqual(unquote(backend.opened[-1].split("prompt=", 1)[1]), copied)
+            self.assertTrue(backend.opened[-1].startswith("codex://new?prompt="))
+        wiz, _, _ = self.wizard(detection=self.det(claude=dict(installed=True, registered=True)))
+        self.assertEqual(wiz.usage_open_buttons, [])
 
     def test_later_closes_without_side_effects(self):
         wiz, backend, store = self.wizard(detection=self.det(claude=dict(installed=True)))

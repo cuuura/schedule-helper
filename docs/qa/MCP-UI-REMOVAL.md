@@ -22,7 +22,7 @@
 | UR-11 분석 표시 | 제목줄·패널·트레이 | "분석 중 n건" 칩, 패널 "분석 중", 트레이 "분석 중 n", 종료 확인의 "빠른 입력 AI 분석"이 없다. 시작할 때 예전 AI 응답을 다시 적용하지 않는다(진행 중이던 명령·초기화 복구는 한다) | 합성 |
 | UR-12 AI 앱 알림 | MCP 도구 호출 뒤 | 새 묶음마다 한 번만 "Claude가 N건 등록함 / ChatGPT(Codex)가 … / AI 앱이 …"와 [보기][되돌리기]. 같은 묶음은 다시 안 나온다. 시작 전에 있던 묶음은 알리지 않는다 | 합성(MCP 서버 직접 호출) |
 | UR-13 되돌리기 | 알림의 [되돌리기] | 확인한 뒤 그 묶음만 되돌린다. 다른 묶음과 사용자가 직접 한 변경은 그대로. 이미 되돌렸거나 이후 바뀌었으면 이유를 알린다 | 합성 |
-| UR-14 제목줄 칩 | `agent.last_client` | 14일 안이면 "● Claude 연결됨"/"● ChatGPT(Codex) 연결됨"/"● AI 앱 연결됨", 아니면 "AI 연결 안 됨". 누르면 설정 › AI 연결 | 합성 |
+| UR-14 제목줄 칩 | `agent.last_tool_call`(도구 호출) | 14일 안이면 "● Claude 연결됨"/"● ChatGPT(Codex) 연결됨"/"● AI 앱 연결됨", 도구 호출 없이 initialize만 14일 안이면 "{AI} 불러옴 · 사용 전"(연결됨 아님), 아니면 "AI 연결 안 됨". 누르면 설정 › AI 연결 | 합성 |
 | UR-15 첫 실행 | 마법사 | 0쪽에 "자료를 외부로 보내지 않습니다". 1쪽은 AI 앱 연결(선택)과 [AI 연결 안내 열기](`qt_agent_connection`이 있을 때만 활성). 저장된 `setup_step` 0~4가 같은 쪽으로 이어지고 음성 확인은 2쪽에서만 | 합성 |
 | UR-16 UIA 이름 | `packaged_ui_smoke.ps1` | 쓰는 이름·AutomationId가 모두 제품에 있다. 제거한 `masthead.chat`·`quick.chat`·`ai.*`를 쓰지 않는다 | 정적(`test_packaged_smoke_strings`) |
 | UR-17 캡처 | `--snapshot` | capture, materials, inbox(확인함), settings, troubleshoot, agent-notice, setup, setup-ai, connection, overlay가 만들어지고 글자가 잘리지 않는다 | 실행 캡처 |

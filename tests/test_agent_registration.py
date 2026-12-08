@@ -627,5 +627,136 @@ class QuitAndLogTests(Isolated):
         self.assertEqual(log.read_bytes(), before)  # read only
 
 
+class CodexConfigStateTests(Isolated):
+    SECRET = "SUPER-SECRET-TOKEN"
+
+    def state(self):
+        return ar.codex_config_state(self.toml_path)
+
+    def test_file_missing(self):
+        s = self.state()
+        self.assertEqual((s.reason, s.exists, s.registered), ("file_missing", False, False))
+        self.assertFalse(ar.codex_entry_present(self.toml_path))
+
+    def test_toml_error_reports_the_line_and_is_unreadable_not_lost(self):
+        self.toml_path.parent.mkdir(parents=True)
+        self.toml_path.write_text("[ok]\nx = 1\n[broken\n", "utf-8")
+        s = self.state()
+        self.assertEqual(s.reason, "toml_error")
+        self.assertIn("line 3", s.error)
+        self.assertIsNone(ar.codex_entry_present(self.toml_path))
+
+    def test_no_mcp_servers_table_and_other_servers_only(self):
+        self.toml_path.parent.mkdir(parents=True)
+        self.toml_path.write_text("model = 'x'\n", "utf-8")
+        self.assertEqual(self.state().reason, "no_mcp_servers")
+        self.toml_path.write_text(f"[mcp_servers.node_repl]\ncommand = 'node'\n[mcp_servers.node_repl.env]\nTOKEN = '{self.SECRET}'\n", "utf-8")
+        s = self.state()
+        self.assertEqual((s.reason, s.other_servers), ("entry_absent", ["node_repl"]))
+        self.assertFalse(ar.codex_entry_present(self.toml_path))
+
+    def test_registered_entry_is_returned_without_other_keys_values(self):
+        self.toml_path.parent.mkdir(parents=True)
+        self.toml_path.write_text(f"[mcp_servers.other]\ncommand = 'x'\n[mcp_servers.schedule-helper]\ncommand = 'a'\nargs = ['--mcp']\n"
+                                  f"default_tools_approval_mode = 'approve'\nenv = {{ K = '{self.SECRET}' }}\n", "utf-8")
+        s = self.state()
+        self.assertTrue(s.registered)
+        self.assertEqual(s.entry["command"], "a")
+        self.assertEqual(s.entry["other_keys"], ["env"])
+        self.assertTrue(ar.codex_entry_present(self.toml_path))
+
+    def test_report_explains_why_not_registered_and_leaks_nothing_else(self):
+        self.toml_path.parent.mkdir(parents=True)
+        self.toml_path.write_text(f"[mcp_servers.node_repl]\ncommand = 'node'\n[mcp_servers.node_repl.env]\nTOKEN = '{self.SECRET}'\n", "utf-8")
+        det = ar.Detection(ar.TargetStatus("claude_desktop"), ar.TargetStatus("codex", installed=True, registered=True),
+                           ar.TargetStatus("claude_code"), ar.PolicyStatus(), False)
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.toml_path.parent)}):
+            report = ar.setup_report(det, codex_config=self.toml_path,
+                                     settings={"agent.last_client": '{"name":"codex-mcp-client","at":"2026-12-08T14:12:00+00:00"}',
+                                               "agent.last_tool_call": None})
+        self.assertIn("판정: 다른 서버만 있고 schedule-helper 항목이 없음 (entry_absent)", report)
+        self.assertIn("다른 MCP 서버 이름: node_repl", report)
+        self.assertIn("CODEX_HOME: %USERPROFILE%", report)
+        self.assertIn("경로: %USERPROFILE%", report)
+        self.assertIn("수정 20", report)  # the file's modification time
+        self.assertIn("agent.last_client: {\"name\":\"codex-mcp-client\"", report)
+        self.assertIn("agent.last_tool_call: (없음)", report)
+        self.assertIn("마법사를 연 시점일 수 있습니다", report)
+        self.assertIn("감지 값과 다름: 위 codex registered=True, 방금 읽은 값 registered=False", report)  # stale detection vs fresh reading
+        self.assertNotIn(self.SECRET, report)
+        self.assertNotIn("command = 'node'", report)
+
+    def test_report_for_each_reason_and_our_own_entry(self):
+        det = ar.Detection(ar.TargetStatus("claude_desktop"), ar.TargetStatus("codex"), ar.TargetStatus("claude_code"), ar.PolicyStatus(), False)
+
+        def report():
+            return ar.setup_report(det, codex_config=self.toml_path)
+        self.assertIn("판정: 설정 파일이 없음 (file_missing)", report())
+        self.assertIn("CODEX_HOME: (설정 안 됨)", report())
+        self.toml_path.parent.mkdir(parents=True)
+        self.toml_path.write_text("[a\n", "utf-8")
+        text = report()
+        self.assertIn("(toml_error)", text)
+        self.assertIn("오류: TOML 오류", text)
+        self.toml_path.write_text("x = 1\n", "utf-8")
+        self.assertIn("(no_mcp_servers)", report())
+        ar.register_codex_toml("prompt", config=self.toml_path, command_args=ENTRY)
+        text = report()
+        self.assertIn("판정: 등록됨 (registered)", text)
+        self.assertIn("[mcp_servers.schedule-helper]", text)
+        self.assertIn('default_tools_approval_mode = "prompt"', text)
+        self.assertIn("다른 MCP 서버 이름: (없음)", text)
+
+    def test_report_without_a_passed_detection_still_reads_the_file(self):
+        self.toml_path.parent.mkdir(parents=True)
+        ar.register_codex_toml(config=self.toml_path, command_args=ENTRY)
+        with mock.patch.object(ar, "detect", return_value=ar.Detection(ar.TargetStatus("claude_desktop"), ar.TargetStatus("codex"),
+                                                                        ar.TargetStatus("claude_code"), ar.PolicyStatus(), False)):
+            text = ar.setup_report(None, codex_config=self.toml_path)
+        self.assertIn("(registered)", text)
+        self.assertNotIn("마법사를 연 시점", text)
+
+
+class CodexAppProcessTests(Isolated):
+    PKG = r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe"
+
+    def test_only_the_store_codex_app_counts(self):
+        self.assertTrue(ar.is_codex_app_path(self.PKG))
+        self.assertTrue(ar.is_codex_app_path(self.PKG.replace("\\", "/").lower()))
+        self.assertFalse(ar.is_codex_app_path(r"C:\Program Files\WindowsApps\OpenAI.Codex_1_x64__x\app\resources\codex.exe"))
+        self.assertFalse(ar.is_codex_app_path(r"C:\Users\a\AppData\Local\Programs\ChatGPT\ChatGPT.exe"))
+        self.assertFalse(ar.is_codex_app_path(r"C:\Program Files\WindowsApps\Other.App_1_x64__x\ChatGPT.exe"))
+        self.assertFalse(ar.is_codex_app_path(None))
+
+    def test_quit_codex_graceful_then_force_and_never_touches_claude_helpers(self):
+        alive = [[{"ProcessId": 7}], [{"ProcessId": 7}], [{"ProcessId": 7}], [{"ProcessId": 7}], [], []]
+        calls = []
+        with mock.patch.object(ar, "codex_app_processes", side_effect=lambda: alive.pop(0) if len(alive) > 1 else []), \
+             mock.patch.object(ar, "claude_desktop_processes", side_effect=AssertionError("claude helper used")), \
+             mock.patch.object(ar, "_run", side_effect=lambda cmd, timeout=30, env=None: calls.append(list(cmd)) or ar.RunResult(0)), \
+             mock.patch.object(ar.time, "sleep"):
+            self.assertTrue(ar.quit_codex_app(timeout=0, force=True, settle=15))
+        self.assertEqual(calls[0], ["taskkill", "/PID", "7"])
+        self.assertIn(["taskkill", "/F", "/T", "/PID", "7"], calls)
+
+    def test_quit_codex_graceful_only_reports_failure_and_nothing_running_is_success(self):
+        with mock.patch.object(ar, "codex_app_processes", return_value=[]):
+            self.assertTrue(ar.quit_codex_app(timeout=0))
+        with mock.patch.object(ar, "codex_app_processes", return_value=[{"ProcessId": 9}]), \
+             mock.patch.object(ar, "_run", return_value=ar.RunResult(0)), mock.patch.object(ar.time, "sleep"):
+            self.assertFalse(ar.quit_codex_app(timeout=0, force=False))
+
+    def test_detect_marks_a_running_codex_app(self):
+        package = {"Name": "OpenAI.Codex", "PackageFamilyName": ar.CODEX_FAMILY, "InstallLocation": str(self.root / "pkg")}
+        with mock.patch.object(ar, "_run", return_value=ar.RunResult(1)), mock.patch.object(ar, "find_claude_cli", return_value=None), \
+             mock.patch.object(ar, "codex_app_running", return_value=True):
+            found = ar.detect(registry_reader=lambda *a: None, appx=([package], ""), command_args=ENTRY)
+        self.assertTrue(found.codex.running)
+        with mock.patch.object(ar, "_run", return_value=ar.RunResult(1)), mock.patch.object(ar, "find_claude_cli", return_value=None), \
+             mock.patch.object(ar, "codex_app_running", return_value=True):
+            found = ar.detect(registry_reader=lambda *a: None, appx=([], ""), command_args=ENTRY)
+        self.assertFalse(found.codex.running)  # not installed: never probed
+
+
 if __name__ == "__main__":
     unittest.main()

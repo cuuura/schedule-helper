@@ -522,10 +522,16 @@ class Workspace(QMainWindow):
         self.open_dashboard()
 
     def refresh_agent_chip(self):
-        from .agent_notice import connected_client
+        from .agent_notice import connection_state
 
-        client = connected_client(self.store)
-        text = f"● {client} 연결됨" if client else "AI 연결 안 됨"
+        label, state = connection_state(self.store)
+        client = label if state == "used" else None  # initialize alone ("불러옴") is not a working connection
+        if state == "used":
+            text = f"● {label} 연결됨"
+        elif state == "loaded":
+            text = f"{label} 불러옴 · 사용 전"
+        else:
+            text = "AI 연결 안 됨"
         self.agent_chip.setText(text)
         self.agent_chip.setAccessibleName(text)
         self.agent_chip.setAccessibleDescription("설정 › AI 연결 열기")
