@@ -21,6 +21,7 @@
 | Claude Code 2.1.311 | 공문 원문 1건과 "이번주 금요일까지" 1건 등록, 목록 보기 | 2건 등록, 마감 12-18·12-11 정확, 목록 정상 |
 | Codex 0.174.0 | 2건 등록, 기존 업무 완료, 목록 보기 | list → add → add → complete → list 순서로 호출, DB 반영 |
 | Claude Desktop 18.19841.1 | winget 무음 설치, 설정 파일 작성 | 관리자 권한 없이 사용자 폴더에 설치됨. 로그인 전에는 MCP 서버를 띄우지 않음(로그인 후 재시험 필요) |
+| ChatGPT(Codex) 26.1201 | winget `OpenAI.ChatGPT` 무음 설치, 앱에 든 `codex.exe mcp add` | 관리자 권한 없이 12초에 설치(패키지 이름 `OpenAI.Codex`). 등록 명령이 `config.toml`에 정상 기록. 앱 화면에서의 호출은 로그인 후 시험 필요 |
 
 시험으로 알게 된 점:
 - Codex는 서버 설정에 `default_tools_approval_mode="approve"`가 없으면 `exec`에서 도구 호출이 취소된다. 데스크톱 앱에서는 승인 창이 뜰 것으로 예상한다.
@@ -70,26 +71,87 @@ ScheduleHelper.exe --mcp          ← 같은 설치 파일, 창 없이 실행되
 - **삭제는 1차에서 제공하지 않는다.** 실수의 피해가 크기 때문이고, 완료 처리와 되돌리기로 충분하다.
 - **도구 설명에 사용 지침을 넣는다**(공문이면 제출기한을 마감으로, 회의면 시각까지). 서버의 `instructions` 필드에도 같은 지침을 넣는다.
 
-## 4. "AI 연결" 안내 창 (설치·등록 자동화)
+## 4. "AI 연결" 안내 (설치·등록 자동화와 대안)
 
-첫 실행 때, 그리고 설정 > AI 연결에서 연다.
+### 4.1 원칙
+- 설치·등록은 별도 스크립트가 아니라 앱 안의 단계별 작업으로 돈다. 단계마다 시간 제한, 결과 판정, 다음 대안이 있다.
+- 자동 단계가 실패하면 **같은 화면에서 다음 대안 버튼**을 보여 준다. 마지막 대안은 언제나 "직접 하기" 안내(그림, 복사 버튼, 폴더 열기)다.
+- 어느 단계에서 멈춰도 앱의 직접 입력·목록·알림은 그대로 쓸 수 있다. AI 연결은 선택 기능이다.
+- 모든 시도는 `agent_setup.log`에 남기고, "문제 보고 복사" 버튼으로 한 번에 복사한다(기존 진단 정보 복사와 같은 방식).
 
-| 단계 | 앱이 하는 일 | 사용자가 하는 일 |
+### 4.2 화면 흐름
+첫 실행 때, 그리고 설정 > AI 연결에서 연다. 상단에 5단계 진행 표시(설치 → 로그인 → 연결 등록 → 연결 확인 → 사용법)를 둔다.
+
+1. **AI 고르기**
+   - 감지 결과를 카드 두 장으로 보여 준다: "Claude"와 "ChatGPT(Codex)". 각 카드에 설치됨·로그인됨·연결됨을 표시한다.
+   - 이미 설치된 쪽을 추천한다. 둘 다 없으면 Claude를 추천한다(대화형 앱에서 바로 쓰고 설정이 단순함).
+   - 회사 정책으로 막힌 경우(§4.6) 해당 카드에 "회사 정책으로 사용할 수 없음"을 표시하고 고를 수 없게 한다.
+2. **설치**(§4.3): "자동 설치" 버튼. 진행 중에는 단계 문구와 취소 버튼을 보여 준다.
+3. **로그인**(§4.4): AI 앱을 띄우고 "로그인을 마친 뒤 [로그인 했어요]를 누르세요"를 안내한다.
+4. **연결 등록**(§4.5): "AI 앱을 다시 시작해야 연결됩니다. [다시 시작하고 연결]" 버튼.
+5. **연결 확인**(§4.7): AI 앱에서 시험 문장을 실행하고, 우리 서버가 요청을 받으면 "연결됨"으로 바뀐다.
+6. **사용법**: 예시 문장 3개를 복사 버튼과 함께 보여 준다("오늘 할 일 보여줘", "이 공문 등록해줘 + 붙여넣기", "입력함 정리해줘").
+
+### 4.3 설치 대안 순서
+
+| 순서 | Claude Desktop | ChatGPT(Codex) 앱 | 실패 판정 |
+|---|---|---|---|
+| ① | `winget install --id Anthropic.Claude -e --silent --accept-package-agreements --accept-source-agreements` (시험: 관리자 권한 없이 사용자 폴더에 설치, 1분 이내) | `winget install --id OpenAI.ChatGPT -e --silent ...` (시험: 관리자 권한 없이 12초, 패키지 이름 `OpenAI.Codex`) | winget 없음, 종료 코드 ≠ 0, 10분 초과, 설치 후 실행 파일을 못 찾음 |
+| ② | 공식 설치 파일을 앱이 직접 받아 실행: `https://claude.ai/api/desktop/win32/x64/setup/latest/redirect` (arm64는 `.../arm64/...`). 받은 파일은 서명자 "Anthropic"을 확인한 뒤 실행 | Store 경로 winget: `winget install --id 9PLM9XGG6VKS -s msstore` | 다운로드 실패(프록시·차단), 서명 불일치, 설치 프로그램 오류 |
+| ③ | Microsoft Store 페이지 열기: `ms-windows-store://pdp/?ProductId=9P6K58THS811` | Store 페이지 열기: `ms-windows-store://pdp/?ProductId=9PLM9XGG6VKS` | Store가 막힌 PC(회사 정책) |
+| ④ 직접 설치 안내 | 브라우저로 `https://claude.com/download`를 열고, 그림 3장(다운로드 → 실행 → 첫 화면)을 보여 준다. [설치했어요] 버튼으로 다시 감지 | 브라우저로 `https://chatgpt.com/download`(Store 링크 포함)를 열고 같은 방식으로 안내 | — |
+
+- 설치 감지는 시간마다 다시 확인한다. 사용자가 밖에서 직접 설치해도 안내 창이 알아차리고 다음 단계로 넘어간다.
+- 감지 위치:
+  - Claude: `%LOCALAPPDATA%\AnthropicClaude\claude.exe`, Appx `*Claude*`.
+  - ChatGPT: Appx `OpenAI.Codex`(`Get-AppxPackage`).
+
+### 4.4 로그인 (자동화 불가, 안내만)
+- AI 앱을 띄운다.
+  - Claude: `claude.exe`.
+  - ChatGPT: `shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App`.
+- 안내 문구: "열린 창에서 로그인하세요. 무료 계정도 됩니다(확인 중). 계정이 없으면 같은 창에서 가입할 수 있습니다."
+- 완료 판정: [로그인 했어요] 버튼. 자동 감지는 보조 수단으로만 쓴다.
+  - ChatGPT는 `~/.codex/auth.json` 생성 여부를 확인할 예정이다(확인 필요).
+  - Claude는 확인 방법을 조사 중이다.
+- 로그인이 잘못돼도 §4.7 연결 확인에서 걸러진다. 그래서 로그인 감지가 틀려도 흐름이 망가지지 않는다.
+- ChatGPT는 로컬 연결이 **Codex 화면에서만** 된다. 일반 ChatGPT 채팅은 원격 서버만 지원한다(OpenAI 도움말 "Not directly"). 안내 창은 "ChatGPT 앱에서 Codex를 선택하세요"를 그림으로 보여 준다.
+
+### 4.5 연결 등록 대안 순서
+
+| 순서 | Claude Desktop | ChatGPT(Codex) 앱 |
 |---|---|---|
-| 1. 감지 | Claude Desktop(`%LOCALAPPDATA%\AnthropicClaude`), ChatGPT·Codex 앱(Appx 패키지, `~/.codex`), Claude Code CLI를 찾는다. 회사 정책 레지스트리(`HKLM\SOFTWARE\Policies\Claude`의 `isLocalDevMcpEnabled`)를 확인한다 | 없음 |
-| 2. 선택 | 설치된 AI가 있으면 그것을 추천하고, 없으면 "Claude(추천)"과 "ChatGPT"를 보여 준다 | 하나 고르기 |
-| 3. 설치 | `winget install --id Anthropic.Claude -e --silent`(시험에서 관리자 권한 없이 성공). winget이 없으면 공식 설치 파일(`claude.ai/api/desktop/win32/x64/setup/latest/redirect`)을 받아 실행한다 | 기다리기 |
-| 4. 로그인 | AI 앱을 띄우고 "로그인하세요"를 안내한다. 로그인 완료를 감지할 때까지 기다린다(방법은 §8 미확인) | 로그인(유일한 수동 단계) |
-| 5. 등록 | Claude Desktop: AI 앱을 종료한 뒤 `%APPDATA%\Claude\claude_desktop_config.json`을 백업하고, `mcpServers`에 우리 항목만 병합해 쓰고, 다시 실행한다. Codex·ChatGPT: `~/.codex/config.toml`에 `[mcp_servers.schedule-helper]`와 승인 설정을 병합한다. Claude Code: `claude mcp add -s user`를 실행한다 | 없음 |
-| 6. 확인 | 서버가 첫 `tools/list` 요청을 받으면 기록하고, 안내 창이 "연결됨"으로 바뀐다. 예시 문장 복사 버튼을 준다("업무 비서에 오늘 할 일 보여줘") | 예시 문장 붙여넣기 |
+| ① 설정 파일 병합 | AI 앱 종료를 요청한다(트레이까지 종료). 사용자 허락 후 프로세스 종료. `%APPDATA%\Claude\claude_desktop_config.json`을 `.bak`으로 백업하고 `mcpServers.schedule-helper`만 추가한 뒤 앱을 다시 실행한다 | `~/.codex/config.toml`을 `.bak`으로 백업하고 `[mcp_servers.schedule-helper]`(command, args, `default_tools_approval_mode`)만 추가한다. 앱 재시작을 안내한다 |
+| ② 공식 명령 | Claude Code가 있으면 `claude mcp add -s user schedule-helper -- <exe> --mcp` (Claude Code 전용, Desktop에는 영향 없음) | 앱에 들어 있는 `codex.exe mcp add schedule-helper -- <exe> --mcp` (시험 완료: 설정 파일에 정상 기록) |
+| ③ 앱 안에서 설치 | `.mcpb` 확장 파일을 만들어 폴더를 열고 안내: "설정 > 데스크톱 앱 > 확장 프로그램 관리 > 고급 설정 > 확장 설치… 에서 이 파일 선택" | 앱 안의 "설정 > MCP 서버 > 서버 추가"에 넣을 값(이름, 명령, 인수)을 복사 버튼과 함께 보여 준다 |
+| ④ 직접 편집 안내 | 설정 파일 폴더를 열고, 붙여 넣을 JSON 전체를 복사 버튼으로 준다(기존 내용이 있으면 병합된 완성본을 준다) | `config.toml`을 메모장으로 열고 붙여 넣을 TOML 블록을 준다 |
 
-설정 파일을 쓰는 규칙:
-- 다른 항목은 절대 지우거나 바꾸지 않는다. JSON·TOML을 파싱한 뒤 병합하고, 쓰기 전에 `.bak`을 남긴다.
-- 파일이 깨져 있으면 쓰지 않고 안내한다.
-- 등록 경로는 설치 위치의 exe다. 앱을 업데이트하거나 옮기면 "다시 등록"으로 고친다(시작할 때 경로가 다르면 자동으로 고침).
-- 앱을 제거할 때는 우리 항목만 지운다(설치 프로그램 `[UninstallRun]`에서 `ScheduleHelper.exe --mcp-unregister` 실행).
+실패 판정:
+- 파일 잠김·권한 오류, 기존 파일 해석 불가(깨진 JSON·TOML: 덮어쓰지 않고 다음 대안), 명령 종료 코드 ≠ 0.
+- 재시작 후 §4.7 확인 실패.
 
-대체 경로: 설정 파일 등록이 막히면 `.mcpb` 확장 파일을 만들어 연다. 사용자는 "설치"만 누르면 된다.
+설정 파일 쓰기 규칙:
+- 다른 항목은 지우거나 바꾸지 않는다. 파싱한 뒤 병합하고, 쓰기 전에 `.bak`을 남긴다.
+- 쓰기는 임시 파일에 쓴 뒤 교체하는 방식이다.
+- 등록 경로는 설치 위치의 exe다. 앱이 시작할 때 등록된 경로가 현재 exe와 다르면 자동으로 고친다(업데이트·이동 대비).
+- 앱을 제거하면 우리 항목만 지운다(설치 프로그램 `[UninstallRun]`에서 `ScheduleHelper.exe --mcp-unregister`).
+
+### 4.6 사전 점검과 차단 상황
+
+| 상황 | 감지 | 안내 |
+|---|---|---|
+| 회사 정책으로 로컬 MCP 금지(Claude) | `HKLM\SOFTWARE\Policies\Claude`의 `isLocalDevMcpEnabled=0`, `isDesktopExtensionEnabled=0` | "회사 관리 PC라 Claude 연결이 막혀 있습니다. ChatGPT를 쓰거나 IT 담당자에게 문의하세요" |
+| 앱 설치 금지(Store·MSIX 차단) | 설치 ①②③ 모두 실패, 오류 코드 기록 | ④ 직접 설치 안내와 함께 "회사 PC라면 IT 담당자에게 설치를 요청하세요" |
+| 오래된 Windows(winget 없음) | `winget --version` 실패 | ②부터 시작 |
+| 인터넷 차단·프록시 | 다운로드 실패 | ④ 안내 |
+| 백신이 우리 exe 실행을 막음 | §4.7 자체 점검 실패 | "보안 프로그램에서 ScheduleHelper를 허용하세요" |
+
+### 4.7 연결 확인
+1. **자체 점검**(AI 없이): 안내 창이 `ScheduleHelper.exe --mcp`를 직접 띄워 initialize → tools/list를 주고받는다. 실패하면 우리 쪽 문제(exe 경로, 백신, DB 열기)로 판정하고 해당 안내를 보여 준다.
+2. **AI 연결 점검**: 서버는 접속한 클라이언트 이름과 시각을 DB 설정값 `agent.last_client`에 기록한다(예: `claude-ai`, `codex-mcp-client`). 안내 창은 이 값을 2초마다 확인한다.
+   - Claude: `claude://claude.ai/new?q=업무 비서 연결 확인해줘` 딥링크로 시험 대화를 연다(공식 지원 링크). 사용자는 전송만 누르면 된다.
+   - ChatGPT: 앱을 열고 Codex 화면에 붙여 넣을 시험 문장을 복사해 준다(`codex://` 링크의 매개변수는 미확인).
+3. 3분 안에 기록이 없으면 원인 점검표를 보여 준다: AI 앱을 완전히 재시작했는지, 로그인했는지, (ChatGPT) Codex 화면인지, 도구 승인 창을 허용했는지. 그리고 §4.5의 다음 대안 버튼을 보여 준다.
 
 ## 5. 기존 AI 경로 정리 범위
 
@@ -118,7 +180,7 @@ ScheduleHelper.exe --mcp          ← 같은 설치 파일, 창 없이 실행되
 |---|---|---|
 | M1 | `schedule_helper/mcp_server.py`(표준 라이브러리만 사용하는 stdio JSON-RPC), §3 도구, `--mcp` 진입점, 갱신 알림 | 단위 테스트(프로토콜, 도구별 성공·실패), 실제 `claude -p`·`codex exec` 시험, 패키징한 exe에서 `--mcp` 실행 확인 |
 | M2 | 등록기 `agent_registration.py`(Claude Desktop JSON, Codex TOML, Claude Code CLI 병합·해제·경로 갱신) | 임시 APPDATA·HOME에서 병합, 백업, 깨진 파일, 해제 시험 |
-| M3 | "AI 연결" 안내 창(감지, winget 설치, 로그인 대기, 등록, 연결 확인) | widget.grab 화면 검수, 깨끗한 사용자 프로필에서 실제 설치 |
+| M3 | "AI 연결" 안내 창(§4 전체: 감지, 설치 대안 ①~④, 로그인 안내, 등록 대안 ①~④, 사전 점검, 연결 확인) | widget.grab 화면 검수, 깨끗한 사용자 프로필에서 실제 설치 |
 | M4 | 빠른 입력을 "입력함 보관" 중심으로 바꾸고 기존 AI 설정을 숨김, 설치 프로그램의 제거 처리 | 기존 회귀 테스트, 스모크, 초기화 검증 |
 | M5 | 2차 정리(기존 CLI 경로 제거) | 사용자 실사용 확인 뒤 별도 결정 |
 
@@ -127,15 +189,17 @@ ScheduleHelper.exe --mcp          ← 같은 설치 파일, 창 없이 실행되
 | 항목 | 확인 방법 |
 |---|---|
 | Claude Desktop이 로그인 후 설정 파일의 서버를 띄우는지, 도구 승인 창의 모양 | 이 PC에서 로그인 후 시험(사용자 로그인 필요) |
+| ChatGPT 앱 Codex 화면이 `config.toml`의 로컬 서버를 실제로 쓰는지, 앱 안 "서버 추가" 화면의 입력 항목 | 이 PC에 설치 완료(`OpenAI.Codex` 26.1201), 로그인 후 시험 |
+| `.mcpb` 더블클릭 설치 가능 여부 | 시험 |
 | Claude 무료 계정에서 로컬 MCP가 동작하는지 | 무료 계정 로그인 시험 |
 | 로그인 완료 감지 방법(Claude Desktop) | 로그인 전후 `%APPDATA%\Claude` 파일 변화 관찰 |
-| ChatGPT 데스크톱 앱(`OpenAI.ChatGPT`)이 `~/.codex/config.toml`의 로컬 서버를 쓰는지, 무료 계정 가능 여부 | 설치 후 시험 |
+| ChatGPT 무료 계정에서 Codex 로컬 서버 사용 가능 여부(요금 문서상 Free 포함, 범위 미확인) | 무료 계정 시험 |
 | winget이 없는 PC(오래된 Windows 10) | 공식 설치 파일 경로로 대체, 시험 |
 | 회사 정책으로 막힌 PC | 레지스트리 감지 후 안내 문구만 시험 |
 
 ## 9. 사용자에게 확인받을 결정
 
-1. 1차 대상을 Claude Desktop으로 정하고, ChatGPT를 2차로 미루는 것.
+1. Claude Desktop과 ChatGPT(Codex) 둘 다 1차에 지원하되, 추천 순서는 Claude가 먼저인 것.
 2. 빠른 입력의 AI 분석을 1차부터 기본 끔으로 바꾸고 "입력함 보관"을 기본으로 하는 것.
 3. 1차 도구에서 삭제를 제외하는 것.
 4. Codex 등록 때 쓰기 도구를 "묻지 않음"으로 기본 설정하는 것.
