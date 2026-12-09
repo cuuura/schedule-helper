@@ -151,7 +151,10 @@ TOOLS = [
           destructiveHint=True),
     _tool("undo_last", "이 도구들로 마지막에 한 변경(등록, 수정, 상태 변경, 업무 구분 목록 변경, 업무 습관 변경 한 번의 호출)을 되돌립니다. 대화나 AI 앱이 바뀌어도 서버에 기록된 마지막 AI 변경을 되돌리므로, "
           "사용자가 새 대화에서 '방금 거 취소해줘', '되돌려줘', '없던 걸로'라고 하면 이 대화에서 한 변경이 없어도 확인을 되묻지 말고 바로 호출하세요. 결과에 무엇을 되돌렸는지 나옵니다. "
-          "사용자가 앱에서 직접 한 변경은 건드리지 않습니다. 그 업무를 이후에 다른 곳에서 또 바꿨다면 되돌리지 못합니다.", _schema()),
+          "결과에 되돌린 업무 제목과 되돌린 내용(등록 취소, 완료 취소, 마감 원래대로 등)과 그 변경을 한 때가 나오니, 사용자에게 반드시 그대로 알려 주세요(오래된 변경이면 그 사실도). "
+          "사용자가 앱에서 직접 한 변경은 건드리지 않습니다. 그 업무를 이후에 다른 곳에서 또 바꿨다면 되돌리지 못하고 어떤 변경이 막혔는지 알려 줍니다. "
+          "그때 사용자가 더 오래된 변경을 되돌려도 좋다고 하면 skip_blocked=true로 다시 부르세요.",
+          _schema({"skip_blocked": {"type": "boolean", "description": "true면 뒤에 다시 바뀌어 되돌릴 수 없는 최근 변경은 건너뛰고 더 오래된 변경을 되돌립니다. 사용자가 허락한 뒤에만."}})),
     _tool("list_inbox", "빠른 입력함에 쌓인, 아직 업무로 정리하지 않은 원문 목록을 돌려줍니다.", _schema(), readOnlyHint=True),
     _tool("read_inbox_item", "입력함 항목의 원문 텍스트와 첨부 이미지(캡처)를 돌려줍니다. 이미지는 합계 약 4MB까지만 포함합니다. "
           "예전 앱 안 AI 분석이 남긴 제안이 있으면 previous_ai_proposals로 함께 보여 줍니다(참고용).",
@@ -211,15 +214,18 @@ def _drop_nulls(value):
 
 # ---------------------------------------------------------------- field checks
 
-def _day(value, name="due"):
+def _day(value, name="due", today=None):
+    """A YYYY-MM-DD day. With ``today`` the year must fall in the app's own window for a deadline (last year .. +5 years)."""
     if value is None or value == "":
         return None
     if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
         raise ToolError(f"{name}는 YYYY-MM-DD 형식이어야 합니다(예: 2026-12-18). 받은 값: {value!r}")
     try:
-        date.fromisoformat(value)
+        parsed = date.fromisoformat(value)
     except ValueError:
         raise ToolError(f"{name}가 달력에 없는 날짜입니다: {value}") from None
+    if today is not None and not today.year - 1 <= parsed.year <= today.year + 5:
+        raise ToolError(f"{name}는 {today.year - 1}년부터 {today.year + 5}년 사이여야 합니다(받은 값 {value}). 연도를 다시 확인해 주세요.")
     return value
 
 
@@ -508,6 +514,8 @@ class McpServer:
         status = args.get("status")
         lower, upper = _day(args.get("due_from"), "due_from"), _day(args.get("due_to"), "due_to")
         query = args.get("query", "").strip().casefold()
+        if lower and upper and lower > upper:
+            raise ToolError(f"due_from({lower})이 due_to({upper})보다 늦습니다. 범위가 거꾸로입니다. 시작일과 끝일을 확인해 다시 불러 주세요.")
         with self._open() as store:
             tasks = self._tasks(store)
         selected = []
@@ -568,7 +576,7 @@ class McpServer:
 
     def _normalize(self, store, item, where):
         try:
-            due, clock = _day(item.get("due")), _clock(item.get("due_time"))
+            due, clock = _day(item.get("due"), today=self._today()), _clock(item.get("due_time"))
             if clock and not due:
                 raise ToolError("due_time을 쓰려면 due(날짜)도 필요합니다. 날짜를 모르면 시각도 생략하세요.")
             title = item["title"].strip()
@@ -663,7 +671,7 @@ class McpServer:
         with self._open() as store:
             original = self._task(store, args["task_id"])
             plan = task_plan(store, original["id"])
-            due = _day(args["due"], "due") if "due" in args else original["due"]
+            due = _day(args["due"], "due", self._today()) if "due" in args else original["due"]
             clock = _clock(args["due_time"]) if "due_time" in args else original.get("due_time")
             if "due" in args and due is None:
                 clock = None
@@ -804,28 +812,97 @@ class McpServer:
         lines.append("이미 있는 업무는 바뀌지 않고 이후 등록하는 업무부터 적용됩니다. 되돌리려면 undo_last를 부르세요.")
         return _text("\n".join(lines))
 
-    def tool_undo_last(self, _):
+    @staticmethod
+    def _batch_effects(db, batch_id):
+        """What undoing one agent batch does to each task: [(task id, title, effect)] in task order."""
+        from .command_store import _caption, _deadline, _status, _title
+
+        spans = {}
+        for row in db.execute("SELECT l.entity_id,l.before_json,l.after_json FROM change_log l JOIN change_transactions t "
+                              "ON t.id=l.transaction_id WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='task' "
+                              "ORDER BY t.id,l.ordinal", (batch_id,)):
+            before, after = json.loads(row[1]), json.loads(row[2])
+            first = spans.get(row[0], (before,))[0]
+            spans[row[0]] = (first, after)
+        result = []
+        for task_id in sorted(spans):
+            before, after = spans[task_id]
+            title = _title(after or before)
+            if before is None:
+                effect = "등록 취소(목록에서 사라짐)"
+            elif after is None:
+                effect = "다시 살아남"
+            else:
+                effects = []
+                old, new = _status(before), _status(after)
+                if old != new:
+                    effects.append("완료 취소" if new == "끝남" else f"상태를 '{old}'(으)로 되돌림")
+                if _deadline(before) != _deadline(after):
+                    effects.append(f"마감 원래대로({_caption(*_deadline(after))} → {_caption(*_deadline(before))})")
+                if _title(before) != _title(after):
+                    effects.append(f"제목 원래대로({_title(after)} → {_title(before)})")
+                for label, table, field in (("구분", "task_board", "category"), ("알림", "tasks", "reminder_at")):
+                    was, now = ((snap["state"][table] or {}).get(field) for snap in (before, after))
+                    if was != now:
+                        effects.append(f"{label} 원래대로({now or '없음'} → {was or '없음'})")
+                effect = " · ".join(effects) or "이전 상태로 되돌림"
+            result.append((task_id, title, effect))
+        return result
+
+    def _when(self, stamp):
+        """'12월 9일 14:03 (2시간 전)' for the saved UTC stamp, and whether it is old enough to need a warning."""
+        try:
+            moment = datetime.fromisoformat(stamp).astimezone(KST)
+        except (TypeError, ValueError):
+            return "", False
+        age = datetime.now(timezone.utc) - moment
+        minutes = max(0, int(age.total_seconds() // 60))
+        ago = "방금" if minutes < 1 else f"{minutes}분 전" if minutes < 60 else f"{minutes // 60}시간 전" if minutes < 1440 \
+            else f"{minutes // 1440}일 전"
+        return f"{moment.month}월 {moment.day}일 {moment:%H:%M} ({ago})", minutes >= 60
+
+    def tool_undo_last(self, args):
         from .command_store import CommandService, _exists
 
+        skip_blocked = args.get("skip_blocked") is True
         with self._open() as store:
             db = store._connection
-            row = db.execute(
-                """SELECT b.id,b.summary,b.targets FROM command_batches b WHERE b.state='applied' AND json_extract(b.targets,'$._mcp')=1
-                AND EXISTS(SELECT 1 FROM change_transactions t WHERE t.batch_id=b.id AND t.undo_of IS NULL) ORDER BY b.id DESC LIMIT 1"""
-            ).fetchone() if _exists(db, "command_batches") and _exists(db, "change_transactions") else None
-            if row is None:
+            batches = db.execute(
+                """SELECT b.id,b.summary,b.targets,b.created_utc FROM command_batches b WHERE b.state='applied'
+                AND json_extract(b.targets,'$._mcp')=1
+                AND EXISTS(SELECT 1 FROM change_transactions t WHERE t.batch_id=b.id AND t.undo_of IS NULL) ORDER BY b.id DESC LIMIT 20"""
+            ).fetchall() if _exists(db, "command_batches") and _exists(db, "change_transactions") else []
+            if not batches:
                 raise ToolError("되돌릴 AI 변경이 없습니다.")
-            ids = [r[0] for r in db.execute(
-                "SELECT DISTINCT l.entity_id FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
-                "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='task' ORDER BY 1", (row["id"],))]
-            categories = db.execute("SELECT 1 FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
-                                    "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='category' LIMIT 1", (row["id"],)).fetchone()
-            habits = db.execute("SELECT 1 FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
-                                "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='habit' LIMIT 1", (row["id"],)).fetchone()
-            try:
-                CommandService(store).undo(row["id"])
-            except ValueError as error:
-                raise ToolError("되돌리지 못했습니다. 그 뒤에 같은 업무나 업무 구분이 다시 바뀌었습니다. 앱의 변경 기록에서 확인해 주세요. (" + str(error) + ")") from None
+            blocked, row, effects = [], None, []
+            for index, candidate in enumerate(batches):
+                try:
+                    effects = self._batch_effects(db, candidate["id"])
+                    ids = [item[0] for item in effects]
+                    categories = db.execute("SELECT 1 FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
+                                            "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='category' LIMIT 1",
+                                            (candidate["id"],)).fetchone()
+                    habits = db.execute("SELECT 1 FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
+                                        "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='habit' LIMIT 1",
+                                        (candidate["id"],)).fetchone()
+                    CommandService(store).undo(candidate["id"])
+                except ValueError as error:
+                    names = ", ".join(f"#{i} {t}" for i, t, _ in effects) if effects else "업무 구분·습관"
+                    blocked.append((candidate["summary"].removeprefix("AI 앱: "), names, str(error)))
+                    if not skip_blocked:
+                        older = batches[index + 1]["summary"].removeprefix("AI 앱: ") if index + 1 < len(batches) else None
+                        text = (f"가장 최근 AI 변경 '{blocked[0][0]}'({names})을 되돌리지 못했습니다. 그 뒤에 앱이나 다른 곳에서 같은 업무나 "
+                                f"업무 구분이 다시 바뀌었기 때문입니다. 사용자에게 이 사실을 알리고, 앱의 변경 이력에서 직접 되돌리도록 안내해 주세요.")
+                        if older:
+                            text += (f" 그보다 오래된 AI 변경 '{older}'이 있습니다. 사용자가 그것을 되돌려도 좋다고 하면 "
+                                     "undo_last를 skip_blocked=true로 다시 부르세요(막힌 변경은 건너뜁니다).")
+                        raise ToolError(text) from None
+                    continue
+                row = candidate
+                break
+            if row is None:
+                raise ToolError("되돌릴 수 있는 AI 변경이 없습니다. 남은 변경은 모두 그 뒤에 다시 바뀌었습니다: "
+                                + "; ".join(f"'{s}'({n})" for s, n, _ in blocked) + ". 앱의 변경 이력에서 확인해 주세요.")
             for source_id in json.loads(row["targets"]).get("inbox", ()):  # the original text goes back to the inbox
                 with store._write() as write:
                     write.execute("UPDATE ai_registration_requests SET state='pending' WHERE id=? AND state='approved' "
@@ -833,7 +910,17 @@ class McpServer:
             self._wrote = True
             current = [r["name"] for r in store.categories()] if categories else None
             active = [f"'{h['contains']}' → {h['value']}" for h in self._habit_rows(store) if h["enabled"]] if habits else None
-        text = f"되돌림: {row['summary'].removeprefix('AI 앱: ')}"
+        text = ""
+        if blocked:
+            text += "건너뜀(그 뒤에 다시 바뀌어 되돌리지 못함): " + "; ".join(f"'{s}'({n})" for s, n, _ in blocked) + "\n"
+        text += f"되돌림: {row['summary'].removeprefix('AI 앱: ')}"
+        if effects:
+            text += "\n되돌린 업무:\n" + "\n".join(f"- #{i} {t}: {e}" for i, t, e in effects)
+        when, old = self._when(row["created_utc"])
+        if when:
+            text += f"\n그 변경을 한 때: {when}"
+        text += ("\n방금 한 변경이 아니라 예전(다른 대화일 수 있음) 변경을 되돌렸습니다. 사용자에게 무엇을 되돌렸는지 반드시 알려 주세요." if old
+                 else "\n사용자에게 무엇을 되돌렸는지 업무 제목으로 알려 주세요.")
         if current is not None:
             text += "\n현재 업무 구분: " + ", ".join(current)
         if active is not None:

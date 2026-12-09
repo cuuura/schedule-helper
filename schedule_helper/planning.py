@@ -23,7 +23,7 @@ from xml.etree import ElementTree as ET
 from ._desktop_schema import HISTORY_IMPORT_FILES_SCHEMA
 from . import attachments
 from .annual_preparation import has_annual_preparations, save_annual_preparation
-from .desktop_store import DesktopStore, _date, _documents, _title, _utc_now
+from .desktop_store import DesktopStore, _date, _documents, _title, _utc_now, next_task_id
 from .desktop_timing import read_workday_calendar
 from . import recurrence_schedule as repeats
 from .workspace_settings import settings_table, write_setting
@@ -860,8 +860,8 @@ class PlanningStore:
             if row["last"] and row["last"] >= local_day:
                 continue
             utc = earliest.replace(tzinfo=KST).astimezone(timezone.utc).isoformat(timespec="microseconds")
-            task = db.execute("INSERT INTO tasks(title,created_at,reminder_at,scheduled_utc) VALUES (?,?,?,?)",
-                              ("준비 알림 · " + row["title"], _utc_now(), utc, _utc_now())).lastrowid
+            task = db.execute("INSERT INTO tasks(id,title,created_at,reminder_at,scheduled_utc) VALUES (?,?,?,?,?)",
+                              (next_task_id(db), "준비 알림 · " + row["title"], _utc_now(), utc, _utc_now())).lastrowid
             db.execute("INSERT INTO habit_reminder_occurrences(proposal_id,local_day,task_id) VALUES (?,?,?)",
                        (row["id"], local_day, task))
             added += 1

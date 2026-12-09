@@ -31,7 +31,8 @@ _CLEAR = (
     "task_board", "task_deadlines", "task_instances", "tasks", "ai_registration_requests", "task_change_versions",
     "command_entity_versions",
 )
-_KEEP = {"onboarding_state", "work_categories", "sample_settings", "workspace_settings", "attachment_storage_format"}
+_KEEP = {"onboarding_state", "work_categories", "sample_settings", "workspace_settings", "attachment_storage_format",
+         "task_id_floor"}
 _MIXED = {"reference_reminders", "attachment_objects"}
 _CLOCK_STATE = {"reminder_checkpoint", "notification_dispatch", "missed_reminders", "task_change_versions",
                 "command_entity_versions", "attachment_objects"}
@@ -179,6 +180,8 @@ def clear(db, snapshot, *, batch_id):
     tables, _ = _scope(db)
     floors = {table: db.execute(f'SELECT COALESCE(MAX(id),0) FROM "{table}"').fetchone()[0]
               for table in _CALLBACK_IDS if table in tables}
+    if "task_id_floor" in tables and "tasks" in floors:
+        floors["tasks"] = max(floors["tasks"], db.execute("SELECT COALESCE(MAX(floor),0) FROM task_id_floor").fetchone()[0])
     for table in ("task_history", "workspace_chat", "missed_reminders", "notification_dispatch", "task_change_versions"):
         if table in tables:
             floors["tasks"] = max(floors["tasks"], db.execute(f'SELECT COALESCE(MAX(task_id),0) FROM "{table}"').fetchone()[0])

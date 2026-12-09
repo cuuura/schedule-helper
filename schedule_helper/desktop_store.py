@@ -45,6 +45,31 @@ _WAITING = "기다리는 중"
 _DATE_STATUS = ("none", "explicit", "inferred", "unreadable")
 
 
+def next_task_id(connection: sqlite3.Connection) -> int | None:
+    """The next never-used task number: above every live task and the high-water mark of all earlier ones.
+
+    SQLite reuses the highest number after that task is deleted (tasks.id has no AUTOINCREMENT); a reused number would let an
+    old "#2" in a chat or notification point at a different task. Returns None when the mark table is missing."""
+    try:
+        floor = connection.execute("SELECT COALESCE(MAX(floor),0) FROM task_id_floor").fetchone()[0]
+    except sqlite3.OperationalError:
+        return None
+    return max(floor, connection.execute("SELECT COALESCE(MAX(id),0) FROM tasks").fetchone()[0]) + 1
+
+
+def _seed_task_id_floor(connection: sqlite3.Connection) -> None:
+    """Idempotent migration step: raise the mark to the largest task number any record has ever mentioned."""
+    highest = connection.execute("SELECT COALESCE(MAX(id),0) FROM tasks").fetchone()[0]
+    existing = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table in ("task_history", "workspace_chat", "missed_reminders", "notification_dispatch", "task_change_versions",
+                  "task_instances", "workspace_cancelled", "task_archive"):
+        if table in existing:
+            column = "task_id"
+            highest = max(highest, connection.execute(f'SELECT COALESCE(MAX({column}),0) FROM "{table}"').fetchone()[0])
+    connection.execute("""INSERT INTO task_id_floor(id,floor) VALUES(1,?)
+        ON CONFLICT(id) DO UPDATE SET floor=MAX(floor,excluded.floor)""", (highest,))
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
@@ -202,6 +227,8 @@ class DesktopStore(WorkspaceMetadata):
 
         with self._write() as connection:
             existing, alterations, new_schema = workspace_schema_plan(connection)
+            if existing and not product_profile:  # the C# sample file is read as it is: no never-reuse mark for it
+                new_schema = [sql for sql in new_schema if "task_id_floor" not in sql]
             if require_existing and not existing:
                 raise ValueError(f"업무 DB에 저장 구조가 없습니다. {self.path}")
 
@@ -220,6 +247,8 @@ class DesktopStore(WorkspaceMetadata):
                 connection.execute(statement)
             for statement in new_schema:
                 connection.execute(statement)
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE name='task_id_floor'").fetchone():
+                _seed_task_id_floor(connection)
             if rename_settings:
                 connection.execute("ALTER TABLE sample_settings RENAME TO workspace_settings")
             if extend_recurrences:
@@ -352,7 +381,7 @@ class DesktopStore(WorkspaceMetadata):
     @staticmethod
     def _insert_task(connection: sqlite3.Connection, title: str, due: str | None) -> int:
         task_id = connection.execute(
-            "INSERT INTO tasks(title,created_at) VALUES (?,?)", (title, _utc_now())
+            "INSERT INTO tasks(id,title,created_at) VALUES (?,?,?)", (next_task_id(connection), title, _utc_now())
         ).lastrowid
         if due is not None:
             connection.execute("INSERT INTO task_deadlines(task_id,due_date) VALUES (?,?)", (task_id, due))

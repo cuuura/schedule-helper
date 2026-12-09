@@ -767,6 +767,37 @@ def _clear_layout(layout) -> None:
             _clear_layout(item.layout())
 
 
+class InstallJob:
+    """One running app install, shared by every wizard of this process (ES-21).
+
+    Closing a wizard with [나중에] does not stop the install, and a wizard opened again attaches to the same job instead of
+    starting a second winget run; only [설치 취소] sets ``cancel``, which kills the install process tree."""
+
+    def __init__(self, target: str, step: int, index: int):
+        self.target, self.step, self.index = target, step, index
+        self.cancel = threading.Event()
+        self.finished = False
+        self.result: Any = None
+        self.error: BaseException | None = None
+
+
+_INSTALL_JOBS: dict[str, InstallJob] = {}
+_INSTALL_LOCK = threading.Lock()
+
+
+def running_install(target: str) -> InstallJob | None:
+    with _INSTALL_LOCK:
+        job = _INSTALL_JOBS.get(target)
+        return job if job is not None and not job.finished else None
+
+
+def _finish_install(job: InstallJob, result: Any, error: BaseException | None) -> None:
+    with _INSTALL_LOCK:
+        job.result, job.error, job.finished = result, error, True
+        if _INSTALL_JOBS.get(job.target) is job:
+            del _INSTALL_JOBS[job.target]
+
+
 class _AgentCard(QFrame):
     """One AI app: status chip, detail line, the next action and the two secondary actions."""
     action = Signal(str, str)  # target, action id
@@ -1232,7 +1263,9 @@ class AgentConnectionPage(QWidget):
     def _reg_message(result: Any) -> str:
         return getattr(result, "message_ko", "") or str(result)
 
-    def _job(self, fn: Callable[[], Any], message: Callable[[Any], str], *, changed: bool = False, refresh: bool = True) -> None:
+    def _job(self, fn: Callable[[], Any], message: Callable[[Any], str], *, changed: bool = False, refresh: bool = True,
+             commit: Callable[[], None] | None = None) -> None:
+        """Run ``fn`` off the UI thread. ``commit`` runs only after it succeeded (ok result, no error), before the message."""
         self._set_busy(True)
 
         def done(result, error):
@@ -1240,10 +1273,13 @@ class AgentConnectionPage(QWidget):
             if error is not None:
                 self._show_message(f"실패했습니다 ({type(error).__name__})")
             else:
-                self._show_message(message(result))
                 ok = getattr(result, "ok", True)
+                if ok and commit is not None:
+                    commit()
+                self._show_message(message(result))
                 if changed and ok:
                     self.connection_changed.emit()
+            self._sync_approval_buttons()
             if refresh:
                 self.refresh()
         self.runner.run(fn, self._guard(done))
@@ -1258,7 +1294,22 @@ class AgentConnectionPage(QWidget):
         self.message.setText(text)
         self.message.setVisible(bool(text))
 
+    def _open_wizard_window(self) -> QDialog | None:
+        dialog = self.wizard
+        try:
+            return dialog if dialog is not None and dialog.isVisible() else None
+        except RuntimeError:  # the C++ dialog is gone
+            return None
+
     def open_wizard(self, target: str, **options: Any) -> QDialog:
+        current = self._open_wizard_window()
+        if current is not None:  # ES-01: one wizard at a time; bring the open one forward
+            current.raise_()
+            current.activateWindow()
+            if getattr(current, "target", target) != target:
+                self._show_message(f"{SHORT_TITLES.get(getattr(current, 'target', ''), 'AI')} 연결 안내가 이미 열려 있습니다. "
+                                   "그 창을 마치거나 [나중에]로 닫은 뒤 다시 눌러 주세요.")
+            return current
         dialog = self._wizard_factory(target, **options)
         self.wizard = dialog
         if hasattr(dialog, "connection_changed"):
@@ -1301,19 +1352,25 @@ class AgentConnectionPage(QWidget):
     def set_approval(self, value: str) -> None:
         if value not in reg.APPROVAL_MODES:
             return
-        changed = get_approval(self.store) != value
-        _set_approval(self.store, value)
-        self._sync_approval_buttons()
+        previous = get_approval(self.store)
+        changed = previous != value
         if not changed:
+            self._sync_approval_buttons()
             return
         self.backend.log("approval_changed", None, value)
         codex = self.detection.codex if self.detection else None
         if codex is not None and codex.registered:
+            # The new value is saved (and shown with its check mark) only once Codex really has it: a failed
+            # re-registration leaves the old value everywhere instead of a screen that says something untrue.
             label = "매번 확인" if value == "prompt" else "묻지 않고 실행"
+            old_label = "매번 확인" if previous == "prompt" else "묻지 않고 실행"
             self._job(lambda: self.backend.register(CODEX, "toml", value),
-                      lambda r: f"ChatGPT(Codex) 연결을 '{label}'으로 다시 등록했습니다." if r.ok else f"다시 등록하지 못했습니다. {r.message_ko}",
-                      changed=True)
+                      lambda r: (f"ChatGPT(Codex) 연결을 '{label}'으로 다시 등록했습니다." if r.ok else
+                                 f"다시 등록하지 못했습니다. {r.message_ko} 승인 방식은 이전 값 '{old_label}'으로 그대로 둡니다."),
+                      changed=True, commit=lambda: _set_approval(self.store, value))
         else:
+            _set_approval(self.store, value)
+            self._sync_approval_buttons()
             self._show_message("ChatGPT(Codex)를 등록할 때 적용됩니다.")
 
     # --- checks
@@ -1678,13 +1735,54 @@ class AgentSetupWizard(QDialog):
         self._install_busy = True
         self._cancel = threading.Event()
         cancel = self._cancel
+        with _INSTALL_LOCK:
+            job = _INSTALL_JOBS.get(self.target)
+            running = job if job is not None and not job.finished else None
+            if running is None:
+                job = _INSTALL_JOBS[self.target] = InstallJob(self.target, spec["step"], index)
+        if running is not None:
+            self._attach_install(running)
+            return
+        self._cancel = cancel = job.cancel
         row.set_state("running")
         self.install_cancel.show()
         self._refresh_install_rows()
-        self._say(f"{spec['title']} 실행 중… 끝날 때까지 이 창을 닫지 마세요.")
+        self._say(f"{spec['title']} 실행 중… [나중에]로 창을 닫아도 설치는 계속되고, 다시 열면 이어서 보여 줍니다.")
         self._log(f"install_{spec['step']}", None, "start")
-        self._run(lambda: self.backend.install(self.target, spec["step"], cancel),
-                  lambda result, error: self._on_install_done(index, result, error))
+
+        def work():
+            try:
+                result = self.backend.install(self.target, spec["step"], cancel)
+            except BaseException as exc:  # noqa: BLE001 - recorded for a wizard that attaches later, then reported as usual
+                _finish_install(job, None, exc)
+                raise
+            _finish_install(job, result, None)
+            return result
+        self._run(work, lambda result, error: self._on_install_done(index, result, error))
+
+    def _attach_install(self, job: InstallJob) -> None:
+        """An install of this app is already running (started by an earlier wizard): follow it, never start another."""
+        index = min(job.index, len(self.install_rows) - 1)
+        self._install_busy = True
+        self._cancel = job.cancel
+        self.install_rows[index].set_state("running")
+        self.install_cancel.show()
+        self._refresh_install_rows()
+        self._say("설치가 아직 진행 중입니다. 끝나면 이어서 진행합니다. 새로 시작하지 않습니다.")
+        self._log("install_attach", None, f"step={job.step}")
+        timer = QTimer(self)
+        timer.setInterval(400)
+
+        def check():
+            if not job.finished:
+                return
+            timer.stop()
+            timer.deleteLater()
+            if self._alive:
+                self._on_install_done(index, job.result, job.error)
+        timer.timeout.connect(check)
+        timer.start()
+        self._attach_timer = timer
 
     def _on_install_done(self, index: int, result: Any, error: BaseException | None) -> None:
         row = self.install_rows[index]
@@ -1718,7 +1816,8 @@ class AgentSetupWizard(QDialog):
             self._install_failed(index, "설치는 끝났지만 앱을 찾지 못했습니다", "설치 뒤에도 앱의 실행 파일을 찾지 못했습니다")
 
     def cancel_install(self) -> None:
-        self._cancel.set()
+        job = running_install(self.target)
+        (job.cancel if job is not None else self._cancel).set()
         self._log("install_cancel", None, "requested")
         self._say("설치를 취소하는 중…")
 
@@ -2605,8 +2704,7 @@ class AgentSetupWizard(QDialog):
         self._run(lambda: self.backend.report(det, self.store), done)
 
     def done(self, result: int) -> None:  # noqa: A003 - Qt override: runs for accept, reject and close
-        self._alive = False
-        self._cancel.set()
+        self._alive = False  # a running install is not cancelled here: it is shared (InstallJob) and [설치 취소] stops it
         self.poll_timer.stop()
         self.verify_timer.stop()
         if self._changed:
@@ -2616,7 +2714,6 @@ class AgentSetupWizard(QDialog):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._alive = False
-        self._cancel.set()
         self.poll_timer.stop()
         self.verify_timer.stop()
         super().closeEvent(event)

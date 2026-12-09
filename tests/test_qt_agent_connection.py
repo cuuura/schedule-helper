@@ -631,7 +631,8 @@ class WizardInstallTests(Base):
         self.assertEqual(wiz._install_cursor, 1)
         self.assertFalse(wiz.install_cancel.isVisibleTo(wiz))
 
-    def test_closing_during_install_sets_cancel(self):
+    def test_closing_during_install_keeps_the_shared_install_running(self):
+        """RC62 (ES-21): [나중에] no longer cancels; the install is an app-wide job a reopened wizard attaches to."""
         m = self.m
         backend = m.PreviewBackend(self.det())
         gate = []
@@ -643,7 +644,12 @@ class WizardInstallTests(Base):
         backend.install = install
         wiz = m.AgentSetupWizard(MemStore(), "claude_desktop", backend=backend, detection=backend.detection)
         wiz.later_button.click()
+        job = m.running_install("claude_desktop")
+        self.assertIsNotNone(job)
+        self.assertFalse(job.cancel.is_set())
+        job.cancel.set()
         self.assertTrue(self.wait_for(lambda: gate == [True]))
+        self.assertTrue(self.wait_for(lambda: m.running_install("claude_desktop") is None))
 
     def test_real_cancel_kills_process_in_agent_registration(self):
         import threading

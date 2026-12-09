@@ -124,7 +124,7 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
         raise ValueError("복원 파일의 연결된 업무 정보가 올바르지 않습니다.")
     objects, _, _ = workspace_schema_plan(database)
     if "tasks" not in objects:
-        raise ValueError("스케쥴 헬퍼 업무 데이터베이스를 선택하세요.")
+        raise ValueError("업무 비서 업무 데이터베이스를 선택하세요.")
     attachments.validate(database)
     try:
         from .task_recommendations import validate_task_schedules
