@@ -203,3 +203,49 @@ def parse_typed_date(text, reference):
     except ValueError:
         return None
     return None
+
+
+_TYPED_RELATIVE = re.compile(
+    r"(?:(?P<word>오늘|내일|모레)|(?P<week>이번|금|다음|담|차)\s*주\s*(?P<day>[" + _WEEKDAYS + r"])(?:요일)?)"
+)
+TYPED_DATE_FORMS = "YYYY-MM-DD(2027-01-05) · 1/5 · 12월 25일 · 오늘 · 내일 · 모레 · 이번 주 금 · 다음 주 월요일"
+# A year-less day that passed less than this many days ago is a question ("올해 12/1은 지났습니다…"); an older one (1/5 said
+# in December) can only mean next year.
+YEARLESS_ASK_DAYS = 45
+
+
+def parse_due_input(text, reference):
+    """The deadline field's text as (date, kind) with kind ``full`` | ``yearless`` | ``relative``, or None.
+
+    Everything ``parse_typed_date`` reads plus the relative words (오늘·내일·모레) and 이번 주 금 / 다음 주 월요일. A year-less
+    day is returned in the reference year even when it has passed (the caller decides: ask or take next year).
+    """
+    import unicodedata
+
+    value = unicodedata.normalize("NFKC", text or "").strip()
+    match = _TYPED_RELATIVE.fullmatch(value)
+    if match:
+        if match["word"]:
+            return reference + timedelta(days=("오늘", "내일", "모레").index(match["word"])), "relative"
+        monday = reference - timedelta(days=reference.weekday())
+        if match["week"] not in ("이번", "금"):
+            monday += timedelta(days=7)
+        return monday + timedelta(days=_WEEKDAYS.index(match["day"])), "relative"
+    match = _TYPED_FULL.fullmatch(value)
+    try:
+        if match:
+            return date(*map(int, match.groups())), "full"
+        match = _TYPED_YEARLESS.fullmatch(value)
+        if match:
+            return date(reference.year, int(match[1]), int(match[2])), "yearless"
+    except ValueError:
+        return None
+    return None
+
+
+def next_year_of(day):
+    """The same month/day one year later, or None (2/29 has no such day)."""
+    try:
+        return day.replace(year=day.year + 1)
+    except ValueError:
+        return None

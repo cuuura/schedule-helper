@@ -109,7 +109,7 @@ class ManualDialogTests(QtBase):
         self.assertEqual(full["asked"], ["이미 지난 날짜입니다. 이대로 등록할까요?"])
 
     def test_di06_bad_input_stays_in_the_form(self):
-        for due, clock, fragment in (("내일", "", "YYYY-MM-DD"), ("2027-02-30", "", "YYYY-MM-DD"),
+        for due, clock, fragment in (("다음주", "", "쓸 수 있는 형식"), ("2027-02-30", "", "YYYY-MM-DD"),
                                      ("", "09:00", "마감 날짜"), ("2027-01-05", "25:00", "HH:MM")):
             seen = self._drive("제출", due, clock=clock)
             self.assertIsNone(seen["result"], (due, clock))
