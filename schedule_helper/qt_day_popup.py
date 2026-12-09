@@ -109,6 +109,7 @@ class DayTasksDialog(QDialog):
             item.setData(_CARD_DATA_ROLE, (entry["title"], entry["subtitle"], entry["color"] or _NEUTRAL, entry["status"],
                                            None, entry["category"], entry["color"]))
             item.setData(Qt.ItemDataRole.AccessibleTextRole, entry["title"])
+            item.setData(Qt.ItemDataRole.UserRole + 2, bool(entry.get("links")))  # qt_board.LINK_ROLE: 🔗 after the title
             item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"{entry['subtitle']}. " + (
                 "업무 상세 열기." if entry["id"] is not None else ""))
             item.setToolTip(f"{entry['title']}\n{entry['subtitle']}")

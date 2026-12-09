@@ -17,6 +17,7 @@
 | MCP-07 조회 | list_tasks(status, due_from, due_to, query), get_task | 기본은 미완료만. 연결 원문 포함 | 합성 |
 | MCP-08 등록 | add_task / add_tasks | 마감·시각·분류·중요도·메모·원문 저장. 날짜는 YYYY-MM-DD 실제 날짜, 시각은 HH:MM, 시각은 날짜와 함께만. 없는 분류, 빈 제목, 200자 초과, null 값 처리 | 합성 |
 | MCP-09 중복 | 같은 제목(공백 무시)·같은 마감 | 등록하지 않고 기존 task_id를 알려 준다. 다른 날짜는 새 업무 | 합성 |
+| MCP-28 링크 | add_task/add_tasks/update_task의 `links`, get_task·list_tasks의 `links` | `[{url,label?}]` 저장·조회, update는 목록 전체 교체(`[]`은 삭제), http(s) 외·10개 초과·긴 주소는 `links:` 오류로 거절하고 등록하지 않음, `undo_last`가 링크 변경을 되돌림, 서버 지침에 "출처 URL은 links" 문구 (tests.test_detail_links `McpLinkTests`) | 합성 |
 | MCP-10 수정·상태 | update_task, set_status | 상세 화면과 같은 경로(`save_details`, `DesktopStore.set_status`)로 저장. 바뀐 것이 없으면 그렇게 알림. due를 빈 문자열로 주면 마감과 시각을 함께 지움 | 합성 |
 | MCP-11 변경 기록 | 쓰기 호출 | change_transactions actor `agent`, 호출 한 번이 command_batches 한 줄("AI 앱: …")이다. 앱 변경 기록과 `last_applied`에 보인다 | 합성 |
 | MCP-12 되돌리기 | undo_last | 마지막 에이전트 호출만 되돌린다(등록은 삭제, 수정·상태는 이전 값). 사용자가 앱에서 한 변경은 건드리지 않는다. 그 뒤에 같은 업무가 바뀌었으면 되돌리지 않고 이유를 알린다 | 합성 |

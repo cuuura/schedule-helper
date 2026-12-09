@@ -128,7 +128,7 @@ def remove(db, task, instance, sources, current_batch, now):
         remaining = [row for row in json.loads(queue[0]) if row[0] != task]
         write_setting(db, _QUEUE_KEY, json.dumps(remaining, ensure_ascii=False, separators=(",", ":")) if remaining else None)
     for table in ("ai_task_sources", "annual_cancellation_checks", "workspace_cancelled", "task_archive",
-                  "task_academic_anchors", "task_deadlines", "task_memo", "missed_reminders", "notification_dispatch"):
+                  "task_academic_anchors", "task_deadlines", "task_memo", "task_links", "missed_reminders", "notification_dispatch"):
         if _table(db, table):
             db.execute(f"DELETE FROM {table} WHERE task_id=?", (task,))
     db.execute("DELETE FROM tasks WHERE id=?", (task,))

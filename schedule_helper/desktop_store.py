@@ -335,7 +335,7 @@ class DesktopStore(WorkspaceMetadata):
             LEFT JOIN work_habit_task_defaults h ON h.task_id=t.id
         """ if metadata else ""
         deadline_fields, deadline_joins, _ = task_semantics_query(self._connection)
-        return [dict(row) for row in self._connection.execute(
+        return [self._with_links(dict(row)) for row in self._connection.execute(
             f"""
             SELECT t.id,t.title,d.due_date AS due,
                 CASE WHEN t.completed_at IS NULL THEN COALESCE(b.state,'할 일') ELSE '끝남' END AS status,
@@ -355,6 +355,13 @@ class DesktopStore(WorkspaceMetadata):
             ORDER BY t.id
             """
         )]
+
+    @staticmethod
+    def _with_links(task: dict) -> dict:
+        from .task_links import decode
+
+        task["links"] = decode(task.pop("links_json", None))
+        return task
 
     def get_setting(self, key: str, default: str | None = None) -> str | None:
         row = self._connection.execute(f"SELECT value FROM {settings_table(self._connection)} WHERE key=?", (key,)).fetchone()
@@ -395,7 +402,7 @@ class DesktopStore(WorkspaceMetadata):
     @staticmethod
     def _manual_extras(connection, task_id: int, due: str | None, due_time: str | None, category: str | None,
                        importance: int, memo: str | None = None, habit_start_days: int | None = None,
-                       habit_clock: str | None = None) -> None:
+                       habit_clock: str | None = None, links=None) -> None:
         """The optional fields of the manual registration form: a clock needs a day, a category must exist.
         ``habit_start_days`` / ``habit_clock`` are the reminder defaults (work_habit_task_defaults) the form pre-fills
         from the user's habits; like the AI path they only apply to a task that has a deadline."""
@@ -429,6 +436,10 @@ class DesktopStore(WorkspaceMetadata):
             from .task_semantics import save_memo
 
             save_memo(connection, task_id, memo)
+        if links:
+            from .task_links import save_links
+
+            save_links(connection, task_id, links)
 
     @staticmethod
     def _record_registration(connection, task_id: int, actor: str | None) -> None:
@@ -449,7 +460,7 @@ class DesktopStore(WorkspaceMetadata):
     def add_manual(self, title: str, due: str | None = None, *, due_time: str | None = None,
                    category: str | None = None, importance: int = 0, memo: str | None = None,
                    actor: str | None = None, habit_start_days: int | None = None,
-                   habit_clock: str | None = None) -> int:
+                   habit_clock: str | None = None, links=None) -> int:
         from .task_semantics import save_deadline
 
         title, due = _title(title), _date(due)
@@ -457,7 +468,8 @@ class DesktopStore(WorkspaceMetadata):
             task_id = self._insert_task(connection, title, due)
             if due:
                 save_deadline(connection, task_id, "user")
-            self._manual_extras(connection, task_id, due, due_time, category, importance, memo, habit_start_days, habit_clock)
+            self._manual_extras(connection, task_id, due, due_time, category, importance, memo, habit_start_days, habit_clock,
+                                links)
             self._record_registration(connection, task_id, actor)
             return task_id
 
@@ -1236,7 +1248,7 @@ class DesktopStore(WorkspaceMetadata):
                                  position: int | None = None, *, annual_choice=Ellipsis, due_time: str | None = None,
                                  category: str | None = None, importance: int = 0, memo: str | None = None,
                                  actor: str | None = None, finish: bool = True, habit_start_days: int | None = None,
-                                 habit_clock: str | None = None) -> bool:
+                                 habit_clock: str | None = None, links=None) -> bool:
         from . import annual_intake
         from .task_semantics import proposal_deadline
 
@@ -1260,7 +1272,8 @@ class DesktopStore(WorkspaceMetadata):
                 task_id = annual_intake.register(self, connection, annual, source_id, title, due, position=position)
             else:
                 task_id = self._add_source_task(connection, source_id, title, due, position=position)
-            self._manual_extras(connection, task_id, due, due_time, category, importance, memo, habit_start_days, habit_clock)
+            self._manual_extras(connection, task_id, due, due_time, category, importance, memo, habit_start_days, habit_clock,
+                                links)
             if not annual or not annual["existing_due"] or due is not None and due != annual["existing_due"]:
                 proposal_deadline(connection, task_id, source_id, proposals[position] if position is not None else {},
                                   due, corrected=True)

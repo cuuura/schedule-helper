@@ -12,6 +12,7 @@ from schedule_helper.command_store import CommandService
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.operations import link_source
 from schedule_helper.planning import KST, PlanningStore
+from schedule_helper.task_links import save_links
 from schedule_helper.task_semantics import save_memo
 from schedule_helper.working_database import validate_workspace_snapshot
 
@@ -25,7 +26,7 @@ SETTINGS = {"setup_completed_version": "1", "work_end": "17:37",
             "completion_learning": "1"}  # the fixture needs learned reminder suggestions; the switch is off by default
 WORK_TABLES = ("tasks", "ai_registration_requests", "ai_task_sources", "source_attachment_files",
                "attachment_objects", "task_history", "history_import_drafts", "recurrence_rules", "recurrence_occurrences",
-               "habit_proposals", "habit_evidence", "work_habits", "task_memo")
+               "habit_proposals", "habit_evidence", "work_habits", "task_memo", "task_links")
 
 
 def _check(condition, message):
@@ -82,6 +83,7 @@ def _seed(profile):
         store.assign_category(first, category_id)
         with store._write() as db:
             save_memo(db, first, "초기화 시험 · 업무 메모")  # DI-08: the memo table must be emptied by the reset too
+            save_links(db, first, [{"url": "https://example.ac.kr/reset", "label": "초기화 시험"}])  # and the link table
         store.set_setting(f"notification_task:{first}", "2")
         store.set_status(second, "하는 중")
         shared = store.create_source("두 업무의 합성 공문", [("image/png", png)])

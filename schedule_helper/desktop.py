@@ -1165,7 +1165,8 @@ class Workspace(QMainWindow):
                 for kind, caption, ident in self.dates.get(self.selected_day.isoformat(), ()):
                     action = "tab/repeat" if kind == "반복 예정" else "tab/annual"
                     note = self._day_note(kind, by_id.get(ident), overdue.get(ident, ""))
-                    self.add_row(self.entries, caption+"\n"+note, ident if ident is not None else action)
+                    mark = " \U0001F517" if (by_id.get(ident) or {}).get("links") else ""  # the task has links
+                    self.add_row(self.entries, caption+mark+"\n"+note, ident if ident is not None else action)
                 self.empty_note.setText("이 날 할 일이 없습니다")
             elif self.section == "브리핑":
                 from .briefing import briefing_groups
@@ -1314,7 +1315,8 @@ class Workspace(QMainWindow):
             else:
                 status, subtitle = "", note
             rows.append({"id": ident if task else None, "title": caption, "subtitle": subtitle, "status": status,
-                         "category": (task or {}).get("category") or "", "color": (task or {}).get("category_color")})
+                         "category": (task or {}).get("category") or "", "color": (task or {}).get("category_color"),
+                         "links": bool((task or {}).get("links"))})
         return rows
 
     def show_day_tasks(self, day):
