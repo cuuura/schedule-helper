@@ -91,6 +91,9 @@ class QtBase(Base):
     def setUp(self):
         super().setUp()
         self.app = QApplication.instance() or QApplication([])
+        from schedule_helper.qt_gc import install
+        install(self.app)  # CH-03: no automatic collection inside Qt; collect between tests
+        self.addCleanup(install(self.app).collect)
         self.app.setStyleSheet(STYLE)
 
     def workspace(self, width=1280, height=860):

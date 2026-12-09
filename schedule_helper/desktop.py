@@ -145,6 +145,9 @@ def apply_theme(app):
     from .qt_locale import install_korean_ui
 
     install_korean_ui(app)
+    from .qt_gc import install as install_safe_gc
+
+    install_safe_gc(app)  # CH-03: the cyclic collector runs from the event loop only
     app.styleHints().setColorScheme(Qt.ColorScheme.Light)
     app.setStyle("Fusion")
     role = QPalette.ColorRole
@@ -272,6 +275,8 @@ class Workspace(QMainWindow):
 
     def __init__(self, store, *, adopt_restored=None):
         super().__init__()
+        from .qt_gc import install as install_safe_gc
+        install_safe_gc()  # CH-03
         self.store = store
         from .planning import PlanningStore
         self.planning = PlanningStore(store)

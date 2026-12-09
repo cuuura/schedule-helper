@@ -21,6 +21,9 @@ from ui_ids import nav_action
 class RestTests(TestCase):
     def setUp(self):
         self.app = QApplication.instance() or QApplication([])
+        from schedule_helper.qt_gc import install
+        self.addCleanup(self._flush)  # runs last: closed windows are deleted, or every later setStyleSheet repolishes them (CH-03)
+        install(self.app)
         self.app.setStyleSheet(_arrow_style(STYLE))
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -30,9 +33,17 @@ class RestTests(TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
+    def _flush(self):
+        from PySide6.QtCore import QCoreApplication, QEvent
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+        import gc
+        gc.collect()
+
     def workspace(self, width=1240, height=620):
         window = Workspace(self.store)
         window.clock.stop()
+        self.addCleanup(window.deleteLater)
         self.addCleanup(window.close)
         window.resize(width, height)
         window.show()

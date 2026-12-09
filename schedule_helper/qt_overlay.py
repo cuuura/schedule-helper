@@ -521,6 +521,8 @@ class OverlayController(QObject):
             raise RuntimeError("Create a QApplication before the overlay.")
         super().__init__(app)
         self._app = app
+        from .qt_gc import install as install_safe_gc
+        install_safe_gc(app)  # CH-03
         self._open_dashboard = open_dashboard
         self._open_quick = open_quick
         self._complete_task = complete_task
