@@ -1,4 +1,4 @@
-"""설정 › 백업·복구 (docs/ux/settings-nav/README.md sections 4, 5, 9): automatic backup, manual backup and restore.
+"""설정 › 백업·복원 (docs/ux/settings-nav/README.md sections 4, 5, 9): automatic backup, manual backup and restore.
 
 Manual backup and restore run through ``BackupJob`` like the automatic daily backup and share the workspace's
 ``BackupGuard``: while one job runs a second request only shows ``BUSY_MESSAGE`` and changes nothing.
@@ -120,8 +120,8 @@ class BackupSettings(QWidget):
         box.addLayout(_row(_button("백업 저장…", self._backup, "backup.save"),
                            _button("새 파일로 복원…", self._restore_db, "backup.restore")))
         box.addWidget(_note("복원은 선택한 백업을 새 파일로 저장하며, 현재 업무는 바뀌지 않습니다. "
-                            "저장 뒤 ‘다음 실행부터 사용’을 고르면 그 사본을 기본 업무 폴더에 복사해 사용하고, 지금 업무 파일은 복구 사본으로 남깁니다. "
-                            "업무 초기화 직전의 복구 사본도 위 폴더에 있습니다."))
+                            "저장 뒤 ‘다음 실행부터 사용’을 고르면 그 사본을 기본 업무 폴더에 복사해 사용하고, 지금 업무 파일은 복원 사본으로 남깁니다. "
+                            "업무 초기화 직전의 복원 사본도 위 폴더에 있습니다."))
         layout.addWidget(card)
 
         card, box = _card("새 자료 보관 방식")
@@ -140,7 +140,7 @@ class BackupSettings(QWidget):
 
         self.feedback = QLabel()
         self.feedback.setObjectName("backup.feedback")
-        self.feedback.setAccessibleName("백업·복구 결과")
+        self.feedback.setAccessibleName("백업·복원 결과")
         self.feedback.setWordWrap(True)
         self.feedback.setTextFormat(Qt.PlainText)
         layout.addWidget(self.feedback)
@@ -223,7 +223,7 @@ class BackupSettings(QWidget):
             return False
         listing = "\n".join(f"• {label}: {current} → {default}" for _, label, current, default in rows)
         if not confirm_reset(self, "이 화면 기본값으로",
-                             f"백업·복구 화면의 설정을 기본값으로 되돌립니다.\n\n{listing}\n\n"
+                             f"백업·복원 화면의 설정을 기본값으로 되돌립니다.\n\n{listing}\n\n"
                              "백업 파일과 업무 데이터는 바뀌지 않습니다. 되돌리기로 한 번에 취소할 수 있습니다."):
             return False
         values = {key: None for key, *_ in rows}
@@ -238,7 +238,7 @@ class BackupSettings(QWidget):
             return False
         self._show_choices()
         self.feedback.setText("기본값으로 되돌렸습니다.")
-        self._record("defaults", "백업·복구 기본값 복원", old, values)
+        self._record("defaults", "백업·복원 기본값 복원", old, values)
         self.changed()
         return True
 
@@ -261,7 +261,7 @@ class BackupSettings(QWidget):
         lines = []
         for row in rows:
             size = row["size"] / 1_000_000
-            kind = " · 초기화 직전 복구 사본" if row["reset"] else ""
+            kind = " · 초기화 직전 복원 사본" if row["reset"] else ""
             lines.append(f"{row['moment']:%Y-%m-%d %H:%M}  ·  {size:.1f} MB{kind}")
         self.recent_label.setText("\n".join(lines) if lines else "아직 자동 백업 파일이 없습니다.")
         self.status_changed.emit()
@@ -427,7 +427,7 @@ class BackupSettings(QWidget):
             "다음에 사용할 업무 DB 선택",
             "검증을 마친 복원 파일로 다음 일반 실행부터 업무를 열까요?\n"
             "복원 파일은 기본 업무 폴더로 복사해 사용하므로 저장한 위치에 두지 않아도 됩니다. "
-            "지금 업무는 바꾸기 전에 복구 사본으로 백업 폴더에 남깁니다.\n"
+            "지금 업무는 바꾸기 전에 복원 사본으로 백업 폴더에 남깁니다.\n"
             "지금 화면에서는 현재 업무를 계속 사용할 수 있습니다.\n\n"
             f"{restored}",
         )

@@ -769,6 +769,46 @@ class Workspace(QMainWindow):
             self._day_auto, self._day_picked_on = False, today()
         self.navigate("일자별 업무")
 
+    def show_overview(self):
+        """The panel's 미완료 chip: the main window's 통합 현황."""
+        self.navigate("통합 현황")
+        self.open_dashboard()
+
+    def show_task_day(self, ident):
+        """A double click on a panel card: 일자별 업무 of the task's day (its due date; today without one), task selected."""
+        task = next((t for t in self.store.tasks() if t["id"] == ident), None)
+        if task is None:
+            return self.open_dashboard()
+        day = today()
+        if task.get("due"):
+            try:
+                day = date.fromisoformat(str(task["due"])[:10])
+            except ValueError:
+                pass
+        self.selected_day = day
+        self._day_auto, self._day_picked_on = False, today()
+        self.navigate("일자별 업무")
+        self.select_task(ident)
+        for row in range(self.entries.count()):
+            if self.entries.item(row).data(Qt.UserRole) == ident:
+                self.entries.setCurrentRow(row)
+                break
+        self.open_dashboard()
+
+    def snooze_panel_task(self, ident, when):
+        """The panel menu's 알림 미루기: the reminder engine's own snooze, 1시간 뒤 or tomorrow 09:00 (KST)."""
+        if self.runtime is None:
+            return False
+        now = datetime.now(KST)
+        if when == "morning":
+            tomorrow = now.date() + timedelta(days=1)
+            target = datetime(tomorrow.year, tomorrow.month, tomorrow.day, 9, 0, tzinfo=KST)
+            minutes = max(1, -int(-(target - now).total_seconds() // 60))
+        else:
+            minutes = 60
+        self.runtime.snooze(ident, minutes)
+        return True
+
     def undo_agent_batch(self, batch):
         from . import agent_notice
 
@@ -840,7 +880,7 @@ class Workspace(QMainWindow):
             backup_folder = str(commands.reset_backup_directory())
             summary = row["summary"]
             if backup_folder not in summary:
-                summary += f"\n복구 사본 폴더 · {backup_folder}"
+                summary += f"\n복원 사본 폴더 · {backup_folder}"
             import json as _json
 
             counts = (_json.loads(row["targets"]).get("_reset") or {}).get("counts")
@@ -850,11 +890,11 @@ class Workspace(QMainWindow):
                 return
             skip_copy = prompt.skip_backup.isChecked()
             if skip_copy:
-                answer = QMessageBox(QMessageBox.Icon.Warning, "복구 사본 없이 초기화",
-                                     "복구 사본 없이 초기화하면 지운 업무와 원본을 앱에서 되살릴 수 없습니다.\n"
-                                     "정말 복구 사본을 만들지 않고 초기화할까요?",
+                answer = QMessageBox(QMessageBox.Icon.Warning, "복원 사본 없이 초기화",
+                                     "복원 사본 없이 초기화하면 지운 업무와 원본을 앱에서 되살릴 수 없습니다.\n"
+                                     "정말 복원 사본을 만들지 않고 초기화할까요?",
                                      QMessageBox.StandardButton.NoButton, self)
-                go = answer.addButton("복구 사본 없이 초기화", QMessageBox.ButtonRole.DestructiveRole)
+                go = answer.addButton("복원 사본 없이 초기화", QMessageBox.ButtonRole.DestructiveRole)
                 stop = answer.addButton("취소", QMessageBox.ButtonRole.RejectRole)
                 answer.setDefaultButton(stop)
                 answer.setEscapeButton(stop)
@@ -1829,7 +1869,7 @@ class Workspace(QMainWindow):
         try:
             restored = CommandService(self.store).restore_transaction(transaction)
         except (OSError, ValueError, DatabaseError) as error:
-            QMessageBox.warning(self, "업무 변경 복구", str(error))
+            QMessageBox.warning(self, "업무 변경 복원", str(error))
         self._forget_undo_offers(transaction)
         self.refresh()
         if not restored:
@@ -1933,7 +1973,7 @@ class Workspace(QMainWindow):
                     self.overlay.forget_done_rows(transaction)
                 self.refresh()
             except (OSError, ValueError, DatabaseError) as error:
-                QMessageBox.warning(self, "업무 변경 복구", str(error))
+                QMessageBox.warning(self, "업무 변경 복원", str(error))
 
         action.clicked.connect(undo)
         QTimer.singleShot(12000, bar, hide)  # long enough to notice and press 변경 취소 (or Ctrl+Z)
@@ -2142,7 +2182,7 @@ def _open_workspace_database(explicit, snapshot):
             opened.close()
             notice = QMessageBox(QMessageBox.Warning, "업무 저장소 열기 실패",
                                  "업무 저장소를 열지 못해 시작을 중단했습니다.\n"
-                                 "세부 정보에서 DB 경로, 백업 후보, 복구에 사용할 버전을 확인할 수 있습니다.")
+                                 "세부 정보에서 DB 경로, 백업 후보, 복원에 사용할 버전을 확인할 수 있습니다.")
             notice.setTextFormat(Qt.PlainText)
             notice.setDetailedText(startup_recovery_details(error, default, legacy, explicit=explicit,
                                                              attempted=attempted))
@@ -2248,7 +2288,8 @@ def main(argv=None):
         window.voice = VoiceInputController(window.open_input,window)
         window.attach_overlay(OverlayController(window.open_dashboard, window.open_quick_entry, window.complete, settings=store,
             open_review=lambda: window.open_queue("확인함"), open_pending=lambda: window.open_queue("미처리 자료함"),
-            open_task=window.detail, wait_task=window.wait_task, undo_task=window.undo_task_change))
+            open_task=window.detail, wait_task=window.wait_task, undo_task=window.undo_task_change,
+            open_task_day=window.show_task_day, open_overview=window.show_overview, snooze_task=window.snooze_panel_task))
         from .desktop_timing import ReminderRuntime
         window.runtime = ReminderRuntime(store,window.overlay)
         window.overlay.set_resume_callback(window.runtime.resume)

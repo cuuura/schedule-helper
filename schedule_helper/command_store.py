@@ -67,7 +67,7 @@ class WorkspaceResetStale(ValueError):
 
 class WorkspaceResetBackupError(ValueError):
     def __init__(self):
-        super().__init__("초기화 전 복구 사본을 만들거나 검증하지 못했습니다. 업무 데이터는 유지됩니다.")
+        super().__init__("초기화 전 복원 사본을 만들거나 검증하지 못했습니다. 업무 데이터는 유지됩니다.")
 
 
 def _stamp():
@@ -291,8 +291,8 @@ class CommandService:
                 "업무, 미처리 자료, 앱 안의 원본 사본, 업무 이력과 대화, 업무 묶음, 업무 알림, 업무일지, 학사 일정, "
                 "연간 관측과 기록, 반복 업무와 회차, 직접 등록하거나 학습한 업무 습관을 초기화합니다.\n"
                 "사용자 설정·업무 구분·브리핑 알림·기존 백업·연결 경로의 원래 파일을 유지합니다.\n"
-                "검증된 복구 사본을 만든 뒤 초기화합니다. 앱에서 실행 취소할 수 없습니다.\n"
-                f"복구 사본 저장 폴더 · {self.reset_backup_directory()}\n"
+                "검증된 복원 사본을 만든 뒤 초기화합니다. 앱에서 실행 취소할 수 없습니다.\n"
+                f"복원 사본 저장 폴더 · {self.reset_backup_directory()}\n"
                 "자동 백업에는 최대 30일 남습니다. 정리가 지연될 수 있으며 직접 저장한 백업은 별도로 남습니다.")
 
     def request_workspace_reset(self, question="업무 데이터 초기화"):

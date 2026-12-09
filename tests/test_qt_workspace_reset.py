@@ -93,7 +93,7 @@ class WorkspaceResetQtTests(TestCase):
         self.assertFalse(modal.approve_button.isDefault())
         text = " ".join((modal.scope.text(), modal.exit_notice.text(), modal.path_details.toPlainText()))
         for fragment in (str(self.store.path), "원본 사본", "업무 이력", "반복", "습관", "사용자 설정",
-                         "업무 구분", "원래 파일", "30일", "복구", "종료", "학사 일정", "연간"):
+                         "업무 구분", "원래 파일", "30일", "복원", "종료", "학사 일정", "연간"):
             self.assertIn(fragment, text)
         self.assertIn(str(self.window.planning.backup_directory), modal.path_details.toPlainText())
         self.assertEqual(len(self.store.tasks()), task_count)
@@ -175,10 +175,10 @@ class WorkspaceResetQtTests(TestCase):
             modal.approve_button.click()
 
         def dismiss_failure(modal):
-            self.assertIn("복구 사본", modal.text())
+            self.assertIn("복원 사본", modal.text())
             modal.accept()
 
-        with patch.object(CommandService, "apply", side_effect=OSError("초기화 전 복구 사본 검증 실패")):
+        with patch.object(CommandService, "apply", side_effect=OSError("초기화 전 복원 사본 검증 실패")):
             self._activate_row(index, [approve, dismiss_failure])
         self.assertEqual(len(self.store.tasks()), 1)
         self.assertEqual(self.window.review_items[index]["kind"], "workspace_reset")

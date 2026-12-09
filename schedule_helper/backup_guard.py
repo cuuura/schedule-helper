@@ -1,6 +1,6 @@
 """One guard for every backup or restore job (automatic daily backup, manual backup, restore).
 
-The workspace owns a single instance; the automatic scheduler and the 백업·복구 settings page both ask it before
+The workspace owns a single instance; the automatic scheduler and the 백업·복원 settings page both ask it before
 starting a job. A second request is not queued: the caller reports ``BUSY_MESSAGE`` (or, for the scheduler, simply
 tries again at its next tick) so no two snapshot jobs read or publish files at the same time. Only the GUI thread
 touches it.

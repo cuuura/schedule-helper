@@ -358,7 +358,7 @@ def _apply_pending_restore(default: Path, pointer: Path) -> str:
             _write_profile_state(pointer, {"database": str(default)})
     except (OSError, ValueError, sqlite3.Error) as error:
         return f"복원 파일로 바꾸지 못해 지금 업무 파일로 시작합니다. 다음 실행에서 다시 시도합니다. ({korean_error(error)})"
-    return ("복원한 업무 파일로 시작했습니다." + (f" 이전 업무는 복구 사본으로 남겼습니다.\n{recovery}" if recovery else ""))
+    return ("복원한 업무 파일로 시작했습니다." + (f" 이전 업무는 복원 사본으로 남겼습니다.\n{recovery}" if recovery else ""))
 
 
 def selection_broken(default: Path) -> bool:

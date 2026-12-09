@@ -18,7 +18,7 @@ from schedule_helper.desktop_store import DesktopStore
 from ui_ids import SETTINGS_CATEGORIES, expand_section, nav_action, settings_category, show_settings_category
 
 ROOT = Path(__file__).resolve().parent.parent
-NAMES = {"general": "일반", "categories": "업무 구분", "habits": "업무 습관", "ai": "AI 연결", "backup": "백업·복구",
+NAMES = {"general": "일반", "categories": "업무 구분", "habits": "업무 습관", "ai": "AI 연결", "backup": "백업·복원",
          "troubleshoot": "문제 해결"}
 ENGINES = {"none": None, "claude": "claude-code", "codex": "codex"}
 
@@ -166,7 +166,7 @@ class SettingsCategoryTests(unittest.TestCase):
             "ai": {"ids": [], "names": []},
             "backup": {"ids": ["backup.automatic", "backup.todayBackup", "backup.save", "backup.restore",
                                "backup.extraChoose", "backup.extraClear", "backup.retention", "backup.feedback"],
-                       "names": ["자동 백업", "새 자료 보관 방식", "백업·복구 결과"]},
+                       "names": ["자동 백업", "새 자료 보관 방식", "백업·복원 결과"]},
             "troubleshoot": {"ids": ["prefs.setup", "prefs.diagnose", "prefs.workspaceReset"], "names": []},
         }
         for key, group in expected.items():

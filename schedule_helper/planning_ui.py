@@ -10,7 +10,7 @@ from PySide6.QtCore import QDate, QDateTime, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QMenu, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
-    QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .desktop_timing import KST
@@ -291,11 +291,26 @@ class PlanningPanel(QWidget):
         self.year_start.valueChanged.connect(self._change_start_month)
         layout.addLayout(_row(QLabel("계획 연도"), self.year, self.year_basis, QLabel("시작월"),
                               self.year_start, self.year_period))
+        # UA-27: the two most used actions stay visible; the other import / export actions sit under one menu.
+        transfer = QToolButton()
+        transfer.setObjectName("plan.annual.transfer")
+        transfer.setText("가져오기/내보내기 ▾")
+        transfer.setAccessibleName("가져오기/내보내기")
+        transfer.setStyleSheet("QToolButton {background:#ffffff;border:1px solid #bdcbd9;border-radius:6px;padding:6px 12px;}"
+                               "QToolButton:hover {background:#edf3fa;border-color:#7897b7;}"
+                               "QToolButton::menu-indicator {image:none;width:0;}")
+        transfer.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        transfer.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        transfer_menu = QMenu(transfer)
+        transfer_menu.setObjectName("plan.annual.transferMenu")
+        for caption, name, action in (("학사일정 가져오기", "importAcademic", lambda: self._import(True)),
+                                      ("문서에서 일지 검토…", "reviewDocument", self._import_mixed),
+                                      ("TSV 양식 저장", "saveTemplate", self._annual_template)):
+            transfer_menu.addAction(caption, action).setObjectName("plan.annual." + name)
+        transfer.setMenu(transfer_menu)
+        self.annual_transfer = transfer
         layout.addLayout(_row(_button("업무일지 가져오기", lambda: self._import(False)),
-                              _button("학사일정 가져오기", lambda: self._import(True)),
-                              _button("TSV 양식 저장", self._annual_template),
-                              _button("문서에서 일지 검토…", self._import_mixed),
-                              _button("저장한 초안…", self._open_drafts)))
+                              _button("저장한 초안…", self._open_drafts), transfer))
         self.annual = _table(["예상 업무", "분류", "관측 근거", "착수 후보", "상태"], "연간 업무 후보", "이 연도에 예상되는 업무가 없습니다. 업무일지를 가져오면 후보가 생깁니다.")
         self.annual.setColumnWidth(2, 150)
         self.annual.setColumnWidth(3, 230)  # "11/30(월) · 9일 지남 · …" must not be cut
@@ -857,6 +872,7 @@ class PlanningPanel(QWidget):
             self._refresh_search_categories()
         header = self.records.horizontalHeader()
         header.setStretchLastSection(False)
+        self.records.setColumnHidden(3, False)
         for column in range(4):
             expand = kind == "기간 보고" or column in (1, 2)
             header.setSectionResizeMode(column, QHeaderView.Stretch if expand else QHeaderView.ResizeToContents)
@@ -868,15 +884,16 @@ class PlanningPanel(QWidget):
         elif kind == "변경 이력":
             from .command_store import CommandService
 
-            self.records.setHorizontalHeaderLabels(["한국 시각", "업무", "변경 전후", "복구"])
+            self.records.setHorizontalHeaderLabels(["한국 시각", "업무", "변경 전후", "복원"])
             changes = CommandService(self.store).task_change_history(self.term.text())
             _fill(self.records, changes, (lambda row: kst_minutes(row["at_utc"]), "title",
-                                   lambda row: format_change_summary(row["event"], _today()), lambda row: "처리됨" if row["closed"] else "복구…" if row["restorable"] else "되돌릴 수 없음"))
+                                   lambda row: format_change_summary(row["event"], _today()), lambda row: "처리됨" if row["closed"] else "복원…" if row["restorable"] else "되돌릴 수 없음"))
             for index, row in enumerate(changes):
                 if not row["closed"] and not row["restorable"]:
                     self.records.item(index, 3).setToolTip(row["reason"])
         elif kind == "업무 기록":
             self.records.setHorizontalHeaderLabels(["한국 시각", "업무", "기록", "업무 번호"])
+            self.records.setColumnHidden(3, True)  # UA-28: the id means nothing to the user; a double click opens the task
             found = self.planning.history(self.term.text())
             _fill(self.records, found, (lambda row: kst_minutes(row["at_utc"]), "title",
                                         lambda row: localize_dates("끝남" if row["event"] == "완료" else row["event"], _today()), "task_id"))
@@ -958,13 +975,14 @@ class PlanningPanel(QWidget):
 
             if not item["closed"] and not item["restorable"]:
                 self.feedback.setText(item["reason"])
-            elif not item["closed"] and self._confirm("업무 변경 복구", f"{item['title']}\n{item['event']}\n\n이 변경을 되돌릴까요?"):
-                self._run(lambda: CommandService(self.store).restore_transaction(item["transaction"]), "업무 변경을 복구했습니다.")
+            elif not item["closed"] and self._confirm("업무 변경 복원", f"{item['title']}\n{item['event']}\n\n이 변경을 되돌릴까요?"):
+                self._run(lambda: CommandService(self.store).restore_transaction(item["transaction"]), "업무 변경을 복원했습니다.")
             return
-        if item.get("kind") in ("업무", "기록"):
+        if item.get("kind") in ("업무", "기록") or ("event" in item and item.get("task_id") is not None):
             from .qt_details import show_task
 
-            task = next((row for row in self.store.tasks() if row["id"] == item["id"]), None)
+            ident = item["id"] if "kind" in item else item["task_id"]  # 업무 기록 rows carry task_id
+            task = next((row for row in self.store.tasks() if row["id"] == ident), None)
             if task:
                 show_task(self, self.store, task)
                 self.changed()
