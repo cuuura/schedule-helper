@@ -239,6 +239,9 @@ class Workspace(QMainWindow):
         hint = label("Ctrl+Space", "quickHint")
         hint.setAccessibleName("")
         self.quick_button, self.quick_hint = quick, hint
+        undo_key = QShortcut(QKeySequence.StandardKey.Undo, self)  # a focused text field keeps its own typing undo
+        undo_key.setContext(Qt.ShortcutContext.WindowShortcut)
+        undo_key.activated.connect(self.undo_last_registration)
         self._refresh_quick_hint()
         split_layout.addWidget(hint)
         arrow = QToolButton()
@@ -911,6 +914,8 @@ class Workspace(QMainWindow):
     def refresh(self, *_):
         if self.store.closed or self._workspace_reset_active:
             return
+        if self.dialog is not None and self.dialog.isVisible():
+            self.dialog.sync_source_state()
         now = datetime.now(KST)
         occurrences = self.planning.refresh_today() if self.runtime else (0, 0)
         tasks = self.store.tasks()
@@ -1393,7 +1398,9 @@ class Workspace(QMainWindow):
         if self.entry is not None and self.entry.isVisible():
             self.entry.raise_()
             self.entry.activateWindow()
-            return
+            if due and self.entry.due_text().strip() != due:
+                self._offer_due(due)
+            return self.entry
         from .qt_common import manual_form, place_compact_popup
         closed = self.entry
         self.entry = manual_form(self, due=due, quick=True, register=self._register_quick, switch_to_paste=self._switch_to_paste)
@@ -1404,6 +1411,37 @@ class Workspace(QMainWindow):
         self.entry.raise_()
         self.entry.activateWindow()
         return self.entry
+
+    def _offer_due(self, due):
+        """The day popup's 이 날짜로 등록 while the popup is open: an empty or untouched date follows, a typed one is asked."""
+        entry = self.entry
+        current = entry.due_text().strip()
+        if current and entry.due_touched():
+            day = date.fromisoformat(due)
+            if QMessageBox.question(entry, "직접 등록", f"마감을 {day.month}/{day.day}로 바꿀까요?",
+                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+                return
+        entry.set_due(due)
+
+    def undo_last_registration(self):
+        """Ctrl+Z right after a registration (or any task change that still offers 변경 취소): the same undo as that button."""
+        button = getattr(self, "task_undo_button", None)
+        if button is None:
+            return False
+        button.click()
+        return True
+
+    def _panel_visible(self):
+        overlay = self.overlay
+        return bool(overlay is not None and any(getattr(overlay, part, None) is not None and getattr(overlay, part).isVisible()
+                                                for part in ("header", "body")))
+
+    def _tell_registered(self, title, transaction):
+        """Neither this window nor the panel is on screen: the tray says what was registered and a click on it undoes it."""
+        if self.tray is None or self.isVisible() or self._panel_visible():
+            return
+        self._tray_undo = (transaction, time.monotonic())
+        self.tray.showMessage("등록함 · 되돌리기", f"{title}\n이 알림을 누르면 되돌립니다.")
 
     def _register_quick(self, fields):
         """Store the popup's task, then offer 변경 취소 on the main window and the panel."""
@@ -1416,16 +1454,28 @@ class Workspace(QMainWindow):
             self.offer_task_undo(change["transaction"])
             if self.overlay is not None:
                 self.overlay.offer_registration_undo(task_id, fields[0], change["transaction"])
+            self._tell_registered(fields[0], change["transaction"])
 
-    def _switch_to_paste(self, title="", memo="", clipboard=False):
+    def _switch_to_paste(self, title="", memo="", clipboard=False, files=()):
         """The popup hands what it holds (typed title, memo, the clipboard) to the original/capture window."""
         if not self._show_input(None):
             return
         quick = self.dialog
-        if title and not quick.typed.text():
-            quick.typed.setText(title)
-        if memo and not quick.memo.text():
-            quick.memo.setText(memo)
+        merged = False
+        for value, field in ((title, quick.typed), (memo, quick.memo)):
+            if not value or value in field.text():
+                continue
+            if not field.text():
+                field.setText(value)
+            elif len(field.text()) + len(value) + 3 <= field.maxLength():
+                field.setText(f"{field.text()} · {value}")  # the window already holds text: both are kept
+                merged = True
+            elif quick.add(text=value):
+                merged = True
+        if merged:
+            quick.message.setText("빠른 입력 팝업에 적은 내용을 이 창의 기존 글에 덧붙였습니다.")
+        if files:
+            quick._attach_paths([Path(path) for path in files])
         if clipboard:
             quick.paste()
 
@@ -1622,7 +1672,7 @@ class Workspace(QMainWindow):
                 QMessageBox.warning(self, "업무 변경 복구", str(error))
 
         action.clicked.connect(undo)
-        QTimer.singleShot(5000, bar, hide)
+        QTimer.singleShot(12000, bar, hide)  # long enough to notice and press 변경 취소 (or Ctrl+Z)
 
     def finish_background_jobs(self, timeout=15.0):
         """Let a running automatic backup finish and deliver its result, so that nothing still holds the database file.
@@ -1713,6 +1763,17 @@ class Workspace(QMainWindow):
 
     def tray_message_clicked(self):
         """A click on the tray's message: the reminder that was shown last, else the reference notice."""
+        pending = getattr(self, "_tray_undo", None)
+        if pending is not None:
+            self._tray_undo = None
+            if time.monotonic() - pending[1] < 20:
+                from .command_store import CommandService
+                try:
+                    CommandService(self.store).restore_transaction(pending[0])
+                except (OSError, ValueError, DatabaseError) as error:
+                    QMessageBox.warning(self, "업무 변경 복구", str(error))
+                self.refresh()
+                return
         if self.overlay is not None and self.overlay.handle_tray_click():
             return
         self.open_reference_notice()

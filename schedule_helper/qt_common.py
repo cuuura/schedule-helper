@@ -1,6 +1,8 @@
 """Small widgets and dialogs shared by several native screens."""
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -108,11 +110,88 @@ class _PasteSwitch(QObject):
             return False
         return QuickInput._multiline(value) or len(self._name.text()) + len(value.strip()) > self._name.maxLength()
 
+    @staticmethod
+    def ignores():
+        """Whitespace-only text on the clipboard: pasting it would only put blanks in the field."""
+        from .qt_input import QuickInput
+
+        mime = QApplication.clipboard().mimeData()
+        if mime is None:
+            return False
+        what, value = QuickInput._clip(mime)
+        return what == "text" and bool(value) and not value.strip()
+
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Paste) and self.wants(watched):
-            self._switch()
+        if event.type() == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Paste):
+            if self.ignores():
+                return True
+            if self.wants(watched):
+                self._switch()
+                return True
+        return False
+
+
+_INVISIBLE = dict.fromkeys((0x200B, 0x200E, 0x200F, 0x2060, 0xFEFF, 0x061C, *range(0x202A, 0x202F), *range(0x2066, 0x206A)))  # zero-width, bidi
+
+
+def normalize_title(text):
+    """A pasted title as one clean line: tabs and line breaks become one space, zero-width and bidi control characters go."""
+    text = (text or "").translate(_INVISIBLE)
+    return re.sub(r"[^\S ]+", " ", text).strip()
+
+
+class _DropSwitch(QObject):
+    """Files dropped on the quick entry popup go to the paste window, like Ctrl+V of a file."""
+
+    def __init__(self, owner, hand_over):
+        super().__init__(owner)
+        self._hand_over = hand_over
+
+    @staticmethod
+    def _files(event):
+        mime = event.mimeData()
+        return [url.toLocalFile() for url in mime.urls() if url.isLocalFile()] if mime is not None and mime.hasUrls() else []
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove) and self._files(event):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return True
+        if kind == QEvent.Type.Drop and (files := self._files(event)):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self._hand_over(files)
             return True
         return False
+
+
+class _ChipKeys(QObject):
+    """Enter on a focused date chip selects it; it must not press the dialog's 등록 default button."""
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            watched.click()
+            event.accept()
+            return True
+        return False
+
+
+def resolve_due(text, today):
+    """The deadline field as ``(state, day, kind)``: ``ok`` (day final), ``ask`` (a year-less day that just passed; ``day`` is
+    this year's), or None when the text is not a date. ``kind`` is full / yearless / relative."""
+    from .relative_dates import YEARLESS_ASK_DAYS, next_year_of, parse_due_input
+
+    parsed = parse_due_input(text, today)
+    if parsed is None:
+        return None
+    day, kind = parsed
+    if kind == "yearless" and day < today:
+        later = next_year_of(day)
+        if (today - day).days <= YEARLESS_ASK_DAYS or later is None:
+            return "ask", day, kind
+        return "ok", later, kind
+    return "ok", day, kind
 
 
 def manual_fields(parent, title="", due="", source_text=""):
@@ -134,7 +213,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     from PySide6.QtCore import QDate
     from PySide6.QtWidgets import (QCalendarWidget, QComboBox, QDialogButtonBox, QMenu, QSpinBox, QToolButton,
                                    QWidgetAction)
-    from .relative_dates import parse_typed_date
+    from .relative_dates import TYPED_DATE_FORMS, next_year_of, parse_due_input
     from .task_semantics import IMPORTANCE_LABELS
     store = getattr(parent, "store", None)
     dialog = QDialog(parent)
@@ -152,6 +231,11 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     name.setText(title)
     name.setMinimumWidth(320)
     name.setMaxLength(200)
+    name_count = QLabel()
+    name_count.setObjectName("manual.nameCount")
+    name_count.setWordWrap(True)
+    name_count.setStyleSheet("color:#8a4b00;font-size:9pt;")
+    name_count.hide()
     name.setObjectName("manual.name")
     name.setAccessibleName("업무명")
     deadline = Line()
@@ -160,8 +244,15 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     deadline.setPlaceholderText("1/5 · 2027-01-05 · 기한 없으면 비움" if quick else
                                 "2027-01-05 · 1/5 · 2027년 1월 5일 · 기한이 없으면 비워 두세요")
     form.addRow("업무명", name)
+    form.addRow("", name_count)
     date_row = QHBoxLayout()
     date_row.addWidget(deadline)
+    due_preview = QLabel()
+    due_preview.setObjectName("manual.duePreview")
+    due_preview.setStyleSheet("color:#54667b;font-size:9pt;")
+    due_preview.setTextFormat(Qt.TextFormat.PlainText)
+    date_row.addWidget(due_preview)
+    due_touched = []
     picker = QToolButton()
     picker.setText("달력")
     picker.setAccessibleName("마감일 달력 열기")
@@ -171,10 +262,11 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     calendar_action.setDefaultWidget(calendar)
     menu.addAction(calendar_action)
     def set_day(day):
+        due_touched.append(1)
         deadline.setText(day.toString("yyyy-MM-dd"))
         menu.close()
     def show_day():
-        parsed = parse_typed_date(deadline.text(), current_day())
+        parsed = parse_due_input(deadline.text(), current_day())
         selected = QDate(parsed[0].year, parsed[0].month, parsed[0].day) if parsed else QDate()
         calendar.setSelectedDate(selected if selected.isValid() else QDate.currentDate())
     calendar.clicked.connect(set_day)
@@ -188,6 +280,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
         from datetime import timedelta
 
         chips = QWidget()
+        chip_keys = _ChipKeys(dialog)
         chips_layout = QHBoxLayout(chips)
         chips_layout.setContentsMargins(0, 0, 0, 0)
         first = current_day()
@@ -199,7 +292,9 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
             chip.setAccessibleName(f"마감 {caption}")
             chip.setToolTip(f"{day.month}월 {day.day}일 ({'월화수목금토일'[day.weekday()]})")
             chip.setAutoDefault(False)
-            chip.clicked.connect(lambda _=False, chosen_day=day: deadline.setText(chosen_day.isoformat()))
+            chip.clicked.connect(lambda _=False, chosen_day=day: (due_touched.append(1),
+                                                                   deadline.setText(chosen_day.isoformat())))
+            chip.installEventFilter(chip_keys)
             chips_layout.addWidget(chip)
         chips_layout.addStretch()
         form.addRow("", chips)
@@ -387,6 +482,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     actions.button(QDialogButtonBox.Save).setText("등록")
     actions.button(QDialogButtonBox.Cancel).setText("취소")
     error = QLabel()
+    error.setObjectName("manual.error")
     error.setWordWrap(True)
     form.addRow(error)
     fill_from_habits()
@@ -394,8 +490,37 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
         summarize()
     chosen = {}
 
+    def refresh_counts(*_):
+        length = len(name.text())
+        if length >= name.maxLength():
+            name_count.setText(f"업무명은 {name.maxLength()}자까지 입력됩니다 ({length}/{name.maxLength()})."
+                               + (" 더 긴 글은 '원문·캡처 붙여넣기'로 입력함에 보관하세요." if quick else ""))
+        else:
+            name_count.setText(f"{length}/{name.maxLength()}자")
+        name_count.setVisible(length >= name.maxLength() - 20)
+
+    def refresh_preview(*_):
+        text = deadline.text().strip()
+        today_ = current_day()
+        found = resolve_due(text, today_) if text else None
+        if not text:
+            due_preview.setText("")
+        elif found is None:
+            due_preview.setText("날짜 형식 확인")
+        else:
+            state, day_, _kind = found
+            label = (f"{day_.month}/{day_.day}" if day_.year == today_.year else f"{day_.year}-{day_.month:02}-{day_.day:02}")
+            due_preview.setText(f"→ {label}({'월화수목금토일'[day_.weekday()]})" + (" 지난 날짜" if state == "ask" else ""))
+
+    for field_ in (name, deadline, clock, habit_clock):
+        field_.textChanged.connect(lambda *_: error.setText(""))  # an old complaint never outlives the edit that fixes it
+    name.textChanged.connect(refresh_counts)
+    deadline.textChanged.connect(refresh_preview)
+    refresh_counts()
+    refresh_preview()
+
     def build():
-        result = ManualFields((name.text().strip(), chosen["due"]))
+        result = ManualFields((normalize_title(name.text()), chosen["due"]))
         result.extra = {"due_time": clock.text().strip() or None, "category": category.currentData() or None,
                         "importance": importance.currentIndex()}
         if memo is not None and memo.text().strip():
@@ -407,18 +532,35 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
 
     def submit():
         from .desktop_store import _title
+        cleaned = normalize_title(name.text())
         try:
-            _title(name.text())
+            _title(cleaned)
         except ValueError as problem:
-            error.setText(str(problem))
+            error.setText("업무명에 쓸 수 없는 제어 문자가 있습니다. 해당 문자를 지우세요." if "잘못된 문자" in str(problem) else str(problem))
             return
+        if cleaned != name.text():
+            name.setText(cleaned)  # tabs, line breaks and invisible characters were tidied
         value = deadline.text().strip()
         today = current_day()
-        parsed = parse_typed_date(value, today) if value else None
+        parsed = resolve_due(value, today) if value else None
         if value and parsed is None:
-            error.setText("마감일을 YYYY-MM-DD 형식으로 입력하세요. (2027년 1월 5일, 2027/1/5, 1/5도 됩니다)")
+            error.setText(f"마감일을 알아보지 못했습니다. 쓸 수 있는 형식: {TYPED_DATE_FORMS}")
             return
-        day, assumed_year = parsed if parsed else (None, False)
+        state, day, _kind = parsed if parsed else ("ok", None, None)
+        past_confirmed = False
+        if state == "ask":  # a year-less day that passed this year: this year (past) or next year?
+            later = next_year_of(day)
+            answer = QMessageBox.question(
+                dialog, "직접 등록",
+                f"올해 {day.month}/{day.day}은 지났습니다. {later.year}년 {day.month}/{day.day}로 할까요, 올해(지난 날짜)로 할까요?\n\n"
+                f"[예] {later.year}년 {day.month}/{day.day}   [아니오] 올해(지난 날짜)   [취소] 돌아가기",
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes)
+            if answer == QMessageBox.Yes:
+                day = later
+            elif answer == QMessageBox.No:
+                past_confirmed = True
+            else:
+                return
         if day:
             if not today.year - 1 <= day.year <= today.year + 5:
                 error.setText(f"마감일은 {today.year - 1}년부터 {today.year + 5}년 사이로 입력하세요.")
@@ -442,13 +584,11 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
             except FieldError as problem:
                 error.setText(str(problem))
                 return
-        if day and day < today:
-            asked = (f"{day.month}월 {day.day}일을 올해({day.year}년)로 읽었는데 이미 지난 날짜입니다. 이대로 등록할까요?"
-                     if assumed_year else "이미 지난 날짜입니다. 이대로 등록할까요?")
-            if QMessageBox.question(dialog, "직접 등록", asked, QMessageBox.Yes | QMessageBox.No,
+        if day and day < today and not past_confirmed:
+            if QMessageBox.question(dialog, "직접 등록", "이미 지난 날짜입니다. 이대로 등록할까요?", QMessageBox.Yes | QMessageBox.No,
                                     QMessageBox.No) != QMessageBox.Yes:
                 return
-        if store is not None and store.find_duplicate_task(name.text(), day.isoformat() if day else None) and \
+        if store is not None and store.find_duplicate_task(cleaned, day.isoformat() if day else None) and \
                 QMessageBox.question(dialog, "직접 등록", "같은 업무가 이미 있습니다 · 그래도 등록할까요?",
                                      QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
@@ -470,10 +610,13 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
         for edit_field in (name, deadline, clock, memo):
             edit_field.returnPressed.connect(submit)  # the field accepts Enter itself, so no button is pressed twice
         if switch_to_paste is not None:
-            def switch(clipboard):
-                owner_text = (name.text().strip(), memo.text().strip())
+            def switch(clipboard, files=()):
+                owner_text = (normalize_title(name.text()), memo.text().strip())
                 dialog.reject()
-                switch_to_paste(*owner_text, clipboard)
+                if files:
+                    switch_to_paste(*owner_text, clipboard, files=list(files))
+                else:
+                    switch_to_paste(*owner_text, clipboard)
 
             paste_link = QPushButton("원문·캡처 붙여넣기(입력함)")
             paste_link.setObjectName("quick.pasteLink")
@@ -486,8 +629,12 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
                                      "text-align:left;background:transparent;}")
             paste_link.clicked.connect(lambda: switch(False))
             filter_ = _PasteSwitch(dialog, name, lambda: switch(True))
-            for edit_field in (name, memo):
+            for edit_field in (name, memo, deadline, clock):  # a capture or file pasted anywhere in the form goes to the inbox
                 edit_field.installEventFilter(filter_)
+            dialog.setAcceptDrops(True)
+            drops = _DropSwitch(dialog, lambda files: switch(False, files))
+            for target in (dialog, name, memo, deadline, clock):
+                target.installEventFilter(drops)
             shortcut = QShortcut(QKeySequence.StandardKey.Paste, dialog)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(lambda: switch(True) if filter_.wants(None) else None)
@@ -502,7 +649,26 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     else:
         form.addRow(actions)
     dialog.fields = lambda: build() if "due" in chosen else None
+    dialog.due_text = deadline.text
+    dialog.due_touched = lambda: bool(due_touched)
+    dialog.set_due = deadline.setText  # a programmatic fill is not the user's own entry
+    if quick:
+        undo_key = QShortcut(QKeySequence.StandardKey.Undo, dialog)  # an empty field has nothing to undo itself
+        undo_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        undo_key.activated.connect(lambda: getattr(parent, "undo_last_registration", lambda: False)())
+    deadline.textEdited.connect(lambda *_: due_touched.append(1))
     return dialog
+
+
+def _shrink_to(window, area):
+    """A popup built for a roomy screen gives up its fixed minimum width when the work area is narrower than that."""
+    room = max(240, area.width() - 24)
+    if window.minimumWidth() > room:
+        window.setMinimumWidth(room)
+    field = window.findChild(QLineEdit, "manual.name")
+    if field is not None and field.minimumWidth() > room - 140:
+        field.setMinimumWidth(max(120, room - 140))
+    window.layout().invalidate()
 
 
 def place_compact_popup(window, owner=None):
@@ -517,6 +683,7 @@ def place_compact_popup(window, owner=None):
         screen = screen or window.screen() or QGuiApplication.primaryScreen()
         area = screen.availableGeometry() if screen is not None else None
     if area is not None:
+        _shrink_to(window, screen.availableGeometry() if screen is not None else area)
         window.adjustSize()
         window.move(area.center().x() - window.width() // 2, area.center().y() - window.height() // 2)
     fit_window_to_screen(window, screen)

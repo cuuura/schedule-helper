@@ -2036,7 +2036,7 @@ class OverlayController(QObject):
             return
         entry = {"id": identifier, "title": title, "transaction": transaction, "label": "등록함", "verb": "등록"}
         self._done_rows.append(entry)
-        QTimer.singleShot(6000, self, lambda: self._expire_done(entry))
+        QTimer.singleShot(12000, self, lambda: self._expire_done(entry))
         self._draw_tasks()
 
     def _undo_done(self, entry: dict[str, Any]) -> None:

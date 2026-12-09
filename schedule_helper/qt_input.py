@@ -108,6 +108,25 @@ class QuickInput(QDialog):
         source = self.source_layout = QVBoxLayout(source_card)
         source.setContentsMargins(15, 12, 15, 13)
         source.setSpacing(8)
+        self._live = None  # whether the source was still open when this window first showed it
+        self._stale = QFrame()
+        self._stale.setObjectName("quick.staleNotice")
+        stale_row = QHBoxLayout(self._stale)
+        stale_row.setContentsMargins(0, 0, 0, 0)
+        self.stale_text = QLabel()
+        self.stale_text.setObjectName("quick.staleText")
+        self.stale_text.setTextFormat(Qt.PlainText)
+        self.stale_text.setWordWrap(True)
+        self.stale_text.setStyleSheet("color:#8a4b00;font-weight:600;")
+        self.stale_restore = button("제외 취소", self._restore_stale)
+        self.stale_restore.setObjectName("quick.staleRestore")
+        self.stale_close = button("닫기", self._close_stale)
+        self.stale_close.setObjectName("quick.staleClose")
+        stale_row.addWidget(self.stale_text, 1)
+        stale_row.addWidget(self.stale_restore)
+        stale_row.addWidget(self.stale_close)
+        self._stale.hide()
+        source.addWidget(self._stale)
         toolbar = self.source_toolbar = QHBoxLayout()
         self.setAcceptDrops(True)
         self.paste_button = button("붙여넣기", self.paste)
@@ -268,6 +287,8 @@ class QuickInput(QDialog):
 
     def store_in_inbox(self):
         """Keep what was typed, pasted or attached in the inbox for the AI app (or a later manual registration)."""
+        if self.sync_source_state():
+            return False
         if self.typed.composing or self.memo.composing:
             self.message.setText("한글 입력을 마친 뒤 보관하세요.")
             return False
@@ -390,6 +411,54 @@ class QuickInput(QDialog):
         self.dropped_notice.setVisible(bool(self.dropped_notice.text()))
         self.manual.setEnabled(True)
         self.typed_changed()
+        self.sync_source_state()
+
+    def sync_source_state(self):
+        """True (and every action disabled) when this window's source was excluded, deleted or filed from somewhere else."""
+        controls = (self.manual, self.store_button, self.dismiss_button, self.inspect_button, self.paste_button,
+                    self.attach_button, self.typed, self.memo)
+        if not self.source_id:
+            return False
+        record = self.store.source(self.source_id)
+        state = record["state"] if record else None
+        if self._live is None:
+            self._live = state in OPEN_STATES
+        gone = record is None or (self._live and state not in OPEN_STATES)
+        if gone:
+            self.stale_text.setText("이 자료는 다른 곳에서 이미 업무로 등록되었습니다." if state == "approved"
+                                    else "이 자료는 다른 곳에서 처리 제외되었습니다.")
+            self.stale_restore.setVisible(state == "dismissed")
+            self._stale.show()
+            for control in controls:
+                control.setEnabled(False)
+        elif self._stale.isVisible():
+            self._stale.hide()
+            for control in controls:
+                control.setEnabled(True)
+            self.typed_changed()
+        return bool(gone)
+
+    def _restore_stale(self):
+        if self.store.restore_source(self.source_id):
+            self._live = True
+            self.updated.emit()
+            self._stale.hide()
+            self.reload()
+        else:
+            self.stale_text.setText("이 자료는 제외를 취소할 수 없습니다. 입력함에서 확인하세요.")
+            self.stale_restore.hide()
+
+    def _close_stale(self):
+        self._stale.hide()
+        if self.typed.text().strip():
+            self.reject()
+        else:
+            QDialog.reject(self)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.isVisible():
+            self.sync_source_state()
 
     def _show_source(self, record):
         title = "원본 자료"
@@ -779,6 +848,8 @@ class QuickInput(QDialog):
         job.deleteLater()
 
     def dismiss(self):
+        if self.sync_source_state():
+            return
         if (self.source_id and self.attachment_job is None
                 and not self.voice_capture_active() and not self._editing_voice
                 and QMessageBox.question(self, "처리 제외", "이 자료를 처리 대기열에서 제외할까요?") == QMessageBox.Yes):
@@ -956,6 +1027,8 @@ class QuickInput(QDialog):
         return dialog.clickedButton() is create
 
     def manual_task(self):
+        if self.sync_source_state():
+            return
         typed = bool(self.typed.text().strip())
         if (self.voice_capture_active() or self._editing_voice
                 or self.attachment_job is not None or not self.commit_typed()):
@@ -988,7 +1061,8 @@ class QuickInput(QDialog):
                     self.message.setText(str(exc))
                     return
                 if not added:
-                    self.message.setText("등록할 제안을 선택하세요.")
+                    self.message.setText("이 자료는 이미 등록되었거나 다른 곳에서 처리되었습니다. 입력함에서 확인하세요.")
+                    self.sync_source_state()
                     return
             else:
                 self.store.add_manual(title, due, **extra)
@@ -1002,12 +1076,18 @@ class QuickInput(QDialog):
             self.attachment_job.deleteLater()
             self.attachment_job = None
             self.attach_button.setEnabled(True)
+        kept_text = bool(self.typed.text().strip())
         saved = self.commit_typed()
         if saved:
             try:
                 self.save_memo()
             except (DatabaseError, ValueError):
                 saved = False
+            if saved and kept_text:  # closing is not cancelling: the text is now an inbox item, and the user is told so
+                owner = self.parent()
+                if owner is not None and hasattr(owner, "statusBar"):
+                    owner.statusBar().showMessage("입력한 글을 입력함에 보관했습니다.", 10000)
+                    owner.statusBar().show()
         if not saved:
             box = QMessageBox(QMessageBox.Question, "저장하지 못한 글", "저장하지 못한 글이 있습니다. 버리고 닫을까요?",
                               QMessageBox.Discard | QMessageBox.Cancel, self)
