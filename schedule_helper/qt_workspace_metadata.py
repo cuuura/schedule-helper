@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
 from sqlite3 import Error as DatabaseError
 
 from .desktop_timing import MODE_LABELS
-from .workspace_metadata import HABIT_LABELS
+from .workspace_metadata import HABIT_LABELS, LEGACY_HABIT_LABEL, OFFERED_HABIT_KINDS
 
 
 def _button(text, action, name=""):
@@ -118,7 +118,8 @@ def _habit_editor(parent, store, row):
     match = QLineEdit(row.get("match_text", ""))
     match.setPlaceholderText("예: 연말 정산")
     match.setMinimumWidth(240)
-    kind = _choice(((label, value) for value, label in HABIT_LABELS.items()))
+    legacy = row.get("kind") == "split"  # 업무 분리: only the removed AI analysis used it; shown so it can be stopped
+    kind = _choice(((LEGACY_HABIT_LABEL, "split"),) if legacy else ((HABIT_LABELS[value], value) for value in OFFERED_HABIT_KINDS))
     kind.setCurrentIndex(max(0, kind.findData(row.get("kind"))))
     category = _choice((item["name"], str(item["id"])) for item in store.categories())
     if row.get("kind") == "category" and category.findData(row.get("effect")) < 0:
@@ -149,6 +150,9 @@ def _habit_editor(parent, store, row):
     priority.setValue(row.get("priority", 0))
     enabled = QCheckBox("사용")
     enabled.setChecked(bool(row.get("enabled", True)))
+    if legacy:
+        old = _label("이 종류는 더 이상 쓰이지 않습니다. 필요 없으면 ‘사용’을 끄고 저장해 중지하세요.")
+        form.addRow(old)
     form.addRow("입력에 포함된 문구", match)
     form.addRow("동작", kind)
     form.addRow("적용 값", value_control)
@@ -173,8 +177,8 @@ def habit_sentence(row, names):
     elif row["kind"] == "reminder_start":
         description = f"마감 {value}일 전부터 알립니다."
     elif row["kind"] == "split":
-        description = ("기한과 목적이 같은 항목을 한 업무로 묶습니다." if value == "combine"
-                       else "독립 결과물마다 업무를 나눕니다.")
+        description = (f"{LEGACY_HABIT_LABEL}: " + ("기한과 목적이 같은 항목을 한 업무로 묶습니다." if value == "combine"
+                                                  else "독립 결과물마다 업무를 나눕니다."))
     else:
         description = f"기본 알림 시각을 {value}으로 사용합니다."
     state = " · 중지" if not row["enabled"] else ""
@@ -245,31 +249,53 @@ class WorkspaceMetadataPanel(QWidget):
         self.habits_section.setObjectName("meta.habitsSection")
         habit_layout = QVBoxLayout(self.habits_section)
         habit_layout.setContentsMargins(0, 0, 0, 0)
-        habits, self.habit_rows = self._group(habit_layout, "업무 습관")
+        habits, self.habit_rows = self._group(habit_layout, "자동 채움 규칙")
+        habits.parentWidget().setObjectName("meta.rulesGroup")
+        habits.insertWidget(0, _label("업무 제목이나 원문에 정해 둔 글자가 들어 있으면 업무 구분, 알림 시작일, 기본 알림 시각을 "
+                                      "자동으로 채웁니다. 직접 등록 창과 AI 앱의 등록에 적용되며, 등록 전에 바꿀 수 있습니다."))
         self.habit_rows.setAccessibleName("등록된 업무 습관")
+        self.habit_empty = _label("아직 등록한 규칙이 없습니다. 예: ‘공문’이 들어간 업무는 업무 구분 ‘학사’로 채우기. "
+                                  "[습관 추가…]로 만들거나 AI 앱에 “공문이 들어가면 학사로 분류해줘”라고 말하세요.")
+        self.habit_empty.setObjectName("meta.habitEmpty")
+        habits.insertWidget(2, self.habit_empty)
         _actions(habits, _button("습관 추가…", lambda: self._habit(), "meta.habitAdd"),
                  _button("선택 습관 편집…", lambda: self._edit_selected(self.habit_rows, self._habit), "meta.habitEdit"),
                  _button("습관 중지", self._stop_habit, "meta.habitStop"), _button("변경 되돌리기", self._undo_habit, "meta.habitUndo"))
+        heading = _label("반복 수정 제안")
+        heading.setObjectName("meta.suggestionHeading")
+        heading.setStyleSheet("font-weight:600;margin-top:8px;")
+        habits.addWidget(heading)
         auto = QCheckBox("반복 수정에서 자동으로 습관 제안")
         auto.setObjectName("meta.autoLearning")
+        auto.setToolTip("같은 제목의 업무를 세 번 같은 값으로 고치면 규칙으로 만들지 제안합니다. 승인하기 전에는 규칙이 만들어지지 않습니다.")
         auto.setChecked(store.get_setting("rule_auto_learning", "0") == "1")
         auto.toggled.connect(self._toggle_learning)
         habits.addWidget(auto)
+        self.suggestion_rows = QListWidget()
+        self.suggestion_rows.setMaximumHeight(120)
+        self.suggestion_rows.setAccessibleName("반복 수정 기반 습관 제안")
+        self.suggestion_rows.currentItemChanged.connect(lambda *_: self._sync_suggestion_buttons())
+        habits.addWidget(self.suggestion_rows)
+        self.suggestion_buttons = {}
+        _actions(habits, *(self.suggestion_buttons.setdefault(name, _button(text, action, name)) for name, text, action in (
+            ("meta.suggestionScan", "반복 수정 검토", self._scan_suggestions),
+            ("meta.suggestionApprove", "제안 승인…", self._review_suggestion),
+            ("meta.suggestionDismiss", "제안 제외", self._dismiss_suggestion),
+            ("meta.suggestionUndo", "제안 승인 취소", self._undo_suggestion))))
+        self._sync_suggestion_buttons()
+        routine = QGroupBox("정기 준비 알림")
+        routine.setObjectName("meta.routineGroup")
+        routine_body = QVBoxLayout(routine)
+        routine_body.addWidget(_label("같은 업무를 매일 또는 매주 세 번 이어 끝내면 ‘정기 준비 알림’을 만들지 제안합니다. "
+                                      "제안은 검토 항목으로 나타나며, 승인하기 전에는 알림이 만들어지지 않습니다. 위의 자동 채움 규칙과는 별개입니다."))
         completion = QCheckBox("완료 기록에서 준비 알림 제안")
         completion.setObjectName("meta.completionLearning")
         completion.setToolTip("같은 업무를 매일·매주 세 번 이어 끝내면 준비 알림을 제안합니다. 기본은 꺼짐이며, 승인 전에는 알림이 만들어지지 않습니다.")
         completion.setChecked(store.get_setting("completion_learning", "0") == "1")
         completion.toggled.connect(self._toggle_completion_learning)
-        habits.addWidget(completion)
-        habits.addWidget(self.notice)
-        self.suggestion_rows = QListWidget()
-        self.suggestion_rows.setMaximumHeight(120)
-        self.suggestion_rows.setAccessibleName("반복 수정 기반 습관 제안")
-        self.suggestion_rows.hide()
-        habits.addWidget(self.suggestion_rows)
-        _actions(habits, _button("반복 수정 검토", self._scan_suggestions, "meta.suggestionScan"),
-                 _button("제안 승인…", self._review_suggestion, "meta.suggestionApprove"), _button("제안 제외", self._dismiss_suggestion, "meta.suggestionDismiss"),
-                 _button("제안 승인 취소", self._undo_suggestion, "meta.suggestionUndo"))
+        routine_body.addWidget(completion)
+        habit_layout.addWidget(routine)
+        habit_layout.addWidget(self.notice)
         habit_layout.addStretch()
         layout.addWidget(self.habits_section)
         self.refresh()
@@ -308,9 +334,8 @@ class WorkspaceMetadataPanel(QWidget):
             self._row(self.category_rows, row["name"] + state, row).setToolTip(f"표시 순서 {row['sort_order']} · {row['color']}")
         for row in habits:
             self._row(self.habit_rows, habit_sentence(row, names), row)
-        suggestions = self.store.habit_suggestions(include_resolved=True)
-        if suggestions or self.store.get_setting("rule_auto_learning", "0") == "1" or not self.suggestion_rows.isHidden():
-            self._load_suggestions(suggestions)
+        self.habit_empty.setVisible(not habits)
+        self._load_suggestions(self.store.habit_suggestions(include_resolved=True))
 
     def refresh_if_changed(self):
         """Another process (the AI app's MCP server) wrote categories or habits: redraw only then, so the selection
@@ -405,9 +430,18 @@ class WorkspaceMetadataPanel(QWidget):
         if row:
             self._run(lambda: self.store.undo_habit(row["id"], row["revision"]))
 
+    def _sync_suggestion_buttons(self):
+        """Approve / exclude need a pending suggestion selected, cancel-approval an approved one."""
+        row = self._selected(self.suggestion_rows)
+        state = row["state"] if row else None
+        for name, enabled in (("meta.suggestionApprove", state == "pending"), ("meta.suggestionDismiss", state == "pending"),
+                              ("meta.suggestionUndo", state == "accepted")):
+            self.suggestion_buttons[name].setEnabled(enabled)
+
     def _load_suggestions(self, rows):
         self.suggestion_rows.show()
         self.suggestion_rows.clear()
+        rows = [row for row in rows if row["kind"] != "split"]  # 업무 분리는 더 이상 제안하지 않음
         categories = {str(item["id"]): item["name"] for item in self.store.categories(include_archived=True)}
         for row in rows:
             value = row["effect"]
@@ -415,13 +449,13 @@ class WorkspaceMetadataPanel(QWidget):
                 value = categories.get(value, "보관한 구분")
             elif row["kind"] == "reminder_start":
                 value += "일 전"
-            elif row["kind"] == "split":
-                value = "한 업무로 묶기" if value == "combine" else "독립 결과물 분리"
             state = " · 승인됨" if row["state"] == "accepted" else ""
             caption = f"‘{row['match_text']}’ · {HABIT_LABELS[row['kind']]} {value} · {row['observations']}건 교정{state}"
             self._row(self.suggestion_rows, caption, row)
         if not self.suggestion_rows.count():
-            self._row(self.suggestion_rows, "검토할 반복 수정 제안이 없습니다.", None)
+            self._row(self.suggestion_rows, "검토할 반복 수정 제안이 없습니다. 같은 제목의 업무를 세 번 같은 값(예: 업무 구분)으로 고치면 "
+                      "여기에 나타납니다.", None)
+        self._sync_suggestion_buttons()
 
     def _review_suggestion(self):
         row = self._selected(self.suggestion_rows)

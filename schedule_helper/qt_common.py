@@ -79,9 +79,18 @@ class ManualFields(tuple):
     extra: dict
 
 
-def manual_fields(parent, title="", due=""):
+def _habit_note():
+    note = QLabel()
+    note.setTextFormat(Qt.TextFormat.PlainText)
+    note.setStyleSheet("color:#54667b;font-size:9pt;")
+    return note
+
+
+def manual_fields(parent, title="", due="", source_text=""):
+    """The 직접 등록 form.  Fields the user's habits can fill (업무 구분, 알림 시작일, 기본 알림 시각) are pre-filled from the
+    title and ``source_text`` with a note ``습관 '<글자>' 적용``; a field the user touched is never overwritten."""
     from PySide6.QtCore import QDate
-    from PySide6.QtWidgets import (QCalendarWidget, QComboBox, QDialogButtonBox, QMenu, QToolButton,
+    from PySide6.QtWidgets import (QCalendarWidget, QComboBox, QDialogButtonBox, QMenu, QSpinBox, QToolButton,
                                    QWidgetAction)
     from .relative_dates import parse_typed_date
     from .task_semantics import IMPORTANCE_LABELS
@@ -137,7 +146,81 @@ def manual_fields(parent, title="", due=""):
     category.addItem("미분류", "")
     for row in store.categories() if store is not None else ():
         category.addItem(row["name"], row["name"])
-    form.addRow("업무 구분", category)
+    category_row = QWidget()
+    category_layout = QHBoxLayout(category_row)
+    category_layout.setContentsMargins(0, 0, 0, 0)
+    category_note = _habit_note()
+    category_note.setObjectName("manual.categoryNote")
+    category_layout.addWidget(category, 1)
+    category_layout.addWidget(category_note)
+    form.addRow("업무 구분", category_row)
+    start_row = QWidget()
+    start_layout = QHBoxLayout(start_row)
+    start_layout.setContentsMargins(0, 0, 0, 0)
+    start_days = QSpinBox()
+    start_days.setObjectName("manual.habitStartDays")
+    start_days.setAccessibleName("알림 시작일 (마감 며칠 전)")
+    start_days.setRange(-1, 366)
+    start_days.setSpecialValueText("설정 없음")
+    start_days.setSuffix("일 전")
+    start_days.setValue(-1)
+    start_note = _habit_note()
+    start_note.setObjectName("manual.habitStartNote")
+    start_layout.addWidget(start_days)
+    start_layout.addWidget(start_note, 1)
+    form.addRow("알림 시작일", start_row)
+    habit_clock_row = QWidget()
+    habit_clock_layout = QHBoxLayout(habit_clock_row)
+    habit_clock_layout.setContentsMargins(0, 0, 0, 0)
+    habit_clock = QLineEdit()
+    habit_clock.setObjectName("manual.habitClock")
+    habit_clock.setAccessibleName("기본 알림 시각")
+    habit_clock.setPlaceholderText("HH:MM · 선택")
+    habit_clock.setMaximumWidth(120)
+    habit_clock_note = _habit_note()
+    habit_clock_note.setObjectName("manual.habitClockNote")
+    habit_clock_layout.addWidget(habit_clock)
+    habit_clock_layout.addWidget(habit_clock_note, 1)
+    form.addRow("기본 알림 시각", habit_clock_row)
+    touched, busy = set(), []
+
+    def fill_from_habits():
+        """Re-read the habits whenever the title changes; only fields the user has not edited follow them."""
+        plan = {}
+        if store is not None and hasattr(store, "habit_plan"):
+            try:
+                plan = store.habit_plan("\n".join(part for part in (name.text(), source_text) if part))
+            except Exception:  # habits are a convenience: never block the form
+                plan = {}
+        busy.append(1)
+        try:
+            if "category" not in touched:
+                found = plan.get("category")
+                index = category.findData(found["value"]) if found else -1
+                category.setCurrentIndex(index if index >= 0 else 0)
+                category_note.setText(f"습관 '{found['pattern']}' 적용" if index >= 0 else "")
+            if "days" not in touched:
+                found = plan.get("reminder_start")
+                start_days.setValue(found["value"] if found else -1)
+                start_note.setText(f"습관 '{found['pattern']}' 적용" if found else "")
+            if "clock" not in touched:
+                found = plan.get("default_clock")
+                habit_clock.setText(found["value"] if found else "")
+                habit_clock_note.setText(f"습관 '{found['pattern']}' 적용" if found else "")
+        finally:
+            busy.pop()
+
+    def edited(key, note):
+        def handler(*_):
+            if not busy:
+                touched.add(key)
+                note.setText("")  # the user's own choice now: the habit note no longer describes the value
+        return handler
+
+    category.activated.connect(edited("category", category_note))
+    start_days.valueChanged.connect(edited("days", start_note))
+    habit_clock.textEdited.connect(edited("clock", habit_clock_note))
+    name.textChanged.connect(fill_from_habits)
     importance = QComboBox()
     importance.setObjectName("manual.importance")
     importance.setAccessibleName("중요도")
@@ -148,6 +231,7 @@ def manual_fields(parent, title="", due=""):
     actions.button(QDialogButtonBox.Cancel).setText("취소")
     error = QLabel()
     form.addRow(error)
+    fill_from_habits()
     chosen = {}
     def submit():
         from .desktop_store import _title
@@ -178,6 +262,14 @@ def manual_fields(parent, title="", due=""):
             if day is None:
                 error.setText("마감 시각과 함께 마감 날짜를 입력하세요.")
                 return
+        habit_time = habit_clock.text().strip()
+        if habit_time:
+            from .operations import FieldError, field_clock
+            try:
+                field_clock(habit_time, "cutoff", "기본 알림 시각")
+            except FieldError as problem:
+                error.setText(str(problem))
+                return
         if day and day < today:
             asked = (f"{day.month}월 {day.day}일을 올해({day.year}년)로 읽었는데 이미 지난 날짜입니다. 이대로 등록할까요?"
                      if assumed_year else "이미 지난 날짜입니다. 이대로 등록할까요?")
@@ -198,6 +290,9 @@ def manual_fields(parent, title="", due=""):
         result = ManualFields((name.text().strip(), chosen["due"]))
         result.extra = {"due_time": clock.text().strip() or None, "category": category.currentData() or None,
                         "importance": importance.currentIndex()}
+        if chosen["due"] and (start_days.value() >= 0 or habit_clock.text().strip()):  # reminder defaults need a deadline
+            result.extra.update(habit_start_days=start_days.value() if start_days.value() >= 0 else None,
+                                habit_clock=habit_clock.text().strip() or None)
         return result
     return None
 

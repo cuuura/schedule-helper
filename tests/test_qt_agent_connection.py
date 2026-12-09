@@ -329,7 +329,7 @@ class PageTests(Base):
 
         def self_check():
             store.set_setting("agent.last_client", last_client(self.m.SELF_CHECK_CLIENT, datetime.now(timezone.utc)))
-            return self.m.SelfCheck(True, "", "정상 (도구 13개)", 13)
+            return self.m.SelfCheck(True, "", "정상 (도구 15개)", 15)
         backend.self_check = self_check
         page, _, _ = self.page(backend=backend, store=store)
         page.check_button.click()
@@ -472,10 +472,10 @@ class SelfCheckTests(Base):
             kw.setdefault("db_path", db)
             return self.m.run_self_check(str(exe), ["--mcp"], popen=lambda *a, **k: proc, **kw), proc
 
-    def test_ok_needs_all_thirteen_tools_and_sends_the_handshake(self):
-        result, proc = self.run_check(FakeProc(13))
+    def test_ok_needs_all_fifteen_tools_and_sends_the_handshake(self):
+        result, proc = self.run_check(FakeProc(15))
         self.assertTrue(result.ok, result)
-        self.assertEqual(result.tools, 13)
+        self.assertEqual(result.tools, 15)
         self.assertEqual([m.get("method") for m in proc.written], ["initialize", "notifications/initialized", "tools/list"])
         self.assertEqual(proc.written[0]["params"]["clientInfo"]["name"], self.m.SELF_CHECK_CLIENT)
 
@@ -487,7 +487,7 @@ class SelfCheckTests(Base):
         self.assertEqual((result.ok, result.reason), (False, "protocol"))
         self.assertFalse(self.m.parse_tools_reply(None).ok)
         self.assertFalse(self.m.parse_tools_reply({"result": {}}).ok)
-        self.assertTrue(self.m.parse_tools_reply({"result": {"tools": [1] * 13}}).ok)
+        self.assertTrue(self.m.parse_tools_reply({"result": {"tools": [1] * 15}}).ok)
 
     def test_timeout(self):
         started = time.monotonic()
@@ -996,7 +996,7 @@ class WizardVerifyTests(Base):
         self.assertIn("실행 파일", wiz.self_row.reason.text())
         self.assertFalse(wiz.verify_timer.isActive())
         self.assertFalse(wiz.ai_row.button.isEnabled())
-        backend.self_check_result = self.m.SelfCheck(True, "", "정상 (도구 13개)", 13)
+        backend.self_check_result = self.m.SelfCheck(True, "", "정상 (도구 15개)", 15)
         wiz.self_row.button.click()
         self.assertEqual(wiz.self_row.state, "done")
         self.assertTrue(wiz.verify_timer.isActive())
@@ -1083,7 +1083,7 @@ class WizardVerifyTests(Base):
 
         def self_check():
             store.set_setting("agent.last_client", last_client(self.m.SELF_CHECK_CLIENT, datetime.now(timezone.utc)))
-            return self.m.SelfCheck(True, "", "정상 (도구 13개)", 13)
+            return self.m.SelfCheck(True, "", "정상 (도구 15개)", 15)
         backend.self_check = self_check
         wiz, _, _ = self.wizard(backend=backend, store=store)
         self.assertEqual(store.settings["agent.last_client"], real)

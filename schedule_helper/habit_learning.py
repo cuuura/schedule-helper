@@ -17,7 +17,8 @@ _TABLES = {
         revision INTEGER NOT NULL DEFAULT 1, habit_id INTEGER REFERENCES work_habits(id), habit_revision INTEGER,
         UNIQUE(kind,match_text,effect))""",
 }
-_KEYS = {"habit_start_days": "reminder_start", "habit_clock": "default_clock", "habit_split": "split"}
+# 업무 분리 (split) belonged to the removed AI analysis: it is no longer learned or suggested (old rows stay readable).
+_KEYS = {"habit_start_days": "reminder_start", "habit_clock": "default_clock"}
 
 
 def has_habit_learning(db):
@@ -77,7 +78,7 @@ def _eligible(db):
         LEFT JOIN work_categories c ON c.id=k.category_id AND c.archived=0
         LEFT JOIN work_habit_task_defaults d ON d.task_id=t.id
         LEFT JOIN work_task_split_preferences s ON s.task_id=t.id
-        WHERE NOT EXISTS (SELECT 1 FROM workspace_cancelled c WHERE c.task_id=t.id)
+        WHERE e.kind<>'split' AND NOT EXISTS (SELECT 1 FROM workspace_cancelled c WHERE c.task_id=t.id)
           AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id AND a.annual_cancellation=1)
           AND e.effect=CASE e.kind WHEN 'category' THEN CAST(c.id AS TEXT)
             WHEN 'reminder_start' THEN CAST(d.start_days AS TEXT) WHEN 'default_clock' THEN d.clock

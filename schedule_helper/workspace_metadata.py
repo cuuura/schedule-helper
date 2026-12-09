@@ -13,6 +13,9 @@ SEED_CATEGORIES = (
 HABIT_LABELS = {
     "category": "업무 구분", "reminder_start": "알림 시작일", "split": "업무 분리", "default_clock": "기본 알림 시각",
 }
+LEGACY_HABIT_LABEL = "업무 분리 (현재 사용 안 함)"
+# "split" belonged to the removed AI analysis: saved rows stay readable (and can be stopped) but nothing offers it any more.
+OFFERED_HABIT_KINDS = tuple(kind for kind in HABIT_LABELS if kind != "split")
 
 _SCHEMA = (
     """CREATE TABLE work_categories(
@@ -282,6 +285,26 @@ def _habits(db, material):
         patterns[kind] = row["match_text"]
         rules.append({"kind": kind, "effect": row["category_name"] if kind == "category" else row["effect"]})
     return {"effects": effects, "patterns": patterns, "conflicts": tuple(sorted(conflicts)), "rules": rules}
+
+
+def habit_plan(db, material):
+    """The habits that fill a new task's fields from ``material`` (title + source text): the same matching, priority and
+    conflict rules for every registration path.  ``{kind: {"value", "pattern"}}`` for category / reminder_start /
+    default_clock; a kind whose best rules disagree (equal priority, different effects) is left out."""
+    found = _habits(db, material)
+    plan = {}
+    for kind in OFFERED_HABIT_KINDS:
+        if kind not in found["effects"]:
+            continue
+        value = found["effects"][kind]
+        if kind == "category":
+            value = next((rule["effect"] for rule in found["rules"] if rule["kind"] == "category"), None)
+            if not value or not db.execute("SELECT 1 FROM work_categories WHERE name=? AND archived=0", (value,)).fetchone():
+                continue
+        elif kind == "reminder_start":
+            value = int(value)
+        plan[kind] = {"value": value, "pattern": found["patterns"][kind]}
+    return plan
 
 
 def store_habit_defaults(db, task_id, source_id, position):
@@ -631,6 +654,66 @@ def save_habit_in_transaction(db, kind, match_text, effect, *, priority=None, ha
 
 
 
+def habit_effect_text(row, category_names):
+    """The effect of a saved habit as a short Korean phrase (shared by the settings list and the AI tools)."""
+    kind, effect = row["kind"], row["effect"]
+    if kind == "category":
+        return f"분류 {category_names.get(effect, '보관한 구분')}"
+    if kind == "reminder_start":
+        return f"알림을 마감 {effect}일 전부터"
+    if kind == "default_clock":
+        return f"기본 알림 시각 {effect}"
+    return {"combine": "한 업무로 묶기", "separate": "업무를 나누기"}.get(effect, effect)
+
+
+def apply_habit_changes_in_transaction(db, add=(), update=(), disable=(), *, actor):
+    """Several habit changes as one unit (an AI tool call): all validated by ``save_habit_in_transaction`` and logged for
+    ``actor`` so one batch can undo them.  ``add`` items are {kind, match_text, effect, priority}; ``update`` items
+    {id, match_text?, effect?, priority?, enabled?}; ``disable`` habit ids.  Returns a summary per change."""
+    from .command_store import habit_change_before, record_habit_change
+
+    ensure_workspace_metadata(db)
+    outcome = {"added": [], "updated": [], "disabled": []}
+    touched = {}
+
+    def remember(habit_id):
+        touched.setdefault(habit_id, habit_change_before(db, habit_id))
+
+    def current(habit_id):
+        row = db.execute("SELECT * FROM work_habits WHERE id=?", (habit_id,)).fetchone()
+        if row is None:
+            known = ", ".join(str(r[0]) for r in db.execute("SELECT id FROM work_habits ORDER BY id")) or "없음"
+            raise ValueError(f"습관 #{habit_id}을(를) 찾을 수 없습니다. list_habits의 id를 확인하세요(있는 id: {known}).")
+        return row
+
+    for item in disable:
+        row = current(item)
+        if not row["enabled"]:
+            raise ValueError(f"습관 #{item}은(는) 이미 사용하지 않는 상태입니다.")
+        remember(item)
+        disable_habit_in_transaction(db, item, row["revision"])
+        outcome["disabled"].append(item)
+    for item in update:
+        row = current(item["id"])
+        if row["kind"] not in OFFERED_HABIT_KINDS and any(key in item for key in ("effect", "match_text")):
+            raise ValueError(f"습관 #{item['id']}은(는) 더 이상 쓰지 않는 '{LEGACY_HABIT_LABEL}' 종류라 사용 중지(disable)만 할 수 있습니다.")
+        remember(item["id"])
+        save_habit_in_transaction(db, row["kind"], item.get("match_text", row["match_text"]),
+                                  item.get("effect", row["effect"]), priority=item.get("priority"),
+                                  habit_id=item["id"], expected_revision=row["revision"], enabled=item.get("enabled"))
+        outcome["updated"].append(item["id"])
+    for item in add:
+        if item["kind"] not in OFFERED_HABIT_KINDS:
+            raise ValueError("습관 종류는 category, reminder_start, default_clock 중 하나여야 합니다.")
+        habit_id = save_habit_in_transaction(db, item["kind"], item["match_text"], item["effect"], priority=item.get("priority"))
+        touched.setdefault(habit_id, None)
+        outcome["added"].append(habit_id)
+    outcome["changed"] = False
+    for habit_id, before in touched.items():
+        outcome["changed"] |= record_habit_change(db, habit_id, before, actor) is not None
+    return outcome
+
+
 def restore_habit_in_transaction(db, habit_id, snapshot, expected_revision):
     if snapshot is None:
         return disable_habit_in_transaction(db, habit_id, expected_revision)
@@ -762,6 +845,13 @@ class WorkspaceMetadata(HabitLearning):
 
     def habits_for(self, material):
         return _habits(self._connection, material)
+
+    def habit_plan(self, material):
+        return habit_plan(self._connection, material)
+
+    def apply_habit_changes(self, add=(), update=(), disable=(), *, actor):
+        with self._write() as db:
+            return apply_habit_changes_in_transaction(db, add, update, disable, actor=actor)
 
     def save_habit(self, kind, match_text, effect, *, priority=None, habit_id=None, expected_revision=None, enabled=None):
         with self._write() as db:

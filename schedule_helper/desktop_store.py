@@ -364,10 +364,21 @@ class DesktopStore(WorkspaceMetadata):
 
     @staticmethod
     def _manual_extras(connection, task_id: int, due: str | None, due_time: str | None, category: str | None,
-                       importance: int, memo: str | None = None) -> None:
-        """The optional fields of the manual registration form: a clock needs a day, a category must exist."""
+                       importance: int, memo: str | None = None, habit_start_days: int | None = None,
+                       habit_clock: str | None = None) -> None:
+        """The optional fields of the manual registration form: a clock needs a day, a category must exist.
+        ``habit_start_days`` / ``habit_clock`` are the reminder defaults (work_habit_task_defaults) the form pre-fills
+        from the user's habits; like the AI path they only apply to a task that has a deadline."""
         from .operations import field_clock
         from .task_semantics import save_importance
+
+        if habit_start_days is not None and (type(habit_start_days) is not int or not 0 <= habit_start_days <= 366):
+            raise ValueError("알림 시작일은 0–366일로 입력하세요.")
+        if habit_clock is not None and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", str(habit_clock)):
+            raise ValueError("기본 알림 시각을 HH:MM으로 입력하세요.")
+        if due and (habit_start_days is not None or habit_clock is not None) and has_workspace_metadata(connection):
+            connection.execute("INSERT OR REPLACE INTO work_habit_task_defaults(task_id,start_days,clock) VALUES (?,?,?)",
+                               (task_id, habit_start_days, habit_clock))
 
         if due_time:
             clock = field_clock(due_time, "cutoff", "마감 시각")
@@ -407,7 +418,8 @@ class DesktopStore(WorkspaceMetadata):
 
     def add_manual(self, title: str, due: str | None = None, *, due_time: str | None = None,
                    category: str | None = None, importance: int = 0, memo: str | None = None,
-                   actor: str | None = None) -> int:
+                   actor: str | None = None, habit_start_days: int | None = None,
+                   habit_clock: str | None = None) -> int:
         from .task_semantics import save_deadline
 
         title, due = _title(title), _date(due)
@@ -415,7 +427,7 @@ class DesktopStore(WorkspaceMetadata):
             task_id = self._insert_task(connection, title, due)
             if due:
                 save_deadline(connection, task_id, "user")
-            self._manual_extras(connection, task_id, due, due_time, category, importance, memo)
+            self._manual_extras(connection, task_id, due, due_time, category, importance, memo, habit_start_days, habit_clock)
             self._record_registration(connection, task_id, actor)
             return task_id
 
@@ -1193,7 +1205,8 @@ class DesktopStore(WorkspaceMetadata):
     def register_source_manually(self, source_id: int, title: str, due: str | None = None,
                                  position: int | None = None, *, annual_choice=Ellipsis, due_time: str | None = None,
                                  category: str | None = None, importance: int = 0, memo: str | None = None,
-                                 actor: str | None = None, finish: bool = True) -> bool:
+                                 actor: str | None = None, finish: bool = True, habit_start_days: int | None = None,
+                                 habit_clock: str | None = None) -> bool:
         from . import annual_intake
         from .task_semantics import proposal_deadline
 
@@ -1217,7 +1230,7 @@ class DesktopStore(WorkspaceMetadata):
                 task_id = annual_intake.register(self, connection, annual, source_id, title, due, position=position)
             else:
                 task_id = self._add_source_task(connection, source_id, title, due, position=position)
-            self._manual_extras(connection, task_id, due, due_time, category, importance, memo)
+            self._manual_extras(connection, task_id, due, due_time, category, importance, memo, habit_start_days, habit_clock)
             if not annual or not annual["existing_due"] or due is not None and due != annual["existing_due"]:
                 proposal_deadline(connection, task_id, source_id, proposals[position] if position is not None else {},
                                   due, corrected=True)

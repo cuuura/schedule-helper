@@ -966,8 +966,9 @@ class QuickInput(QDialog):
         proposal = leftovers[0] if leftovers else {}
         pos = proposal.get("position") if proposal else None
         first_line = next((line.strip() for line in (record["input"] if record else "").splitlines() if line.strip()), "")
+        source_text = "\n".join([record["input"] or "", *(d["extracted_text"] or "" for d in record.get("documents", ()))]) if record else ""
         fields = manual_fields(self, proposal.get("title") or " ".join(first_line.split())[:200],
-                               proposal.get("due_date") if proposal.get("date_grounded") else None)
+                               proposal.get("due_date") if proposal.get("date_grounded") else None, source_text)
         if fields:
             title, due = fields[:2]
             extra = getattr(fields, "extra", {})

@@ -285,11 +285,6 @@ def build_task_dialog(parent,store,task,focus=None):
     habit_clock = QLineEdit(task.get("habit_clock") or "")
     habit_clock.setPlaceholderText("HH:MM")
     habit_form.addRow("기본 알림 시각", habit_clock)
-    habit_split = QComboBox()
-    for text, value in (("설정 없음", None), ("동일 목적은 한 업무", "combine"), ("독립 결과물은 별도 업무", "separate")):
-        habit_split.addItem(text, value)
-    habit_split.setCurrentIndex(max(0, habit_split.findData(task.get("habit_split"))))
-    habit_form.addRow("유사 자료의 업무 분리 기준", habit_split)
     habit_note = QLabel("이 업무에만 적용됩니다. 제목이 같은 업무를 세 건 이상 같게 고치면 설정에서 습관으로 제안합니다.")
     habit_note.setWordWrap(True)
     habit_note.setTextFormat(Qt.TextFormat.PlainText)
@@ -385,7 +380,7 @@ def build_task_dialog(parent,store,task,focus=None):
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
             corrected = {"habit_start_days": None if habit_days.value() < 0 else habit_days.value(),
-                         "habit_clock": habit_clock.text().strip() or None, "habit_split": habit_split.currentData()}
+                         "habit_clock": habit_clock.text().strip() or None}
             updated.update((key, value) for key, value in corrected.items() if value != task.get(key))
             transaction = save_details(store,task,name.text(),due.text(),updated,category.currentData(),recheck.text(),instant,
                                        status=status.currentText(), recheck_time=check_clock.text().strip(),
