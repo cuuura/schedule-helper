@@ -523,7 +523,7 @@ def _describe_task_change(before, after):
     for label, table, field in (("구분", "task_board", "category"), ("알림", "tasks", "reminder_at")):
         old = (before["state"][table] or {}).get(field)
         new = (after["state"][table] or {}).get(field)
-        if old != new:
+        if (old or None) != (new or None):  # None and '' both mean 없음
             lines.append(f"{label} {old or '없음'} → {new or '없음'}")
     lines.extend(_plan_changes(before, after))
     old, new = (snapshot["state"].get("notification_override") for snapshot in (before, after))

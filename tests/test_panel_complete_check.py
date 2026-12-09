@@ -159,10 +159,17 @@ class PanelCompleteCheckTests(TestCase):
         self.assertNotEqual(self.status(task), "끝남")
         self.assertFalse(alert.isVisible())
 
-    def test_leaving_the_operating_mode_drops_the_undo_row(self):
+    def test_leaving_the_operating_mode_keeps_the_row_as_text_for_its_time(self):
         self.add("보고서 제출")
         self.edit()
         self.box("보고서 제출").click()
         self.overlay._toggle_edit()
+        self.flush()
+        self.assertEqual(len(self.overlay._done_rows), 1)  # EV-03: Esc must not take the row away
+        row = self.overlay.body.findChild(QFrame, "doneRow")
+        self.assertIsNotNone(row)
+        self.assertFalse(self.undo_button(self.overlay.body).isVisibleTo(row))  # the panel ignores the mouse here
+        self.assertIsNotNone(self.window.task_undo_button)  # 변경 취소 in the main window stays
+        self.overlay._expire_done(self.overlay._done_rows[0])
         self.flush()
         self.assertEqual(self.overlay._done_rows, [])

@@ -36,6 +36,10 @@ def iso_day(value):
     return date.fromisoformat(value).isoformat() if value else None
 
 
+class TaskChangedError(ValueError):
+    """The task changed elsewhere after the detail form was opened; nothing of the form was saved."""
+
+
 class FieldError(ValueError):
     """A detail-form input problem that belongs under one field (`field` names it)."""
 
@@ -169,7 +173,7 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
     with store._write() as db:
         actual=next((t for t in store.tasks() if t["id"]==task_id),None)
         if actual != original:
-            raise ValueError("업무가 변경되었습니다. 상세 화면을 다시 여세요.")
+            raise TaskChangedError("업무가 변경되었습니다. 상세 화면을 다시 여세요.")
         before = task_change_before(db, task_id)
         keep_auto_return = auto_return_enabled(db, task_id)
         db.execute("UPDATE tasks SET title=?,reminder_at=?,scheduled_utc=CASE WHEN reminder_at IS ? THEN scheduled_utc ELSE NULL END WHERE id=?",
