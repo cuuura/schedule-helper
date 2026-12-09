@@ -1,6 +1,7 @@
 """Small widgets and dialogs shared by several native screens."""
 from __future__ import annotations
 
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QWidget
 
 from .display_text import current_day
@@ -11,6 +12,51 @@ def button(label, action, primary=False):
     widget.setProperty("primary", primary)
     widget.clicked.connect(action)
     return widget
+
+
+class EmptyState(QLabel):
+    """The one empty-list message: centred inside the list's own viewport instead of a label below or beside it.
+
+    ``view`` is any ``QAbstractScrollArea`` (list, table). Call ``sync(empty, text)`` after every refill; the message is
+    visible only while ``empty`` is true and follows the viewport when the window is resized.
+    """
+
+    def __init__(self, view, text="", name="emptyState"):
+        super().__init__(text, view.viewport())
+        self.setObjectName(name)
+        self.setProperty("emptyState", True)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setMargin(4)
+        self._watcher = _ViewportWatcher(self)
+        view.viewport().installEventFilter(self._watcher)
+        self._place()
+        self.hide()
+
+    def _place(self):
+        self.setGeometry(self.parentWidget().rect())
+
+    def sync(self, empty, text=None):
+        if text is not None:
+            self.setText(text)
+            self.setAccessibleName(text)
+        self._place()
+        self.setVisible(bool(empty))
+        if empty:
+            self.raise_()
+
+
+class _ViewportWatcher(QObject):
+    def __init__(self, state):
+        super().__init__(state)
+        self._state = state
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize:
+            self._state._place()
+        return False
 
 
 def fit_window_to_screen(window, screen=None):

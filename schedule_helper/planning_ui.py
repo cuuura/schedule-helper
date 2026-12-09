@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
 
-from PySide6.QtCore import QDate, QDateTime, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QDate, QDateTime, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QMenu, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from .desktop_timing import KST
 from .display_text import korean_error
 from .planning import PlanningStore, parse_annual_tsv, today
+from .qt_common import EmptyState
 from .qt_recurrence import RepeatOccurrenceDialog, RepeatRuleDialog
 from .recurrence_schedule import FREQUENCIES, RecurrenceRule
 from .display_text import current_day, day_label, format_change_summary, localize_dates, record_time, schedule_date, schedule_from_iso, schedule_with_relative
@@ -56,8 +57,32 @@ def _clock_input():
     return entry
 
 
-def _table(headers, name):
-    list_view = QTableWidget(0, len(headers))
+class ContentTable(QTableWidget):
+    """A table that asks for the height of its rows (one at least, ``HINT_ROWS`` at most) instead of the 192px default.
+
+    The planning pages stack several tables; the default hint made them overflow into an outer scroll bar while the
+    tables were nearly empty. Spare room is still handed to the tables by the layout stretch.
+    """
+
+    HINT_ROWS = 6
+    MIN_ROWS = 1
+
+    def _height_for(self, rows):
+        header = self.horizontalHeader().height() if self.horizontalHeader().isVisible() else self.horizontalHeader().sizeHint().height()
+        return header + self.verticalHeader().defaultSectionSize() * rows + 2 * self.frameWidth() + 2
+
+    def sizeHint(self):
+        rows = min(max(self.rowCount(), self.MIN_ROWS), self.HINT_ROWS)
+        return QSize(super().sizeHint().width(), self._height_for(rows))
+
+    def minimumSizeHint(self):
+        return QSize(super().minimumSizeHint().width(), self._height_for(1))
+
+
+def _table(headers, name, empty=None):
+    list_view = ContentTable(0, len(headers))
+    if empty:
+        list_view.empty_state = EmptyState(list_view, empty)
     list_view.setAccessibleName(name)
     list_view.setHorizontalHeaderLabels(headers)
     list_view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -98,6 +123,10 @@ def _fill(table, rows, columns):
     if rows:
         table.resizeColumnToContents(0)
         table.setColumnWidth(0, min(max(table.columnWidth(0), 125), 420))
+    state = getattr(table, "empty_state", None)
+    if state is not None:
+        state.sync(not rows)
+    table.updateGeometry()
 
 
 def _selected(table):
@@ -267,7 +296,7 @@ class PlanningPanel(QWidget):
                               _button("TSV 양식 저장", self._annual_template),
                               _button("문서에서 일지 검토…", self._import_mixed),
                               _button("저장한 초안…", self._open_drafts)))
-        self.annual = _table(["예상 업무", "분류", "관측 근거", "착수 후보", "상태"], "연간 업무 후보")
+        self.annual = _table(["예상 업무", "분류", "관측 근거", "착수 후보", "상태"], "연간 업무 후보", "이 연도에 예상되는 업무가 없습니다. 업무일지를 가져오면 후보가 생깁니다.")
         self.annual.setColumnWidth(2, 150)
         self.annual.setColumnWidth(3, 152)
         layout.addWidget(self.annual, 3)
@@ -288,7 +317,8 @@ class PlanningPanel(QWidget):
             button.setToolTip(hint)
             decisions.append(button)
         layout.addLayout(_row(*decisions, _button("전환한 업무 취소…", self._cancel_annual)))
-        self.cancellations = _table(["취소한 업무", "계획 연도", "확인 요청 시각 (한국 시각)"], "연간 업무 취소 확인")
+        self.cancellations = _table(["취소한 업무", "계획 연도", "확인 요청 시각 (한국 시각)"], "연간 업무 취소 확인", "취소한 업무가 없습니다.")
+        self.cancellations.MIN_ROWS = 1  # usually empty: one row of room is enough for the message
         layout.addWidget(self.cancellations, 1)
         layout.addLayout(_row(_button("올해는 더 없음", lambda: self._answer_cancel(False)),
                               _button("다시 올 수 있음", lambda: self._answer_cancel(True))))
@@ -296,7 +326,7 @@ class PlanningPanel(QWidget):
     def _repeat_page(self):
         layout = self._page("반복 업무", "repeat")
         layout.addWidget(QLabel("반복 규칙"))
-        self.repeats = _table(["업무", "시작일", "반복", "상태"], "반복 규칙")
+        self.repeats = _table(["업무", "시작일", "반복", "상태"], "반복 규칙", "등록한 반복 규칙이 없습니다.")
         layout.addWidget(self.repeats, 1)
         layout.addLayout(_row(_button("반복 규칙 추가…", self._add_repeat),
                               _button("규칙 수정…", self._edit_repeat),
@@ -307,7 +337,7 @@ class PlanningPanel(QWidget):
                        "plan.repeat.reviewLink")
         link.setFlat(True)
         layout.addLayout(_row(QLabel("사용 중인 준비 알림"), link))
-        self.habits = _table(["업무", "완료 근거", "반복", "첫 알림 (한국 시각)"], "사용 중인 준비 알림")
+        self.habits = _table(["업무", "완료 근거", "반복", "첫 알림 (한국 시각)"], "사용 중인 준비 알림", "사용 중인 준비 알림이 없습니다.")
         layout.addWidget(self.habits, 1)
         layout.addLayout(_row(_button("완료 기록 다시 확인", self._refresh_habits, "plan.repeat.refreshHabits"),
                               _button("알림 중단", self._stop_habit, "plan.repeat.stopHabit")))
@@ -358,7 +388,7 @@ class PlanningPanel(QWidget):
         self._export_ids = None
         self._export_scope = "전체 업무"
         layout.addWidget(self.records_note)
-        self.records = _table(["종류", "제목", "내용", "시각 (한국 시각)"], "업무 기록 검색과 보고")
+        self.records = _table(["종류", "제목", "내용", "시각 (한국 시각)"], "업무 기록 검색과 보고", "표시할 기록이 없습니다.")
         self.records.cellDoubleClicked.connect(self._open_record)
         from .qt_task_menu import install as install_task_menu
         install_task_menu(self.records, self._menu_host, self._record_task)
@@ -367,7 +397,7 @@ class PlanningPanel(QWidget):
         self.archive_view.setObjectName("records.archiveView")
         archive_layout = QVBoxLayout(self.archive_view)
         archive_layout.setContentsMargins(0, 0, 0, 0)
-        self.archive = _table(["업무", "보관 시각 (한국 시각)", "처리"], "보관 업무")
+        self.archive = _table(["업무", "보관 시각 (한국 시각)", "처리"], "보관 업무", "보관한 업무가 없습니다.")
         self.archive.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.archive.customContextMenuRequested.connect(self._show_archive_menu)
         self.archive.currentCellChanged.connect(self._sync_restore_label)

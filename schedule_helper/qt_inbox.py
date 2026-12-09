@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 
 from .display_text import record_time
 from .qt_details import source_view
-from .qt_common import button, heading
+from .qt_common import EmptyState, button, heading
 from .qt_work_list import WorkListDelegate
 
 _KST = timezone(timedelta(hours=9))
@@ -47,11 +47,7 @@ class MaterialsInbox(QWidget):
         self.rows.setUniformItemSizes(True)
         self.rows.itemActivated.connect(self.activate_source)
         layout.addWidget(self.rows, 1)
-        self.empty = QLabel()
-        self.empty.setObjectName("muted")
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setWordWrap(True)
-        layout.addWidget(self.empty, 1)
+        self.empty = EmptyState(self.rows)
 
         actions = QHBoxLayout()
         actions.addStretch()
@@ -130,9 +126,7 @@ class MaterialsInbox(QWidget):
             scroll.setValue(offset)
             if self.rows.currentItem() is None and self.rows.count():
                 self.rows.setCurrentRow(0)
-        self.empty.setText(_EMPTY[current])
-        self.empty.setVisible(not records)
-        self.rows.setVisible(bool(records))
+        self.empty.sync(not records, _EMPTY[current])
         self.sync_actions()
 
     def selected_id(self):

@@ -1,7 +1,7 @@
 """Run snapshot I/O on an independent connection outside the GUI thread."""
 
 from sqlite3 import DatabaseError
-from threading import Thread
+from threading import Thread, current_thread
 
 from PySide6.QtCore import QObject, Signal
 
@@ -28,4 +28,11 @@ class BackupJob(QObject):
             except RuntimeError:
                 pass
 
-        Thread(target=work, name="ScheduleHelper backup", daemon=True).start()
+        self._thread = Thread(target=work, name="ScheduleHelper backup", daemon=True)
+        self._thread.start()
+
+    def wait(self, timeout=None):
+        """Block until the worker thread has closed its connection (it then reports through ``completed``)."""
+        thread = getattr(self, "_thread", None)
+        if thread is not None and thread is not current_thread():
+            thread.join(timeout)

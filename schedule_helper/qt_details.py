@@ -4,11 +4,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QIODevice, QSaveFile, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 from .attachments import FILE_TODO, export_for_open, file_label
 from .operations import FieldError, check_details, reminder_value, save_details, task_plan
-from .qt_common import button, heading
+from .qt_common import button, fit_window_to_screen, heading
 from .waiting import WAIT_MODES, auto_return_enabled
 
 
@@ -153,19 +153,36 @@ def _save_source_file(parent, store, source_id, item, name):
         QMessageBox.information(parent, "원본 사본 저장", str(error))
 
 
+def _scrolling_tab(page):
+    """A tab page that scrolls by itself, so the dialog can be shorter than the form (small or high-DPI screens)."""
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setWidget(page)
+    return area
+
+
 def show_task(parent,store,task,focus=None):
+    dialog = build_task_dialog(parent, store, task, focus)
+    fit_window_to_screen(dialog)
+    return dialog.exec()
+
+
+def build_task_dialog(parent,store,task,focus=None):
     from .task_semantics import DEADLINE_LABELS, IMPORTANCE_LABELS
 
     dialog=QDialog(parent)
     dialog.setWindowTitle("업무 상세")
-    dialog.resize(650,640)
+    dialog.resize(650,760)
     root=QVBoxLayout(dialog)
     root.addWidget(heading("업무 상세"))
     tabs=QTabWidget()
-    root.addWidget(tabs)
+    tabs.setObjectName("task.detail.tabs")
+    root.addWidget(tabs, 1)
     page=QWidget()
     form=QFormLayout(page)
-    tabs.addTab(page,"일정·상태")
+    tabs.addTab(_scrolling_tab(page),"일정·상태")
     if task.get("group_id"):
         from .qt_workspace_metadata import show_work_groups
 
@@ -287,7 +304,7 @@ def show_task(parent,store,task,focus=None):
 
     all_habits.clicked.connect(view_habits)
     habit_form.addRow(all_habits)
-    tabs.addTab(habits, "습관 교정")
+    tabs.addTab(_scrolling_tab(habits), "습관 교정")
     reminder=entry("알림 (한국 시각)",None,"YYYY-MM-DD HH:MM","reminder")
     kst=timezone(timedelta(hours=9))
     if task["reminder_utc"]:
@@ -393,12 +410,25 @@ def show_task(parent,store,task,focus=None):
         if PlanningStore(store).archive_task(task["id"], cancel=True):
             dialog.accept()
 
+    # The buttons live outside the scrolling tabs, so they stay visible. The destructive 업무 취소 is set apart from 변경 저장
+    # by a rule and the width of the row, not just a gap.
+    rule = QFrame()
+    rule.setFrameShape(QFrame.Shape.HLine)
+    rule.setFrameShadow(QFrame.Shadow.Sunken)
+    root.addWidget(rule)
     actions = QHBoxLayout()
-    actions.addWidget(button("업무 취소…", cancel_task))
+    cancel = button("이 업무 취소하기…", cancel_task)
+    cancel.setObjectName("task.detail.cancelTask")
+    cancel.setAccessibleName("이 업무 취소하기")
+    cancel.setToolTip("업무를 목록에서 내리고 취소한 업무로 기록에 남깁니다. 업무와 원본은 지워지지 않습니다.")
+    cancel.setStyleSheet("QPushButton{color:#B42318;border-color:#E3B5AF;}QPushButton:hover{background:#FDF1EF;border-color:#B42318;}")
+    actions.addWidget(cancel)
     actions.addStretch()
-    actions.addWidget(button("변경 저장", save, True))
+    save_button = button("변경 저장", save, True)
+    save_button.setObjectName("task.detail.save")
+    actions.addWidget(save_button)
     root.addLayout(actions)
     if focus == "due":  # the right-click menu's 마감 변경…
         due.setFocus()
         due.selectAll()
-    return dialog.exec()
+    return dialog

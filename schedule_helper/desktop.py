@@ -53,6 +53,7 @@ QPushButton[primary="true"]:disabled {background:#dde5ef;color:#647488;border-co
 QLabel#heading {font-size:20pt;font-weight:700;color:#172b43;}
 QLabel#subhead {font-size:12pt;font-weight:700;color:#263f5b;}
 QLabel#muted {color:#54667b;font-size:9pt;}
+QLabel[emptyState="true"] {color:#54667b;font-size:10pt;background:transparent;border:0;}
 QFrame#surface,QListWidget,QTextBrowser,QTextEdit,QPlainTextEdit,QLineEdit,QComboBox,QAbstractSpinBox {background:#ffffff;color:#20334c;border:1px solid #d3dde8;border-radius:6px;}
 QListWidget {padding:4px;}
 QListWidget::item {padding:8px;border-bottom:1px solid #e3e9f0;}
@@ -351,10 +352,8 @@ class Workspace(QMainWindow):
         self.day_notice.hide()
         layout.addWidget(self.day_notice)
         layout.addWidget(self.entries,1)
-        self.empty_note = label("", "muted")
-        self.empty_note.setObjectName("entries.empty")
-        self.empty_note.hide()
-        layout.addWidget(self.empty_note)
+        from .qt_common import EmptyState
+        self.empty_note = EmptyState(self.entries, "", "entries.empty")  # centred inside the list itself
         for sequence, step in (("Alt+Left", -1), ("Alt+Right", 1)):
             QShortcut(QKeySequence(sequence), self, activated=lambda step=step: self._step_day(step))
         self._day_escape = QShortcut(QKeySequence("Esc"), self, activated=lambda: self.navigate("달력"))
@@ -396,6 +395,9 @@ class Workspace(QMainWindow):
             page_layout = QVBoxLayout(page)
             page_layout.setContentsMargins(0, 0, 0, 0)
             page_layout.setSpacing(0)
+            # The page scrolls by itself, so its size hint must not count: with the hint (a few hundred px) the
+            # workspace's outer scroll area overflowed by ~10px and showed a second vertical scroll bar.
+            content.setSizePolicy(content.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
             page_layout.addWidget(content, 1)
             page.footer = SettingsFooter(key, self.settings_log, reset)
             page_layout.addWidget(page.footer)
@@ -414,11 +416,9 @@ class Workspace(QMainWindow):
         general_layout = QVBoxLayout(general_page)
         general_layout.setContentsMargins(0, 0, 0, 0)
         general_layout.setSpacing(0)
-        general = QScrollArea()
-        general.setObjectName("preferencesScroll")
-        general.setWidgetResizable(True)
         options = QWidget()
         settings_layout = QVBoxLayout(options)
+        settings_layout.setContentsMargins(0, 0, 0, 0)  # same left edge as the other categories' cards
         notice = QLabel()
         notice.setObjectName("muted")
         notice.setContentsMargins(12, 2, 12, 4)
@@ -429,7 +429,8 @@ class Workspace(QMainWindow):
             notice=notice, log=self.settings_log,
         )
         settings_layout.addWidget(self.preferences_panel)
-        general.setWidget(options)
+        general = scrolled(options)  # the same borderless, single scroll area as the other categories
+        general.setObjectName("preferencesScroll")
         general_layout.addWidget(general, 1)
         general_layout.addWidget(notice)
         add_page("general", general_page, lambda: self.preferences_panel.reset_defaults())
@@ -1031,9 +1032,10 @@ class Workspace(QMainWindow):
                         caption = "  ·  ".join(filter(None, (row["caption"], row["category"])))
                         title = (row["title"] or row["caption"]).splitlines()[0]
                         self.add_row(self.entries, title + "\n" + caption, f"review/{idx}")
+                    self.empty_note.setText("확인할 항목이 없습니다")
             self.entries.blockSignals(False)
             self._restore_review_selection(kept)
-        self.empty_note.setVisible(self.section in ("일자별 업무", "브리핑") and not self.entries.count())
+        self.empty_note.sync(self.section in ("일자별 업무", "브리핑", "확인함") and not self.entries.count())
         self.day_notice.setVisible(daily and not self._day_auto and self._day_picked_on is not None
                                    and self._day_picked_on != today() and self.selected_day != today())
         if self.section != "확인함":
@@ -1399,6 +1401,17 @@ class Workspace(QMainWindow):
 
         action.clicked.connect(undo)
         QTimer.singleShot(5000, bar, hide)
+
+    def finish_background_jobs(self, timeout=15.0):
+        """Let a running automatic backup finish and deliver its result, so that nothing still holds the database file.
+
+        The backup thread opens the workspace file read-only and writes into ``<name>-automatic-backups`` beside it; a
+        test (or an uninstaller) that deletes the folder while the thread runs fails with PermissionError on Windows.
+        """
+        job = self.backup_job
+        if job is not None and hasattr(job, "wait"):
+            job.wait(timeout)
+        QApplication.processEvents()
 
     def _schedule_backup(self, now):
         if self.backup_job is not None or self.backup_guard.busy:

@@ -1,4 +1,5 @@
 import os
+import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -42,11 +43,23 @@ class DeadlineAndRecoveryTests(TestCase):
         self.addCleanup(overlay.close)
         window.attach_overlay(overlay)
         window.runtime = ReminderRuntime(self.store, overlay, clock=lambda: self.now)
+        # Registered last, so it runs first: the first refresh starts the automatic backup on a worker thread that
+        # holds workspace.sqlite3 (read-only) and writes beside it. Deleting the temp folder while it runs made the
+        # cleanup fail on CI with PermissionError.
+        self.addCleanup(window.finish_background_jobs)
         window.show()
         overlay.show()
         window.refresh()
         self.app.processEvents()
         return window, overlay
+
+    def test_background_backup_is_finished_before_the_folder_is_removed(self):
+        window, _ = self.workspace()
+        self.assertIsNotNone(window.backup_job)  # started by the first refresh
+        window.finish_background_jobs()
+        self.assertIsNone(window.backup_job)
+        self.assertFalse(window.backup_guard.busy)
+        shutil.rmtree(self.store.path.parent / (self.store.path.stem + "-automatic-backups"))  # nothing holds it
 
     def test_today_at_cutoff_and_unknown_past_dates_agree_in_all_three_views(self):
         today_task = self.store.add_manual("오늘 업무", "2026-06-16")

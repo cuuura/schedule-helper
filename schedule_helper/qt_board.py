@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
+from .qt_common import EmptyState
 from .display_text import (
     OVERDUE_FILL, OVERDUE_INK, SOON_FILL, SOON_INK, deadline_tone, is_far, relative_day, schedule_date,
     schedule_from_iso, schedule_with_relative, split_overdue,
@@ -37,6 +38,8 @@ _EVENT_STYLES = {
     "반복 예정": ("#F1EBFC", "#543376", "반복"),
 }
 _LANE_COLORS = ("#91623A", "#237861", "#486C8F", "#677B72")
+_LANE_EMPTY = {"할 일": "할 일이 없습니다", "하는 중": "하는 중인 업무가 없습니다", "기다리는 중": "기다리는 업무가 없습니다",
+               "끝남": "최근 7일간 완료한 업무가 없습니다"}
 _CARD_DATA_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
@@ -45,6 +48,17 @@ def _font(basis, size, bold=False):
     font.setPixelSize(size)
     font.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
     return font
+
+
+def _chip_colors(color):
+    """Pale fill and dark ink derived from a category colour (neutral grey when the category has none)."""
+    base = QColor(color) if color and QColor(color).isValid() else QColor("#6B7C8F")
+    white = QColor("#FFFFFF")
+    fill = QColor(*(round(c * 0.16 + w * 0.84) for c, w in zip(base.getRgb()[:3], white.getRgb()[:3])))
+    ink = QColor(base)
+    while ink.lightness() > 70 and ink.lightness() > 0:
+        ink = ink.darker(115)
+    return fill, ink
 
 
 def _draw_text(painter, rect, text, color, font, align=Qt.AlignmentFlag.AlignLeft):
@@ -334,7 +348,7 @@ class BoardCards(QStyledItemDelegate):
         return QSize(0, 51)
 
     def paint(self, painter, option, index):
-        title, subtitle, accent, status, ink = index.data(_CARD_DATA_ROLE)
+        title, subtitle, accent, status, ink, category, category_color = index.data(_CARD_DATA_ROLE)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         mouseover = bool(option.state & QStyle.StateFlag.State_MouseOver)
         focus = bool(option.state & QStyle.StateFlag.State_HasFocus)
@@ -346,7 +360,18 @@ class BoardCards(QStyledItemDelegate):
         _rounded(painter, QRect(rect.x() + 2, rect.y() + 6, 3, rect.height() - 12), accent, radius=1)
         text = rect.adjusted(11, 4, -7, -5)
         title_color = _MUTED if status == "끝남" else _TEXT
-        _draw_text(painter, QRect(text.x(), text.y(), text.width(), 19), title, title_color, _font(option.font, 13, True))
+        title_width = text.width()
+        if category:  # the 업무 구분 is its own chip on the title line, so a long subtitle can never push it out of view
+            chip_font = _font(option.font, 10, True)
+            chip_text = QFontMetrics(chip_font).elidedText(category, Qt.TextElideMode.ElideRight,
+                                                            max(40, min(96, text.width() // 3)))
+            chip_width = QFontMetrics(chip_font).horizontalAdvance(chip_text) + 12
+            chip = QRect(text.right() - chip_width + 1, text.y() + 2, chip_width, 15)
+            fill, ink_color = _chip_colors(category_color)
+            _rounded(painter, chip, fill, ink_color.name(), radius=7)
+            _draw_text(painter, chip, chip_text, ink_color.name(), chip_font, Qt.AlignmentFlag.AlignHCenter)
+            title_width = max(0, chip.x() - 6 - text.x())
+        _draw_text(painter, QRect(text.x(), text.y(), title_width, 19), title, title_color, _font(option.font, 13, True))
         _draw_text(painter, QRect(text.x(), text.y() + 19, text.width(), 15), subtitle,
                    ink or _MUTED, _font(option.font, 11))
         painter.restore()
@@ -399,7 +424,7 @@ def _task_caption(task, state, current, zone, overdue):
 
         origin = inferred_label(task) or (DEADLINE_LABELS.get(task.get("deadline_source"))
                                           if task.get("deadline_source") != "user" else None)
-        if origin:  # the user's own date is not worth saying on every card
+        if origin and origin != DEADLINE_LABELS["document"]:  # the usual sources (own or document date) stay in the detail view
             details.append(origin)
     if task.get("estimated_due") and task["estimated_due"] != task["due"]:
         details.append("추정 " + schedule_with_relative(task["estimated_due"], current))
@@ -408,8 +433,6 @@ def _task_caption(task, state, current, zone, overdue):
     details.extend(schedule_labels(task, current))
     if importance := task.get("importance"):
         details.append(IMPORTANCE_LABELS[importance])
-    if task.get("category"):
-        details.append(task["category"])
     if group:
         details.append(group)
     return " · ".join(details) or "기한 미정", accent, ink
@@ -460,14 +483,19 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
     rows.setUniformItemSizes(True)
     rows.setMouseTracking(True)
     rows.setItemDelegate(BoardCards(rows))
+    empty = EmptyState(rows, _LANE_EMPTY.get(state, "업무가 없습니다"), "boardLane.empty")
+    empty.sync(not tasks)
     for task in tasks:
         subtitle, accent, ink = _task_caption(task, state, current, zone, overdue.get(task["id"]))
         item = QListWidgetItem(f"{task['title']}\n{subtitle}")
         item.setData(Qt.ItemDataRole.UserRole, task["id"])
-        item.setData(_CARD_DATA_ROLE, (task["title"], subtitle, accent, state, ink))
+        category = task.get("category") or ""
+        item.setData(_CARD_DATA_ROLE, (task["title"], subtitle, accent, state, ink, category, task.get("category_color")))
         item.setData(Qt.ItemDataRole.AccessibleTextRole, task["title"])
-        item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"{state}. {subtitle}. 업무 상세 열기.")
-        item.setToolTip(_tooltip([task["title"], state, *subtitle.split(" · "),
+        item.setData(Qt.ItemDataRole.AccessibleDescriptionRole,
+                     f"{state}. {subtitle}. " + (f"업무 구분 {category}. " if category else "") + "업무 상세 열기.")
+        item.setToolTip(_tooltip([task["title"], state, *([f"업무 구분 {category}"] if category else []),
+                                  *subtitle.split(" · "),
                                   *([task["group_title"]] if task.get("group_title") else []),
                                   *memo_tooltip_lines(task),
                                   *([schedule_from_iso(task["due"], current)] if task["due"] else [])]))
