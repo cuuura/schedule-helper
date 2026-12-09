@@ -108,3 +108,7 @@
 확인한 것: 띠가 주 줄마다 이어지고 월요일·시작일에 이름, 이어짐 꺾쇠, 2행 제한과 +N, 띠 아래로 내려간 칩, 종류 색과 업무 칩(남색·녹색·보라)의 구분, 통합 현황 줄, 팝업의 "학사 일정"·"업무" 소제목, 브리핑 그룹.
 
 **Windows 도구:** `python -m windows_python.smoke <tmp>` 통과("agent notice and undo" 포함), `python -m windows_python.verify_workspace_reset <빈 tmp> seed` 통과(학사 일정 2건을 시드에 더해 초기화 전후·복원 개수 비교에 넣음), `tests/test_packaged_smoke_strings.py` 12건 통과. `placement_smoke`는 지시대로 건너뜀.
+
+**전체 회귀:** `python -m windows_python.test_suite` — 106개 모듈, 1399개 시험 전부 통과(실패·건너뜀 0). 도구 설명 보강과 그 시험(`test_mcp_academic`, `test_mcp_server`, `test_mcp_cleanup`)은 마지막에 따로 다시 돌려 통과했다.
+
+**미검증·남은 것:** Codex·Claude Desktop·ChatGPT 앱 호출, 실제 앱 창을 사람이 조작한 시험(캡처는 합성 데이터와 실제 AI가 등록한 53건을 넣은 창의 `widget.grab`), 고DPI 배율 화면, 패키지(EXE) 실행. 한 주에 기간이 3개 이상 겹치면 2행 제한 때문에 배경 학기·방학 띠가 그 주에 가려질 수 있다(설계 3.2의 규칙 그대로, 주간 보기처럼 칸이 아주 커도 2행). 칸 높이에 따라 행 수를 늘릴지는 P4 전에 정할 일이다.
