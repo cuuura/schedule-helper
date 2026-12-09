@@ -11,12 +11,14 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QPoint, QRect, QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QTimer, Qt, Signal
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QCursor, QIcon, QKeySequence, QPainter, QPen, QPixmap,
+                           QPolygonF, QShortcut)
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
+    QCheckBox,
     QLabel,
     QLayout,
     QMenu,
@@ -95,6 +97,8 @@ QPushButton#footerAction, QPushButton#completeAction { color: #203f61; backgroun
 QPushButton#footerAction:hover, QPushButton#completeAction:hover { background: #e9f0fa; }
 QPushButton#footerAction:disabled { background: #edf2f8; border-color: #d7e1ec; color: #52657c; }
 QPushButton#footerAction:focus, QPushButton#completeAction:focus { border-color: #245c97; }
+QFrame#doneRow { background: #eef7ef; border: 1px solid #b9d7bd; border-left: 3px solid #3f8f4f; border-radius: 6px; }
+QLabel#doneText { color: #1f5a2b; font-size: 12px; font-weight: 650; }
 QWidget#overlayAlert { background: #ffffff; border: 1px solid #cbd7e4; border-radius: 9px; }
 QWidget#overlayAlert[tone="persistent"] { border: 2px solid #ad3c33; }
 QLabel#alertBand { color: #25486b; background: #e8eff8; border-radius: 5px; font-size: 11px; font-weight: 700; padding: 5px 8px; }
@@ -121,6 +125,34 @@ def _button(text: str, name: str, action: Callable[[], Any]) -> QPushButton:
     button.setAccessibleName(text)
     button.clicked.connect(action)
     return button
+
+
+class _CompleteCheck(QCheckBox):
+    """The 완료 box at the right edge of a task card: a 22 px target that draws an 18 px box (Space toggles it)."""
+
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        self.setObjectName("completeCheck")
+        self.setAccessibleName(f"{title} 완료")
+        self.setToolTip("완료로 표시")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFixedSize(22, 22)
+
+    def hitButton(self, pos: QPoint) -> bool:
+        return self.rect().contains(pos)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        checked, hot = self.isChecked(), self.underMouse() or self.hasFocus()
+        painter.setPen(QPen(QColor("#245c97" if hot or checked else "#7f95ad"), 2))
+        painter.setBrush(QColor("#245c97" if checked else "#e9f0fa" if hot else "#ffffff"))
+        painter.drawRoundedRect(QRectF(2, 2, 18, 18), 5, 5)
+        if checked:
+            painter.setPen(QPen(QColor("#ffffff"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPolyline(QPolygonF([QPointF(6.5, 11.5), QPointF(9.5, 14.5), QPointF(15.5, 7.5)]))
 
 
 def _visual_state(widget: QWidget, name: str, value: bool) -> None:
@@ -423,7 +455,8 @@ class OverlayController(QObject):
                  complete_task: Callable[[Any], Any], *, settings: Any = None,
                  open_review: Callable[[], Any] | None = None, open_pending: Callable[[], Any] | None = None,
                  open_task: Callable[[int], Any] | None = None, wait_task: Callable[[int], Any] | None = None,
-                 screens: Callable[[], Sequence[ScreenInfo]] | None = None) -> None:
+                 screens: Callable[[], Sequence[ScreenInfo]] | None = None,
+                 undo_task: Callable[[Any], Any] | None = None) -> None:
         app = QApplication.instance()
         if app is None:
             raise RuntimeError("Create a QApplication before the overlay.")
@@ -434,6 +467,8 @@ class OverlayController(QObject):
         self._complete_task = complete_task
         self._open_task = open_task
         self._wait_task = wait_task
+        self._undo_task = undo_task
+        self._done_rows: list[dict[str, Any]] = []  # 완료함 rows with 되돌리기, shown for a few seconds
         self._windows = _WindowsInput() if sys.platform == "win32" else None
         self._appbar = WindowsAppBar(self._windows.win) if self._windows else None
         self._settings_store = settings
@@ -479,7 +514,7 @@ class OverlayController(QObject):
         self._snapshot: tuple[tuple[Any, str, str, str, int, str, str, str, str, str], ...] = ()
         self._memos: dict[Any, str] = {}  # task id -> memo, shown only as the card tooltip
         self._urgent_count = 0
-        self._complete_buttons: list[QPushButton] = []
+        self._complete_buttons: list[QCheckBox] = []
         self._alert: QWidget | None = None
         self._alert_subject: tuple[Any, str] | None = None
         self._tray: QSystemTrayIcon | None = None  # own icon, only when no application tray was attached
@@ -1718,6 +1753,7 @@ class OverlayController(QObject):
         self._editing = False
         self._heading.setText("업무 비서")
         self._set_input(False)
+        self._done_rows.clear()
         self._draw_tasks()
         if restore_focus and was_foreground and self._windows:
             self._windows.restore(*self._previous)
@@ -1839,6 +1875,7 @@ class OverlayController(QObject):
         self._drawn_day = self.today_source()
         focused = QApplication.focusWidget()
         selected = focused.property("taskId") if focused in self._complete_buttons else None
+        position = self._complete_buttons.index(focused) if focused in self._complete_buttons else 0
         self._complete_buttons.clear()
         while self._card_layout.count():
             item = self._card_layout.takeAt(0)
@@ -1851,6 +1888,8 @@ class OverlayController(QObject):
         for task in shown:
             groups[self._group(task[2], task[3], task[5] or task[8])].append(task)
         self._waiting.setText(f"대기 {sum('대기' in task[3] or '기다리는' in task[3] for task in self._snapshot)}")
+        for entry in self._done_rows:
+            self._card_layout.addWidget(self._done_row(entry))
         if not shown:
             self._card_layout.addWidget(_text("표시할 업무가 없습니다." if self._snapshot else "미완료 업무가 없습니다.", "empty"))
         for number, items in enumerate(groups):
@@ -1876,11 +1915,14 @@ class OverlayController(QObject):
         self._card_layout.addStretch()
         self._card_layout.activate()
         self._update_count()
-        if selected is not None:
+        if selected is not None and self._editing:
             for button in self._complete_buttons:
                 if button.property("taskId") == selected:
                     button.setFocus()
                     break
+            else:  # the card is gone (just completed): the next card's box keeps the keyboard
+                if self._complete_buttons:
+                    self._complete_buttons[min(position, len(self._complete_buttons) - 1)].setFocus()
 
     def _task_card(self, identifier: Any, title: str, due: str, status: str, tone: str, priority: int,
                    recommended_start: str, recheck: str, estimate: str, finish: str, period: str) -> QFrame:
@@ -1902,6 +1944,13 @@ class OverlayController(QObject):
             marker = _text({-1: "낮음", 1: "중요", 2: "매우 중요"}.get(priority, "일반"), "priorityMark")
             marker.setProperty("tone", "late" if priority > 1 else "normal")
             headline.addWidget(marker, alignment=Qt.AlignmentFlag.AlignTop)
+        complete = None
+        if self._editing:  # 완료 sits at the right end of the title row, centred on the title
+            complete = _CompleteCheck(title)
+            complete.setProperty("taskId", identifier)
+            complete.clicked.connect(lambda checked=False, box=complete: self._complete_from_card(identifier, title, box))
+            self._complete_buttons.append(complete)
+            headline.addWidget(complete, 0, Qt.AlignmentFlag.AlignVCenter)
         labels.addLayout(headline)
         day = self._drawn_day or self.today_source()
         overdue = is_overdue_label(status)
@@ -1927,14 +1976,9 @@ class OverlayController(QObject):
             labels.addWidget(_text(f"재확인 · {schedule_from_iso(recheck, day)}", "recommendedStart", wrap=True))
         row.addLayout(labels, 1)
         if self._editing:
-            complete = _button("완료…", "completeAction", lambda: self._complete_task(identifier))
-            complete.setProperty("taskId", identifier)
-            complete.setAccessibleName(f"{title} 완료")
-            self._complete_buttons.append(complete)
             actions = QHBoxLayout()
-            actions.addWidget(complete)
             if self._wait_task:
-                waiting = _button("대기…", "completeAction", lambda: self._wait_task(identifier))
+                waiting = _button("대기", "completeAction", lambda: self._wait_task(identifier))
                 waiting.setAccessibleName(f"{title} 대기")
                 actions.addWidget(waiting)
             if self._open_task:
@@ -1942,8 +1986,54 @@ class OverlayController(QObject):
                 detail.setAccessibleName(f"{title} 상세")
                 actions.addWidget(detail)
             actions.addStretch()
-            labels.addLayout(actions)
+            if actions.count() > 1:
+                labels.addLayout(actions)
         return card
+
+    def _complete_from_card(self, identifier: Any, title: str, box: QCheckBox) -> None:
+        """The box completes at once; a configured 완료 확인 문구 is still asked (the callback does it) and No unchecks."""
+        transaction = self._complete_task(identifier)
+        if not transaction:
+            try:
+                box.setChecked(False)
+            except RuntimeError:  # the card was redrawn meanwhile
+                pass
+            return
+        if self._undo_task is not None:
+            self._add_done_row(identifier, title, transaction)
+
+    def _add_done_row(self, identifier: Any, title: str, transaction: Any) -> None:
+        entry = {"id": identifier, "title": title, "transaction": transaction}
+        self._done_rows.append(entry)
+        QTimer.singleShot(6000, self, lambda: self._expire_done(entry))
+        self._draw_tasks()
+
+    def _expire_done(self, entry: dict[str, Any]) -> None:
+        if entry in self._done_rows:
+            self._done_rows.remove(entry)
+            self._draw_tasks()
+
+    def _done_row(self, entry: dict[str, Any]) -> QFrame:
+        frame = QFrame()
+        frame.setObjectName("doneRow")
+        frame.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        row = QHBoxLayout(frame)
+        row.setContentsMargins(10, 6, 8, 6)
+        text = _text(f"{entry['title']} · 완료함", "doneText", wrap=True)
+        text.setAccessibleName(f"{entry['title']} 완료함")
+        row.addWidget(text, 1)
+        undo = _button("되돌리기", "completeAction", lambda: self._undo_done(entry))
+        undo.setAccessibleName(f"{entry['title']} 완료 되돌리기")
+        undo.setProperty("role", "undo")
+        row.addWidget(undo, 0, Qt.AlignmentFlag.AlignVCenter)
+        return frame
+
+    def _undo_done(self, entry: dict[str, Any]) -> None:
+        if entry in self._done_rows:
+            self._done_rows.remove(entry)
+        if self._undo_task is not None:
+            self._undo_task(entry["transaction"])
+        self._draw_tasks()
 
     def show_recovery(self, missed: int = 0, unknown: int = 0, rechecks: int = 0, occurrences: int = 0,
                       *, acknowledge: Callable[[], Any] | None = None,
@@ -2173,9 +2263,16 @@ class OverlayController(QObject):
         actions.setSpacing(5)
         if task_id is not None:
             def complete() -> None:
-                alert.hide()
-                self._complete_task(task_id)
-            actions.addWidget(_button("완료…", "completeAction", complete))
+                transaction = self._complete_task(task_id)
+                if not transaction:
+                    return  # a configured 완료 확인 문구 was answered with No: the card stays
+                if self._undo_task is None:
+                    alert.hide()
+                    return
+                self._show_completed(alert, layout, title, task_id, transaction)
+            complete_button = _button("완료", "completeAction", complete)
+            complete_button.setAccessibleName(f"{title} 완료")
+            actions.addWidget(complete_button)
             if self._open_task is not None:
                 def inspect_task() -> None:
                     alert.hide()
@@ -2271,6 +2368,33 @@ class OverlayController(QObject):
         alert.resize(_PANEL_WIDTH, height)
         alert.move(alert.x(), bottom - height + 1)  # the card grows upwards from the screen corner
 
+    def _show_completed(self, alert, layout, title, task_id, transaction) -> None:
+        """The reminder card says the task is done and offers 되돌리기 for a few seconds."""
+        alert.setProperty("keepOpen", True)
+        self._clear_layout(layout)
+        layout.addWidget(_text("업무 완료함", "alertBand", wrap=True))
+        layout.addWidget(_text(title, "alertTitle", wrap=True))
+        actions = QHBoxLayout()
+        actions.setSpacing(5)
+
+        def undo() -> None:
+            self._undo_task(transaction)
+            alert.hide()
+
+        undo_button = _button("되돌리기", "completeAction", undo)
+        undo_button.setAccessibleName(f"{title} 완료 되돌리기")
+        undo_button.setProperty("role", "undo")
+        actions.addWidget(undo_button)
+        actions.addWidget(_button("확인", "footerAction", alert.hide))
+        layout.addLayout(actions)
+        layout.invalidate()
+        layout.activate()
+        height = max(115, layout.totalHeightForWidth(_PANEL_WIDTH), layout.sizeHint().height() + 8)
+        bottom = alert.geometry().bottom()
+        alert.resize(_PANEL_WIDTH, height)
+        alert.move(alert.x(), bottom - height + 1)
+        QTimer.singleShot(6000, alert, lambda: alert.hide())
+
     def _open_related(self, related):
         from PySide6.QtWidgets import QDialog, QListWidget, QListWidgetItem
         dialog = QDialog()
@@ -2296,7 +2420,7 @@ class OverlayController(QObject):
         detail_available = task_id is not None and self._open_task is not None
         dashboard = box.addButton("상세" if detail_available else "목록 보기", QMessageBox.ButtonRole.ActionRole)
         delay = box.addButton("알림 연기", QMessageBox.ButtonRole.ActionRole) if snooze else None
-        complete = box.addButton("완료…", QMessageBox.ButtonRole.ActionRole) if task_id is not None else None
+        complete = box.addButton("완료", QMessageBox.ButtonRole.ActionRole) if task_id is not None else None
         mute = box.addButton("이 업무 알림 끄기", QMessageBox.ButtonRole.ActionRole) if self._settings_store and task_id is not None else None
         close = box.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(close)
@@ -2322,7 +2446,17 @@ class OverlayController(QObject):
             if done.clickedButton() is undo:
                 self._unmute_task(task_id, previous)
         elif complete is not None and chosen is complete:
-            self._complete_task(task_id)
+            transaction = self._complete_task(task_id)
+            if transaction and self._undo_task is not None:
+                done = QMessageBox()
+                done.setWindowTitle("업무 알림")
+                done.setTextFormat(Qt.TextFormat.PlainText)
+                done.setText(f"‘{title}’ 업무를 완료했습니다.")
+                undo = done.addButton("되돌리기", QMessageBox.ButtonRole.ActionRole)
+                done.addButton("확인", QMessageBox.ButtonRole.AcceptRole)
+                done.exec()
+                if done.clickedButton() is undo:
+                    self._undo_task(transaction)
 
 
 def _snapshot(path: Path) -> None:

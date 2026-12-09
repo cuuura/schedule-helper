@@ -1333,17 +1333,37 @@ class Workspace(QMainWindow):
                 QMessageBox.information(self,"대기 재확인",str(error))
 
     def complete(self, ident):
+        """Finish a task from the always-on panel. Only a 완료 확인 문구 set for this task is asked; there is no generic
+        confirmation, because the panel offers 되돌리기. Returns the change transaction (to undo it), or None when the
+        answer was No or nothing changed."""
         from .command_store import CommandService
         from .operations import task_plan
         from .qt_details import confirm_completion
-        if confirm_completion(self, task_plan(self.store, ident).get("completion_check")):
-            commands = CommandService(self.store)
-            prior = commands.recent_task_change(ident)
-            if self.store.set_status(ident,"끝남"):
-                change = commands.recent_task_change(ident)
-                if change and (not prior or prior["transaction"] != change["transaction"]):
-                    self.offer_task_undo(change["transaction"])
-                self.refresh()
+        from .desktop_store import completion_question
+        question = (task_plan(self.store, ident).get("completion_check") or "").strip()
+        title = next((task["title"] for task in self.store.tasks() if task["id"] == ident), "")
+        # Every new task is stored with the stock question "‘제목’ 업무를 완료하셨나요?": that one is not a deliberate
+        # 완료 확인 문구, so only a question that differs from it is asked.
+        if question and question != completion_question(title) and not confirm_completion(self, question):
+            return None
+        commands = CommandService(self.store)
+        prior = commands.recent_task_change(ident)
+        if not self.store.set_status(ident, "끝남"):
+            return None
+        change = commands.recent_task_change(ident)
+        self.refresh()
+        if change and (not prior or prior["transaction"] != change["transaction"]):
+            return change["transaction"]
+        return None
+
+    def undo_task_change(self, transaction):
+        from .command_store import CommandService
+
+        try:
+            CommandService(self.store).restore_transaction(transaction)
+        except (OSError, ValueError, DatabaseError) as error:
+            QMessageBox.warning(self, "업무 변경 복구", str(error))
+        self.refresh()
 
     def offer_task_undo(self, transaction):
         from .command_store import CommandService
@@ -1639,7 +1659,7 @@ def main(argv=None):
         window.voice = VoiceInputController(window.open_input,window)
         window.attach_overlay(OverlayController(window.open_dashboard, window.open_input, window.complete, settings=store,
             open_review=lambda: window.open_queue("확인함"), open_pending=lambda: window.open_queue("미처리 자료함"),
-            open_task=window.detail, wait_task=window.wait_task))
+            open_task=window.detail, wait_task=window.wait_task, undo_task=window.undo_task_change))
         from .desktop_timing import ReminderRuntime
         window.runtime = ReminderRuntime(store,window.overlay)
         window.overlay.set_resume_callback(window.runtime.resume)
