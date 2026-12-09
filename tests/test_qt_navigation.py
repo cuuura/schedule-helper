@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton, QToolButton
@@ -211,6 +211,38 @@ class NavigationTests(unittest.TestCase):
         with mock.patch.object(Workspace, "open_quick_entry") as opened:
             self.window.findChild(QPushButton, "masthead.quickInput").click()
         opened.assert_called_once()
+
+    def test_quick_input_click_anywhere_on_the_left_segment(self):
+        quick = self.window.findChild(QPushButton, "masthead.quickInput")
+        hint = self.window.quick_hint
+        self.assertIs(hint.parent(), quick)
+        self.assertEqual(quick.accessibleDescription(), "Ctrl+Space")
+        self.assertEqual(quick.accessibleName(), "＋  빠른 입력")
+        right = hint.geometry()
+        for point in (QPoint(8, quick.height() // 2), right.center(), QPoint(quick.width() - 2, quick.height() // 2)):
+            with mock.patch.object(Workspace, "open_quick_entry") as opened:
+                QTest.mouseClick(quick, Qt.LeftButton, Qt.NoModifier, point)
+            opened.assert_called_once()
+        self.assertEqual(quick.childAt(right.center()), None)  # the hint is mouse-transparent
+        self.assertLessEqual(hint.geometry().right(), quick.rect().right())
+
+    def test_quick_hint_text_updates_the_button_description_and_width(self):
+        quick = self.window.quick_button
+        short = quick.sizeHint().width()
+        self.window.preferences_panel = None
+        self.window.overlay = mock.Mock(quick_hotkey_text="Ctrl+Alt+Shift+Space", quick_hotkey_failed=False)
+        self.window._refresh_quick_hint()
+        self.assertEqual(quick.accessibleDescription(), "Ctrl+Alt+Shift+Space")
+        self.assertGreater(quick.sizeHint().width(), short)
+        self.assertLessEqual(self.window.quick_hint.geometry().right(), quick.rect().right())
+
+    def test_quick_menu_arrow_opens_the_menu(self):
+        arrow = self.window.findChild(QToolButton, "masthead.quickMenu")
+        seen = []
+        menu = arrow.menu()
+        QTimer.singleShot(300, lambda: (seen.append(menu.isVisible()), menu.close()))
+        QTest.mouseClick(arrow, Qt.LeftButton)  # InstantPopup: the click itself opens the menu (blocks until the timer closes it)
+        self.assertEqual(seen, [True])
 
     def test_agent_chip_replaces_the_chat_toggle(self):
         chip = self.window.findChild(QPushButton, "masthead.agent")
