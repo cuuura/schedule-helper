@@ -594,6 +594,10 @@ try {
 
     $script:stage = 'paste two synthetic captures and save the memo'
     Click-Control $window (Wait-ControlById $window 'masthead.quickInput' $button '^[+＋]\s*빠른 입력$')
+    # 빠른 입력 opens the manual entry popup (caption 직접 등록); the paste/capture window is its secondary link.
+    $entry = Wait-Window '직접 등록'
+    Press-Control $entry '원문·캡처 붙여넣기(입력함)' $button
+    [void](Wait-For 'Manual entry popup closes when switching to the paste window' { -not (Get-Window '직접 등록') })
     $quick = Wait-Window $script:quickCaption
     for ($index = 0; $index -lt $capturePages.Count; $index++) {
         Paste-Capture $quick $capturePages[$index] ($index + 1)

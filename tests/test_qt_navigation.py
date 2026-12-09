@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QToolButton
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton, QToolButton
 from schedule_helper.desktop import STYLE, Workspace
 from schedule_helper.desktop_store import DesktopStore
 
@@ -195,16 +195,20 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(action.text(), "직접 등록")
         self.assertIn(action, arrow.menu().actions())
         self.assertIsNone(self.window.findChild(QPushButton, "masthead.manual"))
-        with mock.patch("schedule_helper.qt_common.manual_fields", return_value=("메뉴로 등록한 업무", None)):
-            action.trigger()
+        self.assertEqual([a.text() for a in arrow.menu().actions()], ["직접 등록", "원문 붙여넣기(입력함)"])
+        action.trigger()  # the compact manual entry popup (tests/test_quick_manual.py has the full flow)
+        entry = self.window.entry
+        self.assertTrue(entry.isVisible())
+        entry.findChild(QLineEdit, "manual.name").setText("메뉴로 등록한 업무")
+        next(b for b in entry.findChildren(QPushButton) if b.text() == "등록").click()
         self.assertIn("메뉴로 등록한 업무", [t["title"] for t in self.store.tasks()])
         before = len(self.store.tasks())
-        with mock.patch("schedule_helper.qt_common.manual_fields", return_value=None):
-            action.trigger()
+        action.trigger()
+        self.window.entry.reject()
         self.assertEqual(len(self.store.tasks()), before)
 
     def test_quick_input_button_opens_the_dialog(self):
-        with mock.patch.object(Workspace, "open_input") as opened:
+        with mock.patch.object(Workspace, "open_quick_entry") as opened:
             self.window.findChild(QPushButton, "masthead.quickInput").click()
         opened.assert_called_once()
 

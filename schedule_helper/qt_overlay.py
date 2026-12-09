@@ -2019,14 +2019,24 @@ class OverlayController(QObject):
         frame.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         row = QHBoxLayout(frame)
         row.setContentsMargins(10, 6, 8, 6)
-        text = _text(f"{entry['title']} · 완료함", "doneText", wrap=True)
-        text.setAccessibleName(f"{entry['title']} 완료함")
+        label, verb = entry.get("label", "완료함"), entry.get("verb", "완료")
+        text = _text(f"{entry['title']} · {label}", "doneText", wrap=True)
+        text.setAccessibleName(f"{entry['title']} {label}")
         row.addWidget(text, 1)
         undo = _button("되돌리기", "completeAction", lambda: self._undo_done(entry))
-        undo.setAccessibleName(f"{entry['title']} 완료 되돌리기")
+        undo.setAccessibleName(f"{entry['title']} {verb} 되돌리기")
         undo.setProperty("role", "undo")
         row.addWidget(undo, 0, Qt.AlignmentFlag.AlignVCenter)
         return frame
+
+    def offer_registration_undo(self, identifier: Any, title: str, transaction: Any) -> None:
+        """After a task was registered from the quick entry: a few seconds of 되돌리기 in the panel's task list."""
+        if self._undo_task is None:
+            return
+        entry = {"id": identifier, "title": title, "transaction": transaction, "label": "등록함", "verb": "등록"}
+        self._done_rows.append(entry)
+        QTimer.singleShot(6000, self, lambda: self._expire_done(entry))
+        self._draw_tasks()
 
     def _undo_done(self, entry: dict[str, Any]) -> None:
         if entry in self._done_rows:
