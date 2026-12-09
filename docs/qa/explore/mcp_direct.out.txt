@@ -1,0 +1,173 @@
+--- call before initialize
+    {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\n \"today\": \"2026-12-09\",\n \"weekday\": \"수요일\",\n \"timezone\": \"Asia/Seoul\",\n \"overdue\": [],\n \"due_today\": [],\n \"due_this_week\": [],\n \"this_week_ends\": \"2026-12-13\",\n \"open_without_due_count\": 0,\n \"categ
+--- initialize
+    {"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"schedule-helper","version":"1.0.0rc60"},"instructions":"업무 비서(ScheduleHelper)의 할 일을 관리하는 도구입니다. 오늘 날짜는 먼저 today_briefing으로 확인하세요(한국 시간, Asia/Seoul). 상대 날짜(이번 주 금요일 등)는 그 날짜를 기준으로 직접 계산해
+--- garbage
+    {"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}
+
+--- empty line
+    (no reply)
+--- json array
+    [{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}},{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}},{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}]
+
+--- json null
+    {"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}
+
+--- json number
+    {"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}
+
+--- batch
+    [{"jsonrpc":"2.0","id":900,"result":{"tools":[{"name":"today_briefing","description":"오늘 날짜(한국 시간)와 요일, 기한이 지난 미완료 업무, 오늘 마감, 이번 주(내일~일요일) 마감 업무, 선택 가능한 분류 목록을 돌려줍니다(업무 습관은 list_habits). 날짜를 계산해야 할 때 가장 먼저 부르세요.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotatio
+--- invalid utf8
+    {"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}
+
+--- unknown method
+    {"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"Method not found: nope"}}
+
+--- unknown tool
+    {"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"Unknown tool: delete_task"}}
+
+--- tools/call no params
+    {"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"Unknown tool: None"}}
+
+--- tools/call params list
+    {"jsonrpc":"2.0","id":6,"error":{"code":-32602,"message":"Unknown tool: None"}}
+
+--- tools/call name int
+    {"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"Unknown tool: 5"}}
+
+--- args string
+    {"jsonrpc":"2.0","id":8,"result":{"content":[{"type":"text","text":"입력은(는) 객체여야 합니다."}],"isError":true}}
+
+--- add_task title int
+    {"jsonrpc":"2.0","id":9,"result":{"content":[{"type":"text","text":"title은(는) 문자열이어야 합니다."}],"isError":true}}
+
+--- add_task due 12-32
+    {"jsonrpc":"2.0","id":10,"result":{"content":[{"type":"text","text":"due가 달력에 없는 날짜입니다: 2026-12-32"}],"isError":true}}
+
+--- add_task due 2026-02-30
+    {"jsonrpc":"2.0","id":11,"result":{"content":[{"type":"text","text":"due가 달력에 없는 날짜입니다: 2026-02-30"}],"isError":true}}
+
+--- add_task due 2026-1-5
+    {"jsonrpc":"2.0","id":12,"result":{"content":[{"type":"text","text":"due는 YYYY-MM-DD 형식이어야 합니다(예: 2026-12-18). 받은 값: '2026-1-5'"}],"isError":true}}
+
+--- add_task due far
+    {"jsonrpc":"2.0","id":13,"result":{"content":[{"type":"text","text":"등록함 1건: #1 x (마감 9999-12-31)\ntask_ids: [1]"}]}}
+
+--- add_task due past
+    {"jsonrpc":"2.0","id":14,"result":{"content":[{"type":"text","text":"등록함 1건: #2 과거 (마감 1999-01-01)\ntask_ids: [2]"}]}}
+
+--- add_task title empty
+    {"jsonrpc":"2.0","id":15,"result":{"content":[{"type":"text","text":"title이 비어 있습니다."}],"isError":true}}
+
+--- add_task title 201
+    {"jsonrpc":"2.0","id":16,"result":{"content":[{"type":"text","text":"title은(는) 200자까지 입력할 수 있습니다(지금 201자)."}],"isError":true}}
+
+--- add_task title nul/ctrl
+    {"jsonrpc":"2.0","id":17,"result":{"content":[{"type":"text","text":"업무명을 확인하세요."}],"isError":true}}
+
+--- add_task due_time 25:00
+    {"jsonrpc":"2.0","id":18,"result":{"content":[{"type":"text","text":"due_time은 HH:MM(24시간) 형식이어야 합니다(예: 17:00). 받은 값: '25:00'"}],"isError":true}}
+
+--- add_task due_time w/o due
+    {"jsonrpc":"2.0","id":19,"result":{"content":[{"type":"text","text":"due_time을 쓰려면 due(날짜)도 필요합니다. 날짜를 모르면 시각도 생략하세요."}],"isError":true}}
+
+--- add_task extra field
+    {"jsonrpc":"2.0","id":20,"result":{"content":[{"type":"text","text":"bogus는 알 수 없는 항목입니다. 사용할 수 있는 항목: title, due, due_time, category, importance, note, source_text"}],"isError":true}}
+
+--- add_task category unknown
+    {"jsonrpc":"2.0","id":21,"result":{"content":[{"type":"text","text":"category '없는구분'은(는) 앱에 없는 분류입니다. 사용할 수 있는 분류: 학사/학생/교무, 사업/예산, 시설/서무. 모르면 생략하세요. 사용자가 새 구분을 원하면 set_categories로 목록을 먼저 바꾸세요."}],"isError":true}}
+
+--- get_task 0/neg/huge/str/float
+    {"jsonrpc":"2.0","id":22,"result":{"content":[{"type":"text","text":"업무 #0를 찾을 수 없습니다. list_tasks로 번호를 확인해 주세요."}],"isError":true}}
+
+    {"jsonrpc":"2.0","id":23,"result":{"content":[{"type":"text","text":"업무 #-1를 찾을 수 없습니다. list_tasks로 번호를 확인해 주세요."}],"isError":true}}
+
+    {"jsonrpc":"2.0","id":24,"result":{"content":[{"type":"text","text":"업무 #1180591620717411303424를 찾을 수 없습니다. list_tasks로 번호를 확인해 주세요."}],"isE
+    {"jsonrpc":"2.0","id":25,"result":{"content":[{"type":"text","text":"task_id은(는) 정수여야 합니다."}],"isError":true}}
+
+    {"jsonrpc":"2.0","id":26,"result":{"content":[{"type":"text","text":"task_id은(는) 정수여야 합니다."}],"isError":true}}
+
+    {"jsonrpc":"2.0","id":27,"result":{"content":[{"type":"text","text":"task_id은(는) 정수여야 합니다."}],"isError":true}}
+
+    {"jsonrpc":"2.0","id":28,"result":{"content":[{"type":"text","text":"task_id가 필요합니다."}],"isError":true}}
+
+--- set_status bad
+    {"jsonrpc":"2.0","id":29,"result":{"content":[{"type":"text","text":"status은(는) 다음 중 하나여야 합니다: 할 일, 하는 중, 기다리는 중, 완료"}],"isError":true}}
+
+--- undo_last twice
+    {"jsonrpc":"2.0","id":30,"result":{"content":[{"type":"text","text":"되돌림: 업무 1건 등록\ntask_ids: [2]"}]}}
+
+    {"jsonrpc":"2.0","id":31,"result":{"content":[{"type":"text","text":"되돌림: 업무 1건 등록\ntask_ids: [1]"}]}}
+
+    {"jsonrpc":"2.0","id":32,"result":{"content":[{"type":"text","text":"되돌릴 AI 변경이 없습니다."}],"isError":true}}
+
+--- add_tasks 21
+    {"jsonrpc":"2.0","id":33,"result":{"content":[{"type":"text","text":"tasks은(는) 한 번에 20건까지 보낼 수 있습니다."}],"isError":true}}
+
+--- add_tasks 20
+    {"jsonrpc":"2.0","id":34,"result":{"content":[{"type":"text","text":"등록함 20건: #1 n0 (마감 2026-12-31) · #2 n1 (마감 2026-12-31) · #3 n2 (마감 2026-12-31) · #4 n3 (마감 2026-12-31) · #5 n4 (마감 2026-12-31) · #6 n5 (마감 2026-12-31) · #7 n6 (마감 2026-12-31) · #8 n7 (마감 2026-12-31) · #9 n8 (마감 2026-12-31) · #10 n9
+--- add_tasks 20 again (dup)
+    {"jsonrpc":"2.0","id":35,"result":{"content":[{"type":"text","text":"이미 있어 등록하지 않음: #1 n0 (마감 2026-12-31) · #2 n1 (마감 2026-12-31) · #3 n2 (마감 2026-12-31) · #4 n3 (마감 2026-12-31) · #5 n4 (마감 2026-12-31) · #6 n5 (마감 2026-12-31) · #7 n6 (마감 2026-12-31) · #8 n7 (마감 2026-12-31) · #9 n8 (마감 2026-12-31) · 
+--- add_tasks with 1 bad
+    {"jsonrpc":"2.0","id":36,"result":{"content":[{"type":"text","text":"tasks[1]: title이 비어 있습니다."}],"isError":true}}
+
+--- list_tasks query injection
+    {"jsonrpc":"2.0","id":37,"result":{"content":[{"type":"text","text":"{\n \"count\": 0,\n \"tasks\": []\n}"}]}}
+
+--- list_tasks due_from>due_to
+    {"jsonrpc":"2.0","id":38,"result":{"content":[{"type":"text","text":"{\n \"count\": 0,\n \"tasks\": []\n}"}]}}
+
+--- list_tasks status bad
+    {"jsonrpc":"2.0","id":39,"result":{"content":[{"type":"text","text":"status은(는) 다음 중 하나여야 합니다: 할 일, 하는 중, 기다리는 중, 완료, 전체"}],"isError":true}}
+
+--- set_categories delete all
+    {"jsonrpc":"2.0","id":40,"result":{"content":[{"type":"text","text":"categories에 최소 1건이 필요합니다."}],"isError":true}}
+
+--- set_categories 1
+    {"jsonrpc":"2.0","id":41,"result":{"content":[{"type":"text","text":"업무 구분을 바꿨습니다.\n새로 만듦: 하나\n삭제(연결된 업무 없음): 학사/학생/교무, 사업/예산, 시설/서무\n되돌리려면 undo_last를 부르세요.\n현재 업무 구분: 하나"}]}}
+
+--- set_habits empty
+    {"jsonrpc":"2.0","id":42,"result":{"content":[{"type":"text","text":"add, update, disable 중 하나는 필요합니다. 먼저 list_habits로 지금 있는 습관을 확인하세요."}],"isError":true}}
+
+--- set_habits disable nonexistent
+    {"jsonrpc":"2.0","id":43,"result":{"content":[{"type":"text","text":"습관 #9999을(를) 찾을 수 없습니다. list_habits의 id를 확인하세요(있는 id: 없음)."}],"isError":true}}
+
+--- set_habits all off none
+    {"jsonrpc":"2.0","id":44,"result":{"content":[{"type":"text","text":"add, update, disable 중 하나는 필요합니다. 먼저 list_habits로 지금 있는 습관을 확인하세요."}],"isError":true}}
+
+--- list_inbox
+    {"jsonrpc":"2.0","id":45,"result":{"content":[{"type":"text","text":"{\n \"count\": 0,\n \"items\": []\n}"}]}}
+
+--- read_inbox_item 999
+    {"jsonrpc":"2.0","id":46,"result":{"content":[{"type":"text","text":"입력함 항목 #999을(를) 찾을 수 없습니다. list_inbox로 번호를 확인해 주세요."}],"isError":true}}
+
+--- file_inbox_item 999
+    {"jsonrpc":"2.0","id":47,"result":{"content":[{"type":"text","text":"입력함 항목 #999은(는) 정리할 수 없습니다(없거나 이미 처리됨). list_inbox로 확인해 주세요."}],"isError":true}}
+
+--- huge 6MB line ['{"jsonrpc":"2.0","id":77,"result":{"content":[{"type":"text","text":"title은(는) 200자까지 입력할 수 있습니다(지금 6291456자)."}],"isError":true}}\n'] 0.1 alive True
+--- after huge: ping
+    {"jsonrpc":"2.0","id":48,"result":{}}
+
+--- still alive today_briefing
+    {"jsonrpc":"2.0","id":49,"result":{"content":[{"type":"text","text":"{\n \"today\": \"2026-12-09\",\n \"weekday\": \"수요일\",\n \"timezone\": \"Asia/Seoul\",\n \"overdue\": [],\n \"due_today\": [],\n \"
+stderr tail []
+exit after EOF 0
+--- missing dir db: init
+    {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"schedule-helper","version":"1.0.0rc60"},"instructions":"업무 비서(ScheduleHelper)의 할 일을 관리하는 도구입니다. 오늘 날짜는 먼저 today_briefing으로 확인하세요(한국 시간, Asia/Seoul). 상대 날짜(이번 주 금요일 등)는 그 날짜를 기준으로 직접 계산해
+--- missing dir db: call
+    {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"업무 DB를 찾을 수 없습니다. 업무 비서를 한 번 실행해 주세요."}],"isError":true}}
+
+alive True []
+--- ok before
+    {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"등록함 1건: #1 살아있음 (마감 없음)\ntask_ids: [1]"}]}}
+
+removed db file
+--- after removal list
+    {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"업무 DB를 찾을 수 없습니다. 업무 비서를 한 번 실행해 주세요."}],"isError":true}}
+
+--- locked add [] 3.0
+--- locked list [] 3.0
+--- after unlock list
+    {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"등록함 1건: #2 locked add (마감 없음)\ntask_ids: [2]"}]}}
+
