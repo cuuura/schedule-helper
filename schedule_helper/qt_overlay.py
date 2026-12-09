@@ -521,6 +521,7 @@ class OverlayController(QObject):
         self._shared_tray: Any = None  # the application's tray icon: reminder messages go out through it
         self._tray_click: Callable[[], Any] | None = None  # what a click on the message that is showing does
         self._tray_token = 0
+        self.tray_message_at = -1e9  # monotonic time of the last reminder balloon sent through the shared tray
         self._shown = 0  # task cards drawn (the rest are hidden by the filter or the maximum)
         self._tray_unconfirmed: Callable[[], Any] | None = None
         self._after_resume: Callable[[], Any] | None = None
@@ -2002,6 +2003,12 @@ class OverlayController(QObject):
             self._add_done_row(identifier, title, transaction)
 
     def _add_done_row(self, identifier: Any, title: str, transaction: Any) -> None:
+        for row in self._done_rows:
+            if row["transaction"] == transaction:  # the main window's undo offer already made this row: it is a 완료함 row
+                row.pop("label", None)
+                row.pop("verb", None)
+                self._draw_tasks()
+                return
         entry = {"id": identifier, "title": title, "transaction": transaction}
         self._done_rows.append(entry)
         QTimer.singleShot(12000, self, lambda: self._expire_done(entry))  # same 12 s as 변경 취소 and the registration row
@@ -2030,14 +2037,25 @@ class OverlayController(QObject):
         row.addWidget(undo, 0, Qt.AlignmentFlag.AlignVCenter)
         return frame
 
-    def offer_registration_undo(self, identifier: Any, title: str, transaction: Any) -> None:
-        """After a task was registered from the quick entry: a few seconds of 되돌리기 in the panel's task list."""
+    def offer_registration_undo(self, identifier: Any, title: str, transaction: Any,
+                                label: str = "등록함", verb: str = "등록") -> None:
+        """After a task was registered (or changed while the main window is hidden): a few seconds of 되돌리기 in the
+        panel's task list."""
         if self._undo_task is None:
             return
-        entry = {"id": identifier, "title": title, "transaction": transaction, "label": "등록함", "verb": "등록"}
+        if any(row["transaction"] == transaction for row in self._done_rows):
+            return
+        entry = {"id": identifier, "title": title, "transaction": transaction, "label": label, "verb": verb}
         self._done_rows.append(entry)
         QTimer.singleShot(12000, self, lambda: self._expire_done(entry))
         self._draw_tasks()
+
+    def forget_done_rows(self, transaction: Any) -> None:
+        """The change was undone somewhere else (변경 취소, Ctrl+Z, the app): its 되돌리기 row must not stay (SW-06)."""
+        kept = [row for row in self._done_rows if row["transaction"] != transaction]
+        if len(kept) != len(self._done_rows):
+            self._done_rows[:] = kept
+            self._draw_tasks()
 
     def _undo_done(self, entry: dict[str, Any]) -> None:
         if entry in self._done_rows:
@@ -2207,6 +2225,7 @@ class OverlayController(QObject):
 
             self._tray_click = clicked
             self._tray_unconfirmed = undelivered
+            self.tray_message_at = time.monotonic()  # the workspace's registration balloon yields to this newer one
             self._shared_tray.showMessage(title, detail or "알림 시각에 도달했습니다.", QSystemTrayIcon.MessageIcon.Information)
             QTimer.singleShot(30000, self, lambda: self._tray_token == token and self.expire_tray_message())
             return True

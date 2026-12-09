@@ -652,10 +652,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     dialog.due_text = deadline.text
     dialog.due_touched = lambda: bool(due_touched)
     dialog.set_due = deadline.setText  # a programmatic fill is not the user's own entry
-    if quick:
-        undo_key = QShortcut(QKeySequence.StandardKey.Undo, dialog)  # an empty field has nothing to undo itself
-        undo_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        undo_key.activated.connect(lambda: getattr(parent, "undo_last_registration", lambda: False)())
+    # Ctrl+Z is handled once, application-wide, by the main window (desktop._UndoKeyFilter): no popup shortcut here.
     deadline.textEdited.connect(lambda *_: due_touched.append(1))
     return dialog
 

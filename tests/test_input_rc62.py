@@ -331,9 +331,8 @@ class InputRc62Tests(unittest.TestCase):
         self.window.activateWindow()
         self.register("되돌릴 일", "2026-12-20")
         self.assertIsNotNone(self.task("되돌릴 일"))
-        QTest.keyClick(self.window, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
-        if self.task("되돌릴 일") is not None:  # offscreen windows are not always "active": use the shortcut's own slot
-            self.assertTrue(self.window.undo_last_registration())
+        self.window.setFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)  # the real key: no fallback call (SW-01)
         self.assertIsNone(self.task("되돌릴 일"))
         self.assertFalse(self.window.undo_last_registration())
 
@@ -344,14 +343,18 @@ class InputRc62Tests(unittest.TestCase):
             self.register("오래 남는 취소", "2026-12-20")
         self.assertTrue(delays and min(delays) >= 10000, delays)
 
-    def test_ei11_a_hidden_app_says_it_registered_and_a_click_undoes(self):
+    def test_ei11_a_hidden_app_says_it_registered_and_a_click_opens_the_undo(self):
         self.window.tray = MagicMock()
         self.window.hide()
         self.register("트레이 알림", "2026-12-20")
         self.window.tray.showMessage.assert_called_once()
         self.assertEqual(self.window.tray.showMessage.call_args[0][0], "등록함 · 되돌리기")
         self.assertIsNotNone(self.task("트레이 알림"))
-        self.window.tray_message_clicked()
+        self.window.tray_message_clicked()  # SW-02: a click opens the window with 변경 취소; the undo is a button press
+        self.assertIsNotNone(self.task("트레이 알림"))
+        self.assertTrue(self.window.isVisible())
+        self.assertIsNotNone(self.window.task_undo_button)
+        self.window.task_undo_button.click()
         self.assertIsNone(self.task("트레이 알림"))
         self.window.tray = None
 

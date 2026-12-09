@@ -875,6 +875,18 @@ class McpServer:
             ).fetchall() if _exists(db, "command_batches") and _exists(db, "change_transactions") else []
             if not batches:
                 raise ToolError("되돌릴 AI 변경이 없습니다.")
+            # A newer AI change that was undone outside this tool (in the app) means the "latest" change the user has in
+            # mind is already gone: undoing the next older one needs the user's explicit go-ahead (SW-11, like ES-15).
+            gone = db.execute("SELECT id,summary FROM command_batches WHERE state='undone' AND id>? "
+                              "AND json_extract(targets,'$._mcp')=1 AND COALESCE(json_extract(targets,'$._ack'),0)=0 "
+                              "ORDER BY id DESC LIMIT 1", (batches[0]["id"],)).fetchone()
+            if gone is not None and not skip_blocked:
+                names = ", ".join(f"#{i} {t}" for i, t, _ in self._batch_effects(db, batches[0]["id"])) or "업무 구분·습관"
+                gone_names = ", ".join(f"#{i} {t}" for i, t, _ in self._batch_effects(db, gone["id"])) or "업무 구분·습관"
+                raise ToolError(f"가장 최근 AI 변경 '{gone['summary'].removeprefix('AI 앱: ')}'({gone_names})은 방금 앱에서 이미 되돌려졌습니다. "
+                                f"지금 되돌릴 수 있는 가장 최근 AI 변경은 그보다 오래된 '{batches[0]['summary'].removeprefix('AI 앱: ')}'"
+                                f"({names})입니다. 사용자에게 알리고, 그것을 되돌려도 좋다고 하면 undo_last를 skip_blocked=true로 "
+                                "다시 부르세요.")
             blocked, row, effects = [], None, []
             for index, candidate in enumerate(batches):
                 try:
@@ -908,6 +920,9 @@ class McpServer:
                 with store._write() as write:
                     write.execute("UPDATE ai_registration_requests SET state='pending' WHERE id=? AND state='approved' "
                                   "AND NOT EXISTS (SELECT 1 FROM ai_task_sources WHERE request_id=?)", (source_id, source_id))
+            with store._write() as write:  # what the user was told about is acknowledged: it never blocks again
+                write.execute("UPDATE command_batches SET targets=json_set(targets,'$._ack',1) WHERE json_extract(targets,'$._mcp')=1 "
+                              "AND (id=? OR (state='undone' AND id>?))", (row["id"], row["id"]))
             self._wrote = True
             current = [r["name"] for r in store.categories()] if categories else None
             active = [f"'{h['contains']}' → {h['value']}" for h in self._habit_rows(store) if h["enabled"]] if habits else None

@@ -27,12 +27,17 @@ def _label(text=""):
     return label
 
 
-def _actions(layout, *controls):
-    row = QHBoxLayout()
-    for control in controls:
-        row.addWidget(control)
-    row.addStretch()
-    layout.addLayout(row)
+def _actions(layout, *controls, per_row=3):
+    """Buttons in rows of at most ``per_row`` (balanced: four become 2 + 2, six 3 + 3), so that the page never needs a
+    horizontal scroll bar at 900 px or at the window's minimum width (SW-03)."""
+    rows = max(1, -(-len(controls) // per_row))
+    size = -(-len(controls) // rows)
+    for start in range(0, len(controls), size):
+        row = QHBoxLayout()
+        for control in controls[start:start + size]:
+            row.addWidget(control)
+        row.addStretch()
+        layout.addLayout(row)
 
 
 def _choice(values):

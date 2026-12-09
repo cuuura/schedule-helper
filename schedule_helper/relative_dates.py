@@ -208,7 +208,11 @@ def parse_typed_date(text, reference):
 _TYPED_RELATIVE = re.compile(
     r"(?:(?P<word>오늘|내일|모레)|(?P<week>이번|금|다음|담|차)\s*주\s*(?P<day>[" + _WEEKDAYS + r"])(?:요일)?)"
 )
-TYPED_DATE_FORMS = "YYYY-MM-DD(2027-01-05) · 1/5 · 12월 25일 · 오늘 · 내일 · 모레 · 이번 주 금 · 다음 주 월요일"
+_TYPED_WEEKDAY = re.compile(r"(?:이번\s*)?(?:주\s*)?(?P<day>[" + _WEEKDAYS + r"])요일")
+_TYPED_AFTER = re.compile(r"(?:(?P<days>\d{1,3})\s*일|(?P<weeks>\d{1,2})\s*주(?:일)?|(?P<one>일주일)|(?P<two>이주일))\s*(?:뒤|후)")
+_TYPED_MONTH_DAY = re.compile(r"(?P<which>이번|다음|담)\s*달\s*(?P<day>\d{1,2})\s*일")
+TYPED_DATE_FORMS = ("YYYY-MM-DD(2027-01-05) · 1/5 · 12월 25일 · 오늘 · 내일 · 모레 · 이번 주 금 · 다음 주 월요일 · 금요일 · "
+                    "3일 뒤 · 일주일 뒤 · 다음 달 1일")
 # A year-less day that passed less than this many days ago is a question ("올해 12/1은 지났습니다…"); an older one (1/5 said
 # in December) can only mean next year.
 YEARLESS_ASK_DAYS = 45
@@ -231,6 +235,25 @@ def parse_due_input(text, reference):
         if match["week"] not in ("이번", "금"):
             monday += timedelta(days=7)
         return monday + timedelta(days=_WEEKDAYS.index(match["day"])), "relative"
+    match = _TYPED_WEEKDAY.fullmatch(value)
+    if match:  # 금요일 / 이번 금요일: the next such day, today included
+        ahead = (_WEEKDAYS.index(match["day"]) - reference.weekday()) % 7
+        return reference + timedelta(days=ahead), "relative"
+    match = _TYPED_AFTER.fullmatch(value)
+    if match:  # 3일 뒤 · 2주 뒤 · 일주일 뒤
+        days = (int(match["days"]) if match["days"] else int(match["weeks"]) * 7 if match["weeks"]
+                else 7 if match["one"] else 14)
+        try:
+            return reference + timedelta(days=days), "relative"
+        except OverflowError:
+            return None
+    match = _TYPED_MONTH_DAY.fullmatch(value)
+    if match:  # 다음 달 1일 · 이번 달 25일
+        month = reference.month + (0 if match["which"] == "이번" else 1)
+        try:
+            return date(reference.year + (month - 1) // 12, (month - 1) % 12 + 1, int(match["day"])), "relative"
+        except ValueError:
+            return None
     match = _TYPED_FULL.fullmatch(value)
     try:
         if match:

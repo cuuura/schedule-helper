@@ -8,6 +8,7 @@ from unittest import TestCase, mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QMessageBox, QPushButton
 
 from schedule_helper import planning_ui, qt_details
@@ -105,7 +106,7 @@ class ViewsTests(TestCase):
         self.overlay._toggle_edit()  # Esc / panel hide
         self.flush()
         self.assertEqual(len(self.overlay._done_rows), 1)  # the row stays for its full time
-        self.window._undo_shortcut()  # Ctrl+Z
+        QTest.keyClick(self.window, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)  # Ctrl+Z
         self.flush()
         self.assertNotEqual(self.state(task), "끝남")
 
@@ -187,7 +188,7 @@ class ViewsTests(TestCase):
         self.flush()
         for rows in self.window._dashboard_board_rows.values():
             self.assertGreaterEqual(rows.parentWidget().minimumWidth(), LANE_MIN_WIDTH)
-        self.assertFalse(self.window.stamp.isVisibleTo(self.window))
+        self.assertGreaterEqual(self.window.width(), self.window.MINIMUM_WIDTH)  # RC63 (SW-10): no narrower than this
         self.window.resize(1240, 820)
         self.flush()
         self.assertTrue(self.window.stamp.isVisibleTo(self.window))

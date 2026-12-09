@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from sqlite3 import DatabaseError
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
@@ -162,7 +162,25 @@ NAV_KEYS = {"통합 현황": "dashboard", "달력": "calendar", "업무 진행�
             "미처리 자료함": "materials", "설정": "settings"}
 
 
+class _UndoKeyFilter(QObject):
+    """The single Ctrl+Z handler: presses the 변경 취소 that the main window is offering (SW-01/SW-12).
+
+    A focused text field keeps its own typing undo (the key is not taken); a modal dialog blocks it."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self._window = window
+
+    def eventFilter(self, watched, event):
+        if event.type() != QEvent.Type.KeyPress or event.key() != Qt.Key.Key_Z or event.isAutoRepeat():
+            return False
+        if (event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier) != Qt.KeyboardModifier.ControlModifier:
+            return False
+        return bool(self._window.undo_shortcut(watched))
+
+
 class Workspace(QMainWindow):
+    MINIMUM_WIDTH = 700
     workspace_reset_completed = Signal()
 
     def __init__(self, store, *, adopt_restored=None):
@@ -202,12 +220,20 @@ class Workspace(QMainWindow):
         self.task_undo_button = None
         self._popup_all = False
         self._hidden_with_window = []
-        QShortcut(QKeySequence("Ctrl+Z"), self, activated=self._undo_shortcut)
+        self.task_undo_transaction = None
+        self._tray_undo = None  # (transaction, token, shown at) of the registration balloon that may still be on screen
+        self._tray_token = 0
+        # Ctrl+Z is ONE application-level handler (never a QShortcut, which Qt drops when two share the key): it works
+        # from the main window, the quick popup and the day popup and leaves a focused text field its own undo.
+        self._undo_filter = _UndoKeyFilter(self)  # installed only while 변경 취소 is offered (see _arm_undo_key)
         self.day_popup = None  # the "M/D(요일) 업무" popup (qt_day_popup), made on the first day click
         self._overdue = {}
         self.setWindowTitle("업무 비서 · ScheduleHelper")
         area = self.screen().availableGeometry()
         self.resize(min(1240, area.width() - 16), min(820, area.height() - 48))
+        # Below ~700 px the calendar, the board lanes and the settings pages need a horizontal scroll bar (SW-10): the
+        # window does not shrink that far (a narrower work area still wins).
+        self.setMinimumWidth(min(self.MINIMUM_WIDTH, max(502, area.width() - 16)))
         self._screen_tracking = False
         base = QWidget()
         self.setCentralWidget(base)
@@ -239,9 +265,6 @@ class Workspace(QMainWindow):
         hint = label("Ctrl+Space", "quickHint")
         hint.setAccessibleName("")
         self.quick_button, self.quick_hint = quick, hint
-        undo_key = QShortcut(QKeySequence.StandardKey.Undo, self)  # a focused text field keeps its own typing undo
-        undo_key.setContext(Qt.ShortcutContext.WindowShortcut)
-        undo_key.activated.connect(self.undo_last_registration)
         self._refresh_quick_hint()
         split_layout.addWidget(hint)
         arrow = QToolButton()
@@ -664,7 +687,7 @@ class Workspace(QMainWindow):
         if self.overlay is not None:
             self.overlay.show_result_notice(notice.title, notice.detail, notice.actions, persistent=notice.kind == "failed")
         elif self.tray is not None:
-            self.tray.showMessage(notice.title, notice.detail)
+            self._toast(notice.title, notice.detail)
 
     def running_work(self):
         """Names of long-running jobs that quitting would interrupt (attachments, voice, backup, log import)."""
@@ -935,6 +958,14 @@ class Workspace(QMainWindow):
         meta = getattr(self, "metadata_settings", None)
         if meta is not None and (meta.categories_section.isVisible() or meta.habits_section.isVisible()):
             meta.refresh_if_changed()  # the AI app may have changed the 업무 구분 list
+        # Open forms (빠른 입력 popup) follow a 구분/습관 change made by another process (MCP) too, whether or not the
+        # settings page is open (SW-08).
+        metadata_state = repr((self.store.categories(include_archived=True), self.store.work_habits()))
+        previous_state, self._metadata_state = getattr(self, "_metadata_state", None), metadata_state
+        if previous_state is not None and previous_state != metadata_state:
+            from .metadata_bus import notify
+
+            notify()
         if categories != [self.category.itemData(i) for i in range(1, self.category.count())]:
             self.category.blockSignals(True)
             self.category.clear()
@@ -1016,7 +1047,7 @@ class Workspace(QMainWindow):
                 message = toast_text(notices, today(), {"overdue": late_count, "today": today_count})
                 if self.overlay:
                     self.overlay.supersede_tray_message()  # the next click belongs to this notice, not to a reminder
-                self.tray.showMessage("업무 비서", message)
+                self._toast("업무 비서", message)
         self.month_title.setText(f"{self.view_month.year}년 {self.view_month.month}월")
         show_cal = self.section in ("달력","통합 현황")
         weekly = self.section == "달력" and self.calendar_period.currentIndex() == 1
@@ -1206,7 +1237,8 @@ class Workspace(QMainWindow):
             if task:
                 status = "끝남" if task["completed_utc"] or task["status"] in ("완료", "끝남") else task["status"]
                 clock = task.get("due_time") or ""
-                parts = [note, clock if clock and clock not in note and kind == "마감" else "", status]
+                parts = [note, clock if clock and clock not in note and kind == "마감" else "",
+                         "" if status == "끝남" and note.startswith("끝남") else status]  # the note already says 끝남 (SW-07)
                 subtitle = " · ".join(dict.fromkeys(part for part in parts if part))
             else:
                 status, subtitle = "", note
@@ -1401,6 +1433,21 @@ class Workspace(QMainWindow):
             if due and self.entry.due_text().strip() != due:
                 self._offer_due(due)
             return self.entry
+        if self.entry is not None and self.entry in self._hidden_with_window:
+            # The main window's X hid the popup together with the window: it comes back with what was typed (SW-04);
+            # it is discarded only by its own cancel / register.
+            kept = self.entry
+            self._hidden_with_window = [child for child in self._hidden_with_window if child is not kept]
+            try:
+                kept.show()
+                kept.raise_()
+                kept.activateWindow()
+            except RuntimeError:  # already deleted: build a new one below
+                self.entry = None
+            else:
+                if due and kept.due_text().strip() != due:
+                    self._offer_due(due)
+                return kept
         from .qt_common import manual_form, place_compact_popup
         closed = self.entry
         self.entry = manual_form(self, due=due, quick=True, register=self._register_quick, switch_to_paste=self._switch_to_paste)
@@ -1436,12 +1483,22 @@ class Workspace(QMainWindow):
         return bool(overlay is not None and any(getattr(overlay, part, None) is not None and getattr(overlay, part).isVisible()
                                                 for part in ("header", "body")))
 
-    def _tell_registered(self, title, transaction):
-        """Neither this window nor the panel is on screen: the tray says what was registered and a click on it undoes it."""
+    _CHANGE_WORDS = {"등록": ("등록함", "등록"), "완료": ("완료함", "완료"), "변경": ("변경함", "변경")}
+
+    def _tell_registered(self, title, transaction, word="등록"):
+        """Neither this window nor the panel is on screen: the tray says what changed. A click on that balloon opens the
+        window with 변경 취소 visible; it never undoes by itself (SW-02: undo is a deliberate button press)."""
         if self.tray is None or self.isVisible() or self._panel_visible():
             return
-        self._tray_undo = (transaction, time.monotonic())
-        self.tray.showMessage("등록함 · 되돌리기", f"{title}\n이 알림을 누르면 되돌립니다.")
+        self._tray_token += 1
+        self._tray_undo = (transaction, self._tray_token, time.monotonic())
+        self.tray.showMessage(f"{self._CHANGE_WORDS[word][0]} · 되돌리기",
+                              f"{title}\n이 알림을 누르면 창이 열리고 ‘변경 취소’ 단추로 되돌릴 수 있습니다.")
+
+    def _toast(self, title, text):
+        """Any other tray message takes the balloon slot: a registration balloon is no longer what a click means."""
+        self._tray_undo = None
+        self.tray.showMessage(title, text)
 
     def _register_quick(self, fields):
         """Store the popup's task, then offer 변경 취소 on the main window and the panel."""
@@ -1451,10 +1508,7 @@ class Workspace(QMainWindow):
         self.refresh()
         change = CommandService(self.store).recent_task_change(task_id)
         if change:
-            self.offer_task_undo(change["transaction"])
-            if self.overlay is not None:
-                self.overlay.offer_registration_undo(task_id, fields[0], change["transaction"])
-            self._tell_registered(fields[0], change["transaction"])
+            self.offer_task_undo(change["transaction"])  # the bar, the panel row and (window hidden) the tray message
 
     def _switch_to_paste(self, title="", memo="", clipboard=False, files=()):
         """The popup hands what it holds (typed title, memo, the clipboard) to the original/capture window."""
@@ -1613,21 +1667,67 @@ class Workspace(QMainWindow):
         return None
 
     def undo_task_change(self, transaction):
+        """The panel row's 되돌리기 (and the other undo paths): the 변경 취소 bar and panel row of that change go away."""
+        from .command_store import CommandService
+
+        restored = 0
+        try:
+            restored = CommandService(self.store).restore_transaction(transaction)
+        except (OSError, ValueError, DatabaseError) as error:
+            QMessageBox.warning(self, "업무 변경 복구", str(error))
+        self._forget_undo_offers(transaction)
+        self.refresh()
+        if not restored:
+            self.statusBar().showMessage("이미 되돌렸거나 되돌릴 수 있는 기록이 없습니다.", 6000)
+
+    def _forget_undo_offers(self, transaction):
+        """A change was undone: its 변경 취소 button and panel row must not stay behind and claim it can still be undone."""
+        if self.task_undo_transaction == transaction:
+            self.task_undo_transaction = None
+            button = getattr(self, "task_undo_button", None)
+            if button is not None:
+                self.task_undo_button = None
+                self._arm_undo_key(False)
+                self.statusBar().removeWidget(button)
+                button.deleteLater()
+                self.statusBar().hide()
+        if self.overlay is not None and hasattr(self.overlay, "forget_done_rows"):
+            self.overlay.forget_done_rows(transaction)
+
+    def _arm_undo_key(self, on):
+        """The Ctrl+Z filter sees every event of the application: it exists only while a 변경 취소 is on offer."""
+        app = QApplication.instance()
+        if on:
+            app.installEventFilter(self._undo_filter)
+        else:
+            app.removeEventFilter(self._undo_filter)
+
+    def undo_shortcut(self, receiver=None):
+        """Ctrl+Z (the single application handler): presses 변경 취소 for the change the bar names. A text field that has
+        the focus keeps its own undo, and a modal dialog in front blocks it. True when the key was used."""
+        from PySide6.QtWidgets import QAbstractSpinBox, QPlainTextEdit, QTextEdit
+
+        if QApplication.activeModalWidget() is not None:
+            return False
+        text_fields = (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)
+        if isinstance(QApplication.focusWidget(), text_fields) or isinstance(receiver, text_fields):
+            return False
+        return self.undo_last_registration()
+
+    def _describe_change(self, transaction):
+        """(bar text, word, history row) of a logged task change: ‘보고서 제출’ 등록 취소."""
         from .command_store import CommandService
 
         try:
-            CommandService(self.store).restore_transaction(transaction)
-        except (OSError, ValueError, DatabaseError) as error:
-            QMessageBox.warning(self, "업무 변경 복구", str(error))
-        self.refresh()
-
-    def _undo_shortcut(self):
-        """Ctrl+Z presses the 변경 취소 button while it is offered (it does not touch text fields' own undo)."""
-        from PySide6.QtWidgets import QPlainTextEdit, QTextEdit
-
-        button = getattr(self, "task_undo_button", None)
-        if button is not None and not isinstance(QApplication.focusWidget(), (QLineEdit, QTextEdit, QPlainTextEdit)):
-            button.click()
+            rows = CommandService(self.store).task_change_history(limit=60)
+        except (OSError, ValueError, DatabaseError):
+            rows = []
+        row = next((item for item in rows if item["transaction"] == transaction), None)
+        if row is None:
+            return "업무 변경 취소", "변경", None
+        first = row["event"].split(" · ")[0]
+        word = "등록" if row["event"] == "업무 등록" else "완료" if first.startswith("상태") and first.endswith(("끝남", "완료")) else "변경"
+        return f"‘{row['title']}’ {word} 취소", word, row
 
     def closeEvent(self, event):
         """The X hides the window to the tray: popups that belong to it (day list, detail, quick entry) go with it and
@@ -1650,15 +1750,22 @@ class Workspace(QMainWindow):
         if previous is not None:
             bar.removeWidget(previous)
             previous.deleteLater()
+        label, word, row = self._describe_change(transaction)
         action = QPushButton("변경 취소")
+        action.setToolTip(label)
         self.task_undo_button = action
+        self.task_undo_transaction = transaction
+        self._arm_undo_key(True)
         bar.addPermanentWidget(action)
-        bar.showMessage("업무 변경을 저장했습니다.")
+        # The bar names the one change that 변경 취소 and Ctrl+Z undo (a newer change replaces it).
+        bar.showMessage(f"{label} · 12초 안에 ‘변경 취소’ 단추 또는 Ctrl+Z")
         bar.show()
 
         def hide():
             if getattr(self, "task_undo_button", None) is action:
                 self.task_undo_button = None
+                self.task_undo_transaction = None
+                self._arm_undo_key(False)
                 bar.removeWidget(action)
                 action.deleteLater()
                 bar.hide()
@@ -1667,12 +1774,22 @@ class Workspace(QMainWindow):
             hide()
             try:
                 CommandService(self.store).restore_transaction(transaction)
+                if self.overlay is not None and hasattr(self.overlay, "forget_done_rows"):
+                    self.overlay.forget_done_rows(transaction)
                 self.refresh()
             except (OSError, ValueError, DatabaseError) as error:
                 QMessageBox.warning(self, "업무 변경 복구", str(error))
 
         action.clicked.connect(undo)
         QTimer.singleShot(12000, bar, hide)  # long enough to notice and press 변경 취소 (or Ctrl+Z)
+        # Registrations always get a panel row; any other change only when this window is hidden (SW-05): then the panel
+        # row or, with nothing on screen, the tray message is the only way to see and use the undo.
+        if row is not None and self.overlay is not None and hasattr(self.overlay, "offer_registration_undo") \
+                and (word == "등록" or not self.isVisible()):
+            text, verb = self._CHANGE_WORDS[word]
+            self.overlay.offer_registration_undo(row["task_id"], row["title"], transaction, label=text, verb=verb)
+        if row is not None and not self.isVisible():
+            self._tell_registered(row["title"], transaction, word)
 
     def finish_background_jobs(self, timeout=15.0):
         """Let a running automatic backup finish and deliver its result, so that nothing still holds the database file.
@@ -1765,18 +1882,28 @@ class Workspace(QMainWindow):
         """A click on the tray's message: the reminder that was shown last, else the reference notice."""
         pending = getattr(self, "_tray_undo", None)
         if pending is not None:
+            transaction, _token, shown = pending
             self._tray_undo = None
-            if time.monotonic() - pending[1] < 20:
-                from .command_store import CommandService
-                try:
-                    CommandService(self.store).restore_transaction(pending[0])
-                except (OSError, ValueError, DatabaseError) as error:
-                    QMessageBox.warning(self, "업무 변경 복구", str(error))
-                self.refresh()
+            newer = getattr(self.overlay, "tray_message_at", -1e9) if self.overlay is not None else -1e9
+            # Only the balloon that was shown last (and is still on screen) can be the one that was clicked. A click on it
+            # opens the window with 변경 취소 offered: the undo itself is a deliberate button press (SW-02).
+            if time.monotonic() - shown < 20 and newer <= shown:
+                self.open_dashboard()
+                if self._change_restorable(transaction):
+                    self.offer_task_undo(transaction)
                 return
         if self.overlay is not None and self.overlay.handle_tray_click():
             return
         self.open_reference_notice()
+
+    def _change_restorable(self, transaction):
+        from .command_store import CommandService
+
+        try:
+            return any(row["transaction"] == transaction and row["restorable"]
+                       for row in CommandService(self.store).task_change_history(limit=60))
+        except (OSError, ValueError, DatabaseError):
+            return False
 
     def open_reference_notice(self):
         if not self.reference_queue:
