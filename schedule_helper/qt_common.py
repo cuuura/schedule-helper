@@ -455,7 +455,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     importance.setAccessibleName("중요도")
     importance.addItems(IMPORTANCE_LABELS)
     form.addRow("중요도", importance)
-    memo = habit_summary = None
+    memo = habit_summary = link_url = link_name = None
     if quick:
         from PySide6.QtWidgets import QToolButton as Toggle, QVBoxLayout
         from .desktop_store import MAX_MEMO
@@ -487,6 +487,41 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
         memo_layout.addWidget(memo_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
         memo_layout.addWidget(memo)
         form.addRow("메모", memo_holder)
+        link_holder = QWidget()
+        link_layout = QVBoxLayout(link_holder)
+        link_layout.setContentsMargins(0, 0, 0, 0)
+        link_toggle = Toggle()
+        link_toggle.setObjectName("manual.linkToggle")
+        link_toggle.setText("링크 추가")
+        link_toggle.setAccessibleName("링크 추가")
+        link_toggle.setCheckable(True)
+        link_url = Line()
+        link_url.setObjectName("manual.link")
+        link_url.setAccessibleName("링크 주소")
+        link_url.setMaxLength(2000)
+        link_url.setPlaceholderText("https://… 출처·양식 링크 (선택)")
+        link_name = Line()
+        link_name.setObjectName("manual.linkLabel")
+        link_name.setAccessibleName("링크 이름")
+        link_name.setMaxLength(100)
+        link_name.setPlaceholderText("링크 이름 (선택)")
+        link_url.hide()
+        link_name.hide()
+
+        def show_link(on):
+            link_url.setVisible(on)
+            link_name.setVisible(on)
+            link_toggle.setText("링크 접기" if on else "링크 추가")
+            link_toggle.setAccessibleName("링크 접기" if on else "링크 추가")
+            if on:
+                link_url.setFocus()
+            dialog.adjustSize()
+
+        link_toggle.toggled.connect(show_link)
+        link_layout.addWidget(link_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
+        link_layout.addWidget(link_url)
+        link_layout.addWidget(link_name)
+        form.addRow("링크", link_holder)
         # The reminder defaults the habits fill stay out of the compact popup: one line says what will be applied.
         form.setRowVisible(start_row, False)
         form.setRowVisible(habit_clock_row, False)
@@ -561,6 +596,8 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
                         "importance": importance.currentIndex()}
         if memo is not None and memo.text().strip():
             result.extra["memo"] = memo.text().strip()
+        if link_url is not None and link_url.text().strip():
+            result.extra["links"] = [{"url": link_url.text().strip(), "label": link_name.text().strip()}]
         if chosen["due"] and (start_days.value() >= 0 or habit_clock.text().strip()):  # reminder defaults need a deadline
             result.extra.update(habit_start_days=start_days.value() if start_days.value() >= 0 else None,
                                 habit_clock=habit_clock.text().strip() or None)
@@ -620,6 +657,16 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
             except FieldError as problem:
                 error.setText(str(problem))
                 return
+        if link_url is not None and link_url.text().strip():
+            from .task_links import clean_links
+            try:
+                clean_links([{"url": link_url.text(), "label": link_name.text()}])
+            except ValueError as problem:
+                if not link_url.isVisible():
+                    link_toggle.setChecked(True)
+                error.setText(str(problem))
+                link_url.setFocus()
+                return
         if day and day < today and not past_confirmed:
             if QMessageBox.question(dialog, "직접 등록", "이미 지난 날짜입니다. 이대로 등록할까요?", QMessageBox.Yes | QMessageBox.No,
                                     QMessageBox.No) != QMessageBox.Yes:
@@ -643,7 +690,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     actions.rejected.connect(dialog.reject)
     if quick:
         actions.button(QDialogButtonBox.Save).setDefault(True)
-        for edit_field in (name, deadline, clock, memo):
+        for edit_field in (name, deadline, clock, memo, link_url, link_name):
             edit_field.returnPressed.connect(submit)  # the field accepts Enter itself, so no button is pressed twice
         if switch_to_paste is not None:
             def switch(clipboard, files=()):

@@ -43,6 +43,8 @@ INSTRUCTIONS = (
     "(제목·원문에 글자가 들어 있으면 분류나 알림 기본값을 자동으로 정하는 규칙). 목록은 list_habits로 먼저 확인하고, 습관 변경도 undo_last로 되돌립니다. "
     "업무 구분(분류) 목록은 list_categories로 보고 set_categories로 바꿉니다(이름 변경·합치기는 rename). add_task, update_task의 category는 list_categories에 있는 이름만 받으며, "
     "없는 이름을 주면 서버가 거절하고 가능한 목록을 알려 줍니다(몰래 새 구분을 만들지 않습니다). 구분 목록 변경도 undo_last로 되돌립니다. "
+    "공문·안내의 출처 웹 주소(URL)는 메모(note)에 적지 말고 links=[{url, label}]에 넣으세요(http/https만, 업무당 10개). "
+    "update_task의 links는 목록 전체를 바꿉니다(기존 링크를 유지하려면 get_task로 읽은 목록에 더해 넘기고, []이면 모두 지움). "
     "업무 비서는 이 PC에 설치된 앱이라 웹 주소가 없습니다. 이 도구들로 할 수 없는 일(알림, 백업, 습관 편집 등)은 웹앱 주소를 묻지 말고 "
     "사용자에게 앱의 메뉴 위치를 안내하세요(예: 업무 구분의 색·표시는 설정 › 업무 구분, 습관의 우선순위 편집은 설정 › 업무 습관)."
 )
@@ -60,11 +62,17 @@ _TIME = {"type": "string", "description": "마감 시각 HH:MM(24시간). 날짜
 _CATEGORY = {"type": "string", "description": "업무 분류 이름. 앱에 있는 분류만 쓸 수 있음(today_briefing의 categories 참고). 모르면 생략."}
 _IMPORTANCE = {"type": "integer", "enum": [0, 1, 2, 3], "description": "중요도 0=일반, 1=중요, 2=매우 중요, 3=낮음. 기본 0."}
 _NOTE = {"type": "string", "maxLength": 2000, "description": "업무 메모(2000자까지). 마감 외 참고사항."}
+_LINKS = {
+    "type": "array", "maxItems": 10,
+    "description": "업무에 붙이는 링크(출처 페이지, 신청 양식 등). http/https 주소만, 10개까지, 주소 2,000자·이름 100자까지. 메모(note)에 URL을 쓰지 말고 여기에 넣으세요.",
+    "items": {"type": "object", "additionalProperties": False, "required": ["url"],
+              "properties": {"url": {"type": "string", "maxLength": 2000}, "label": {"type": "string", "maxLength": 100}}},
+}
 _NEW_TASK = {
     "type": "object", "additionalProperties": False, "required": ["title"],
     "properties": {
         "title": {"type": "string", "maxLength": 200, "description": "업무 제목(200자까지). 날짜와 시각은 넣지 말고 due, due_time에 넣으세요."},
-        "due": _DUE, "due_time": _TIME, "category": _CATEGORY, "importance": _IMPORTANCE, "note": _NOTE,
+        "due": _DUE, "due_time": _TIME, "category": _CATEGORY, "importance": _IMPORTANCE, "note": _NOTE, "links": _LINKS,
         "source_text": {"type": "string", "description": "근거가 되는 원문(공문 본문 등). 주면 업무와 연결해 저장하고 상세 화면에 보입니다."},
     },
 }
@@ -109,7 +117,7 @@ TOOLS = [
     _tool("list_tasks", "업무 목록을 돌려줍니다. status를 생략하면 완료되지 않은 업무만 나옵니다. status는 할 일, 하는 중, 기다리는 중, 완료, 전체 중 하나입니다. "
           "due_from, due_to(YYYY-MM-DD)로 마감 범위를, query로 제목·분류·메모 검색어를 좁힐 수 있습니다.",
           _schema({"status": {"type": "string", "enum": [*STATUSES, "전체"]}, "due_from": _DUE, "due_to": _DUE, "query": _STR}), readOnlyHint=True),
-    _tool("get_task", "업무 한 건의 상세(제목, 마감, 시각, 상태, 분류, 메모)와 연결된 원문을 돌려줍니다.",
+    _tool("get_task", "업무 한 건의 상세(제목, 마감, 시각, 상태, 분류, 메모, 링크)와 연결된 원문을 돌려줍니다.",
           _schema({"task_id": {"type": "integer"}}, ["task_id"]), readOnlyHint=True),
     _tool("add_task", "업무를 한 건 등록합니다. 날짜는 직접 계산해 YYYY-MM-DD로 넘기세요(모르면 due 생략, 지어내지 마세요). "
           "공문이면 제출기한을 due로, 시각은 due_time에 넣으세요. 원문이 있으면 source_text에 넣어 업무와 연결합니다. "
@@ -117,10 +125,10 @@ TOOLS = [
     _tool("add_tasks", "업무 여러 건을 한 번에 등록합니다(공문 한 건에서 할 일이 여러 개일 때). 각 항목은 add_task와 같은 형식이며 최대 20건입니다. "
           "한 번 호출한 결과는 undo_last 한 번으로 되돌릴 수 있습니다.",
           _schema({"tasks": {"type": "array", "minItems": 1, "maxItems": 20, "items": _NEW_TASK}}, ["tasks"]), destructiveHint=False),
-    _tool("update_task", "업무의 제목, 마감 날짜, 마감 시각, 분류, 메모를 바꿉니다. 넘기지 않은 항목은 그대로 둡니다. "
+    _tool("update_task", "업무의 제목, 마감 날짜, 마감 시각, 분류, 메모, 링크를 바꿉니다. links를 주면 링크 목록 전체를 그 목록으로 바꿉니다([]이면 모두 지움). 넘기지 않은 항목은 그대로 둡니다. "
           "due를 빈 문자열로 주면 마감을 지웁니다(시각도 함께 지워짐). category를 빈 문자열로 주면 분류를 지웁니다. 상태는 set_status로 바꾸세요.",
           _schema({"task_id": {"type": "integer"}, "title": {"type": "string", "maxLength": 200}, "due": _DUE, "due_time": _TIME,
-                   "category": _CATEGORY, "note": _NOTE}, ["task_id"]), destructiveHint=False),
+                   "category": _CATEGORY, "note": _NOTE, "links": _LINKS}, ["task_id"]), destructiveHint=False),
     _tool("set_status", "업무 상태를 바꿉니다. 상태는 할 일, 하는 중, 기다리는 중, 완료 중 하나입니다.",
           _schema({"task_id": {"type": "integer"}, "status": {"type": "string", "enum": list(STATUSES)}}, ["task_id", "status"]), destructiveHint=False),
     _tool("list_categories", "업무 구분(분류) 목록을 앱의 표시 순서대로 돌려줍니다. 구분마다 미완료 업무 수(open_tasks), 전체 업무 수(total_tasks), "
@@ -256,6 +264,8 @@ def _view(task):
         view["importance"] = IMPORTANCE_LABELS[task["importance"]] if task["importance"] in range(4) else task["importance"]
     if task.get("memo"):
         view["note"] = task["memo"]
+    if task.get("links"):
+        view["links"] = [{key: value for key, value in link.items() if value} for link in task["links"]]
     if status == "기다리는 중" and task.get("recheck_date"):
         view["recheck_date"] = task["recheck_date"]
     return view
@@ -585,9 +595,19 @@ class McpServer:
                 raise ToolError("title이 비어 있습니다.")
             return {"title": title, "due": due, "due_time": clock, "category": self._category(store, item.get("category")),
                     "importance": item.get("importance", 0), "note": item.get("note", "").strip() or None,
+                    "links": self._links(item.get("links")),
                     "source_text": item.get("source_text", "") if item.get("source_text", "").strip() else None}
         except ToolError as error:
             raise ToolError(f"{where}: {error}" if where else str(error)) from None
+
+    @staticmethod
+    def _links(value):
+        from .task_links import clean_links
+
+        try:
+            return clean_links(value)
+        except ValueError as error:
+            raise ToolError(f"links: {error}") from None
 
     def _insert(self, store, item, *, source_id=None, finish=True, material=""):
         """Register one validated task (habit defaults for the fields the AI left out included); returns its task id."""
@@ -602,7 +622,7 @@ class McpServer:
 
     def _insert_plain(self, store, item, *, source_id=None, finish=True, reminder=None):
         extras = dict(due_time=item["due_time"], category=item["category"], importance=item["importance"], memo=item["note"],
-                      actor=ACTOR)
+                      links=item["links"], actor=ACTOR)
         if reminder:
             extras.update(habit_start_days=reminder[0], habit_clock=reminder[1])
         if item["source_text"] and source_id is None:
@@ -689,6 +709,8 @@ class McpServer:
                 details["anchor_event_id"] = plan["anchor_event_id"]
             if "note" in args:
                 details["memo"] = args["note"]
+            if "links" in args:
+                details["links"] = self._links(args["links"])
             before = self._last_transaction(store)
             try:
                 save_details(store, original, title, due or "", details, category, original.get("recheck_date") or "",

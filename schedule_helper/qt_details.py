@@ -1,13 +1,14 @@
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlite3 import DatabaseError
 
-from PySide6.QtCore import QIODevice, QSaveFile, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QPixmap
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+from PySide6.QtCore import QIODevice, QSaveFile, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QPainter, QPixmap
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QTextEdit,
+    QToolButton, QVBoxLayout, QWidget)
 from .attachments import FILE_TODO, export_for_open, file_label
 from .operations import FieldError, TaskChangedError, check_details, reminder_value, save_details, task_plan
 from .qt_common import button, fit_window_to_screen, heading
@@ -162,7 +163,132 @@ def _scrolling_tab(page):
     area.setFrameShape(QFrame.Shape.NoFrame)
     area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     area.setWidget(page)
+    area.viewport().setAutoFillBackground(False)
     return area
+
+
+TWO_COLUMN_WIDTH = 820  # the body is laid out in two columns from this width (px of the scrolling body), else in one
+
+DETAIL_STYLE = """
+QFrame#task\\.detail\\.header {background:#ffffff;border:1px solid #d0dbe7;border-radius:8px;}
+QFrame#task\\.detail\\.header QLabel {background:transparent;}
+QFrame#task\\.detail\\.header QLabel[chip="true"] {background:#e8eff7;color:#254769;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="doing"] {background:#dbe9fb;color:#174a86;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="waiting"] {background:#fdefd2;color:#7a4a05;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="done"] {background:#dcf3e3;color:#17603a;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="muted"] {background:#eef2f6;color:#4b5d72;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="important"] {background:#fde4e0;color:#8f2418;}
+QTabWidget#task\\.detail\\.tabs::pane {background:#f3f6fa;}
+QWidget#task\\.detail\\.body {background:transparent;}
+QLineEdit[titleEdit="true"] {font-size:15pt;font-weight:700;padding:4px 8px;border:1px solid transparent;background:transparent;}
+QLineEdit[titleEdit="true"]:hover {border-color:#d3dde8;}
+QLineEdit[titleEdit="true"]:focus {border:1px solid #386da4;background:#ffffff;}
+QLabel[chip="true"] {border-radius:10px;padding:2px 10px;font-size:9pt;font-weight:600;background:#e8eff7;color:#254769;}
+QLabel[chip="true"][tone="doing"] {background:#dbe9fb;color:#174a86;}
+QLabel[chip="true"][tone="waiting"] {background:#fdefd2;color:#7a4a05;}
+QLabel[chip="true"][tone="done"] {background:#dcf3e3;color:#17603a;}
+QLabel[chip="true"][tone="muted"] {background:#eef2f6;color:#4b5d72;}
+QLabel[chip="true"][tone="important"] {background:#fde4e0;color:#8f2418;}
+QLabel[dueSummary="true"] {color:#254769;font-weight:600;}
+QLabel[muted="true"] {color:#54667b;font-size:9pt;}
+QFrame[linkRow="true"] {background:#f6f9fc;border:1px solid #e1e8f0;border-radius:6px;}
+QFrame[linkRow="true"] QLabel {background:transparent;}
+QFrame[hintBar="true"] {background:#fff7e0;border:1px solid #f0d78a;border-radius:6px;}
+QFrame[hintBar="true"] QLabel {background:transparent;color:#5c4308;}
+QPushButton[small="true"] {padding:3px 10px;font-size:9pt;}
+QPushButton[danger="true"] {color:#B42318;border-color:#E3B5AF;}
+QPushButton[danger="true"]:hover {background:#FDF1EF;border-color:#B42318;}
+QToolButton#task\\.detail\\.more {border:0;background:transparent;color:#284967;font-weight:700;padding:4px 2px;}
+QToolButton#task\\.detail\\.more:hover {color:#184a80;}
+"""
+
+
+class _ElidedLabel(QLabel):
+    """One line of text cut in the middle with an ellipsis when the row is narrow (the tooltip carries the full text)."""
+
+    def __init__(self, text=""):
+        super().__init__()
+        self._full = text
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(40)
+        super().setText(text)
+
+    def paintEvent(self, _):
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.setFont(self.font())
+        text = self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideMiddle, self.width())
+        painter.drawText(self.rect(), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), text)
+
+    def sizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance(self._full) + 4, super().sizeHint().height())
+
+
+class TwoColumns(QWidget):
+    """Two cards side by side when the body is at least ``TWO_COLUMN_WIDTH`` wide, stacked below that."""
+
+    def __init__(self, left, right):
+        super().__init__()
+        self.left, self.right = left, right
+        self.columns = 0
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(14)
+        self._grid.setVerticalSpacing(12)
+        self._arrange(1)
+
+    def _arrange(self, columns):
+        if columns == self.columns:
+            return
+        self.columns = columns
+        for card in (self.left, self.right):
+            self._grid.removeWidget(card)
+        for index in range(2):
+            self._grid.setColumnStretch(index, 1 if columns == 2 or index == 0 else 0)
+        top = Qt.AlignmentFlag.AlignTop
+        self._grid.addWidget(self.left, 0, 0, alignment=top)
+        if columns == 2:
+            self._grid.addWidget(self.right, 0, 1, alignment=top)
+        else:
+            self._grid.addWidget(self.right, 1, 0, alignment=top)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() > 0:
+            self._arrange(2 if event.size().width() >= TWO_COLUMN_WIDTH else 1)
+
+
+def open_link(url):
+    """Opens a stored http(s) address in the system browser (tests replace this function)."""
+    from .task_links import clean_url
+
+    return QDesktopServices.openUrl(QUrl(clean_url(url)))
+
+
+def _form(card):
+    form = QFormLayout(card)
+    form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+    form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+    form.setHorizontalSpacing(12)
+    form.setVerticalSpacing(8)
+    return form
+
+
+def _chip(text="", tone=""):
+    label = QLabel(text)
+    label.setProperty("chip", True)
+    label.setProperty("tone", tone)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    return label
+
+
+def _retone(label, text, tone):
+    label.setText(text)
+    label.setProperty("tone", tone)
+    label.style().unpolish(label)
+    label.style().polish(label)
 
 
 def show_task(parent,store,task,focus=None):
@@ -172,26 +298,78 @@ def show_task(parent,store,task,focus=None):
 
 
 def build_task_dialog(parent,store,task,focus=None):
-    from .task_semantics import DEADLINE_LABELS, IMPORTANCE_LABELS
+    from .display_text import current_day, schedule_with_relative
+    from .task_links import LINK_LIMIT, clean_label, clean_url, display_text, memo_urls, split_memo
+    from .task_semantics import DEADLINE_LABELS, IMPORTANCE_LABELS, MEMO_LIMIT
 
     dialog=QDialog(parent)
     dialog.setWindowTitle("업무 상세")
-    dialog.resize(650,760)
+    dialog.setStyleSheet(DETAIL_STYLE)
+    dialog.resize(1000,700)
     root=QVBoxLayout(dialog)
-    root.addWidget(heading("업무 상세"))
+    root.setContentsMargins(16,12,16,12)
+    root.setSpacing(10)
+    plan=task_plan(store,task["id"])
+    problems={}
+    today=current_day()
+    kst=timezone(timedelta(hours=9))
+
+    # ---- header strip: name, state chips, due summary and 완료 stay in view while the body scrolls
+    header=QFrame()
+    header.setObjectName("task.detail.header")
+    header_box=QVBoxLayout(header)
+    header_box.setContentsMargins(10,6,10,6)
+    header_box.setSpacing(2)
+    top=QHBoxLayout()
+    name=QLineEdit(task["title"])
+    name.setObjectName("task.detail.name")
+    name.setAccessibleName("업무명")
+    name.setProperty("titleEdit",True)
+    name.setPlaceholderText("업무명")
+    name_form=QFormLayout()  # the label is hidden: the large field is its own caption (the row keeps the 업무명 name)
+    name_form.setContentsMargins(0,0,0,0)
+    name_form.addRow("업무명",name)
+    name_form.labelForField(name).hide()
+    top.addLayout(name_form,1)
+    finish=button("완료",lambda: complete_now())
+    finish.setObjectName("task.detail.complete")
+    finish.setAccessibleName("이 업무 완료")
+    finish.setToolTip("저장하지 않고 이 업무를 끝난 것으로 표시합니다. 변경 취소로 되돌릴 수 있습니다.")
+    finish.setVisible(task["status"]!="끝남")
+    top.addWidget(finish)
+    header_box.addLayout(top)
+    chips=QHBoxLayout()
+    chips.setSpacing(8)
+    status_chip,category_chip,importance_chip=_chip(),_chip(),_chip()
+    due_summary=QLabel()
+    due_summary.setProperty("dueSummary",True)
+    due_summary.setTextFormat(Qt.TextFormat.PlainText)
+    due_summary.setObjectName("task.detail.dueSummary")
+    for widget in (status_chip,category_chip,importance_chip,due_summary):
+        chips.addWidget(widget)
+    number=QLabel(f"#{task['id']}")  # the task number AI apps use ("#3"), selectable so it can be copied
+    number.setObjectName("task.detail.number")
+    number.setAccessibleName(f"업무 번호 {task['id']}")
+    number.setToolTip("업무 번호 · 선택해서 복사할 수 있습니다.")
+    number.setProperty("muted",True)
+    number.setTextFormat(Qt.TextFormat.PlainText)
+    number.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    chips.addSpacing(6)
+    chips.addWidget(number)
+    chips.addStretch()
+    header_box.addLayout(chips)
+    root.addWidget(header)
+
     tabs=QTabWidget()
     tabs.setObjectName("task.detail.tabs")
     root.addWidget(tabs, 1)
-    page=QWidget()
-    form=QFormLayout(page)
-    tabs.addTab(_scrolling_tab(page),"일정·상태")
-    if task.get("group_id"):
-        from .qt_workspace_metadata import show_work_groups
 
-        form.addRow(button("업무 묶음 보기…", lambda: show_work_groups(dialog, store, [task["group_id"]])))
-    plan=task_plan(store,task["id"])
-    problems={}
-    def entry(label,value="",hint="",key=None):
+    def card(title):
+        box=QGroupBox(title)
+        box.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Maximum)
+        return box,_form(box)
+
+    def entry(form,label,value="",hint="",key=None):
         field=QLineEdit(value or "")
         field.setPlaceholderText(hint)
         form.addRow(label,field)
@@ -206,7 +384,67 @@ def build_task_dialog(parent,store,task,focus=None):
             form.addRow(note)
             problems[key]=(field,note)
         return field
-    name=entry("업무명",task["title"])
+
+    def error_note(key,label,field):
+        note=QLabel()
+        note.setObjectName("task.detail.error."+key)
+        note.setAccessibleName(label+" 오류")
+        note.setStyleSheet("color:#B42318")
+        note.setWordWrap(True)
+        note.setTextFormat(Qt.TextFormat.PlainText)
+        note.hide()
+        problems[key]=(field,note)
+        return note
+
+    # ---- left column 일정
+    when_card,when=card("일정")
+    due=entry(when,"실제 마감",task["due"],"YYYY-MM-DD","due")
+    cutoff=entry(when,"명시 마감 시각",plan.get("due_time"),"HH:MM","cutoff")
+    condition=entry(when,"마감 조건",plan.get("condition"))
+    anchor=QComboBox()
+    anchor.setAccessibleName("착수 기준")
+    anchor.addItem("이 업무의 마감",None)
+    for other in store.tasks():
+        if other["id"]!=task["id"]:
+            anchor.addItem(other["title"],other["id"])
+    from .planning import PlanningStore
+    for event in PlanningStore(store).repeat_academic_events():
+        anchor.addItem(f"학사 · {event['day']} · {event['name']}", f"academic:{event['id']}")
+    legacy = plan.get("anchor_event")
+    if legacy:
+        anchor.addItem(f"이전 학사 일정 · {legacy}", f"legacy:{legacy}")
+    selected_anchor = plan.get("anchor_task")
+    if plan.get("anchor_event_id"):
+        selected_anchor = f"academic:{plan['anchor_event_id']}"
+    elif legacy:
+        selected_anchor = f"legacy:{legacy}"
+    anchor.setCurrentIndex(max(0,anchor.findData(selected_anchor)))
+    anchor.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    anchor.setMinimumContentsLength(12)
+    when.addRow("착수 기준",anchor)
+    anchor.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+    days=QSpinBox()
+    days.setRange(0,366)
+    days.setValue(plan.get("lead_days",0))
+    days.setSuffix(" 근무일 전")
+    when.addRow("권장 착수",days)
+    days.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+    reminder=entry(when,"알림 (한국 시각)",None,"YYYY-MM-DD HH:MM","reminder")
+    if task["reminder_utc"]:
+        reminder.setText(datetime.fromisoformat(task["reminder_utc"]).astimezone(kst).strftime("%Y-%m-%d %H:%M"))
+    recheck=entry(when,"대기 재확인 날짜",task["recheck_date"],"YYYY-MM-DD","recheck")
+    recheck.setAccessibleName("대기 재확인 날짜")
+    check_clock=entry(when,"재확인 시각 (한국 시각)",task.get("recheck_time"),"HH:MM · 선택","recheck_time")
+    wait_mode=QComboBox()
+    wait_mode.setAccessibleName("대기 방식")
+    wait_mode.addItems(WAIT_MODES)
+    wait_mode.setCurrentIndex(1 if auto_return_enabled(store._connection, task["id"]) else 0)
+    when.addRow("대기 방식",wait_mode)
+    wait_mode.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+    waiting_rows=[recheck,check_clock,wait_mode]
+
+    # ---- right column 내용
+    content_card,content=card("내용")
     category=QComboBox()
     category.setAccessibleName("업무 구분")
     category.addItem("미분류", "")
@@ -215,10 +453,211 @@ def build_task_dialog(parent,store,task,focus=None):
     if task["category"] and category.findData(task["category"]) < 0:
         category.addItem(task["category"] + " · 보관", task["category"])
     category.setCurrentIndex(max(0, category.findData(task["category"])))
-    form.addRow("업무 구분", category)
+    content.addRow("업무 구분", category)
+    for combo in (category,):
+        combo.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
     from .qt_board import category_legend
     category.setToolTip(category_legend(store.categories()))
-    due=entry("실제 마감",task["due"],"YYYY-MM-DD","due")
+    priority=QComboBox()
+    priority.setAccessibleName("중요도")
+    priority.addItems(IMPORTANCE_LABELS)
+    priority.setCurrentIndex(task.get("importance", plan.get("priority", 0)))
+    content.addRow("중요도",priority)
+    priority.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+    status=QComboBox()
+    status.setAccessibleName("상태")
+    status.addItems(["할 일","하는 중","기다리는 중","끝남"])
+    status.setCurrentText(task["status"])
+    content.addRow("상태",status)
+    status.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+
+    # 링크: kept apart from the memo, one row per link, validated when added
+    link_items=[dict(item) for item in task.get("links") or ()]
+    links_box=QWidget()
+    links_box.setObjectName("task.detail.links")
+    links_layout=QVBoxLayout(links_box)
+    links_layout.setContentsMargins(0,0,0,0)
+    links_layout.setSpacing(6)
+    link_rows=QVBoxLayout()
+    link_rows.setSpacing(4)
+    links_layout.addLayout(link_rows)
+    link_empty=QLabel("붙인 링크가 없습니다.")
+    link_empty.setProperty("muted",True)
+    links_layout.addWidget(link_empty)
+    link_url=QLineEdit()
+    link_url.setObjectName("task.detail.linkUrl")
+    link_url.setAccessibleName("링크 주소")
+    link_url.setPlaceholderText("https://… 링크 주소")
+    link_url.setMaxLength(2000)
+    links_layout.addWidget(link_url)
+    add_row=QHBoxLayout()
+    link_name=QLineEdit()
+    link_name.setObjectName("task.detail.linkLabel")
+    link_name.setAccessibleName("링크 이름")
+    link_name.setPlaceholderText("이름 (선택)")
+    link_name.setMaxLength(100)
+    add_row.addWidget(link_name,1)
+    link_add=button("링크 추가",lambda: add_link())
+    link_add.setObjectName("task.detail.linkAdd")
+    link_add.setAccessibleName("링크 추가")
+    add_row.addWidget(link_add)
+    links_layout.addLayout(add_row)
+    link_note=error_note("links","링크",link_url)
+    links_layout.addWidget(link_note)
+    content.addRow("링크",links_box)
+
+    def render_links():
+        while link_rows.count():
+            item=link_rows.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for index,link in enumerate(link_items):
+            row=QFrame()
+            row.setProperty("linkRow",True)
+            layout=QHBoxLayout(row)
+            layout.setContentsMargins(8,3,6,3)
+            layout.setSpacing(6)
+            text=_ElidedLabel(display_text(link))
+            text.setToolTip(link["url"] if not link["label"] else f"{link['label']}\n{link['url']}")
+            text.setObjectName("task.detail.link.text")
+            layout.addWidget(text,1)
+            for caption,action,key,danger in (("열기",lambda _=False,url=link["url"]: open_it(url),"open",False),
+                                              ("복사",lambda _=False,url=link["url"]: QApplication.clipboard().setText(url),"copy",False),
+                                              ("삭제",lambda _=False,i=index: remove_link(i),"delete",True)):
+                small=button(caption,action)
+                small.setProperty("small",True)
+                small.setProperty("danger",danger)
+                small.setObjectName("task.detail.link."+key)
+                small.setAccessibleName(f"링크 {index+1} {caption}")
+                small.setAutoDefault(False)
+                layout.addWidget(small)
+            link_rows.addWidget(row)
+        link_empty.setVisible(not link_items)
+        full=len(link_items)>=LINK_LIMIT
+        for widget in (link_url,link_name,link_add):
+            widget.setEnabled(not full)
+        link_url.setPlaceholderText(f"링크는 {LINK_LIMIT}개까지 붙일 수 있습니다." if full else "https://… 링크 주소")
+        refresh_memo_hint()
+
+    def open_it(url):
+        if not open_link(url):
+            QMessageBox.information(dialog,"링크 열기","기본 브라우저로 링크를 열지 못했습니다. 복사해서 브라우저에 붙여 넣어 보세요.")
+
+    def add_link(*_):
+        link_note.hide()
+        address,label=link_url.text(),link_name.text()
+        if not address.strip():
+            link_url.setFocus()
+            return False
+        try:
+            address=clean_url(address)
+            label=clean_label(label)
+            if any(item["url"]==address for item in link_items):
+                raise ValueError("이미 붙인 링크입니다.")
+            if len(link_items)>=LINK_LIMIT:
+                raise ValueError(f"링크는 {LINK_LIMIT}개까지 붙일 수 있습니다.")
+        except ValueError as exc:
+            link_note.setText(str(exc))
+            link_note.show()
+            link_url.setFocus()
+            return False
+        link_items.append({"url":address,"label":label})
+        link_url.clear()
+        link_name.clear()
+        render_links()
+        link_url.setFocus()
+        return True
+
+    def remove_link(index):
+        if 0<=index<len(link_items):
+            del link_items[index]
+            link_note.hide()
+            render_links()
+
+    link_url.returnPressed.connect(add_link)
+    link_name.returnPressed.connect(add_link)
+
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    memo=QPlainTextEdit(task.get("memo") or "")
+    memo.setObjectName("task.detail.memo")
+    memo.setAccessibleName("업무 메모")
+    memo.setPlaceholderText("이 업무에만 남기는 메모 (여러 줄 · 최대 2,000자). 링크는 위 링크 칸에 따로 붙이세요.")
+    memo.setMinimumHeight(150)
+    memo.setTabChangesFocus(True)
+    memo_box=QWidget()
+    memo_layout=QVBoxLayout(memo_box)
+    memo_layout.setContentsMargins(0,0,0,0)
+    memo_layout.setSpacing(4)
+    hint=QFrame()
+    hint.setObjectName("task.detail.memoLinkHint")
+    hint.setProperty("hintBar",True)
+    hint_layout=QHBoxLayout(hint)
+    hint_layout.setContentsMargins(8,3,6,3)
+    hint_text=QLabel()
+    hint_text.setTextFormat(Qt.TextFormat.PlainText)
+    hint_text.setWordWrap(True)
+    hint_layout.addWidget(hint_text,1)
+    to_links=button("링크로 옮기기",lambda: move_memo_links())
+    to_links.setObjectName("task.detail.memoToLinks")
+    to_links.setProperty("small",True)
+    to_links.setAutoDefault(False)
+    hint_layout.addWidget(to_links)
+    hint.hide()
+    memo_layout.addWidget(hint)
+    memo_layout.addWidget(memo)
+    memo_note=error_note("memo","메모",memo)
+    memo_layout.addWidget(memo_note)
+    content.addRow("메모",memo_box)
+
+    def refresh_memo_hint():
+        found=memo_urls(memo.toPlainText())
+        hint.setVisible(bool(found))
+        if found:
+            hint_text.setText(f"메모에 링크 {len(found)}개가 있습니다")
+
+    def memo_length():
+        size=len(memo.toPlainText().strip())
+        memo_note.setText(f"메모는 {MEMO_LIMIT:,}자까지 입력할 수 있습니다. (현재 {size:,}자)" if size>MEMO_LIMIT else "")
+        memo_note.setVisible(size>MEMO_LIMIT)
+        refresh_memo_hint()
+    memo.textChanged.connect(memo_length)
+
+    def move_memo_links():
+        """Only when pressed: the addresses leave the memo (the rest of it stays) and join the link list."""
+        rest,taken=split_memo(memo.toPlainText(),LINK_LIMIT-len(link_items),[item["url"] for item in link_items])
+        link_note.hide()
+        if not taken and rest==memo.toPlainText().strip():
+            link_note.setText(f"링크는 {LINK_LIMIT}개까지 붙일 수 있어 옮기지 못했습니다.")
+            link_note.show()
+            return
+        memo.setPlainText(rest)
+        link_items.extend(taken)
+        render_links()
+
+    group_row=QHBoxLayout()
+    group_chip=_chip(task.get("group_title") or "묶음 없음","" if task.get("group_id") else "muted")
+    group_chip.setObjectName("task.detail.groupChip")
+    group_row.addWidget(group_chip)
+    if task.get("group_id"):
+        from .qt_workspace_metadata import show_work_groups
+
+        see_group=button("묶음 보기",lambda: show_work_groups(dialog, store, [task["group_id"]]))
+        see_group.setObjectName("task.detail.groupView")
+        see_group.setProperty("small",True)
+        group_row.addWidget(see_group)
+    group_row.addStretch()
+    content.addRow("업무 묶음",group_row)
+
+    # ---- 더 보기 (collapsed): the rarely edited deadline fields
+    more_toggle=QToolButton()
+    more_toggle.setObjectName("task.detail.more")
+    more_toggle.setAccessibleName("더 보기")
+    more_toggle.setCheckable(True)
+    more_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+    more_card,more=card("")
+    internal=entry(more,"내부 취합 마감",plan.get("internal_due"),"YYYY-MM-DD","internal")
+    completion=entry(more,"완료 확인 문구",plan.get("completion_check"))
     annotations = []
     if label := DEADLINE_LABELS.get(task.get("deadline_source")):
         annotations.append(label + (" · 날짜·시각" if task.get("deadline_precision") == "datetime" else " · 날짜만"))
@@ -236,49 +675,43 @@ def build_task_dialog(parent,store,task,focus=None):
         evidence = QLabel(" · ".join(annotations))
         evidence.setWordWrap(True)
         evidence.setTextFormat(Qt.TextFormat.PlainText)
-        form.addRow("마감 근거", evidence)
+        evidence.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        more.addRow("마감 근거", evidence)
     from .task_recommendations import schedule_labels
 
-    from .display_text import current_day
-
-    schedule = list(schedule_labels(task, current_day()))
+    schedule = list(schedule_labels(task, today))
     if task.get("period_evidence") and task["period_evidence"] != task.get("deadline_raw"):
         schedule.append(task["period_evidence"])
     if schedule:
         plans = QLabel("\n".join(schedule))
         plans.setWordWrap(True)
         plans.setTextFormat(Qt.TextFormat.PlainText)
-        form.addRow("기간·권장 처리일", plans)
-    cutoff=entry("명시 마감 시각",plan.get("due_time"),"HH:MM","cutoff")
-    internal=entry("내부 취합 마감",plan.get("internal_due"),"YYYY-MM-DD","internal")
-    condition=entry("마감 조건",plan.get("condition"))
-    completion=entry("완료 확인 문구",plan.get("completion_check"))
-    from PySide6.QtWidgets import QPlainTextEdit
+        more.addRow("기간·권장 처리일", plans)
 
-    from .task_semantics import MEMO_LIMIT
-    memo=QPlainTextEdit(task.get("memo") or "")
-    memo.setObjectName("task.detail.memo")
-    memo.setAccessibleName("업무 메모")
-    memo.setPlaceholderText("이 업무에만 남기는 메모 (여러 줄 · 최대 2,000자). 원본 자료의 메모와는 별개입니다.")
-    memo.setFixedHeight(84)
-    memo.setTabChangesFocus(True)
-    form.addRow("메모",memo)
-    memo_note=QLabel()
-    memo_note.setObjectName("task.detail.error.memo")
-    memo_note.setAccessibleName("메모 오류")
-    memo_note.setStyleSheet("color:#B42318")
-    memo_note.setWordWrap(True)
-    memo_note.setTextFormat(Qt.TextFormat.PlainText)
-    memo_note.hide()
-    form.addRow(memo_note)
-    problems["memo"]=(memo,memo_note)
-    def memo_length():
-        size=len(memo.toPlainText().strip())
-        memo_note.setText(f"메모는 {MEMO_LIMIT:,}자까지 입력할 수 있습니다. (현재 {size:,}자)" if size>MEMO_LIMIT else "")
-        memo_note.setVisible(size>MEMO_LIMIT)
-    memo.textChanged.connect(memo_length)
+    def set_more(open_):
+        more_toggle.setText(("▾ 더 보기 · 취합 마감·완료 확인 문구·마감 근거" if open_ else "▸ 더 보기 · 취합 마감·완료 확인 문구·마감 근거"))
+        more_card.setVisible(open_)
+    more_toggle.toggled.connect(set_more)
+    set_more(False)
+
+    body=QWidget()
+    body.setObjectName("task.detail.body")
+    body_layout=QVBoxLayout(body)
+    body_layout.setContentsMargins(2,10,2,10)
+    body_layout.setSpacing(12)
+    columns=TwoColumns(when_card,content_card)
+    columns.setObjectName("task.detail.columns")
+    body_layout.addWidget(columns)
+    body_layout.addWidget(more_toggle,0,Qt.AlignmentFlag.AlignLeft)
+    body_layout.addWidget(more_card)
+    body_layout.addStretch()
+    tabs.addTab(_scrolling_tab(body),"기본")
+
+    # ---- 습관
     habits = QWidget()
-    habit_form = QFormLayout(habits)
+    habits_layout = QVBoxLayout(habits)
+    habits_layout.setContentsMargins(2,10,2,10)
+    habit_card, habit_form = card("습관 교정")
     habit_days = QSpinBox()
     habit_days.setRange(-1, 366)
     habit_days.setSpecialValueText("설정 없음")
@@ -301,68 +734,58 @@ def build_task_dialog(parent,store,task,focus=None):
 
     all_habits.clicked.connect(view_habits)
     habit_form.addRow(all_habits)
-    tabs.addTab(_scrolling_tab(habits), "습관 교정")
-    reminder=entry("알림 (한국 시각)",None,"YYYY-MM-DD HH:MM","reminder")
-    kst=timezone(timedelta(hours=9))
-    if task["reminder_utc"]:
-        reminder.setText(datetime.fromisoformat(task["reminder_utc"]).astimezone(kst).strftime("%Y-%m-%d %H:%M"))
-    priority=QComboBox()
-    priority.addItems(IMPORTANCE_LABELS)
-    priority.setCurrentIndex(task.get("importance", plan.get("priority", 0)))
-    form.addRow("중요도",priority)
-    anchor=QComboBox()
-    anchor.addItem("이 업무의 마감",None)
-    for other in store.tasks():
-        if other["id"]!=task["id"]:
-            anchor.addItem(other["title"],other["id"])
-    from .planning import PlanningStore
-    for event in PlanningStore(store).repeat_academic_events():
-        anchor.addItem(f"학사 · {event['day']} · {event['name']}", f"academic:{event['id']}")
-    legacy = plan.get("anchor_event")
-    if legacy:
-        anchor.addItem(f"이전 학사 일정 · {legacy}", f"legacy:{legacy}")
-    selected_anchor = plan.get("anchor_task")
-    if plan.get("anchor_event_id"):
-        selected_anchor = f"academic:{plan['anchor_event_id']}"
-    elif legacy:
-        selected_anchor = f"legacy:{legacy}"
-    anchor.setCurrentIndex(max(0,anchor.findData(selected_anchor)))
-    form.addRow("착수 기준",anchor)
-    days=QSpinBox()
-    days.setRange(0,366)
-    days.setValue(plan.get("lead_days",0))
-    days.setSuffix(" 근무일 전")
-    form.addRow("권장 착수",days)
-    status=QComboBox()
-    status.addItems(["할 일","하는 중","기다리는 중","끝남"])
-    status.setCurrentText(task["status"])
-    form.addRow("상태",status)
-    recheck=entry("대기 재확인 날짜",task["recheck_date"],"YYYY-MM-DD","recheck")
-    recheck.setAccessibleName("대기 재확인 날짜")
-    check_clock=entry("재확인 시각 (한국 시각)",task.get("recheck_time"),"HH:MM · 선택","recheck_time")
-    wait_mode=QComboBox()
-    wait_mode.setAccessibleName("대기 방식")
-    wait_mode.addItems(WAIT_MODES)
-    wait_mode.setCurrentIndex(1 if auto_return_enabled(store._connection, task["id"]) else 0)
-    form.addRow("대기 방식",wait_mode)
-    def update_recheck(*_):
-        waiting = status.currentText() == "기다리는 중"
-        wait_mode.setEnabled(waiting)
-        wait_mode.setVisible(waiting)
-        form.labelForField(wait_mode).setVisible(waiting)
-        recheck.setEnabled(waiting)
-        check_clock.setEnabled(waiting)
-    status.currentTextChanged.connect(update_recheck)
-    update_recheck()
+    habits_layout.addWidget(habit_card)
+    habits_layout.addStretch()
+    tabs.addTab(_scrolling_tab(habits), "습관")
+
     originals=QTabWidget()
     for src in store.linked_sources(task["id"]):
         record=store.source(src["id"])
         if record: originals.addTab(source_view(record, store),src.get("number") or f"자료 {src['id']}")
-    tabs.addTab(originals if originals.count() else QLabel("연결된 원본이 없습니다."),"연결 원본·근거")
+    tabs.addTab(originals if originals.count() else QLabel("연결된 원본이 없습니다."),"원본·근거")
+
+    # ---- live header: chips follow the fields
+    tones={"할 일":"","하는 중":"doing","기다리는 중":"waiting","끝남":"done"}
+
+    def refresh_header(*_):
+        state=status.currentText()
+        _retone(status_chip,state,tones.get(state,""))
+        _retone(category_chip,category.currentText().replace(" · 보관","") if category.currentData() else "미분류",
+                "" if category.currentData() else "muted")
+        level=priority.currentIndex()
+        _retone(importance_chip,"중요도 "+IMPORTANCE_LABELS[level],"important" if level in (1,2) else "muted")
+        text=due.text().strip()
+        try:
+            summary=schedule_with_relative(text,today,cutoff.text().strip() or None) if text else "마감 없음"
+            if text and date.fromisoformat(text):
+                pass
+        except ValueError:
+            summary="마감 날짜 확인 필요"
+        due_summary.setText(summary)
+        waiting = state == "기다리는 중"
+        for widget in waiting_rows:
+            when.setRowVisible(widget,waiting)
+    for combo in (status,category,priority):
+        combo.currentIndexChanged.connect(refresh_header)
+    for edit in (due,cutoff):
+        edit.textChanged.connect(refresh_header)
+    refresh_header()
+    render_links()
+    refresh_memo_hint()
+
+    def form_state():
+        return (name.text(),due.text(),cutoff.text(),internal.text(),condition.text(),completion.text(),reminder.text(),
+                recheck.text(),check_clock.text(),memo.toPlainText(),category.currentData(),priority.currentIndex(),
+                anchor.currentIndex(),days.value(),status.currentText(),wait_mode.currentIndex(),
+                tuple((i["url"],i["label"]) for i in link_items),habit_days.value(),habit_clock.text())
+    baseline=form_state()
+
     def save():
         for _, note in problems.values():
             note.hide()
         try:
+            if link_url.text().strip() and not add_link():  # an address typed but not added yet is not dropped silently
+                return
             instant=reminder_value(task,reminder.text())
             anchor_value=anchor.currentData()
             academic_id = int(anchor_value.split(":", 1)[1]) if isinstance(anchor_value,str) and anchor_value.startswith("academic:") else None
@@ -371,7 +794,8 @@ def build_task_dialog(parent,store,task,focus=None):
                      "completion_check":completion.text(),"priority":priority.currentIndex() if priority.currentIndex()<3 else 0,
                      "importance":priority.currentIndex(),"lead_days":days.value(),
                      "anchor_task":anchor_value if isinstance(anchor_value,int) else None,
-                     "anchor_event":legacy_name,"anchor_event_id":academic_id,"memo":memo.toPlainText()}
+                     "anchor_event":legacy_name,"anchor_event_id":academic_id,"memo":memo.toPlainText(),
+                     "links":[dict(item) for item in link_items]}
             change = check_details(task, due.text(), updated, recheck.text(), status.currentText(),
                                    check_clock.text().strip())
             if (status.currentText() == "끝남" and task["status"] != "끝남"
@@ -395,6 +819,9 @@ def build_task_dialog(parent,store,task,focus=None):
             field, note = problems[exc.field]
             note.setText(str(exc))
             note.show()
+            if exc.field in ("internal",):
+                more_toggle.setChecked(True)
+            tabs.setCurrentIndex(0)
             field.setFocus()
         except TaskChangedError as exc:
             reload_stale(str(exc))
@@ -414,6 +841,21 @@ def build_task_dialog(parent,store,task,focus=None):
         dialog.reject()
         if hasattr(owner, "detail"):
             QTimer.singleShot(0, lambda: owner.detail(task["id"]))
+    def complete_now():
+        """The header's 완료: the same path as completing from the panel (Workspace.complete, with 변경 취소)."""
+        if form_state()!=baseline and QMessageBox.question(
+                dialog, "업무 완료", "입력한 변경은 저장하지 않고 이 업무를 완료할까요?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        owner = parent.window() if parent is not None else None
+        if hasattr(owner, "complete"):
+            owner.complete(task["id"])
+        else:
+            if not confirm_completion(dialog, completion.text()) or not store.set_status(task["id"], "끝남"):
+                return
+        current = next((item for item in store.tasks() if item["id"] == task["id"]), None)
+        if current is None or current["status"] == "끝남":
+            dialog.accept()
     def cancel_task():
         from .command_store import CommandService
         from .planning import PlanningStore
@@ -448,13 +890,20 @@ def build_task_dialog(parent,store,task,focus=None):
     cancel.setObjectName("task.detail.cancelTask")
     cancel.setAccessibleName("이 업무 취소하기")
     cancel.setToolTip("업무를 목록에서 내리고 취소한 업무로 기록에 남깁니다. 업무와 원본은 지워지지 않습니다.")
-    cancel.setStyleSheet("QPushButton{color:#B42318;border-color:#E3B5AF;}QPushButton:hover{background:#FDF1EF;border-color:#B42318;}")
+    cancel.setProperty("danger",True)
+    cancel.setAutoDefault(False)
     actions.addWidget(cancel)
     actions.addStretch()
+    close_button = button("닫기", dialog.reject)
+    close_button.setObjectName("task.detail.close")
+    close_button.setAutoDefault(False)
+    actions.addWidget(close_button)
     save_button = button("변경 저장", save, True)
     save_button.setObjectName("task.detail.save")
+    save_button.setDefault(True)
     actions.addWidget(save_button)
     root.addLayout(actions)
+    dialog.task_columns = columns  # tests read the current column count
     if focus == "due":  # the right-click menu's 마감 변경…
         due.setFocus()
         due.selectAll()

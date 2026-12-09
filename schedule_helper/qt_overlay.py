@@ -586,6 +586,7 @@ class OverlayController(QObject):
         self._drawn_day: date | None = None
         self._snapshot: tuple[tuple[Any, str, str, str, int, str, str, str, str, str], ...] = ()
         self._memos: dict[Any, str] = {}  # task id -> memo, shown only as the card tooltip
+        self._linked: set[Any] = set()  # ids of tasks that have links (a 🔗 after the card title)
         self._urgent_count = 0
         self._complete_buttons: list[QCheckBox] = []
         self._alert: QWidget | None = None
@@ -2097,13 +2098,14 @@ class OverlayController(QObject):
                           str(task.get("recommended_finish") or "") if not task.get("due") else "",
                           f"{task['period_start']} ~ {task['period_end']}" if task.get("period_start") else "") for task in active)
         memos = {task["id"]: str(task.get("memo") or "") for task in active if task.get("memo")}
+        linked = {task["id"] for task in active if task.get("links")}
         urgent = sum(bool(task.get("urgent_alert")) for task in active)
         if urgent != self._urgent_count:
             self._urgent_count = urgent
             for widget in (self.header, self.body, self._count):
                 _visual_state(widget, "urgent", urgent > 0)
-        if snapshot != self._snapshot or memos != self._memos or self.today_source() != self._drawn_day:
-            self._snapshot, self._memos = snapshot, memos
+        if snapshot != self._snapshot or memos != self._memos or linked != self._linked or self.today_source() != self._drawn_day:
+            self._snapshot, self._memos, self._linked = snapshot, memos, linked
             self._draw_tasks()
         self._update_count()
 
@@ -2224,7 +2226,7 @@ class OverlayController(QObject):
         labels.setSpacing(3)
         headline = QHBoxLayout()
         headline.setSpacing(5)
-        headline.addWidget(_text(title, "taskTitle", wrap=True), 1)
+        headline.addWidget(_text(title + (" \U0001F517" if identifier in self._linked else ""), "taskTitle", wrap=True), 1)
         if priority:
             marker = _text({-1: "낮음", 1: "중요", 2: "매우 중요"}.get(priority, "일반"), "priorityMark")
             marker.setProperty("tone", "late" if priority > 1 else "normal")

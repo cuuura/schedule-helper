@@ -43,6 +43,8 @@ _LANE_COLORS = ("#91623A", "#237861", "#486C8F", "#677B72")
 _LANE_EMPTY = {"할 일": "할 일이 없습니다", "하는 중": "하는 중인 업무가 없습니다", "기다리는 중": "기다리는 업무가 없습니다",
                "끝남": "최근 7일간 완료한 업무가 없습니다"}
 _CARD_DATA_ROLE = Qt.ItemDataRole.UserRole + 1
+LINK_ROLE = Qt.ItemDataRole.UserRole + 2  # True: the task has links (a 🔗 after the card title)
+LINK_MARK = "\U0001F517"
 TASK_MIME = "application/x-schedulehelper-task"  # what a dragged board card carries: {"id": task id, "state": lane}
 
 
@@ -403,6 +405,8 @@ class BoardCards(QStyledItemDelegate):
             _rounded(painter, chip, fill, ink_color.name(), radius=7)
             _draw_text(painter, chip, chip_text, ink_color.name(), chip_font, Qt.AlignmentFlag.AlignHCenter)
             title_width = max(0, chip.x() - 6 - text.x())
+        if index.data(LINK_ROLE):
+            title += " " + LINK_MARK
         _draw_text(painter, QRect(text.x(), text.y(), title_width, 19), title, title_color, _font(option.font, 13, True))
         _draw_text(painter, QRect(text.x(), text.y() + 19, text.width(), 15), subtitle,
                    ink or _MUTED, _font(option.font, 11))
@@ -649,8 +653,9 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
         category = task.get("category") or ""
         item.setData(_CARD_DATA_ROLE, (task["title"], subtitle, accent, state, ink, category, task.get("category_color")))
         item.setData(Qt.ItemDataRole.AccessibleTextRole, task["title"])
+        item.setData(LINK_ROLE, bool(task.get("links")))
         item.setData(Qt.ItemDataRole.AccessibleDescriptionRole,
-                     f"{state}. {subtitle}. " + (f"업무 구분 {category}. " if category else "") + "업무 상세 열기.")
+                     f"{state}. {subtitle}. " + ("링크 있음. " if task.get("links") else "") + (f"업무 구분 {category}. " if category else "") + "업무 상세 열기.")
         item.setToolTip(_tooltip([task["title"], state, *([f"업무 구분 {category}"] if category else []),
                                   *subtitle.split(" · "),
                                   *([task["group_title"]] if task.get("group_title") else []),

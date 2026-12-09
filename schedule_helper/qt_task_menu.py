@@ -145,6 +145,30 @@ def move_task(host, ident, target):
     return True
 
 
+def open_task_link(host, link):
+    from .qt_details import open_link
+
+    if not open_link(link["url"]):
+        QMessageBox.information(host, "링크 열기", "기본 브라우저로 링크를 열지 못했습니다.")
+
+
+def add_link_actions(menu, task, host):
+    """링크 열기 for a task with links: one action, or a submenu listing every link."""
+    links = task.get("links") or ()
+    if len(links) == 1:
+        link = links[0]
+        action = menu.addAction("링크 열기", lambda link=link: open_task_link(host, link))
+        action.setToolTip(link["label"] or link["url"])
+        action.setObjectName("task.menu.links")
+    elif links:
+        sub = menu.addMenu("링크 열기")
+        sub.setObjectName("task.menu.links")
+        for link in links:
+            caption = link["label"] or link["url"]
+            sub.addAction(caption if len(caption) <= 60 else caption[:59] + "…",
+                          lambda link=link: open_task_link(host, link)).setToolTip(link["url"])
+
+
 def build_menu(host, ident, parent=None):
     """The menu for one task, with only the items valid for its state; None when the task is gone."""
     task = _task(host.store, ident)
@@ -157,6 +181,7 @@ def build_menu(host, ident, parent=None):
     opener = menu.addAction("상세 열기", lambda: host.detail(ident))
     opener.setObjectName("task.menu.open")
     menu.setDefaultAction(opener)
+    add_link_actions(menu, task, host)
     menu.addSeparator()
     if closed:
         menu.addAction("완료 취소", lambda: save_changes(host, ident, status="할 일")).setObjectName("task.menu.reopen")

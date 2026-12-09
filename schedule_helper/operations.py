@@ -98,6 +98,12 @@ def check_details(original, due, details, recheck, status, recheck_time):
             clean_memo(details["memo"])
         except ValueError as error:
             raise FieldError("memo", str(error)) from None
+    if "links" in details:
+        from .task_links import clean_links
+        try:
+            clean_links(details["links"])
+        except ValueError as error:
+            raise FieldError("links", str(error)) from None
     if (status or original["status"]) == "기다리는 중":
         if not field_day(recheck, "recheck", "재확인 날짜"):
             raise FieldError("recheck", "기다리는 중 상태에는 재확인 날짜가 필요합니다.")
@@ -149,6 +155,10 @@ def _unchanged(store, original, title, due, cutoff, internal, details, category,
     if "memo" in details:
         from .task_semantics import clean_memo
         if clean_memo(details["memo"]) != (original.get("memo") or ""):
+            return False
+    if "links" in details:
+        from .task_links import clean_links
+        if clean_links(details["links"]) != clean_links(original.get("links")):
             return False
     return details.get("importance", original.get("importance")) == original.get("importance")
 
@@ -228,6 +238,9 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
         if "memo" in details:
             from .task_semantics import save_memo
             save_memo(db, task_id, details["memo"])
+        if "links" in details:
+            from .task_links import save_links
+            save_links(db, task_id, details["links"])
         db.execute("INSERT INTO task_history(task_id,title,event,at_utc) VALUES(?,?,?,?)",
                    (task_id,title,event,_utc_now()))
         return record_task_change(db, task_id, before, actor)

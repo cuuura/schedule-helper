@@ -35,11 +35,13 @@ def task_semantics_query(db):
     deadline = has_table(db, "task_deadline_data")
     importance = has_table(db, "task_importance")
     memo = has_table(db, "task_memo")
+    links = has_table(db, "task_links")
     schedule, schedule_join = select_task_schedule(db)
     joins = (
         (" LEFT JOIN task_deadline_data dd ON dd.task_id=t.id" if deadline else "") +
         (" LEFT JOIN task_importance tii ON tii.task_id=t.id" if importance else "") +
-        (" LEFT JOIN task_memo tm ON tm.task_id=t.id" if memo else "") + schedule_join
+        (" LEFT JOIN task_memo tm ON tm.task_id=t.id" if memo else "") +
+        (" LEFT JOIN task_links tl ON tl.task_id=t.id" if links else "") + schedule_join
     )
     rule = "EXISTS(SELECT 1 FROM recurrence_occurrences ro WHERE ro.task_id=t.id)"
     if has_table(db, "recurrence_slots"):
@@ -50,6 +52,7 @@ def task_semantics_query(db):
     precision = ("CASE WHEN tr.period_start IS NOT NULL AND tr.period_end IS NOT NULL THEN 'period' ELSE 'undetermined' END"
                  if schedule_join else "'undetermined'")
     fields = (f"{source} AS deadline_source, {importance_value} AS importance, {'tm.memo' if memo else 'NULL'} AS memo, "
+              f"{'tl.links' if links else 'NULL'} AS links_json, "
               f"CASE WHEN d.due_date IS NULL THEN {precision} WHEN p.due_time IS NULL THEN 'date' ELSE 'datetime' END AS deadline_precision, " +
               ("dd.raw_expression AS deadline_raw,dd.estimated_due,dd.estimate_status" if deadline else
                "NULL AS deadline_raw,NULL AS estimated_due,NULL AS estimate_status") + f",{schedule}")
