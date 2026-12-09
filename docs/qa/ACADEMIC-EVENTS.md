@@ -70,3 +70,41 @@
 - `academic_calendar.display_settings()`: `academic_display_v1`(색·표시 위치·패널 모드)을 읽는다. P4가 설정 화면과 패널 한 줄(`status_line`의 "오늘 진행 중" 규칙, 종류 4개 기본)을 붙인다.
 - `academic_events.preparation_day`·`lead_workdays`: P6의 준비 업무 대화상자가 쓴다(지금은 MCP `add_task`가 쓴다).
 - 이름 기준 반복 규칙 연결, 근무일 예외 적용, 일정 이동 시 마감 검토 확장은 P6. 기존 업무 77건 정리(`move_tasks_to_academic_events`)는 P7(사용자 결정 보류).
+
+## 실행 기록
+
+### 2026-12-10 · 브랜치 `claude/academic-p1p3` (main 4ae52b1 = RC65 기준, RC66은 아직 main에 없음)
+
+환경: Windows 11, 표준 Python 3.12.10(`py312direct`, venv 없음), LOCALAPPDATA·APPDATA는 임시 폴더, faulthandler 켬. 모달 창은 가짜로 바꿈. 캡처는 `widget.grab()`만(실제 글꼴을 쓰려고 `QT_QPA_PLATFORM=windows`로 실행).
+
+**단계별 자동 시험(처음 통과한 때의 개수)**
+
+| 파일 | 개수 | 결과 |
+|---|---|---|
+| `tests/test_academic_events.py` (P1) | 26 | 통과 |
+| `tests/test_mcp_academic.py` (P2) | 25 | 통과 |
+| `tests/test_academic_views.py` (P3) | 26 | 통과 |
+| 고친 기존 시험: `test_mcp_server`(도구 15→19개) 82, `test_planning`(학사 칩 식별자) 17, `test_views_boards`(그룹 이름 "학사 일정") 11 | 110 | 통과 |
+
+시험을 고친 곳과 이유: 도구 목록 15→19개(새 도구), `calendar_entries`의 하루짜리 학사 칩 식별자가 `None`에서 `"academic:<번호>"`(클릭하면 그 날 팝업, 설계 3.2), 브리핑 그룹 "오늘 학사 일정"→"학사 일정"(설계 3.5). 그 밖의 기존 시험은 바꾸지 않았다. 처음 돌렸을 때 C# 원본 파일을 "이관 없이 읽는다"는 기존 시험 2건(`test_desktop_store`, `test_working_database`)이 깨져, 비제품 열기에서는 열을 더하지 않고 학사 일정 기능이 처음 닿을 때 더하도록 고쳤다(AE-03).
+
+**처음에 실패했다가 고친 것(시험이 잡음)**
+- 준비 업무를 AI가 등록하면 등록과 묶음이 변경 기록 2건이 되어 `undo_last`가 "이후 변경"으로 막혔다 → 한 번의 등록 안에서 묶음을 저장(`DesktopStore._manual_extras(academic=)`)하도록 고침.
+- 준비 업무 등록의 되돌리기가 `task_academic_anchors` 외래 키에 막혔다 → 등록 되돌리기에서 묶음 행을 먼저 지움(`command_store._restore_entity`).
+- 달력 띠의 칸 사이 이음새(둥근 사각형과 사각형을 합친 윤곽의 가는 틈)를 캡처에서 발견해 모서리별 윤곽으로 다시 그림.
+- 띠 첫 구현은 캡처 글꼴이 없어(offscreen) 글자를 볼 수 없었다 → `windows` 플랫폼으로 다시 캡처.
+
+**이관 시험(AE-01~03):** 열이 `name, day`뿐인 DB 두 건(번호 표 있음)에서 열 7개가 더해지고 기존 행·번호가 보존되며, 이관 직전 스냅샷에는 새 열이 없고, 두 번째 열기는 스냅샷도 변화도 없다. 예전 앱이 `INSERT OR IGNORE INTO academic_events(name,day)`로 쓴 행은 기본값(`기타`, `manual`)으로 읽힌다. C# v0.7.1 원본은 열기만으로는 바뀌지 않는다(바이트 동일 시험 통과).
+
+**실제 AI(AE-33): Claude Code 2.1.311, 임시 DB(업무 3건), 임시 비 git 폴더, `claude -p --mcp-config … --strict-mcp-config --allowedTools "mcp__schedule-helper__*" "WebFetch"`**
+- 프롬프트: "https://plus.cnu.ac.kr/_prog/academic_calendar/?site_dvs_cd=kr&menu_dvs_cd=05020101 학사일정 등록해줘". 이 환경에서 페이지를 실제로 가져왔다(WebFetch, HTTP 200, 46,913자). 저장한 발췌문을 대신 쓰지 않았다.
+- 1차: AI는 `add_task(s)`가 아니라 `add_academic_events`를 한 번 불렀다. 73항목 → **추가 53건 · 건너뜀 20건(법정 공휴일: 신정, 설날, 대체공휴일, 3·1절, 노동절, 어린이날, 부처님오신날, 현충일, 제헌절 …) · 충돌 0건**. DB: 학사 일정 53건(기간 29건, 하루짜리 24건, 모두 `origin=agent`, 출처 주소 53건), 종류 분포 학기·방학 8 / 성적·시험 4 / 수강·등록 25 / 행사 3 / 기타 12 / 공휴일·휴업 1(개교기념일 5/25는 법정 공휴일이 아니라 저장), **열린 업무 3건 그대로**, 묶음 1개. 결과 요약에서 AI가 건수·기간·건너뜀 이유·연도 기준을 사용자에게 알렸다.
+- 관찰: AI가 "같은 해에 같은 이름은 충돌"이라는 도구 설명을 읽고 1학기·2학기에 반복되는 이름 12건에 "제1학기/제2학기"를 붙여 보냈다(한 호출에 함께 보내면 충돌이 아닌데도). 설명에 "한 호출에 함께 보내면 별개의 일정이라 이름을 바꿀 필요가 없다"를 더한 뒤 같은 요청을 새 DB에 다시 했더니 같은 건수(53/20/0)에 이름이 페이지 그대로 들어갔다(2차).
+- "방금 거 되돌려줘"(새 세션): AI가 `undo_last`만 불렀다. 학사 일정 53건이 모두 사라지고(결과의 "되돌린 학사 일정" 목록과 "앱의 학사 일정은 지금 모두 0건"을 사용자에게 전달, 1분 전 변경이라고 밝힘), 업무 3건은 그대로, 묶음 상태는 `undone`.
+- 미검증: Codex CLI, Claude Desktop, ChatGPT 앱에서의 호출.
+
+**캡처(`C:\Users\agent\AppData\Local\Temp\claude\C--Users-agent-work\bd3275ad-77e1-547e-9280-7d5a8d96fbd3\scratchpad\academic_p1p3\`)** — 기준일 2026-12-07, 합성 업무 8건과 학사 일정 7건(겹치는 기간 4개 포함):
+`01-calendar-month-normal.png`(1280×860, 띠 14px), `01b-calendar-grid-normal.png`, `02-calendar-month-small-window.png`(900×600), `02b-calendar-month-tiny-window.png`(760×520, 칸 60px: 4px 색 줄), `03-calendar-week.png`, `04-dashboard-line.png`, `05-day-popup.png`, `05b-day-popup-chips.png`, `06-briefing.png`, `07-calendar-filtered-events-stay.png`(검색어로 업무만 걸러지고 학사 일정은 그대로), 그리고 실제 Claude Code가 등록한 53건을 넣은 `08-real-2027-03.png`, `09-real-2027-08.png`, `10-real-2027-02.png`.
+확인한 것: 띠가 주 줄마다 이어지고 월요일·시작일에 이름, 이어짐 꺾쇠, 2행 제한과 +N, 띠 아래로 내려간 칩, 종류 색과 업무 칩(남색·녹색·보라)의 구분, 통합 현황 줄, 팝업의 "학사 일정"·"업무" 소제목, 브리핑 그룹.
+
+**Windows 도구:** `python -m windows_python.smoke <tmp>` 통과("agent notice and undo" 포함), `python -m windows_python.verify_workspace_reset <빈 tmp> seed` 통과(학사 일정 2건을 시드에 더해 초기화 전후·복원 개수 비교에 넣음), `tests/test_packaged_smoke_strings.py` 12건 통과. `placement_smoke`는 지시대로 건너뜀.

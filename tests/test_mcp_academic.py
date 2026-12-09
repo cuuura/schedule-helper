@@ -42,6 +42,7 @@ class InstructionTests(AcademicToolBase):
         tools = {tool["name"]: tool for tool in self.rpc("tools/list")["result"]["tools"]}
         self.assertIn("add_academic_events", tools["add_task"]["description"])
         self.assertIn("add_academic_events", tools["add_tasks"]["description"])
+        self.assertIn("한 호출에 함께 보내면 별개의 일정이라 충돌이 아니니", tools["add_academic_events"]["description"])  # a live AI renamed repeats without it
         self.assertEqual(tools["add_academic_events"]["inputSchema"]["properties"]["events"]["maxItems"], 120)
         self.assertEqual(tools["add_academic_events"]["inputSchema"]["properties"]["events"]["items"]["properties"]["kind"]["enum"],
                          ["학기·방학", "공휴일·휴업", "수강·등록", "성적·시험", "행사", "기타"])
