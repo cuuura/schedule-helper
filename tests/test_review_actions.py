@@ -323,16 +323,19 @@ class ReviewActionTests(unittest.TestCase):
         item.setData(Qt.ItemDataRole.UserRole, ident)
         return item
 
-    def test_board_cards_offer_the_wait_menu_except_finished_lane(self):
+    def test_board_cards_offer_the_task_menu_and_only_unfinished_ones_the_wait_item(self):
         from PySide6.QtCore import Qt
         self.store.add_manual("메뉴 시험")
         window = self.open_window()
         nav_action(window, "board").trigger()
         self.app.processEvents()
         lanes = window._dashboard_board_rows
-        for state in ("할 일", "하는 중", "기다리는 중"):
+        for state in ("할 일", "하는 중", "기다리는 중", "끝남"):  # the shared task menu (tests/test_task_context_menu.py)
             self.assertEqual(lanes[state].contextMenuPolicy(), Qt.ContextMenuPolicy.CustomContextMenu, state)
-        self.assertNotEqual(lanes["끝남"].contextMenuPolicy(), Qt.ContextMenuPolicy.CustomContextMenu)
+        from schedule_helper.qt_task_menu import build_menu
+
+        open_id = lanes["할 일"].item(0).data(Qt.ItemDataRole.UserRole)
+        self.assertIn("task.menu.wait", [a.objectName() for a in build_menu(window, open_id).actions()])
     # wait_task keeps what 업무를 대기로 전환… offered ------------------------------------------------------------
     def test_wait_task_offers_auto_return_and_records_prior_state(self):
         task = self.store.add_manual("자료 도착 대기")

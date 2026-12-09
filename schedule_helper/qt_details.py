@@ -153,7 +153,7 @@ def _save_source_file(parent, store, source_id, item, name):
         QMessageBox.information(parent, "원본 사본 저장", str(error))
 
 
-def show_task(parent,store,task):
+def show_task(parent,store,task,focus=None):
     from .task_semantics import DEADLINE_LABELS, IMPORTANCE_LABELS
 
     dialog=QDialog(parent)
@@ -398,4 +398,7 @@ def show_task(parent,store,task):
     actions.addStretch()
     actions.addWidget(button("변경 저장", save, True))
     root.addLayout(actions)
+    if focus == "due":  # the right-click menu's 마감 변경…
+        due.setFocus()
+        due.selectAll()
     return dialog.exec()

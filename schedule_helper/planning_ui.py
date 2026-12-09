@@ -360,6 +360,8 @@ class PlanningPanel(QWidget):
         layout.addWidget(self.records_note)
         self.records = _table(["종류", "제목", "내용", "시각 (한국 시각)"], "업무 기록 검색과 보고")
         self.records.cellDoubleClicked.connect(self._open_record)
+        from .qt_task_menu import install as install_task_menu
+        install_task_menu(self.records, self._menu_host, self._record_task)
         layout.addWidget(self.records, 1)
         self.archive_view = QWidget()
         self.archive_view.setObjectName("records.archiveView")
@@ -902,6 +904,20 @@ class PlanningPanel(QWidget):
                 self.search_category.addItem(name, name)
             self.search_category.setCurrentIndex(max(0, self.search_category.findData(selected)))
         return names
+
+    def _menu_host(self):
+        window = self.window()
+        return window if hasattr(window, "complete") and hasattr(window, "wait_task") else None
+
+    def _record_task(self, index):
+        """The task id of a search-result row (task and record rows only; changes and sources have no task menu)."""
+        item = self.records.item(index.row(), 0)
+        row = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if not isinstance(row, dict) or "transaction" in row:
+            return None
+        if row.get("kind") in ("업무", "기록"):  # 업무 자료 검색
+            return row.get("id")
+        return row.get("task_id") if "event" in row else None  # 업무 기록
 
     def _open_record(self, *_):
         item = _selected(self.records)

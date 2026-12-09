@@ -343,6 +343,8 @@ class Workspace(QMainWindow):
         self.entries.setItemDelegate(WorkListDelegate(self.entries))
         self.entries.setUniformItemSizes(False)
         self.entries.itemActivated.connect(self.open_row)
+        from .qt_task_menu import install as install_task_menu
+        install_task_menu(self.entries, self, lambda index: index.data(Qt.UserRole) if isinstance(index.data(Qt.UserRole), int) else None)
         self.day_notice = button("오늘이 바뀌었습니다 · 오늘로 이동", self.go_today)
         self.day_notice.setObjectName("daily.todayChanged")
         self.day_notice.setAccessibleName("오늘이 바뀌었습니다. 오늘로 이동")
@@ -1123,6 +1125,7 @@ class Workspace(QMainWindow):
 
     def draw_board(self, tasks, overdue):
         from .qt_board import make_lane
+        from .qt_task_menu import install as install_task_menu
 
         current = today()
         earliest = current - timedelta(days=6)
@@ -1145,7 +1148,7 @@ class Workspace(QMainWindow):
             else:
                 group = board_order(group, set(overdue), current)
             pane, rows = make_lane(state, group, current, KST, self.task_selection, self.select_task, self.detail, overdue=overdue,
-                                   wait=self.wait_task)
+                                   wait=self.wait_task, context=lambda view: install_task_menu(view, self))
             self._dashboard_board_rows[state] = rows
             self.board_grid.addWidget(pane, 1)
         self.board_grid.activate()
