@@ -1,6 +1,15 @@
 import sys
 
 
+def _crash_log(kind):
+    try:
+        from schedule_helper import crash_log
+
+        crash_log.install(kind)  # native fault dump + Python hooks, own files per process; never raises
+    except Exception:
+        pass
+
+
 def run():
     if sys.argv[1:] == ["--local-pdf-worker"]:
         from schedule_helper._pdf_worker import main
@@ -9,6 +18,7 @@ def run():
 
         return main(sys.argv[2])
     elif sys.argv[1:2] == ["--mcp"]:
+        _crash_log("mcp")
         from schedule_helper.mcp_server import main
 
         return main(sys.argv[2:])
@@ -18,6 +28,7 @@ def run():
 
         return main_unregister()
     else:
+        _crash_log("gui")
         from schedule_helper.desktop import main
     return main()
 
