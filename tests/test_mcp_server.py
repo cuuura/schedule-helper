@@ -156,8 +156,9 @@ class ProtocolTests(Base):
     def test_tool_list_is_strict_and_in_korean(self):
         tools = {tool["name"]: tool for tool in self.rpc("tools/list")["result"]["tools"]}
         self.assertEqual(set(tools), {"today_briefing", "list_tasks", "get_task", "add_task", "add_tasks", "update_task", "set_status",
-                                      "list_categories", "set_categories", "undo_last", "list_inbox", "read_inbox_item", "file_inbox_item"})
-        self.assertEqual(len(TOOLS), 13)
+                                      "list_categories", "set_categories", "list_habits", "set_habits", "undo_last", "list_inbox",
+                                      "read_inbox_item", "file_inbox_item"})
+        self.assertEqual(len(TOOLS), 15)
         self.assertNotIn("delete_task", tools)
         self.assertNotIn("delete_category", tools)
 
@@ -534,11 +535,14 @@ class HabitTests(Base):
         with closing(sqlite3.connect(self.path)) as db:
             return db.execute("SELECT task_id,start_days,clock FROM work_habit_task_defaults ORDER BY task_id").fetchall()
 
-    def test_habits_are_exposed_read_only_in_the_briefing(self):
-        habits = self.data("today_briefing")["habits"]
-        self.assertIn({"when_text_contains": "공문", "kind": "업무 구분", "effect": "분류 학사/학생/교무"}, habits)
-        self.assertEqual(len(habits), 3)
-        self.assertIn("habits", self.rpc("initialize")["result"]["instructions"])
+    def test_habits_are_listed_by_list_habits_and_the_briefing_stays_small(self):
+        self.assertNotIn("habits", self.data("today_briefing"))
+        habits = self.data("list_habits")["habits"]
+        self.assertEqual({(h["kind"], h["contains"], h["value"], h["priority"], h["enabled"]) for h in habits},
+                         {("category", "공문", "학사/학생/교무", 0, True), ("reminder_start", "공문", "3", 0, True),
+                          ("default_clock", "공문", "09:00", 0, True)})
+        self.assertTrue(all(isinstance(h["id"], int) for h in habits))
+        self.assertIn("list_habits", self.rpc("initialize")["result"]["instructions"])
 
     def test_omitted_fields_get_the_habit_and_the_result_says_which(self):
         text = self.ok("add_task", title="공문 회신", due="2026-12-18")
@@ -583,6 +587,84 @@ class HabitTests(Base):
         self.ok("undo_last")
         self.assertEqual(self.tasks(), [])
         self.assertEqual(self.defaults(), [])
+
+
+class HabitToolTests(Base):
+    """list_habits / set_habits: the AI manages habits like categories; one call is one batch that undo_last reverts."""
+
+    def habits(self):
+        return self.data("list_habits")["habits"]
+
+    def test_create_apply_and_undo_a_habit_from_one_sentence(self):
+        text = self.ok("set_habits", add=[{"kind": "category", "contains": "공문", "value": "시설/서무"}])
+        self.assertIn("추가", text)
+        self.assertIn("분류 시설/서무", text)
+        self.assertEqual(self.refreshes, [1])
+        self.assertEqual([(h["contains"], h["value"]) for h in self.habits()], [("공문", "시설/서무")])
+        self.assertIn("분류 시설/서무 적용", self.ok("add_task", title="[공문] 서버 점검 안내"))
+        self.assertEqual(self.tasks()[0]["category"], "시설/서무")
+        self.ok("undo_last")  # reverts the task registration first
+        self.assertEqual(self.tasks(), [])
+        self.assertIn("습관", self.ok("undo_last"))
+        self.assertFalse(self.habits()[0]["enabled"])  # a habit just created is stopped again
+        self.assertNotIn("습관 '", self.ok("add_task", title="[공문] 다음 안내"))
+
+    def test_one_call_is_one_batch_for_add_update_and_disable(self):
+        self.ok("set_habits", add=[{"kind": "category", "contains": "공문", "value": "시설/서무"},
+                                   {"kind": "reminder_start", "contains": "공문", "value": "3"},
+                                   {"kind": "default_clock", "contains": "공문", "value": "09:00", "priority": 5}])
+        first, second, third = self.habits()
+        self.assertEqual(third["priority"], 5)
+        text = self.ok("set_habits", update=[{"id": first["id"], "value": "사업/예산"}, {"id": second["id"], "value": "7", "priority": 2}],
+                       disable=[third["id"]])
+        self.assertIn("수정", text)
+        self.assertIn("사용 중지", text)
+        now = {h["id"]: h for h in self.habits()}
+        self.assertEqual((now[first["id"]]["value"], now[second["id"]]["value"], now[second["id"]]["priority"],
+                          now[third["id"]]["enabled"]), ("사업/예산", "7", 2, False))
+        self.ok("undo_last")
+        back = {h["id"]: h for h in self.habits()}
+        self.assertEqual((back[first["id"]]["value"], back[second["id"]]["value"], back[second["id"]]["priority"],
+                          back[third["id"]]["enabled"]), ("시설/서무", "3", 0, True))
+        self.ok("undo_last")
+        self.assertEqual([h["enabled"] for h in self.habits()], [False, False, False])
+
+    def test_invalid_input_changes_nothing_and_explains(self):
+        self.ok("set_habits", add=[{"kind": "category", "contains": "공문", "value": "시설/서무"}])
+        self.refreshes.clear()
+        self.fails("set_habits", "없는 업무 구분", add=[{"kind": "category", "contains": "x", "value": "없는 구분"}])
+        self.fails("set_habits", "0~366", add=[{"kind": "reminder_start", "contains": "x", "value": "400"}])
+        self.fails("set_habits", "HH:MM", add=[{"kind": "default_clock", "contains": "x", "value": "9시"}])
+        self.fails("set_habits", "contains가 비어", add=[{"kind": "category", "contains": "  ", "value": "시설/서무"}])
+        self.fails("set_habits", "다른 값의 습관", add=[{"kind": "category", "contains": "공문", "value": "사업/예산"}])
+        self.fails("set_habits", "이미 사용하고 있습니다", add=[{"kind": "category", "contains": "공문", "value": "시설/서무"}])
+        self.fails("set_habits", "없는 습관", update=[{"id": 99, "value": "1"}])
+        self.fails("set_habits", "list_habits", disable=[99])
+        self.fails("set_habits", "add, update, disable 중 하나")
+        self.fails("set_habits", "다음 중 하나여야", add=[{"kind": "split", "contains": "x", "value": "combine"}])
+        # a failing item rolls the whole call back
+        self.fails("set_habits", "없는 업무 구분", add=[{"kind": "reminder_start", "contains": "정산", "value": "2"},
+                                                     {"kind": "category", "contains": "정산", "value": "없는 구분"}])
+        self.assertEqual(len(self.habits()), 1)
+        self.assertEqual(self.refreshes, [])
+        self.ok("undo_last")
+        self.fails("set_habits", "이미 사용하지 않는", disable=[self.habits()[0]["id"]])
+
+    def test_equal_priority_conflict_is_not_applied_and_higher_priority_wins(self):
+        self.ok("set_habits", add=[{"kind": "category", "contains": "공문", "value": "시설/서무"},
+                                   {"kind": "category", "contains": "점검", "value": "사업/예산"}])
+        self.assertNotIn("습관 '", self.ok("add_task", title="공문 점검"))  # same priority, different effects
+        self.ok("set_habits", update=[{"id": self.habits()[1]["id"], "priority": 10}])
+        self.assertIn("분류 사업/예산", self.ok("add_task", title="공문 점검 2"))
+
+    def test_legacy_split_rows_are_listed_but_only_stoppable(self):
+        with DesktopStore(self.path, product_profile=True) as store:
+            old = store.save_habit("split", "정산", "combine")
+        listed = self.habits()[0]
+        self.assertEqual((listed["kind"], listed["legacy"]), ("split", "업무 분리 (현재 사용 안 함)"))
+        self.fails("set_habits", "사용 중지", update=[{"id": old, "value": "separate"}])
+        self.ok("set_habits", disable=[old])
+        self.assertFalse(self.habits()[0]["enabled"])
 
 
 class LegacyMigrationTests(Base):
@@ -787,7 +869,7 @@ class CategoryToolTests(Base):
         with DesktopStore(self.path, product_profile=True) as store:
             self.assertEqual(store.get_setting("notification_category:공통개발/유지보수"), "2")
             self.assertIsNone(store.get_setting("notification_category:학사/학생/교무"))
-        self.assertEqual(self.data("today_briefing")["habits"][0]["effect"], "분류 공통개발/유지보수")
+        self.assertEqual(next(h for h in self.data("list_habits")["habits"] if h["kind"] == "category")["value"], "공통개발/유지보수")
         self.assertEqual(next(c for c in self.data("list_categories")["categories"] if c["name"] == "공통개발/유지보수")["open_tasks"], 1)
 
     def test_a_removed_category_with_open_tasks_is_refused_with_counts_and_changes_nothing(self):

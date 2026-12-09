@@ -36,13 +36,14 @@ INSTRUCTIONS = (
     "사용자가 '방금 한 변경 되돌려줘'처럼 말하면, 이전 대화(다른 AI 앱 포함)에서 한 변경이어도 이 서버의 undo_last를 바로 호출하세요(코드 저장소의 git 작업이 아닙니다). "
     "사용자의 빠른 입력함 정리 요청에는 list_inbox, read_inbox_item, file_inbox_item을 쓰세요. "
     "예전 앱 안 AI 분석이 남긴 항목은 read_inbox_item의 previous_ai_proposals에 이전 제안이 있으니 참고만 하고 원문을 보고 직접 판단하세요. "
-    "사용자의 업무 습관(today_briefing의 habits)은 서버가 등록 때 자동으로 적용합니다: 분류(category)를 생략하면 습관의 분류가, "
+    "사용자의 업무 습관(자동 채움 규칙, list_habits로 봄)은 서버가 등록 때 자동으로 적용합니다: 분류(category)를 생략하면 습관의 분류가, "
     "알림 시작일과 기본 알림 시각이 있으면 알림 기본값이 들어갑니다. 습관과 다르게 하려면 category를 직접 지정하세요. "
-    "결과의 [습관 …]은 적용된 습관입니다. "
+    "결과의 [습관 …]은 적용된 습관입니다. 사용자가 '공문이 들어가면 학사로 분류해줘'처럼 규칙을 말하면 set_habits로 습관을 만드세요"
+    "(제목·원문에 글자가 들어 있으면 분류나 알림 기본값을 자동으로 정하는 규칙). 목록은 list_habits로 먼저 확인하고, 습관 변경도 undo_last로 되돌립니다. "
     "업무 구분(분류) 목록은 list_categories로 보고 set_categories로 바꿉니다(이름 변경·합치기는 rename). add_task, update_task의 category는 list_categories에 있는 이름만 받으며, "
     "없는 이름을 주면 서버가 거절하고 가능한 목록을 알려 줍니다(몰래 새 구분을 만들지 않습니다). 구분 목록 변경도 undo_last로 되돌립니다. "
     "업무 비서는 이 PC에 설치된 앱이라 웹 주소가 없습니다. 이 도구들로 할 수 없는 일(알림, 백업, 습관 편집 등)은 웹앱 주소를 묻지 말고 "
-    "사용자에게 앱의 메뉴 위치를 안내하세요(예: 업무 구분의 색·표시는 설정 › 업무 구분, 습관은 설정 › 업무 습관)."
+    "사용자에게 앱의 메뉴 위치를 안내하세요(예: 업무 구분의 색·표시는 설정 › 업무 구분, 습관의 우선순위 편집은 설정 › 업무 습관)."
 )
 
 
@@ -71,6 +72,22 @@ _RENAME = {
     "properties": {"from": {"type": "string", "description": "지금 있는 구분 이름. categories에는 없어야 함."},
                    "to": {"type": "string", "description": "새 이름. categories에 있어야 함. 이미 있는 구분이면 그쪽으로 업무가 합쳐짐."}},
 }
+_HABIT_KINDS = ["category", "reminder_start", "default_clock"]
+_HABIT_VALUE = {"type": "string", "maxLength": 100,
+                "description": "kind가 category면 업무 구분 이름(list_categories에 있는 것), reminder_start면 마감 며칠 전부터 알릴지 숫자(예: '3'), "
+                               "default_clock이면 기본 알림 시각 HH:MM."}
+_HABIT_CONTAINS = {"type": "string", "maxLength": 100, "description": "업무 제목이나 원문에 이 글자가 들어 있으면 적용(예: '공문')."}
+_HABIT_PRIORITY = {"type": "integer", "description": "우선순위 0~100(기본 0). 같은 종류의 습관이 여럿 맞으면 높은 쪽이 이깁니다."}
+_NEW_HABIT = {
+    "type": "object", "additionalProperties": False, "required": ["kind", "contains", "value"],
+    "properties": {"kind": {"type": "string", "enum": _HABIT_KINDS}, "contains": _HABIT_CONTAINS, "value": _HABIT_VALUE,
+                   "priority": _HABIT_PRIORITY},
+}
+_HABIT_UPDATE = {
+    "type": "object", "additionalProperties": False, "required": ["id"],
+    "properties": {"id": {"type": "integer", "description": "list_habits의 id."}, "contains": _HABIT_CONTAINS, "value": _HABIT_VALUE,
+                   "priority": _HABIT_PRIORITY, "enabled": {"type": "boolean", "description": "false면 사용 중지, true면 다시 사용."}},
+}
 _FILED_TASK = {**_NEW_TASK, "properties": {key: value for key, value in _NEW_TASK["properties"].items() if key != "source_text"}}
 
 
@@ -86,8 +103,7 @@ def _tool(name, description, schema, **annotations):
 
 
 TOOLS = [
-    _tool("today_briefing", "오늘 날짜(한국 시간)와 요일, 기한이 지난 미완료 업무, 오늘 마감, 이번 주(내일~일요일) 마감 업무, 선택 가능한 분류 목록, "
-          "사용자의 업무 습관(habits, 읽기 전용: 어떤 글자가 있으면 분류·알림이 어떻게 자동 적용되는지)을 돌려줍니다. "
+    _tool("today_briefing", "오늘 날짜(한국 시간)와 요일, 기한이 지난 미완료 업무, 오늘 마감, 이번 주(내일~일요일) 마감 업무, 선택 가능한 분류 목록을 돌려줍니다(업무 습관은 list_habits). "
           "날짜를 계산해야 할 때 가장 먼저 부르세요.", _schema(), readOnlyHint=True),
     _tool("list_tasks", "업무 목록을 돌려줍니다. status를 생략하면 완료되지 않은 업무만 나옵니다. status는 할 일, 하는 중, 기다리는 중, 완료, 전체 중 하나입니다. "
           "due_from, due_to(YYYY-MM-DD)로 마감 범위를, query로 제목·분류·메모 검색어를 좁힐 수 있습니다.",
@@ -117,7 +133,23 @@ TOOLS = [
           "한 번 호출은 undo_last 한 번으로 되돌릴 수 있습니다(이동한 업무 포함). 결과에 무엇이 새로 생기고 사라지는지 나오니 사용자에게 알려 주세요. 최대 30개, 이름은 100자까지.",
           _schema({"categories": {"type": "array", "minItems": 1, "maxItems": 30, "items": {"type": "string", "maxLength": 100}},
                    "rename": {"type": "array", "maxItems": 30, "items": _RENAME}}, ["categories"]), destructiveHint=True),
-    _tool("undo_last", "이 도구들로 마지막에 한 변경(등록, 수정, 상태 변경, 업무 구분 목록 변경 한 번의 호출)을 되돌립니다. 대화나 AI 앱이 바뀌어도 서버에 기록된 마지막 AI 변경을 되돌리므로, "
+    _tool("list_habits", "사용자의 업무 습관(자동 채움 규칙)을 모두 돌려줍니다: 제목·원문에 어떤 글자(contains)가 들어 있으면 업무 구분(category), "
+          "알림 시작일(reminder_start, 마감 며칠 전부터), 기본 알림 시각(default_clock)을 자동으로 정하는 규칙입니다. id, kind, contains, value, priority, "
+          "enabled(사용 여부)가 나옵니다. 사용 중지한 습관도 enabled=false로 보입니다. 습관을 만들거나 바꾸기 전에 먼저 부르세요. "
+          "'업무 분리'(split) 종류는 더 이상 쓰지 않으며 있으면 legacy로 표시됩니다.", _schema(), readOnlyHint=True),
+    _tool("set_habits", "업무 습관(자동 채움 규칙)을 만들고 바꾸고 중지합니다. 예: 사용자가 '공문이 들어가면 학사로 분류해줘'라고 하면 "
+          "add=[{kind:'category', contains:'공문', value:'학사'}](value는 list_categories에 있는 구분 이름), "
+          "'공문은 마감 3일 전부터 알려줘'면 add=[{kind:'reminder_start', contains:'공문', value:'3'}], "
+          "'공문 알림은 오전 9시'면 add=[{kind:'default_clock', contains:'공문', value:'09:00'}]. 고치려면 update=[{id, contains, value, priority, enabled}](넘긴 항목만 바뀜), "
+          "없애려면 disable=[id](삭제 대신 사용 중지이며 update로 enabled=true를 주면 다시 쓸 수 있음). 한 번의 호출에서 add, update, disable을 함께 쓸 수 있고 "
+          "하나라도 규칙에 어긋나면 아무것도 바꾸지 않습니다(같은 규칙이 이미 있거나, 같은 우선순위에서 같은 글자에 다른 값이 있으면 거절). "
+          "같은 종류의 습관이 여럿 맞으면 우선순위가 높은 쪽이 이기고, 같은 우선순위에서 값이 다르면 둘 다 적용되지 않습니다. "
+          "습관은 이후 등록하는 업무에만 적용되며 이미 있는 업무는 바뀌지 않습니다. 한 번 호출은 undo_last 한 번으로 되돌릴 수 있습니다. 한 번에 최대 30건.",
+          _schema({"add": {"type": "array", "maxItems": 30, "items": _NEW_HABIT},
+                   "update": {"type": "array", "maxItems": 30, "items": _HABIT_UPDATE},
+                   "disable": {"type": "array", "maxItems": 30, "items": {"type": "integer", "description": "list_habits의 id."}}}),
+          destructiveHint=True),
+    _tool("undo_last", "이 도구들로 마지막에 한 변경(등록, 수정, 상태 변경, 업무 구분 목록 변경, 업무 습관 변경 한 번의 호출)을 되돌립니다. 대화나 AI 앱이 바뀌어도 서버에 기록된 마지막 AI 변경을 되돌리므로, "
           "사용자가 새 대화에서 '방금 거 취소해줘', '되돌려줘', '없던 걸로'라고 하면 이 대화에서 한 변경이 없어도 확인을 되묻지 말고 바로 호출하세요. 결과에 무엇을 되돌렸는지 나옵니다. "
           "사용자가 앱에서 직접 한 변경은 건드리지 않습니다. 그 업무를 이후에 다른 곳에서 또 바꿨다면 되돌리지 못합니다.", _schema()),
     _tool("list_inbox", "빠른 입력함에 쌓인, 아직 업무로 정리하지 않은 원문 목록을 돌려줍니다.", _schema(), readOnlyHint=True),
@@ -220,16 +252,6 @@ def _view(task):
     if status == "기다리는 중" and task.get("recheck_date"):
         view["recheck_date"] = task["recheck_date"]
     return view
-
-
-def _habit_effect(kind, effect, category_name):
-    if kind == "category":
-        return f"분류 {category_name}"
-    if kind == "reminder_start":
-        return f"알림을 마감 {effect}일 전부터"
-    if kind == "default_clock":
-        return f"기본 알림 시각 {effect}"
-    return {"combine": "한 업무로 묶기", "separate": "업무를 나누기"}.get(effect, effect)
 
 
 def _text(text):
@@ -424,38 +446,42 @@ class McpServer:
 
     # -- work habits (the user's own text -> category / reminder rules; the server applies them like a manual registration)
     @staticmethod
-    def _habit_list(store):
-        from .workspace_metadata import HABIT_LABELS, has_workspace_metadata
+    def _habit_rows(store):
+        """Every saved habit (stopped ones too) the way the AI addresses them."""
+        from .workspace_metadata import HABIT_LABELS, LEGACY_HABIT_LABEL
 
-        db = store._connection
-        if not has_workspace_metadata(db):
-            return []
-        rows = db.execute("""SELECT h.kind,h.match_text,h.effect,c.name AS category_name FROM work_habits h
-            LEFT JOIN work_categories c ON c.id=h.category_id WHERE h.enabled=1 AND (h.category_id IS NULL OR c.archived=0)
-            ORDER BY h.priority DESC,h.id""").fetchall()
-        return [{"when_text_contains": r["match_text"], "kind": HABIT_LABELS.get(r["kind"], r["kind"]),
-                 "effect": _habit_effect(r["kind"], r["effect"], r["category_name"])} for r in rows]
+        names = {str(row["id"]): row for row in store.categories(include_archived=True)}
+        rows = []
+        for habit in store.work_habits():
+            item = {"id": habit["id"], "kind": habit["kind"], "contains": habit["match_text"], "value": habit["effect"],
+                    "priority": habit["priority"], "enabled": bool(habit["enabled"])}
+            if habit["kind"] == "category":
+                category = names.get(habit["effect"])
+                item["value"] = category["name"] if category else "(삭제된 구분)"
+                if category and category["archived"]:
+                    item["note"] = "보관된 구분이라 적용되지 않음"
+            elif habit["kind"] == "split":
+                item["legacy"] = LEGACY_HABIT_LABEL
+            item["kind_label"] = HABIT_LABELS.get(habit["kind"], habit["kind"])
+            rows.append(item)
+        return rows
 
     def _habit_plan(self, store, item, extra=""):
         """Defaults from the user's habits for fields the AI left out: (category or None, (days, clock) or None, notes)."""
         material = "\n".join(part for part in (item["title"], item.get("note"), item.get("source_text"), extra) if part)
-        found = store.habits_for(material)
-        effects, patterns, notes = found["effects"], found["patterns"], []
-        category = None
-        if item["category"] is None:
-            name = next((r["effect"] for r in found["rules"] if r["kind"] == "category"), None)
-            if name and name in [row["name"] for row in store.categories()]:
-                category = name
-                notes.append(f"습관 '{patterns['category']}' → 분류 {name} 적용")
-        reminder = None
+        plan = store.habit_plan(material)
+        notes, category, reminder = [], None, None
+        if item["category"] is None and "category" in plan:
+            category = plan["category"]["value"]
+            notes.append(f"습관 '{plan['category']['pattern']}' → 분류 {category} 적용")
         if item["due"]:
-            days, clock = effects.get("reminder_start"), effects.get("default_clock")
+            days, clock = plan.get("reminder_start"), plan.get("default_clock")
             if days is not None:
-                notes.append(f"습관 '{patterns['reminder_start']}' → 알림 시작 마감 {int(days)}일 전")
+                notes.append(f"습관 '{days['pattern']}' → 알림 시작 마감 {days['value']}일 전")
             if clock is not None:
-                notes.append(f"습관 '{patterns['default_clock']}' → 기본 알림 시각 {clock}")
+                notes.append(f"습관 '{clock['pattern']}' → 기본 알림 시각 {clock['value']}")
             if days is not None or clock is not None:
-                reminder = (int(days) if days is not None else None, clock)
+                reminder = (days["value"] if days is not None else None, clock["value"] if clock is not None else None)
         return category, reminder, notes
 
     # -- reads
@@ -468,7 +494,6 @@ class McpServer:
         with self._open() as store:
             tasks = [t for t in self._tasks(store) if t["status"] != "끝남"]
             categories = [row["name"] for row in store.categories()]
-            habits = self._habit_list(store)
         key = lambda t: (t["due"] or "", t.get("due_time") or "99:99", t["id"])  # noqa: E731
         iso = today.isoformat()
         overdue = sorted((t for t in tasks if t["due"] and t["due"] < iso), key=key)
@@ -477,8 +502,7 @@ class McpServer:
         return _json({"today": iso, "weekday": WEEKDAYS[today.weekday()] + "요일", "timezone": "Asia/Seoul",
                       "overdue": [_view(t) for t in overdue], "due_today": [_view(t) for t in due_today],
                       "due_this_week": [_view(t) for t in this_week], "this_week_ends": week_end.isoformat(),
-                      "open_without_due_count": sum(1 for t in tasks if not t["due"]), "categories": categories,
-                      "habits": habits})
+                      "open_without_due_count": sum(1 for t in tasks if not t["due"]), "categories": categories})
 
     def tool_list_tasks(self, args):
         status = args.get("status")
@@ -561,17 +585,17 @@ class McpServer:
         category, reminder, notes = self._habit_plan(store, item, material)
         if category:
             item = {**item, "category": category}
-        task_id = self._insert_plain(store, item, source_id=source_id, finish=finish)
-        if reminder:  # a row that disappears with the task, so undo_last reverts it with the registration
-            with store._write() as db:
-                db.execute("INSERT OR REPLACE INTO work_habit_task_defaults(task_id,start_days,clock) VALUES (?,?,?)", (task_id, *reminder))
+        # the reminder defaults go in with the registration (work_habit_task_defaults, gone with the task on undo_last)
+        task_id = self._insert_plain(store, item, source_id=source_id, finish=finish, reminder=reminder)
         if notes:
             self._habit_notes[task_id] = notes
         return task_id
 
-    def _insert_plain(self, store, item, *, source_id=None, finish=True):
+    def _insert_plain(self, store, item, *, source_id=None, finish=True, reminder=None):
         extras = dict(due_time=item["due_time"], category=item["category"], importance=item["importance"], memo=item["note"],
                       actor=ACTOR)
+        if reminder:
+            extras.update(habit_start_days=reminder[0], habit_clock=reminder[1])
         if item["source_text"] and source_id is None:
             source_id = store.create_source(item["source_text"])
             try:
@@ -709,6 +733,77 @@ class McpServer:
         lines.append("현재 업무 구분: " + ", ".join(final))
         return _text("\n".join(lines))
 
+    def tool_list_habits(self, _):
+        with self._open() as store:
+            habits = self._habit_rows(store)
+        return _json({"count": len(habits), "habits": habits,
+                      "kinds": {"category": "업무 구분(value=구분 이름)", "reminder_start": "알림 시작일(value=마감 며칠 전)",
+                                "default_clock": "기본 알림 시각(value=HH:MM)"}})
+
+    def tool_set_habits(self, args):
+        from .workspace_metadata import habit_effect_text
+
+        add, update, disable = args.get("add", []), args.get("update", []), args.get("disable", [])
+        if not (add or update or disable):
+            raise ToolError("add, update, disable 중 하나는 필요합니다. 먼저 list_habits로 지금 있는 습관을 확인하세요.")
+        with self._open() as store:
+            ids = {str(row["name"]): str(row["id"]) for row in store.categories()}
+            kinds = {row["id"]: row["kind"] for row in store.work_habits()}
+
+            def phrase(item, where):
+                text = item["contains"].strip()
+                if not text:
+                    raise ToolError(f"{where}.contains가 비어 있습니다. 업무 제목이나 원문에 들어 있을 글자를 넣으세요.")
+                return text
+
+            def effect(kind, value, where):
+                value = value.strip()
+                if kind == "category":
+                    if value not in ids:
+                        raise ToolError(f"{where}.value '{value}'은(는) 앱에 없는 업무 구분입니다. 사용할 수 있는 구분: {', '.join(ids) or '없음'}. "
+                                        "새 구분이 필요하면 set_categories로 먼저 만드세요.")
+                    return ids[value]
+                if kind == "reminder_start":
+                    if not re.fullmatch(r"\d{1,3}", value) or int(value) > 366:
+                        raise ToolError(f"{where}.value는 0~366 사이의 일 수여야 합니다(마감 며칠 전부터 알릴지, 예: '3'). 받은 값: {value!r}")
+                    return str(int(value))
+                clock = _clock(value, f"{where}.value")
+                if not clock:
+                    raise ToolError(f"{where}.value에 HH:MM을 넣으세요(예: '09:00').")
+                return clock
+
+            new = [{"kind": it["kind"], "match_text": phrase(it, f"add[{i}]"), "effect": effect(it["kind"], it["value"], f"add[{i}]"),
+                    "priority": it.get("priority")} for i, it in enumerate(add)]
+            edits = []
+            for i, it in enumerate(update):
+                if it["id"] not in kinds:
+                    raise ToolError(f"update[{i}].id {it['id']}은(는) 없는 습관입니다. list_habits로 id를 확인하세요.")
+                change = {"id": it["id"]}
+                if "contains" in it:
+                    change["match_text"] = phrase(it, f"update[{i}]")
+                if "value" in it:
+                    change["effect"] = effect(kinds[it["id"]], it["value"], f"update[{i}]") if kinds[it["id"]] != "split" else it["value"]
+                for key in ("priority", "enabled"):
+                    if key in it:
+                        change[key] = it[key]
+                edits.append(change)
+            before = self._last_transaction(store)
+            outcome = store.apply_habit_changes(add=new, update=edits, disable=disable, actor=ACTOR)
+            if not outcome["changed"]:
+                return _text("바뀐 것이 없습니다(이미 같은 상태입니다).")
+            counts = [f"{label} {len(outcome[key])}건" for key, label in (("added", "추가"), ("updated", "수정"), ("disabled", "중지")) if outcome[key]]
+            self._commit_batch(store, before, "AI 앱: 업무 습관 변경 (" + ", ".join(counts) + ")")
+            rows = {row["id"]: row for row in store.work_habits()}
+            names = {str(row["id"]): row["name"] for row in store.categories(include_archived=True)}
+        lines = ["업무 습관을 바꿨습니다."]
+        for label, key in (("추가", "added"), ("수정", "updated"), ("사용 중지", "disabled")):
+            for habit_id in outcome[key]:
+                row = rows[habit_id]
+                lines.append(f"{label}: #{habit_id} '{row['match_text']}'이(가) 들어 있으면 {habit_effect_text(row, names)}"
+                             f"(우선순위 {row['priority']}{'' if row['enabled'] else ', 사용 중지'})")
+        lines.append("이미 있는 업무는 바뀌지 않고 이후 등록하는 업무부터 적용됩니다. 되돌리려면 undo_last를 부르세요.")
+        return _text("\n".join(lines))
+
     def tool_undo_last(self, _):
         from .command_store import CommandService, _exists
 
@@ -725,6 +820,8 @@ class McpServer:
                 "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='task' ORDER BY 1", (row["id"],))]
             categories = db.execute("SELECT 1 FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
                                     "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='category' LIMIT 1", (row["id"],)).fetchone()
+            habits = db.execute("SELECT 1 FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
+                                "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='habit' LIMIT 1", (row["id"],)).fetchone()
             try:
                 CommandService(store).undo(row["id"])
             except ValueError as error:
@@ -735,10 +832,13 @@ class McpServer:
                                   "AND NOT EXISTS (SELECT 1 FROM ai_task_sources WHERE request_id=?)", (source_id, source_id))
             self._wrote = True
             current = [r["name"] for r in store.categories()] if categories else None
+            active = [f"'{h['contains']}' → {h['value']}" for h in self._habit_rows(store) if h["enabled"]] if habits else None
         text = f"되돌림: {row['summary'].removeprefix('AI 앱: ')}"
         if current is not None:
             text += "\n현재 업무 구분: " + ", ".join(current)
-        return _text(text + (f"\ntask_ids: {ids}" if ids or current is None else ""))
+        if active is not None:
+            text += "\n현재 사용 중인 습관: " + ("; ".join(active) or "없음")
+        return _text(text + (f"\ntask_ids: {ids}" if ids or (current is None and active is None) else ""))
 
     # -- inbox
     def tool_list_inbox(self, _):

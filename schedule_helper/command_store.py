@@ -182,6 +182,24 @@ def record_category_change(db, category_id, before, actor):
     return transaction
 
 
+def habit_change_before(db, habit_id):
+    _ensure(db)
+    return _entity_snapshot(db, "habit", habit_id)
+
+
+def record_habit_change(db, habit_id, before, actor):
+    """Log one work-habit row change (created, edited, stopped) so a batch can undo it."""
+    _ensure(db)
+    after = _entity_snapshot(db, "habit", habit_id)
+    if before == after:
+        return None
+    transaction = db.execute("INSERT INTO change_transactions(actor,occurred_utc) VALUES (?,?)",
+                             (actor, _stamp())).lastrowid
+    db.execute("INSERT INTO change_log VALUES (?,0,'habit',?,NULL,?,?,1)",
+               (transaction, habit_id, _json(before), _json(after)))
+    return transaction
+
+
 def _deadline(snapshot):
     state = snapshot["state"]
     return ((state["task_deadlines"] or {}).get("due_date"), (state["task_plan"] or {}).get("due_time"))
@@ -525,13 +543,14 @@ def _matches_current(db, kind, entity_id, transaction, after):
     actual = _entity_snapshot(db, kind, entity_id)
     if _matches_snapshot(kind, actual, after):
         return True
-    if kind != "task" or not actual or not after or db.execute(
+    if kind not in ("task", "habit") or not actual or not after or db.execute(
             """SELECT 1 FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id
             WHERE l.entity_kind=? AND l.entity_id=? AND t.id>? AND t.undo_of IS NULL
             AND NOT EXISTS(SELECT 1 FROM change_transactions u WHERE u.undo_of=t.id) LIMIT 1""",
             (kind, entity_id, transaction)).fetchone():
         return False
-    return _matches_snapshot(kind, {**actual, "version": after["version"]}, after)
+    counter = "revision" if kind == "habit" else "version"
+    return _matches_snapshot(kind, {**actual, counter: after[counter]}, after)
 
 
 def _reverse_rows(db, rows, batch):
@@ -583,7 +602,9 @@ def _restore_entity(db, kind, key, before, after):
     elif kind == "habit":
         from .workspace_metadata import restore_habit_in_transaction
 
-        restore_habit_in_transaction(db, key, before, after["revision"])
+        # the revision counter keeps rising through earlier undos; "still as this change left it" was checked by the caller
+        current = db.execute("SELECT revision FROM work_habits WHERE id=?", (key,)).fetchone()
+        restore_habit_in_transaction(db, key, before, current[0] if current else after["revision"])
     elif kind == "repeat":
         repetition.restore(db, key, before, after)
 

@@ -12,8 +12,8 @@
 | MCP-02 알림·알 수 없는 메서드 | notifications/*, server/discover, resources/list, ping | 알림은 응답 없음. id 있는 알 수 없는 메서드는 -32601. 서버는 계속 실행 | 합성·하위 프로세스 |
 | MCP-03 잘못된 입력 줄 | 깨진 JSON, 잘못된 UTF-8, 빈 줄, 배열이 아닌 요청 | -32700/-32600 응답 뒤에도 다음 요청 처리 | 하위 프로세스 |
 | MCP-04 stdout 청결 | 도구 호출 중 print, `--mcp` 진입 | stdout에는 JSON-RPC 줄만 나온다. 진입 경로에서 PySide6를 가져오지 않는다 | 하위 프로세스 |
-| MCP-05 도구 목록 | tools/list | 13개(구분 도구 2개 추가), 삭제 도구 없음, 모든 inputSchema `additionalProperties:false`, 설명은 한국어 | 합성 |
-| MCP-06 브리핑 | today_briefing | 오늘 날짜·요일, 기한 지남/오늘/이번 주(내일~일요일), 분류 목록 | 합성 |
+| MCP-05 도구 목록 | tools/list | 15개(구분 도구 2개, 습관 도구 2개 추가), 삭제 도구 없음, 모든 inputSchema `additionalProperties:false`, 설명은 한국어 | 합성 |
+| MCP-06 브리핑 | today_briefing | 오늘 날짜·요일, 기한 지남/오늘/이번 주(내일~일요일), 분류 목록(습관은 `list_habits`로 옮김, 브리핑에 `habits` 없음) | 합성 |
 | MCP-07 조회 | list_tasks(status, due_from, due_to, query), get_task | 기본은 미완료만. 연결 원문 포함 | 합성 |
 | MCP-08 등록 | add_task / add_tasks | 마감·시각·분류·중요도·메모·원문 저장. 날짜는 YYYY-MM-DD 실제 날짜, 시각은 HH:MM, 시각은 날짜와 함께만. 없는 분류, 빈 제목, 200자 초과, null 값 처리 | 합성 |
 | MCP-09 중복 | 같은 제목(공백 무시)·같은 마감 | 등록하지 않고 기존 task_id를 알려 준다. 다른 날짜는 새 업무 | 합성 |
@@ -34,6 +34,18 @@
 | MCP-23 구분 검증 | 빈 이름, 중복, 100자 초과(UTF-16), 제어 문자, 0건·31건, 문자열 아님 | 한국어 오류, DB·화면 갱신 알림 없음 | 합성 |
 | MCP-24 구분 되돌리기 | set_categories 뒤 undo_last / 앱의 undo_batch | 같은 id·이름·색·순서·표시·보관·알림 강도로 복원(삭제·보관·이름 변경·새로 만든 구분), 이동한 업무 복원, 화면 갱신 알림. 그 뒤 앱에서 구분을 고쳤으면 거절. 구분 묶음은 업무 알림 토스트에 나오지 않음 | 합성 |
 | MCP-25 설정 화면 갱신 | 서버가 구분을 바꾼 뒤 `Workspace.refresh` | 열려 있는 설정 › 업무 구분 목록과 구분 선택 목록이 바뀐 경우에만 다시 그려진다(선택 유지) | Qt 합성 |
+
+| MCP-26 습관 조회 | list_habits | id·kind·contains·value(분류는 이름)·priority·enabled, 중지한 습관 포함, split은 `legacy` | 합성 |
+| MCP-27 습관 만들기·적용·되돌리기 | set_habits(add) → add_task("[공문] …", 분류 생략) → undo_last 두 번 | 습관이 만들어지고 갱신 알림 1회, 등록 결과에 "습관 '공문' → 분류 … 적용", 첫 undo는 업무 등록, 둘째 undo는 습관을 중지(`enabled:false`), 이후 등록에는 적용 안 됨 | 합성 |
+| MCP-28 한 호출 = 한 묶음 | set_habits(add 3건) / set_habits(update 2건 + disable 1건) → undo_last 두 번 | 묶음 2개, 각 undo가 호출 하나를 통째로 되돌림(값·우선순위·사용 여부 복원, 새로 만든 습관은 중지) | 합성 |
+| MCP-29 습관 검증 | 없는 구분 이름, 일 수 0~366 밖, HH:MM 아님, 빈 contains, 같은 습관 중복, 겹치는 글자에 다른 값, 없는 id, 이미 중지한 습관 중지, 빈 호출, split 새로 만들기, 한 항목 실패 | 한국어 오류, 아무것도 바꾸지 않음(앞 항목도 롤백), 갱신 알림 없음 | 합성 |
+| MCP-30 충돌·우선순위 | 같은 우선순위에서 다른 분류 두 습관이 한 제목에 맞음 / 한쪽 우선순위를 올림 | 앞의 경우 분류 적용 안 함, 뒤의 경우 높은 쪽 적용 | 합성 |
+| MCP-31 쓰지 않는 split | 기존 split 행 | `list_habits`에 legacy, 값 변경은 거절, disable만 가능 | 합성 |
+| HAB-01 직접 등록 자동 채움 | 직접 등록 창에 "[공문] …" 제목(또는 원문에 공문), 습관: 공문 → 분류·3일 전·09:00 | 업무 구분·알림 시작일·기본 알림 시각이 채워지고 칸 옆에 "습관 '공문' 적용". 제목을 바꾸면 손대지 않은 칸만 따라감. 저장하면 `work_habit_task_defaults` 행이 생김(MCP와 같음, 마감 없으면 만들지 않음) | Qt 합성 |
+| HAB-02 직접 등록 수정 | 채워진 칸을 사용자가 고침 | 고친 값이 저장되고 이후 제목을 바꿔도 유지됨. 잘못된 HH:MM은 칸 아래에 오류 | Qt 합성 |
+| HAB-03 충돌·무일치 | 같은 우선순위로 다른 분류가 겹침 / 일치 없음 | 채우지 않음 | Qt 합성 |
+| HAB-04 업무 분리 은퇴 | 습관 편집 창 종류 목록, 설정 습관 목록, 자동 제안 | 새로 만들 때 "업무 분리"가 없음, 기존 행은 "업무 분리 (현재 사용 안 함)"으로 보이고 중지 가능, 반복 수정 제안에 split 없음, 업무 상세 › 습관 교정에서 분리 기준 칸 없음 | Qt 합성 |
+| HAB-05 설정 구성 | 설정 › 업무 습관 | "자동 채움 규칙"(습관 목록 + "반복 수정 제안")과 "정기 준비 알림"(완료 기록 제안) 두 묶음, 습관이 없으면 예시가 있는 안내문, 승인·제외·승인 취소 단추는 선택한 제안이 있을 때만 켜짐(UA-11) | Qt 합성 |
 
 **실행 순서:** MCP-17은 빌드 뒤, MCP-18은 MCP-01~16이 통과한 뒤.
 
@@ -110,3 +122,22 @@
 1. "보고서 제출·회의 준비를 등록하고 회의 준비를 완료" → add_tasks, set_status(#2 완료).
 2. 새 프로세스에서 "방금 한 변경 되돌려줘": 수정 전에는 도구를 부르지 않고 되물음(작업 폴더가 저장소이면 git 상태를 조회). 수정 뒤(작업 폴더가 저장소가 아닌 경우) ToolSearch → `undo_last` 호출 → `되돌림: 업무 #2 완료`, DB에서 #2의 완료가 풀리고 배치 2는 `undone`, `undo` 거래 기록됨.
 3. 남은 한계: 작업 폴더가 코드 저장소인 Claude Code 대화에서는 모델이 여전히 git 되돌리기로 해석할 수 있다(설명문으로는 완전히 막을 수 없음). Claude Desktop·ChatGPT 일반 대화에서는 해당 없음.
+
+### 2026-12-09 · 브랜치 `claude/rc59-habits` (RC58 기준) · 업무 습관 개선 + UA-11
+
+환경: Windows 11, `py312direct`(venv 없음), LOCALAPPDATA·APPDATA 임시 폴더.
+
+**바뀐 것:** (1) 직접 등록 창(빠른 입력·메뉴·입력함 항목)이 습관(`habit_plan`)으로 업무 구분·알림 시작일·기본 알림 시각을 미리 채우고 "습관 '…' 적용"을 보인다(수정 가능, 저장하면 `work_habit_task_defaults` 행). (2) "업무 분리"(split)는 새로 만들거나 제안하지 않고 기존 행은 "업무 분리 (현재 사용 안 함)"으로 보이며 중지할 수 있다. (3) MCP `list_habits`·`set_habits`(add·update·disable, 한 호출 = 한 묶음 = `undo_last` 한 번), 도구 15개, `today_briefing`에서 `habits` 제거. (4) 설정 › 업무 습관을 "자동 채움 규칙"(습관 목록 + 반복 수정 제안)과 "정기 준비 알림"(완료 기록 제안) 두 묶음으로 나눔(탐색 이름 "업무 습관"은 그대로라 `packaged_ui_smoke.ps1`·`test_packaged_smoke_strings.py` 변경 없음). (5) UA-11: 습관이 없을 때 예시가 있는 안내문, "반복 수정 제안" 제목, 선택한 제안이 없으면 승인·제외·승인 취소 단추 비활성.
+
+**되돌리기 보완:** `change_log`의 `habit` 변경 기록(`record_habit_change`)을 새로 썼고, 이전 변경을 되돌린 뒤 같은 습관의 앞선 변경을 되돌릴 때 개정 번호(`revision`)가 올라가 있어도 허용하도록 `_matches_current`·`_restore_entity`를 고쳤다(업무의 `version` 규칙과 같음).
+
+**자동 시험:** 새 `tests/test_manual_habits.py` 15개(계획·우선순위·충돌, 저장소 기본값 행, 직접 등록 창 미리 채움·수정·충돌·잘못된 시각, 설정 두 묶음·안내문·단추 상태, split 은퇴), `tests.test_mcp_server` 새 `HabitToolTests` 5개와 갱신 4개(총 91개), `test_qt_agent_connection` 도구 수 15. `windows_python.test_suite` 1114개(88개 모듈) 통과, `windows_python.smoke` PASS, `verify_workspace_reset <빈 폴더> seed` 종료 코드 0, `tests/test_packaged_smoke_strings.py` 통과. placement_smoke는 건너뜀.
+
+**실제 Claude Code(`claude -p`, 임시 DB, 작업 폴더는 저장소 아님)**
+1. 구분에 '사내인프라'가 없을 때 "공문이라는 글자가 들어간 업무는 사내인프라로 분류하는 습관 만들어줘": 도구를 부르지 않고 없는 구분임을 알리며 새로 만들기·이름 변경·기존 구분 선택지를 물음(추측하지 않음). 구분을 만든 뒤 같은 요청: `set_habits(add=[{kind:category, contains:공문, value:사내인프라}])` 한 번으로 습관 #1 생성.
+2. "[공문] 서버 점검 안내 업무를 마감 2026-12-18로 등록해줘"(분류 미지정): 분류 `사내인프라`가 습관으로 자동 적용됨(DB `task_board.category`).
+3. 별도 호출 "방금 한 변경 되돌려줘" → 업무 등록 취소. 별도 호출 "방금 습관 되돌려줘" → 습관 #1이 `enabled=0`(개정 2), 배치 둘 다 `undone`. 한계: 가장 최근 AI 변경이 업무 등록이면 `undo_last`는 그것을 먼저 되돌리므로 습관을 되돌리려면 `undo_last`가 한 번 더 필요하다.
+
+**화면 캡처(Windows 실제 렌더, widget.grab):** `...\scratchpad\rc59_habits\` 의 `habits-empty.png`(안내문, 비활성 단추), `habits-filled-with-legacy-split.png`(습관 4건, "업무 분리 (현재 사용 안 함)"), `manual-dialog-habit-prefilled.png`(직접 등록 창 미리 채움).
+
+**남은 것:** 설정 화면의 "업무 분리" 중지는 기존 "습관 중지" 단추를 쓴다(별도 삭제 없음, DB 구조 불변). 알림 시작일·기본 알림 시각은 마감이 있는 업무에만 저장된다(AI 경로와 같음).

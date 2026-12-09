@@ -144,7 +144,7 @@ class WorkspaceMetadataTests(unittest.TestCase):
         self.store.refresh_habit_suggestions()
         proposals = self.store.habit_suggestions()
         self.assertEqual({(row["kind"], row["effect"]) for row in proposals},
-                         {("category", "2"), ("reminder_start", "2"), ("default_clock", "09:00"), ("split", "separate")})
+                         {("category", "2"), ("reminder_start", "2"), ("default_clock", "09:00")})  # 업무 분리(split)는 더 이상 제안하지 않는다
         proposal = next(row for row in proposals if row["kind"] == "category")
         with DesktopStore(self.path) as reopened:
             habit = reopened.accept_habit_suggestion(proposal["id"], proposal["revision"])

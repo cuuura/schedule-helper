@@ -59,6 +59,8 @@ MCP_TOOLS = (
     ("set_status", "업무 상태를 바꿉니다."),
     ("list_categories", "업무 구분 목록과 구분별 업무 수를 봅니다."),
     ("set_categories", "업무 구분 목록을 바꿉니다(이름 변경·합치기 포함)."),
+    ("list_habits", "업무 습관(자동 채움 규칙) 목록을 봅니다."),
+    ("set_habits", "업무 습관을 만들고 고치고 중지합니다."),
     ("undo_last", "AI가 한 마지막 변경을 되돌립니다."),
     ("list_inbox", "입력함에 쌓인 원문 목록을 봅니다."),
     ("read_inbox_item", "입력함 원문을 읽습니다."),
