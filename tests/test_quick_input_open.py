@@ -134,6 +134,7 @@ class QuickInputOpenTests(unittest.TestCase):
         self.assertEqual(quick_calls[1][0], "register")
         self.assertEqual(window.quick_hint.text(), "Ctrl+Alt+Space")
         self.assertIn("Ctrl+Alt+Space", window.quick_button.toolTip())
+        self.assertEqual(window.quick_button.accessibleDescription(), "Ctrl+Alt+Space")
         self.assertEqual(window.tray_quick_action.text(), "빠른 입력\tCtrl+Alt+Space")
         self.assertEqual(window.settings_log.latest("general").label, "빠른 입력 단축키")
         self.assertTrue(window.settings_log.undo("general").ok)

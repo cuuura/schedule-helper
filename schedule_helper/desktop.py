@@ -89,13 +89,16 @@ QTableWidget {background:white;alternate-background-color:#f7f9fc;border:1px sol
 QTableWidget::item {padding:3px 6px;border-bottom:1px solid #e6ecf2;}
 QHeaderView::section {background:#eef3f8;color:#405872;border:0;border-bottom:1px solid #ccd8e5;padding:6px;font-weight:bold;}
 QFrame#quickSplit {background:#245c97;border:1px solid #245c97;border-radius:6px;}
-QFrame#quickSplit QPushButton {background:transparent;color:#ffffff;border:1px solid transparent;border-radius:4px;font-weight:700;padding:5px 4px 5px 11px;}
+QFrame#quickSplit QPushButton {background:transparent;color:#ffffff;border:1px solid transparent;border-radius:4px;font-weight:700;padding:5px 4px 5px 11px;text-align:left;}
 QFrame#quickSplit QPushButton:hover {background:#2c689f;}
+QFrame#quickSplit QPushButton:pressed,QFrame#quickSplit QToolButton:pressed {background:#184a80;}
 QFrame#quickSplit QPushButton:focus {border:1px solid #ffffff;}
 QFrame#quickSplit QLabel#quickHint {background:transparent;border:0;color:#cfe0f3;font-size:8pt;padding:0 8px 0 2px;}
 QFrame#quickSplit QLabel#quickHint[failed="true"] {color:#8fa9c6;font-style:italic;}
-QFrame#quickSplit QToolButton {background:transparent;color:#ffffff;border:0;border-left:1px solid #5a86b6;border-radius:0;padding:6px 8px;}
-QFrame#quickSplit QToolButton:hover,QFrame#quickSplit QToolButton:focus {background:#184a80;}
+QFrame#quickSplit QToolButton {background:transparent;color:#ffffff;border:1px solid transparent;border-radius:4px;padding:5px 7px;}
+QFrame#quickSplit QFrame#quickDivider {background:#5a86b6;border:0;}
+QFrame#quickSplit QToolButton:hover {background:#2c689f;}
+QFrame#quickSplit QToolButton:focus {background:#2c689f;border:1px solid #ffffff;}
 QFrame#quickSplit QToolButton::menu-indicator {image:none;width:0;}
 QFrame#rail QPushButton[agentChip="true"] {background:transparent;color:#d8e4f1;border:1px solid #7f97b3;border-radius:11px;padding:4px 12px;font-weight:600;}
 QFrame#rail QPushButton[agentChip="true"][connected="true"] {color:#ffffff;border-color:#8fd0a6;}
@@ -211,6 +214,41 @@ NAV_KEYS = {"통합 현황": "dashboard", "달력": "calendar", "업무 진행�
             "미처리 자료함": "materials", "설정": "settings"}
 
 
+class QuickSplitButton(QPushButton):
+    """The left segment of the masthead split button: label plus the dimmer shortcut text, one clickable control."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.hint = QLabel("", self)
+        self.hint.setObjectName("quickHint")
+        self.hint.setAccessibleName("")
+        self.hint.setAttribute(Qt.WA_TransparentForMouseEvents)  # clicks and hover fall through to the button
+
+    def _hint_width(self):
+        return self.hint.sizeHint().width()
+
+    def fit_hint(self):
+        self.hint.adjustSize()
+        self.updateGeometry()
+        self._place_hint()
+
+    def _place_hint(self):
+        width = self._hint_width()
+        self.hint.setGeometry(max(0, self.width() - width - 1), 1, width, max(0, self.height() - 2))
+
+    def sizeHint(self):
+        base = super().sizeHint()
+        base.setWidth(base.width() + self._hint_width())
+        return base
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._place_hint()
+
+
 class _UndoKeyFilter(QObject):
     """The single Ctrl+Z handler: presses the 변경 취소 that the main window is offering (SW-01/SW-12).
 
@@ -307,15 +345,18 @@ class Workspace(QMainWindow):
         split_layout = QHBoxLayout(split)
         split_layout.setContentsMargins(0, 0, 0, 0)
         split_layout.setSpacing(0)
-        quick = button("＋  빠른 입력", lambda: self.open_quick_entry())
+        quick = QuickSplitButton("＋  빠른 입력")
+        quick.clicked.connect(lambda: self.open_quick_entry())
         quick.setObjectName("masthead.quickInput")
         quick.setAccessibleName("＋  빠른 입력")
-        split_layout.addWidget(quick)
-        hint = label("Ctrl+Space", "quickHint")
-        hint.setAccessibleName("")
+        hint = quick.hint  # the shortcut text lives inside the button, so hover, focus and clicks cover the whole segment
         self.quick_button, self.quick_hint = quick, hint
         self._refresh_quick_hint()
-        split_layout.addWidget(hint)
+        split_layout.addWidget(quick)
+        divider = QFrame()
+        divider.setObjectName("quickDivider")
+        divider.setFixedWidth(1)
+        split_layout.addWidget(divider)
         arrow = QToolButton()
         arrow.setObjectName("masthead.quickMenu")
         arrow.setText("▾")
@@ -1625,6 +1666,8 @@ class Workspace(QMainWindow):
         self.quick_hint.style().unpolish(self.quick_hint)
         self.quick_hint.style().polish(self.quick_hint)
         self.quick_button.setToolTip(tip)
+        self.quick_button.setAccessibleDescription(key)
+        self.quick_button.fit_hint()
         self.quick_hint.setToolTip(tip if failed else "")
         if self.tray_quick_action is not None:
             self.tray_quick_action.setText(f"빠른 입력\t{key}")
