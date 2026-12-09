@@ -617,7 +617,7 @@ try {
     [void](Wait-For 'Quick Input closes after the source is kept in the inbox' { -not (Get-Window $script:quickCaption) })
     $window = Wait-Window $script:caption
     Open-Section $window 'nav.materials' '미처리 자료함' '^미처리 자료함, 1건$'
-    [void](Wait-Control $window '^AI 앱에서' $null -Regex)
+    [void](Wait-Control $window '^직접 등록하려면' $null -Regex)  # the 미처리 자료함 hint (qt_inbox.INBOX_HINT)
     Save-Window $window '07-capture-kept-in-inbox'
 
     $script:stage = 'direct registration through the packaged dialog'
