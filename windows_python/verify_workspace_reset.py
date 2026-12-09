@@ -25,7 +25,7 @@ SETTINGS = {"setup_completed_version": "1", "work_end": "17:37",
             "completion_learning": "1"}  # the fixture needs learned reminder suggestions; the switch is off by default
 WORK_TABLES = ("tasks", "ai_registration_requests", "ai_task_sources", "source_attachment_files",
                "attachment_objects", "task_history", "history_import_drafts", "recurrence_rules", "recurrence_occurrences",
-               "habit_proposals", "habit_evidence", "work_habits", "task_memo")
+               "habit_proposals", "habit_evidence", "work_habits", "task_memo", "academic_events")
 
 
 def _check(condition, message):
@@ -95,6 +95,10 @@ def _seed(profile):
         link_source(store, linked, second, None)
         store.create_source("합성 미처리 초안", memo="업무 초기화 시험용")
         planning.start_history_draft("합성 업무일지 초안")
+        from schedule_helper.academic_events import AcademicEvents  # 학사 일정 (a period and a day) written the way an AI app does
+
+        AcademicEvents(store).add_many([{"title": "초기화 시험 방학", "start": "2027-06-21", "end": "2027-08-31", "kind": "학기·방학"},
+                                        {"title": "초기화 시험 개강", "start": "2027-09-01", "kind": "학기·방학"}], actor="agent")
         today = datetime.now(KST).date()
         planning.add_recurrence("초기화 시험 반복", today, 1)
         planning.refresh_today()

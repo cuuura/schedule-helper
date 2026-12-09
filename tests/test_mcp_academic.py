@@ -251,6 +251,14 @@ class PreparationTaskTests(AcademicToolBase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM task_academic_anchors").fetchone()[0], 0)
         self.assertEqual(len(self.events()), 2)
 
+    def test_ac76_a_preparation_task_with_a_source_text_is_tied_to_the_event_too(self):
+        self.ok("add_task", title="공문 근거 업무", academic_event_id=self.opening, source_text="개강 준비 공문 본문")
+        task = self.task("공문 근거 업무")
+        self.assertEqual(task["due"], "2027-02-26")
+        self.assertEqual(self.link(task["id"]), ((self.opening,), (1,)))
+        self.ok("undo_last")
+        self.assertEqual(self.tasks(), [])
+
     def test_ac75_the_calendar_shows_the_recommended_start_on_the_due_day(self):
         from datetime import date
 

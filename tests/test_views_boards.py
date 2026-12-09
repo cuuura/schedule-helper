@@ -108,7 +108,7 @@ class BriefingTests(QtBase):
         window.navigate("브리핑")
         items = self.rows(window)
         headings = [i.text().split("\n")[0] for i in items if i.data(Qt.UserRole) is None]
-        order = ["마감 초과", "오늘 마감", "오늘 재확인", "오늘 학사 일정", "이번 주"]
+        order = ["마감 초과", "오늘 마감", "오늘 재확인", "학사 일정", "이번 주"]
         self.assertEqual([next(o for o in order if h.startswith(o)) for h in headings[:5]], order)
         group, seen = None, {}
         for item in items:

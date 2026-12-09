@@ -387,12 +387,15 @@ def resume_startup(store):
     store.restore_inconclusive_reviews()
 
 
-def calendar_entries(store, planning, year, tasks, current_day, *, preview_month=None, span=None):
+def calendar_entries(store, planning, year, tasks, current_day, *, preview_month=None, span=None, academic_events=None):
     """Keep actual deadlines distinct from local planning dates and forecasts.
 
     `span` is the (first, last) day the calendar draws; recurrence previews and forecasts cover all of it,
     so a day shown in two months or weeks carries the same chips in both.
+    One-day academic events are chips ``("학사", name, "academic:<number>")``; periods are drawn as bands by the calendar
+    (``academic_calendar.week_bands``) and so are not entries. `academic_events` is the caller's already read list.
     """
+    from .academic_events import AcademicEvents
     from collections import defaultdict
     from calendar import monthrange
     from .planning import annual_open
@@ -406,10 +409,11 @@ def calendar_entries(store, planning, year, tasks, current_day, *, preview_month
     calendar = read_workday_calendar(store)
     by_id = {t["id"]: t for t in tasks}
     deadlines = {t["id"]: t["due"] for t in store.tasks()}
-    academic = defaultdict(list)
-    for name, value in store._connection.execute("SELECT name,day FROM academic_events ORDER BY day"):
-        academic[name].append(date.fromisoformat(value))
-        add(value, name, "학사")
+    academic = defaultdict(list)  # the start days by name: what a task's legacy 착수 기준 (a name only) looks up
+    for event in AcademicEvents(store).events() if academic_events is None else academic_events:
+        academic[event["title"]].append(date.fromisoformat(event["start"]))
+        if not event["end"]:
+            add(event["start"], event["title"], "학사", f"academic:{event['id']}" if event["id"] is not None else None)
     for task in tasks:
         add(task["due"], task["title"], "마감", task["id"])
         if task.get("estimated_due") and task["estimated_due"] != task["due"]:

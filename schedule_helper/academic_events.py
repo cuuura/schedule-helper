@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from datetime import date, datetime, timedelta, timezone
 
 from .korean_holidays import KOREAN_HOLIDAYS
@@ -265,13 +266,25 @@ class AcademicEvents:
             repeats.prepare_schema(db)
         sync_ids(db)
 
-    def _synced(self) -> None:
-        """Numbers for rows an older app wrote (a read finds them missing; one short write adds them)."""
+    def _synced(self) -> bool:
+        """Numbers for rows an older app wrote (a read finds them missing; one short write adds them).
+        False when the file cannot be written (opened read-only): the caller reads the plain name and day then."""
         db = self.store._connection
         if not _has_ids(db) or "end_day" not in _columns(db) or db.execute("""SELECT 1 FROM academic_events e WHERE NOT EXISTS
                 (SELECT 1 FROM academic_event_ids i WHERE i.name=e.name AND i.day=e.day) LIMIT 1""").fetchone():
-            with self.store._write() as write:
-                self._prepare(write)
+            try:
+                with self.store._write() as write:
+                    self._prepare(write)
+            except sqlite3.OperationalError:
+                return False
+        return True
+
+    def _plain(self, first, last, kind, today) -> list[dict]:
+        rows = [self._view({"id": None, "name": name, "day": day, "end_day": None, "kind": DEFAULT_KIND, "source_url": None,
+                            "memo": "", "origin": "manual", "edited": 0}, today)
+                for name, day in self.store._connection.execute("SELECT name,day FROM academic_events ORDER BY day,name")]
+        return [row for row in rows if (not kind or row["kind"] == kind)
+                and (last is None or row["start"] <= last.isoformat()) and (first is None or row["start"] >= first.isoformat())]
 
     @staticmethod
     def _view(row, today: date | None = None) -> dict:
@@ -292,7 +305,9 @@ class AcademicEvents:
     def events(self, first: date | None = None, last: date | None = None, *, kind=None, query="", limit=None,
                today: date | None = None) -> list[dict]:
         """Events overlapping ``first``..``last`` (all when omitted) in date order, as dicts for views and tools."""
-        self._synced()
+        if not self._synced():
+            rows = self._plain(first, last, kind, today)
+            return rows[:limit] if limit else rows
         sql = ["""SELECT i.id,e.* FROM academic_events e JOIN academic_event_ids i ON i.name=e.name AND i.day=e.day"""]
         where, values = [], []
         if last is not None:
@@ -314,7 +329,8 @@ class AcademicEvents:
         return rows[:limit] if limit else rows
 
     def get(self, event_id: int, today: date | None = None) -> dict | None:
-        self._synced()
+        if not self._synced():
+            return None
         row = self.store._connection.execute("""SELECT i.id,e.* FROM academic_events e
             JOIN academic_event_ids i ON i.name=e.name AND i.day=e.day WHERE i.id=?""", (event_id,)).fetchone()
         return self._view(row, today) if row else None

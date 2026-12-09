@@ -315,6 +315,10 @@ class Workspace(QMainWindow):
         self._undo_filter = _UndoKeyFilter(self)  # installed only while 변경 취소 is offered (see _arm_undo_key)
         self.day_popup = None  # the "M/D(요일) 업무" popup (qt_day_popup), made on the first day click
         self._overdue = {}
+        from .academic_calendar import display_settings
+
+        self._academic = []  # 학사 일정 as of the last refresh (read once per refresh, shared by every view)
+        self._academic_display = display_settings(None)
         self.setWindowTitle("업무 비서 · ScheduleHelper")
         area = self.screen().availableGeometry()
         self.resize(min(1240, area.width() - 16), min(820, area.height() - 48))
@@ -420,6 +424,13 @@ class Workspace(QMainWindow):
         self.recovery_button.hide()
         bar.addWidget(self.recovery_button)
         layout.addLayout(bar)
+        self.academic_line = button("", lambda: self.open_academic_screen())
+        self.academic_line.setObjectName("academic.line")
+        self.academic_line.setFlat(True)
+        self.academic_line.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.academic_line.setStyleSheet("text-align:left;border:0;padding:2px 4px;color:#3C5167;")
+        self.academic_line.hide()
+        layout.addWidget(self.academic_line)
 
         tools = QHBoxLayout()
         self.prev = button("‹", lambda: self.navigate_period(-1))
@@ -1131,12 +1142,18 @@ class Workspace(QMainWindow):
                        decorate_tasks(tasks, read_workday_calendar(self.store), now))
         overdue = {task["id"]: task["deadline_status"] for task in panel_tasks if task["deadline_overdue"]}
         self._overdue = overdue
+        from .academic_calendar import display_settings
+        from .academic_events import AcademicEvents
         from .operations import calendar_entries
         span = self._visible_span()
-        dates = calendar_entries(self.store, self.planning, self.view_month.year, tasks, today(), span=span)
+        self._academic = AcademicEvents(self.store).events(today=today())  # 학사 일정: never hidden by the 검색·구분 filter
+        self._academic_display = display_settings(self.store)
+        dates = calendar_entries(self.store, self.planning, self.view_month.year, tasks, today(), span=span,
+                                 academic_events=self._academic)
         visible_ids = {task["id"] for task in visible}
         self._dates_all = dates
-        self.dates = {day: [entry for entry in entries if entry[2] is None or entry[2] in visible_ids]
+        self.dates = {day: [entry for entry in entries
+                            if entry[2] is None or isinstance(entry[2], str) or entry[2] in visible_ids]
                       for day, entries in dates.items()}
         starts = {ident: day for day, entries in dates.items()
                   for kind, _, ident in entries if kind == "권장 착수"}
@@ -1185,6 +1202,7 @@ class Workspace(QMainWindow):
                 plain_pieces.append(notice)
         self.summary.setText(summary)
         self.summary.setAccessibleName("  ·  ".join(plain_pieces))
+        self._sync_academic_line()
         self.reference_settings.setVisible(self.section in ("브리핑","달력"))
         self.refresh_agent_chip()
         self.check_agent_notices()
@@ -1255,15 +1273,20 @@ class Workspace(QMainWindow):
                 self.title.setText(f"{schedule_date(self.selected_day, today())} 업무")
                 by_id = {task["id"]: task for task in tasks}
                 for kind, caption, ident in self.dates.get(self.selected_day.isoformat(), ()):
-                    action = "tab/repeat" if kind == "반복 예정" else "tab/annual"
+                    action = ("tab/repeat" if kind == "반복 예정" else "academic/" + self.selected_day.isoformat()
+                              if isinstance(ident, str) else "tab/annual")
                     note = self._day_note(kind, by_id.get(ident), overdue.get(ident, ""))
-                    self.add_row(self.entries, caption+"\n"+note, ident if ident is not None else action)
+                    self.add_row(self.entries, caption+"\n"+note, ident if isinstance(ident, int) else action)
+                from .academic_calendar import daily_rows, shown
+                for event, note in daily_rows(shown(self._academic, self._academic_display, "calendar"),
+                                              self.selected_day, today()):  # a period appears on its first and last day and today
+                    self.add_row(self.entries, event["title"] + "\n" + note, "academic/" + event["start"])
                 self.empty_note.setText("이 날 할 일이 없습니다")
             elif self.section == "브리핑":
                 from .briefing import briefing_groups
 
-                academic_today = [row[0] for row in self.store._connection.execute(
-                    "SELECT name FROM academic_events WHERE day=? ORDER BY name", (today().isoformat(),))]
+                from .academic_calendar import shown
+                academic_today = shown(self._academic, self._academic_display, "briefing")
                 chosen = self.category.currentData()
                 active = [t for t in active if not chosen or t["category"] == chosen]  # the 구분 box is shown here too
                 for heading, rows in briefing_groups(active, {k: v for k, v in overdue.items() if k in {t["id"] for t in active}},
@@ -1295,6 +1318,44 @@ class Workspace(QMainWindow):
             self.overlay.update([dict(task, recommended_start=task.get("recommended_start") or starts.get(task["id"]))
                                  for task in panel_tasks])
         self._sync_day_popup()
+
+    def _sync_academic_line(self):
+        """통합 현황: one line under the numbers for the 학사 일정 in progress today and those starting within a week."""
+        from .academic_calendar import shown, status_line
+
+        text, lines = ("", [])
+        if self.section == "통합 현황":
+            text, lines = status_line(shown(self._academic, self._academic_display, "dashboard"), today())
+        self.academic_line.setText(text)
+        self.academic_line.setToolTip("\n".join(lines))
+        self.academic_line.setAccessibleName(text)
+        self.academic_line.setAccessibleDescription("\n".join(lines) + ("\n" if lines else "") + "달력에서 보기")
+        self.academic_line.setVisible(bool(text))
+
+    def open_academic_event(self, event_id):
+        """A 학사 일정 row opened (double click / Enter): what the event is, read-only until the 학사 일정 tab has its editor."""
+        from .academic_events import AcademicEvents, period_text
+
+        event = AcademicEvents(self.store).get(event_id, today())
+        if event is None:
+            self.refresh()
+            return
+        lines = [f"{event['kind']} · {period_text(event['start'], event['end'])}" + (f" · {event['days']}일" if event["end"] else "")]
+        if event.get("source_url"):
+            lines.append("출처 " + event["source_url"])
+        if event.get("memo"):
+            lines.append(event["memo"])
+        box = QMessageBox(QMessageBox.Icon.Information, "학사 일정", event["title"], QMessageBox.StandardButton.Close, self)
+        box.setObjectName("academic.detail")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setInformativeText("\n".join(lines))
+        box.exec()
+
+    def open_academic_screen(self, day=None):
+        """The place a 학사 일정 line or row leads to. Until the 학사 일정 tab exists that is the calendar on the day."""
+        day = day or today()
+        self.selected_day, self.view_month, self.week_anchor = day, day.replace(day=1), day
+        self.navigate("달력")
 
     def _current_review_key(self):
         item = self.entries.currentItem() if self.section == "확인함" else None
@@ -1364,10 +1425,18 @@ class Workspace(QMainWindow):
         calendar_dates = {day: [entry for entry in entries if entry[2] not in hidden] for day, entries in self.dates.items()}
         categories = {task["id"]: (task["category"], task["category_color"]) for task in self.store.tasks()
                       if task.get("category") and task.get("category_color")}
+        from .academic_calendar import color_of, is_period, shown
+        academic = shown(self._academic, self._academic_display, "calendar")
+        colors = self._academic_display["colors"]
+        chip_kinds = {f"academic:{event['id']}": (event["kind"], color_of(event["kind"], self._academic_display))
+                      for event in academic if not is_period(event)}
+        calendar_dates = {day: [entry for entry in entries if entry[0] != "학사" or entry[2] in chip_kinds]
+                          for day, entries in calendar_dates.items()}
         cells = fill_calendar(self.grid, self.view_month, today(), self.selected_day, calendar_dates, overdue, self.show_day_tasks,
                               week_anchor=self.week_anchor if self.section == "달력" and self.calendar_period.currentIndex() == 1 else None,
                               closed=closed, request=self.calendar_request, stop=focused_day, categories=categories,
-                              open_task=self.open_calendar_task,
+                              open_task=self.open_calendar_task, periods=[event for event in academic if is_period(event)],
+                              academic=chip_kinds, colors=colors,
                               holidays=holiday_labels(read_workday_calendar(self.store), *self._visible_span()))
         if focused_day in cells:
             cell = cells[focused_day]
@@ -1391,9 +1460,13 @@ class Workspace(QMainWindow):
         by_id = {task["id"]: task for task in self.store.tasks()}
         hidden = {ident for ident, task in by_id.items() if not task.get("category_calendar", True)}
         rows = []
+        from .academic_calendar import color_of, day_events, shown
+        for event, subtitle in day_events(shown(self._academic, self._academic_display, "calendar"), day, today()):
+            rows.append({"id": None, "academic": event["id"], "title": event["title"], "subtitle": subtitle, "status": "",
+                         "category": "", "color": color_of(event["kind"], self._academic_display)})
         source = getattr(self, "_dates_all", self.dates) if unfiltered else self.dates
         for kind, caption, ident in source.get(day.isoformat(), ()):
-            if ident in hidden:
+            if ident in hidden or kind == "학사":  # the academic events were listed above (all of them, periods too)
                 continue
             task = by_id.get(ident)
             note = self._day_note(kind, task, self._overdue.get(ident, ""))
@@ -1546,6 +1619,8 @@ class Workspace(QMainWindow):
         elif isinstance(ident,str) and ident.startswith("tab/"):
             self.navigate("연간 업무")
             self.plan_panel.show_tab(ident.split("/")[1])
+        elif isinstance(ident,str) and ident.startswith("academic/"):
+            self.open_academic_screen(date.fromisoformat(ident.split("/")[1]))
         elif self.section in ("일자별 업무","브리핑"):
             self.detail(ident)
         else:

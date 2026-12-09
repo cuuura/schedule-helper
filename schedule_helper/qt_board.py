@@ -12,8 +12,10 @@ from PySide6.QtWidgets import (
     QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
+from .academic_calendar import BAND_LANES, short_kind, week_bands
 from .qt_common import EmptyState
 from .qt_task_menu import can_move
+from .qt_work_list import HEADING_ROLE
 from .display_text import (
     OVERDUE_FILL, OVERDUE_INK, SOON_FILL, SOON_INK, deadline_tone, is_far, relative_day, schedule_date,
     schedule_from_iso, schedule_with_relative, split_overdue,
@@ -115,7 +117,7 @@ class CalendarDay(QPushButton):
     """Native button with full event text available to assistive technology."""
 
     def __init__(self, day, events, *, current, selected, outside, overdue, today=None, closed=frozenset(), holiday="",
-                 categories=None, parent=None):
+                 categories=None, bands=(), lanes=0, academic=None, parent=None):
         super().__init__(str(day.day), parent)
         self.day = day
         self.events = tuple(events)
@@ -127,6 +129,9 @@ class CalendarDay(QPushButton):
         self.closed = closed
         self.holiday = holiday
         self.categories = categories or {}  # task id -> (category name, colour) for the chip's left stripe
+        self.bands = tuple(bands)  # academic period pieces covering this day (every lane, hidden ones included)
+        self.band_lanes = min(lanes, BAND_LANES)  # band rows this week row reserves above the chips
+        self.academic = academic or {}  # "academic:<number>" -> (kind, colour) of a one-day academic chip
         self.neighbors = {}
         self.group = {}  # every cell of the grid: one of them is the Tab stop (roving focus)
         self.request = None  # callback(action, day, amount) for moves that leave the grid
@@ -140,23 +145,42 @@ class CalendarDay(QPushButton):
         weekday = _WEEKDAYS[day.weekday()]
         self.setAccessibleName(f"{day.year}년 {day.month}월 {day.day}일 {weekday}요일")
         states = [name for shown, name in ((current, "오늘"), (selected, "선택됨"), (outside, "다른 달"), (bool(holiday), holiday)) if shown]
-        details = [f"{self._kind_text(kind, ident)} · {title}" + (f" · 구분 {name}" if name else "")
-                   for kind, title, ident in self.events for name in [self._category(kind, ident)[0]]]
+        details = [band.description for band in self.bands]
+        details += [f"{self._kind_text(kind, ident)} · {title}" + (f" · 구분 {name}" if name else "")
+                    for kind, title, ident in self.events for name in [self._category(kind, ident)[0]]]
         self.setAccessibleDescription(". ".join([*states, *(details or ["일정 없음"]), "이 날 업무 목록 열기"]))
         self._tooltip_lines = [self.accessibleName(), *states, *details]
         self._update_tooltip()
 
+    def _thick(self):
+        """Band rows are 14px with the name in cells at least 57px tall (the chips' own boundary), else a 4px colour line."""
+        return self.height() - 6 >= 57
+
+    def _band_step(self):
+        return 16 if self._thick() else 6
+
     def _layout(self):
-        """(chip step, chip height, visible chips) for the current size; paint and tooltip share it."""
+        """(chip step, chip height, visible chips) for the current size; paint and tooltip share it. The band rows of
+        the week take their height off the room the chips have."""
         height = self.height() - 6
         step = 16 if height < 57 else 19
-        return step, step - 2, min(len(self.events), max(0, (height - 17) // step), 3)
+        room = max(0, (height - 17 - self.band_lanes * self._band_step()) // step)
+        return step, step - 2, min(len(self.events), room, 3)
+
+    def _hidden_bands(self):
+        return [band for band in self.bands if not band.visible]
+
+    def band_rect(self, lane):
+        """Where band row ``lane`` is painted: the whole cell width (so neighbouring cells join), below the date line."""
+        content = self.rect().adjusted(5, 3, -5, -3)
+        thick = self._thick()
+        return QRect(0, content.y() + 18 + lane * self._band_step(), self.width(), 14 if thick else 4)
 
     def chip_rect(self, index):
         """Where chip ``index`` is painted (paint and click hit-testing share it)."""
         step, chip_height, _visible = self._layout()
         content = self.rect().adjusted(5, 3, -5, -3)
-        return QRect(content.x(), content.y() + 18 + index * step, content.width(), chip_height)
+        return QRect(content.x(), content.y() + 18 + self.band_lanes * self._band_step() + index * step, content.width(), chip_height)
 
     def event_at(self, position):
         """The visible (kind, title, id) chip at ``position``, or None for the empty part of the cell."""
@@ -173,11 +197,12 @@ class CalendarDay(QPushButton):
     def _update_tooltip(self):
         lines = list(self._tooltip_lines)
         hidden = self.events[self._layout()[2]:]
-        if hidden:
-            kinds = {}
+        hidden_bands = self._hidden_bands()
+        if hidden or hidden_bands:
+            kinds = {"학사 기간": len(hidden_bands)} if hidden_bands else {}
             for kind, _title, _ident in hidden:
                 kinds[kind] = kinds.get(kind, 0) + 1
-            lines.insert(0, f"숨은 일정 {len(hidden)}건: " + " · ".join(f"{kind} {count}" for kind, count in kinds.items()))
+            lines.insert(0, f"숨은 일정 {len(hidden) + len(hidden_bands)}건: " + " · ".join(f"{kind} {count}" for kind, count in kinds.items()))
         self.setToolTip(_tooltip(lines))
 
     def resizeEvent(self, event):
@@ -197,6 +222,10 @@ class CalendarDay(QPushButton):
     def chip(self, kind, title, ident, width):
         """(fill, ink, caption, icon) of one chip. Narrow chips keep the title and mark the state by colour and a dot."""
         fill, ink, prefix = _EVENT_STYLES.get(kind, ("#EDF0F3", _MUTED, kind))
+        if kind == "학사" and ident in self.academic:  # a one-day academic event: its kind's colour and short name
+            academic_kind, color = self.academic[ident]
+            fill, ink = (value.name() for value in _chip_colors(color))
+            prefix = short_kind(academic_kind)
         deadline = kind == "마감"
         marked = kind == "재확인"  # states that keep a colour dot when the prefix is dropped
         if deadline and ident in self.closed:
@@ -216,6 +245,8 @@ class CalendarDay(QPushButton):
         return self.categories.get(ident, ("", None))
 
     def _kind_text(self, kind, ident):
+        if kind == "학사" and ident in self.academic:
+            return f"학사 일정({self.academic[ident][0]})"
         if kind != "마감":
             return kind
         if ident in self.closed:
@@ -254,6 +285,35 @@ class CalendarDay(QPushButton):
                 return
         super().keyPressEvent(event)
 
+    def _paint_bands(self, painter):
+        """The academic period bands of this cell: a name on a 14px bar when the cell is tall enough, else a 4px colour line."""
+        thick = self._thick()
+        for band in self.bands:
+            if not band.visible or band.lane >= self.band_lanes:
+                continue
+            rect = self.band_rect(band.lane)
+            path, body = _band_path(rect, band)
+            color = QColor(band.color).darker(112)
+            painter.save()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            painter.drawPath(path)
+            if thick:
+                if band.left_open or band.right_open:  # the arrowhead says the period goes on beyond this week row
+                    painter.setBrush(QColor("#FFFFFF"))
+                    middle = body.center().y()
+                    if band.left_open:
+                        painter.drawPolygon([QPoint(body.x() + 2, middle), QPoint(body.x() + 6, middle - 3), QPoint(body.x() + 6, middle + 3)])
+                    if band.right_open:
+                        edge = body.right() + 1
+                        painter.drawPolygon([QPoint(edge - 2, middle), QPoint(edge - 6, middle - 3), QPoint(edge - 6, middle + 3)])
+                if band.label and self.width() >= 40:
+                    inset = 10 if band.left_open else 6 if band.first else 3
+                    text = QRect(body.x() + inset, body.y(), max(0, body.width() - inset - (10 if band.right_open else 4)), body.height())
+                    caption = band.title if self.width() < 150 or not band.first else f"{band.title} {band.period}"
+                    _draw_text(painter, text, caption, "#FFFFFF", _font(self.font(), 10, True))
+            painter.restore()
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -280,7 +340,8 @@ class CalendarDay(QPushButton):
             painter.setBrush(QColor(_ACCENT))
             painter.drawEllipse(content.x() + 20, content.y() + 7, 5, 5)
         step, chip_height, visible = self._layout()
-        hidden = len(self.events) - visible
+        self._paint_bands(painter)
+        hidden = len(self.events) - visible + len(self._hidden_bands())
         count_width = 0
         if hidden:
             count = f"+{hidden}"
@@ -322,6 +383,31 @@ class CalendarDay(QPushButton):
             painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 4, 4)
 
 
+def _band_path(rect, band, radius=4):
+    """The band's outline: rounded where the event begins or ends in this cell, square (running into the next cell) elsewhere.
+    Built corner by corner so a square end leaves no seam where the pieces of neighbouring cells meet."""
+    x0 = float(rect.x() + (4 if band.first else 0))
+    x1 = float(rect.right() + 1 - (4 if band.last else 0))
+    y0, y1 = float(rect.y()), float(rect.y() + rect.height())
+    r = float(min(radius, rect.height() / 2))
+    left, right = (r if band.first else 0.0), (r if band.last else 0.0)
+    path = QPainterPath()
+    path.moveTo(x0, y0 + left)
+    if left:
+        path.arcTo(x0, y0, 2 * r, 2 * r, 180, -90)
+    path.lineTo(x1 - right, y0)
+    if right:
+        path.arcTo(x1 - 2 * r, y0, 2 * r, 2 * r, 90, -90)
+    path.lineTo(x1, y1 - right)
+    if right:
+        path.arcTo(x1 - 2 * r, y1 - 2 * r, 2 * r, 2 * r, 0, -90)
+    path.lineTo(x0 + left, y1)
+    if left:
+        path.arcTo(x0, y1 - 2 * r, 2 * r, 2 * r, 270, -90)
+    path.closeSubpath()
+    return path, QRect(int(x0), rect.y(), int(x1 - x0), rect.height())
+
+
 def _cell_clicked(cell, day, activate, open_task):
     hit = cell.last_hit
     cell.last_hit = None
@@ -332,9 +418,11 @@ def _cell_clicked(cell, day, activate, open_task):
 
 
 def fill_calendar(grid, month, current, selected, events, overdue, activate, *, week_anchor=None, closed=frozenset(),
-                  holidays=None, request=None, stop=None, categories=None, open_task=None):
+                  holidays=None, request=None, stop=None, categories=None, open_task=None, periods=(), academic=None,
+                  colors=None):
     """``activate(day)`` runs for a click on the empty part of a cell (or Enter); ``open_task(day, id)`` for a click on a
-    task's chip."""
+    task's chip. ``periods`` are the academic events with an end day (drawn as bands across the week row), ``academic``
+    maps a one-day academic chip's id to (kind, colour), ``colors`` is the colour per academic kind."""
     cells = {}
     for column, text in enumerate(_WEEKDAYS):
         head = QLabel(text)
@@ -354,11 +442,13 @@ def fill_calendar(grid, month, current, selected, events, overdue, activate, *, 
     for row in range(1, 7):
         grid.setRowStretch(row, int(row <= len(weeks)))
     for row, week in enumerate(weeks, 1):
+        bands, lanes = week_bands(periods, week, colors) if periods else ({}, 0)
         for column, day in enumerate(week):
             entries = sorted(events.get(day.isoformat(), ()), key=lambda entry: priority.get(entry[0], len(priority)))
             cell = CalendarDay(day, entries, current=day == current, selected=day == selected,
                                outside=week_anchor is None and day.month != month.month, overdue=overdue, today=current, closed=closed,
-                               holiday=(holidays or {}).get(day.isoformat(), ""), categories=categories)
+                               holiday=(holidays or {}).get(day.isoformat(), ""), categories=categories,
+                               bands=bands.get(day.isoformat(), ()), lanes=lanes, academic=academic)
             cell.group = cells
             cell.request = request
             cell.clicked.connect(lambda _checked, value=day, cell=cell: _cell_clicked(cell, value, activate, open_task))
@@ -377,9 +467,14 @@ def fill_calendar(grid, month, current, selected, events, overdue, activate, *, 
 
 class BoardCards(QStyledItemDelegate):
     def sizeHint(self, option, index):
-        return QSize(0, 51)
+        return QSize(0, 26 if index.data(HEADING_ROLE) else 51)
 
     def paint(self, painter, option, index):
+        if index.data(HEADING_ROLE):  # a group heading such as the day popup's 학사 일정 (not a card)
+            painter.save()
+            _draw_text(painter, option.rect.adjusted(4, 4, -4, -2), index.data(), _MUTED, _font(option.font, 12, True))
+            painter.restore()
+            return
         title, subtitle, accent, status, ink, category, category_color = index.data(_CARD_DATA_ROLE)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         mouseover = bool(option.state & QStyle.StateFlag.State_MouseOver)

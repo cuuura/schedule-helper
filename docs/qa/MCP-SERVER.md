@@ -12,7 +12,7 @@
 | MCP-02 알림·알 수 없는 메서드 | notifications/*, server/discover, resources/list, ping | 알림은 응답 없음. id 있는 알 수 없는 메서드는 -32601. 서버는 계속 실행 | 합성·하위 프로세스 |
 | MCP-03 잘못된 입력 줄 | 깨진 JSON, 잘못된 UTF-8, 빈 줄, 배열이 아닌 요청 | -32700/-32600 응답 뒤에도 다음 요청 처리 | 하위 프로세스 |
 | MCP-04 stdout 청결 | 도구 호출 중 print, `--mcp` 진입 | stdout에는 JSON-RPC 줄만 나온다. 진입 경로에서 PySide6를 가져오지 않는다 | 하위 프로세스 |
-| MCP-05 도구 목록 | tools/list | 15개(구분 도구 2개, 습관 도구 2개 추가), 삭제 도구 없음, 모든 inputSchema `additionalProperties:false`, 설명은 한국어 | 합성 |
+| MCP-05 도구 목록 | tools/list | 19개(구분 도구 2개, 습관 도구 2개, 학사 일정 도구 4개 추가), 업무·구분 삭제 도구 없음, 모든 inputSchema `additionalProperties:false`, 설명은 한국어 | 합성 |
 | MCP-06 브리핑 | today_briefing | 오늘 날짜·요일, 기한 지남/오늘/이번 주(내일~일요일), 분류 목록(습관은 `list_habits`로 옮김, 브리핑에 `habits` 없음) | 합성 |
 | MCP-07 조회 | list_tasks(status, due_from, due_to, query), get_task | 기본은 미완료만. 연결 원문 포함 | 합성 |
 | MCP-08 등록 | add_task / add_tasks | 마감·시각·분류·중요도·메모·원문 저장. 날짜는 YYYY-MM-DD 실제 날짜, 시각은 HH:MM, 시각은 날짜와 함께만. 없는 분류, 빈 제목, 200자 초과, null 값 처리 | 합성 |
@@ -46,6 +46,7 @@
 | HAB-03 충돌·무일치 | 같은 우선순위로 다른 분류가 겹침 / 일치 없음 | 채우지 않음 | Qt 합성 |
 | HAB-04 업무 분리 은퇴 | 습관 편집 창 종류 목록, 설정 습관 목록, 자동 제안 | 새로 만들 때 "업무 분리"가 없음, 기존 행은 "업무 분리 (현재 사용 안 함)"으로 보이고 중지 가능, 반복 수정 제안에 split 없음, 업무 상세 › 습관 교정에서 분리 기준 칸 없음 | Qt 합성 |
 | HAB-05 설정 구성 | 설정 › 업무 습관 | "자동 채움 규칙"(습관 목록 + "반복 수정 제안")과 "정기 준비 알림"(완료 기록 제안) 두 묶음, 습관이 없으면 예시가 있는 안내문, 승인·제외·승인 취소 단추는 선택한 제안이 있을 때만 켜짐(UA-11) | Qt 합성 |
+| MCP-32 학사 일정 도구 | list/add/update/delete_academic_events, add_task의 academic_event_id, add_tasks 안전장치, undo_last | [학사 일정 시나리오](ACADEMIC-EVENTS.md) AE-20~AE-39 | 합성·하위 프로세스·실제 AI |
 
 **실행 순서:** MCP-17은 빌드 뒤, MCP-18은 MCP-01~16이 통과한 뒤.
 

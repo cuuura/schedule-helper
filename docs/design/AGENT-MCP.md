@@ -63,7 +63,11 @@ ScheduleHelper.exe --mcp          ← 같은 설치 파일, 창 없이 실행되
 | `set_categories` | `categories[]`(최대 30, 이름 100자), `rename[]?`({from, to}) | 업무 구분 목록을 `categories`와 똑같이(순서까지) 바꾼다. 규칙은 아래 "업무 구분 관리" | 쓰기 |
 | `list_habits` | 없음 | 업무 습관(자동 채움 규칙) 전체: `id`, `kind`(category/reminder_start/default_clock), `contains`(조건 글자), `value`(결과), `priority`, `enabled`. 중지한 습관도 `enabled:false`로 나오고, 쓰지 않는 "업무 분리"(split)는 `legacy`로 표시 | 읽기 |
 | `set_habits` | `add[]?`({kind, contains, value, priority?}), `update[]?`({id, contains?, value?, priority?, enabled?}), `disable[]?`(id), 각 최대 30 | 습관을 한 번에 만들고 고치고 중지한다. 규칙은 아래 "업무 습관 관리" | 쓰기 |
-| `undo_last` | 없음 | 에이전트가 한 마지막 변경 되돌리기(업무 구분·업무 습관 변경 포함) | 쓰기 |
+| `list_academic_events` | `from?`, `to?`(기본 오늘~+365일), `kind?`, `query?`, `limit?`(기본 200, 최대 500) | 학사 일정(학교가 정한 날짜·기간. 업무 아님)을 기간이 겹치는 것부터: `id`, `title`, `start`, `end`(하루짜리는 null), `kind`, `days`, `source_url`, `origin`, `ongoing`·`days_left`·`starts_in_days` | 읽기 |
+| `add_academic_events` | `events[]`(최대 120, 각 `{title, start, end?, kind?, source_url?, memo?}`), `source_url?`, `dry_run?` | 학사 일정을 한 번에 등록. 규칙은 아래 "학사 일정 관리" | 쓰기 |
+| `update_academic_event` | `event_id`, `title?`, `start?`, `end?`(빈 문자열은 기간 지움), `kind?`, `source_url?`, `memo?` | 한 건 고침. 시작일을 바꾸면 앱의 "학사 기준 일정 변경"과 같은 경로(준비일 고정, 영향 검토 대기열) | 쓰기 |
+| `delete_academic_events` | `event_ids[]`(최대 120) | 삭제(묶인 업무·반복 규칙이 있으면 건너뛰고 이유를 알림). `undo_last`로 같은 번호로 복원 | 쓰기(되돌릴 수 있음) |
+| `undo_last` | 없음 | 에이전트가 한 마지막 변경 되돌리기(업무 구분·업무 습관·학사 일정 변경 포함) | 쓰기 |
 | `list_inbox` | 없음 | 빠른 입력함에 쌓인, 아직 정리 안 된 원문 목록 | 읽기 |
 | `read_inbox_item` | `source_id` | 원문 텍스트와 첨부 이미지(MCP image content). 예전 앱 안 AI 분석이 남긴 제안이 있으면 `previous_ai_proposals`(제목·마감 요약, 참고용) | 읽기 |
 | `file_inbox_item` | `source_id`, `tasks[]` | 원문을 업무로 정리하고 원문과 연결, 처리 완료 표시 | 쓰기 |
@@ -76,6 +80,16 @@ ScheduleHelper.exe --mcp          ← 같은 설치 파일, 창 없이 실행되
 - **되돌리기:** 바뀐 구분 행마다 `change_log`에 `category` 변경(전·후 스냅샷, actor `agent`)을 남기고, 옮긴 업무는 업무 변경으로 남긴다. 되돌리면 이름·색·순서·표시·보관 상태와 삭제한 행(같은 id, 알림 강도 설정 포함)이 그대로 돌아오고 이동한 업무도 원래 구분으로 돌아간다. 그 뒤에 앱에서 같은 구분을 고쳤거나 그 구분에 업무가 더 들어왔다면 거절한다. 앱의 변경 이력(`task_change_history`)은 업무만 보여 주므로 구분 변경은 거기에 나오지 않고, 설정 변경 기록(`SettingsChangeLog`)은 앱 실행 중에만 있는 메모리 기록이라 서버가 쓰지 않는다. 앱은 `refresh` 알림을 받으면 열려 있는 설정 › 업무 구분 화면과 구분 선택 목록을 바뀐 경우에만 다시 그린다.
 - **`add_task`·`update_task`의 `category`** 는 `list_categories`에 있는 이름만 받는다(없는 이름은 서버가 거절하고 가능한 목록과 `set_categories` 안내를 돌려준다. AI가 몰래 새 구분을 만들지 않는다. 이 동작은 원래부터였고 그대로 둔다).
 - **`instructions`:** 업무 비서는 이 PC에 설치된 앱이라 웹 주소가 없음을 알리고, 도구로 못 하는 일은 앱의 메뉴 위치(예: 설정 › 업무 구분, 설정 › 업무 습관)를 안내하게 한다.
+
+학사 일정 관리(`list_academic_events`, `add_academic_events`, `update_academic_event`, `delete_academic_events`; 설계 [ACADEMIC-EVENTS](ACADEMIC-EVENTS.md), 도구 15개에 4개가 더해져 19개):
+- **왜 따로 있나:** 학사일정 페이지를 받은 AI가 방학·공휴일까지 모두 `add_tasks`로 올려 업무 77건이 쌓였고, `add_task`에는 시작일 칸이 없어 기간이 한 날짜로 줄었다. 학사 일정은 완료·미완료·알림이 없는 참조 자료라 업무와 분리한 저장소(`academic_events`, 열 확장)에 둔다. 서버 `instructions`가 "학사일정 페이지·표는 업무가 아니라 `add_academic_events`, 여러 날은 start와 end를 모두"라고 가르치고, `add_task`·`add_tasks` 설명에도 한 줄을 넣었다.
+- **`add_academic_events`:** 항목 전체를 먼저 검사해 하나라도 틀리면 아무것도 저장하지 않는다(`events[3]: 종료일(…)이 시작일(…)보다 빠릅니다`, 기간 366일 초과, 달력에 없는 날짜, 모르는 종류, 연도가 오늘 기준 −1~+5년 밖). 종류(kind)는 학기·방학 / 공휴일·휴업 / 수강·등록 / 성적·시험 / 행사 / 기타이고 생략하면 이름의 낱말(방학·개강·수강신청·시험·졸업식 …)로 정한다. 같은 호출 안의 같은 이름·시작일은 한 건만 처리한다.
+- **서버가 하는 일(결과에 건수와 목록으로 나온다):** 추가 / 갱신(같은 이름·시작일인데 종료일·종류·출처·메모가 다름) / 변화 없음 / **건너뜀**(법정 공휴일과 겹치는 휴업일은 달력에 이미 있어 저장하지 않음, 사용자가 앱에서 다른 날짜로 옮긴 일정은 되살리지 않음) / **앱에서 사용자가 고친 일정은 덮어쓰지 않음** / **충돌**(같은 이름·같은 해인데 시작일이 다름 → 등록하지 않고 "일정이 바뀐 것이면 `update_academic_event`, 별개면 이름을 구분해 다시" 안내. 같은 호출에 두 날짜가 함께 오면 별개의 일정으로 본다). 가져오기는 시작일을 스스로 옮기지 않는다. `dry_run=true`는 저장 없이 같은 결과만 돌려준다.
+- **`add_task`의 `academic_event_id`:** 준비 업무. `offset_days`(음수=전, 기본 −3), `offset_from`(`start` 기본/`end`), `offset_units`(`calendar` 기본/`workday`)로 마감을 계산하고(`due`를 주면 그것이 우선), 휴일·주말에 걸리면 앞 근무일로 당긴다. 업무는 그 일정에 묶이고(`task_academic_anchors`) 권장 착수가 마감일에 놓이도록 `lead_days`를 근무일로 채운다. 일정이 옮겨지면 착수일은 따라가고 마감은 사용자 것으로 남는다. 등록과 묶음이 한 변경이라 `undo_last` 한 번에 함께 사라진다.
+- **`add_tasks` 안전장치:** 한 호출 항목이 8건 이상이고 60% 이상의 제목이 학사 일정 이름(앱에 있는 것 또는 방학·개강·수강신청·휴업·고사·졸업식 …)이며, `source_text`·`note`에 학사일정 출처 주소(`academic_calendar` 등)가 있거나 마감이 전부 다른 날짜이면 등록하지 않고 "학사일정으로 보이는 항목 N건입니다. add_academic_events로 등록하세요 … 정말 할 일이면 `confirm_tasks=true`"를 돌려준다.
+- **되돌리기:** 바뀐 일정마다 `change_log`에 `academic_event` 변경(전·후 전체 상태와 알림 시각, 키는 `academic_event_ids.id`, actor `agent`)을 남기고 호출 한 번을 한 묶음("AI 앱: 학사 일정 N건 등록")으로 묶는다. `undo_last`는 되돌린 일정과 "앱의 학사 일정은 지금 모두 N건"을 알린다. 등록 되돌리기는 그 일정에 묶인 업무·반복 규칙이 있으면 거절하고, 삭제 되돌리기는 같은 번호로 복원하며 번호가 다른 일정에 쓰였으면 거절한다. 앱은 "AI가 학사 일정 N건을 추가함 · 되돌리기" 알림을 띄운다.
+- **`today_briefing`:** `academic_today`(오늘 진행 중·시작·종료)와 `academic_this_week`(7일 안 시작)가 각각 최대 10건 더해진다.
+- **삭제 도구가 없다는 원칙의 예외:** 학사 일정은 되살릴 수 있는 참조 자료이고 일괄 정리가 필요해 삭제를 열었다. 모든 변경은 `undo_last`로 복원된다.
 
 업무 습관 관리(`list_habits`, `set_habits`, RC59). "공문이 들어가면 학사로 분류해줘" 같은 말을 AI가 습관으로 만들 수 있게 한다:
 - **왜 `set_habits` 하나(add·update·disable)인가:** `set_categories`와 같은 이유다. 사용자의 한 문장이 습관 여러 개(분류 + 알림 시작일 + 기본 시각)가 될 수 있고, 따로 부르다 중간에 멈추면 반쯤 만들어진 채 남는다. 한 호출은 한 트랜잭션이며 어느 한 항목이라도 검증에 걸리면 아무것도 바꾸지 않는다. 삭제 도구는 없다: `disable`(사용 중지)이 앱의 "습관 중지"와 같고 `update`로 `enabled:true`를 주면 다시 쓴다.
