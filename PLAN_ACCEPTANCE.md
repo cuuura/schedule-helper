@@ -558,3 +558,20 @@ PDF 7쪽은 네 줄 프리셋 먼저, 고급 항목 접기, 18:00 임시 값을 
 승인 설계의 백업 구성요소인 DB·복사 첨부·manifest는 하나의 자체완결 SQLite 사본 안에 넣었다. 별도 폴더 묶음 대신 참조·해시·크기와 검증된 바이트를 같은 사본의 테이블에 저장한다. 외부 경로 연결은 위치·기대 해시를 보존하며 파일의 바이트는 백업에 포함하지 않는다. 파일을 따로 옮겨 복원해도 운영용 SHA 객체가 재생성된다. SQLite Backup API와 원본 잠금으로 참조와 바이트의 시점을 맞추고, DB 무결성, 파일별 크기·SHA-256, 누락 참조를 검사한 뒤 사본을 공개한다. 외장 분리·공간 부족·해시 오류에서는 기존 정상 사본을 먼저 삭제하지 않는다. [백업·복원 시험](tests/test_working_database.py) · [첨부·업무일지 시험](tests/test_attachment_objects.py) · [추가 경로와 공간 부족 시험](tests/test_planning.py)
 
 제품 기본 DB는 새 저장 경로에서 사용하며, 최초 이전은 기존에 선택했던 DB를 검증한 뒤 복사한다. 원본과 복원 선택은 보존하고 새 사본의 공개 전후를 이관 기록으로 구분한다. 검증 후 공개된 사본의 이관 기록 갱신이 중단되면 SHA-256을 다시 대조한 뒤 완료한다. [프로필 이전 및 재시작 시험](tests/test_profile_migration.py) · [Windows 설치 경로 시험](windows_python/package_smoke.py)
+
+## H. 학사 일정(Academic Events) P1~P3
+
+[설계](docs/design/ACADEMIC-EVENTS.md) · [시나리오와 실행 기록](docs/qa/ACADEMIC-EVENTS.md). AT-31(참고 일정)의 "학사 일정 하루 기준일"을 기간·종류가 있는 일정으로 확장했다.
+
+| 요구 | 상태 | 근거 |
+|---|---|---|
+| 데이터 확장·이관(열 7개, 스냅샷, 멱등, 예전 앱 호환) | 구현됨 | `_desktop_schema.py`, `desktop_store._ensure_schema`, `academic_events.AcademicEvents._prepare`; AE-01~03 |
+| 검증·키 판별·공휴일 건너뜀·종류 사전 | 구현됨 | `academic_events.clean_item`, `plan`, `known_holiday_span`, `classify`; AE-04~07 |
+| 되돌리기·변경 기록·앱 알림·백업·초기화 | 구현됨 | `command_store`(`academic_event`), `agent_notice`, `working_database`; AE-10~12 |
+| MCP 도구 4개·지침·`add_task` 준비 업무·`add_tasks` 안전장치·`today_briefing` | 구현됨(실제 Claude Code 1회 확인) | `mcp_server.py`; AE-20~33 |
+| 달력 띠·칩·통합 현황 줄·일자 팝업·일자별 업무·브리핑 | 구현됨(캡처 확인) | `qt_board.py`, `academic_calendar.py`, `desktop.py`, `qt_day_popup.py`, `briefing.py`; AE-40~53 |
+| 설정 › 학사 일정, 상시 패널 한 줄 | 미구현(P4). 설정 읽기 규칙만 있음 | `academic_calendar.display_settings` |
+| 학사 일정 탭(Ctrl+8), 편집 창, 파일 가져오기 확장, 종류 자동 분류 | 미구현(P5) | |
+| 준비 업무 대화상자, 반복 규칙 기준 변, 영향 검토 조정, 근무일 예외 | 미구현(P6). MCP의 준비 업무만 있음 | |
+| 기존 업무 77건 정리 | 미구현(P7, 사용자 결정 보류) | |
+| Codex·Claude Desktop·ChatGPT 앱에서의 학사 일정 도구 호출, 실제 앱 창의 사람 조작 | 미검증 | |

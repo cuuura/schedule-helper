@@ -78,7 +78,8 @@ class PlanningTests(unittest.TestCase):
             self.assertIsNone(entry["reminder_utc"])
             self.assertEqual(entry["annual_preparation"], "2027-04-04")
             events = calendar_entries(reopened, PlanningStore(reopened), 2027, [entry], date(2027, 4, 1))
-            self.assertEqual(events["2027-04-02"], [("학사", "개강", None), ("권장 착수", "교재 계획 · 기준 2027-04-04", task)])
+            academic_id = reopened._connection.execute("SELECT id FROM academic_event_ids WHERE name=? AND day=?", ("개강", "2027-04-02")).fetchone()[0]
+            self.assertEqual(events["2027-04-02"], [("학사", "개강", f"academic:{academic_id}"), ("권장 착수", "교재 계획 · 기준 2027-04-04", task)])
             self.assertFalse(any(kind in ("마감", "예상") for items in events.values() for kind, _, _ in items))
 
     def test_legacy_annual_conversion_uses_current_evidence_for_missing_preparation_once(self):

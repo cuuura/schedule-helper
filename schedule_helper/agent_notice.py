@@ -22,10 +22,15 @@ _MAX_TITLES = 3
 class AgentBatch:
     id: int
     client: str  # "Claude" | "ChatGPT(Codex)" | "AI 앱"
-    verb: str  # created | updated | status
-    task_ids: list = field(default_factory=list)
+    verb: str  # created | updated | status | academic_created | academic_updated | academic_deleted
+    task_ids: list = field(default_factory=list)  # task numbers (academic_*: academic event numbers)
     titles: list = field(default_factory=list)
     summary: str = ""
+    days: list = field(default_factory=list)  # academic_*: the first day of each event (what 보기 opens)
+
+    @property
+    def academic(self) -> bool:
+        return self.verb.startswith("academic_")
 
     @property
     def count(self) -> int:
@@ -33,6 +38,9 @@ class AgentBatch:
 
     @property
     def title(self) -> str:
+        if self.academic:
+            word = {"academic_created": "추가함", "academic_updated": "수정함", "academic_deleted": "삭제함"}[self.verb]
+            return f"{self.client}가 학사 일정 {self.count}건을 {word}"
         if self.verb == "created":
             return f"{self.client}가 {self.count}건 등록함"
         if self.verb == "status":
@@ -140,7 +148,7 @@ def _describe(store, batch_id: int, summary: str, client: str) -> AgentBatch | N
         "SELECT DISTINCT l.entity_id,l.before_json,l.after_json FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
         "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='task' ORDER BY l.entity_id, l.transaction_id", (batch_id,)).fetchall()
     if not rows:
-        return None
+        return _describe_academic(store, batch_id, summary, client)
     created = [r for r in rows if json.loads(r["before_json"]) is None]
     changed = [r for r in rows if json.loads(r["before_json"]) is not None]
     chosen = created or changed
@@ -155,6 +163,32 @@ def _describe(store, batch_id: int, summary: str, client: str) -> AgentBatch | N
         after = json.loads(row["after_json"]) or json.loads(row["before_json"])
         titles.append(_title(after))
     return AgentBatch(batch_id, client, verb, ids, titles, summary)
+
+
+def _describe_academic(store, batch_id: int, summary: str, client: str) -> AgentBatch | None:
+    """A batch that only touched academic events (학사 일정): added, edited or deleted."""
+    from .academic_events import period_text
+
+    rows = store._connection.execute(
+        "SELECT l.entity_id,l.before_json,l.after_json FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
+        "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='academic_event' ORDER BY l.entity_id, t.id", (batch_id,)).fetchall()
+    if not rows:
+        return None
+    first = {}
+    last = {}
+    for row in rows:
+        first.setdefault(row["entity_id"], json.loads(row["before_json"]))
+        last[row["entity_id"]] = json.loads(row["after_json"])
+    created = [i for i in first if first[i] is None and last[i] is not None]
+    deleted = [i for i in first if last[i] is None and first[i] is not None]
+    chosen = created or deleted or list(first)
+    verb = "academic_created" if created else "academic_deleted" if deleted and len(deleted) == len(first) else "academic_updated"
+    titles, days = [], []
+    for ident in chosen:
+        state = last[ident] or first[ident]
+        titles.append(f"{state['name']} · {period_text(state['day'], state['end_day'])}")
+        days.append(state["day"])
+    return AgentBatch(batch_id, client, verb, list(chosen), titles, summary, days)
 
 
 def new_batches(store, *, advance: bool = True) -> list[AgentBatch]:

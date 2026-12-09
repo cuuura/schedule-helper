@@ -201,6 +201,24 @@ def record_habit_change(db, habit_id, before, actor):
     return transaction
 
 
+def academic_change_before(db, event_id):
+    _ensure(db)
+    return _entity_snapshot(db, "academic_event", event_id)
+
+
+def record_academic_change(db, event_id, before, actor):
+    """Log one academic event change (added, edited, moved, deleted) so a batch can undo it."""
+    _ensure(db)
+    after = _entity_snapshot(db, "academic_event", event_id)
+    if before == after:
+        return None
+    transaction = db.execute("INSERT INTO change_transactions(actor,occurred_utc) VALUES (?,?)",
+                             (actor, _stamp())).lastrowid
+    db.execute("INSERT INTO change_log VALUES (?,0,'academic_event',?,NULL,?,?,1)",
+               (transaction, event_id, _json(before), _json(after)))
+    return transaction
+
+
 def _deadline(snapshot):
     state = snapshot["state"]
     return ((state["task_deadlines"] or {}).get("due_date"), (state["task_plan"] or {}).get("due_time"))
@@ -251,6 +269,10 @@ def _entity_snapshot(db, kind, identifier):
         return dict(row) if row else None
     if kind == "repeat":
         return repetition.snapshot(db, identifier)
+    if kind == "academic_event":
+        from . import academic_events
+
+        return academic_events.snapshot(db, identifier)
     raise ValueError("업무 변경 기록의 종류를 확인하세요.")
 
 
@@ -583,6 +605,8 @@ def _restore_entity(db, kind, key, before, after):
             db.execute("DELETE FROM task_archive WHERE task_id=?", (key,))
             db.execute("DELETE FROM task_deadlines WHERE task_id=?", (key,))
             db.execute("DELETE FROM ai_task_sources WHERE task_id=?", (key,))  # a registration that was linked to its source text
+            if _exists(db, "task_academic_anchors"):  # a preparation task registered against a 학사 일정
+                db.execute("DELETE FROM task_academic_anchors WHERE task_id=?", (key,))
             db.execute("DELETE FROM tasks WHERE id=?", (key,))
             # Undoing a registration means the task was never registered: no record of it stays (AR-08).
             db.execute("DELETE FROM task_history WHERE task_id=?", (key,))
@@ -611,6 +635,10 @@ def _restore_entity(db, kind, key, before, after):
         restore_habit_in_transaction(db, key, before, current[0] if current else after["revision"])
     elif kind == "repeat":
         repetition.restore(db, key, before, after)
+    elif kind == "academic_event":
+        from . import academic_events
+
+        academic_events.restore(db, key, before, after)
 
 
 def _restore(db, task_id, state):

@@ -58,12 +58,14 @@ def claim_notices(store, now):
 
 
 def academic_choices(rows, today):
-    """(label, name, day) choices for the academic reminder list: upcoming first by date, past events last."""
-    ordered = sorted(((name, day) for name, day in rows), key=lambda row: (row[1], row[0]))
+    """(label, name, day) choices for the academic reminder list: upcoming first by date, past events last.
+    A row is (name, first day) or (name, first day, end day); a period is listed as 'first~end'. The reminder is for the first day."""
+    ordered = sorted(((row[0], row[1], row[2] if len(row) > 2 else None) for row in rows), key=lambda row: (row[1], row[0]))
+    span = lambda day, end: f"{day}~{end}" if end else day  # noqa: E731
     upcoming = [row for row in ordered if row[1] >= today.isoformat()]
     past = [row for row in ordered if row[1] < today.isoformat()]
-    return ([(f"{day} · {name}", name, day) for name, day in upcoming]
-            + [(f"지난 일정 · {day} · {name}", name, day) for name, day in reversed(past)])
+    return ([(f"{span(day, end)} · {name}", name, day) for name, day, end in upcoming]
+            + [(f"지난 일정 · {span(day, end)} · {name}", name, day) for name, day, end in reversed(past)])
 
 
 def toast_text(notices, today, counts=None):
@@ -93,8 +95,10 @@ def edit_notices(window):
     subject.addItem("매일 브리핑 확인", ("브리핑", "", ""))
     from .desktop import today
 
-    rows = window.store._connection.execute("SELECT name,day FROM academic_events").fetchall()
-    for label, title, day in academic_choices([tuple(row) for row in rows], today()):
+    from .academic_events import AcademicEvents
+
+    rows = [(event["title"], event["start"], event["end"]) for event in AcademicEvents(window.store).events()]
+    for label, title, day in academic_choices(rows, today()):
         subject.addItem(label, ("학사",title,day))
     enabled = QCheckBox("선택한 항목 알림 사용")
     clock = QTimeEdit()

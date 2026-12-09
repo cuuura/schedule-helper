@@ -3,6 +3,7 @@
 It lists what the day cell shows (tasks and other entries) in the board's card style. Double click / Enter opens the
 task detail, the right-click menu is the shared task menu (qt_task_menu), and the buttons register a task for the day
 or open the 일자별 업무 list. The Workspace refills it after every refresh, so a change made from its menu shows at once.
+Academic events (학사 일정) of the day come first under their own heading; their rows carry ``academic`` (the event number).
 """
 from __future__ import annotations
 
@@ -11,13 +12,14 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLa
 
 from .qt_board import _CARD_DATA_ROLE, BoardCards, BoardRows
 from .qt_common import EmptyState
+from .qt_work_list import HEADING_ROLE
 
 _WEEKDAYS = "월화수목금토일"
 _NEUTRAL = "#8092A6"
 
 
-def day_title(day):
-    return f"{day.month}/{day.day}({_WEEKDAYS[day.weekday()]}) 업무"
+def day_title(day, academic=False):
+    return f"{day.month}/{day.day}({_WEEKDAYS[day.weekday()]}) " + ("업무·학사 일정" if academic else "업무")
 
 
 class DayTasksDialog(QDialog):
@@ -56,7 +58,7 @@ class DayTasksDialog(QDialog):
         self.rows.setDragEnabled(False)
         self.rows.setItemDelegate(BoardCards(self.rows))
         self.rows.setMouseTracking(True)
-        self.rows.setUniformItemSizes(True)
+        self.rows.setUniformItemSizes(False)  # the 학사 일정 / 업무 headings are shorter than the cards
         self.rows.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.rows.itemDoubleClicked.connect(self._open)
         self.rows.openItem.connect(self._open)
@@ -96,28 +98,44 @@ class DayTasksDialog(QDialog):
             self.filter_note.setText(f"검색·구분 필터 적용 중 · {hidden}건 숨김" if hidden else "")
             self.filter_toggle.setText("모두 보기")
         self.filter_row.setVisible(bool(showing_all or hidden))
-        self.setWindowTitle(day_title(day))
-        self.heading.setText(day_title(day))
-        self.rows.setAccessibleName(day_title(day))
+        academic = [entry for entry in entries if entry.get("academic") is not None]
+        title = day_title(day, bool(academic))
+        self.setWindowTitle(title)
+        self.heading.setText(title)
+        self.rows.setAccessibleName(title)
         selected = self.current_id()
         self.rows.clear()
-        for entry in entries:
-            from PySide6.QtWidgets import QListWidgetItem
+        from PySide6.QtWidgets import QListWidgetItem
 
+        def add_heading(text):
+            item = QListWidgetItem(text)
+            item.setData(HEADING_ROLE, True)
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, text)
+            self.rows.addItem(item)
+
+        if academic:
+            add_heading("학사 일정")
+        for position, entry in enumerate(sorted(entries, key=lambda row: row.get("academic") is None)):
+            if academic and position == len(academic):
+                add_heading("업무")
             item = QListWidgetItem(f"{entry['title']}\n{entry['subtitle']}")
+            if entry.get("academic") is not None:
+                entry = {**entry, "id": f"academic:{entry['academic']}"}
             item.setData(Qt.ItemDataRole.UserRole, entry["id"])
             item.setData(_CARD_DATA_ROLE, (entry["title"], entry["subtitle"], entry["color"] or _NEUTRAL, entry["status"],
                                            None, entry["category"], entry["color"]))
             item.setData(Qt.ItemDataRole.AccessibleTextRole, entry["title"])
             item.setData(Qt.ItemDataRole.UserRole + 2, bool(entry.get("links")))  # qt_board.LINK_ROLE: 🔗 after the title
             item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"{entry['subtitle']}. " + (
-                "업무 상세 열기." if entry["id"] is not None else ""))
+                "업무 상세 열기." if isinstance(entry["id"], int) else "학사 일정 보기." if entry["id"] is not None else ""))
             item.setToolTip(f"{entry['title']}\n{entry['subtitle']}")
             self.rows.addItem(item)
             if entry["id"] is not None and entry["id"] == selected:
                 self.rows.setCurrentItem(item)
         if self.rows.currentRow() < 0 and self.rows.count():
-            self.rows.setCurrentRow(0)
+            self.rows.setCurrentRow(next((i for i in range(self.rows.count())
+                                          if not self.rows.item(i).data(HEADING_ROLE)), 0))
         self.empty.sync(not entries)
 
     def current_id(self):
@@ -128,6 +146,8 @@ class DayTasksDialog(QDialog):
         ident = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(ident, int):
             self.host.detail(ident)
+        elif isinstance(ident, str) and ident.startswith("academic:"):
+            self.host.open_academic_event(int(ident.split(":")[1]))
 
     def _daily(self):
         day = self.day

@@ -29,7 +29,15 @@ class SafeCollector(QObject):
         self._timer.start()
 
     def collect(self) -> int:
-        """One full collection, from the event loop (or from test code between operations), never from inside Qt."""
+        """One full collection, from the event loop (or from test code between operations), never from inside Qt.
+
+        A modal dialog, a menu or a drag runs a nested event loop on top of the widget that started it; the timer still
+        fires there, so the collection waits until that loop has ended (the next tick after it)."""
+        from PySide6.QtCore import QThread
+        from PySide6.QtWidgets import QApplication
+
+        if QThread.currentThread().loopLevel() > 1 or QApplication.activeModalWidget() is not None                 or QApplication.activePopupWidget() is not None:
+            return 0
         return gc.collect()
 
 
