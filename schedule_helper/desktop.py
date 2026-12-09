@@ -567,6 +567,8 @@ class Workspace(QMainWindow):
             diagnostics_layout.addWidget(troubleshoot_hint(
                 "앱 버전, 저장소 위치와 무결성, 최근 자동 백업을 보여 줍니다. 이 PC에서만 확인하며 자료를 보내지 않습니다."))
         trouble_layout.addWidget(diagnostics)
+        from .crash_log import make_settings_card
+        trouble_layout.addWidget(make_settings_card())
         for card in (self.preferences_panel.restart_card, self.preferences_panel.danger_card):
             if card is not None:
                 trouble_layout.addWidget(card)
@@ -961,6 +963,14 @@ class Workspace(QMainWindow):
             return
         self.view_month = target
         self.refresh()
+
+    def show_crash_notice(self):
+        """One slim, non-modal banner under the navigation after an abnormal exit; it never takes focus."""
+        from .crash_log import make_notice
+
+        self.crash_notice = make_notice(self.centralWidget())
+        self.centralWidget().layout().insertWidget(2, self.crash_notice)
+        self.crash_notice.show()
 
     def diagnose(self):
         from PySide6 import __version__ as qt_version
@@ -2163,6 +2173,9 @@ def main(argv=None):
         parser.error("--snapshot requires an explicit fixture --db and --output")
     app = QApplication(sys.argv[:1])
     app.setApplicationName("ScheduleHelper")
+    from . import crash_log
+    if crash_log.is_installed():
+        crash_log.install_qt_handler()
     instance = None
     if not args.snapshot:
         from .single_instance import instance_name, notify_existing
@@ -2170,6 +2183,11 @@ def main(argv=None):
         instance = instance_name(args.db, default_path())
         if notify_existing(instance):
             return 0  # this profile is already running (maybe only in the tray): its window comes to the front
+    abnormal_exit = None
+    if not args.snapshot and crash_log.is_installed():
+        abnormal_exit = crash_log.begin_session()  # session.json "running"; the previous one still "running" with a dead pid = crash
+        app.aboutToQuit.connect(crash_log.end_session)
+        crash_log.apply_debug(app)
     app.setWindowIcon(QIcon(str(Path(__file__).parent / "assets" / "calendar.ico")))
     if args.snapshot == "advanced":
         from ._advanced_snapshot import check_advanced, open_advanced, seed_dark_host
@@ -2192,6 +2210,8 @@ def main(argv=None):
         window.runtime = ReminderRuntime(store,window.overlay)
         window.overlay.set_resume_callback(window.runtime.resume)
         window.refresh()
+        if abnormal_exit:
+            window.show_crash_notice()
         window.overlay.show()
         if not args.snapshot:
             import threading
