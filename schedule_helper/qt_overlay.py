@@ -2004,7 +2004,7 @@ class OverlayController(QObject):
     def _add_done_row(self, identifier: Any, title: str, transaction: Any) -> None:
         entry = {"id": identifier, "title": title, "transaction": transaction}
         self._done_rows.append(entry)
-        QTimer.singleShot(6000, self, lambda: self._expire_done(entry))
+        QTimer.singleShot(12000, self, lambda: self._expire_done(entry))  # same 12 s as 변경 취소 and the registration row
         self._draw_tasks()
 
     def _expire_done(self, entry: dict[str, Any]) -> None:
@@ -2410,7 +2410,7 @@ class OverlayController(QObject):
         bottom = alert.geometry().bottom()
         alert.resize(_PANEL_WIDTH, height)
         alert.move(alert.x(), bottom - height + 1)
-        QTimer.singleShot(6000, alert, lambda: alert.hide())
+        QTimer.singleShot(12000, alert, lambda: alert.hide())  # the done card keeps its 되돌리기 as long as 변경 취소
 
     def _open_related(self, related):
         from PySide6.QtWidgets import QDialog, QListWidget, QListWidgetItem
