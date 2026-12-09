@@ -49,7 +49,7 @@ class FirstRunRecordsTests(unittest.TestCase):
         first.reject()
         second = SetupWizard(self.window)
         second.show()
-        self.assertEqual(second.currentId(), 2)
+        self.assertEqual(second.currentId(), 3)  # a build without the voice helper skips the voice page (UA-19)
         second.back()
         self.assertEqual(second.currentId(), 1)
         second.reject()

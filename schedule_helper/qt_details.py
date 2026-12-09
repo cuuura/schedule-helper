@@ -215,7 +215,7 @@ def build_task_dialog(parent,store,task,focus=None):
     if task["category"] and category.findData(task["category"]) < 0:
         category.addItem(task["category"] + " · 보관", task["category"])
     category.setCurrentIndex(max(0, category.findData(task["category"])))
-    form.addRow("구분", category)
+    form.addRow("업무 구분", category)
     from .qt_board import category_legend
     category.setToolTip(category_legend(store.categories()))
     due=entry("실제 마감",task["due"],"YYYY-MM-DD","due")
