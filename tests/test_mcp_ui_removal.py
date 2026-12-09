@@ -405,5 +405,5 @@ class OnboardingStepTests(Base):
         intro = " ".join(label.text() for label in wizard.page(0).findChildren(__import__("PySide6.QtWidgets", fromlist=["QLabel"]).QLabel))
         self.assertNotIn("외부 구독 서비스에 보냅니다", intro)
         self.assertIn("외부로 보내지 않습니다", intro)
-        self.assertEqual(wizard.agent_button.text(), "AI 연결 안내 열기")
+        self.assertEqual(wizard.agent_button.text(), "연결 안내 열기")
         self.assertEqual(wizard.agent_button.isEnabled(), agent_connection_available())

@@ -101,7 +101,7 @@ class StatusMappingTests(Base):
             (m.CODEX, dict(installed=True, logged_in=False), "로그인 필요", ("login", "로그인하기")),
             (m.CLAUDE, dict(installed=True), "연결 안 됨", ("connect", "연결하기")),
             (m.CODEX, dict(installed=True, logged_in=True), "연결 안 됨", ("connect", "연결하기")),
-            (m.CLAUDE, dict(installed=True, registered=True, stale=True), "연결 안 됨", ("reregister", "다시 등록")),
+            (m.CLAUDE, dict(installed=True, registered=True, stale=True), "다시 등록 필요", ("reregister", "다시 등록")),
             (m.CLAUDE, dict(installed=True, registered=True), "확인 필요", ("verify", "연결 확인하기")),
             (m.CODEX, dict(installed=True, logged_in=True, registered=True), "확인 필요", ("verify", "연결 확인하기")),
             (m.CLAUDE, dict(installed=True, blocked=True), "회사 정책으로 사용할 수 없음", None),
@@ -533,7 +533,8 @@ class WizardInstallTests(Base):
         wiz, _, _ = self.wizard(backend=backend)
         rows = wiz.install_rows
         self.assertEqual(rows[0].state, "failed")
-        self.assertIn("0x8A150011", rows[0].reason.text())
+        self.assertIn("0x8A150011", rows[0].detail.text())
+        self.assertNotIn("0x8A150011", rows[0].reason.text())  # the code is a detail, not the message
         self.assertEqual(wiz._install_cursor, 1)
         self.assertTrue(rows[1].button.property("primary"))
         self.assertFalse(rows[0].button.property("primary"))
@@ -570,7 +571,7 @@ class WizardInstallTests(Base):
     def test_exit_ok_but_exe_not_found_counts_as_failure(self):
         wiz, backend, _ = self.wizard()  # install "succeeds", detection still says not installed
         self.assertEqual(wiz.install_rows[0].state, "failed")
-        self.assertIn("실행 파일", wiz.install_rows[0].reason.text())
+        self.assertIn("앱을 찾지 못했습니다", wiz.install_rows[0].reason.text())
         self.assertEqual(wiz.step, self.m.STEP_INSTALL)
 
     def test_successful_install_moves_on_to_login(self):
@@ -585,7 +586,7 @@ class WizardInstallTests(Base):
         wiz, backend, _ = self.wizard(detection=self.det(winget=False))
         self.assertFalse([c for c in backend.calls if c[0] == "install"])
         self.assertEqual(wiz.install_rows[0].state, "failed")
-        self.assertIn("winget", wiz.install_rows[0].reason.text())
+        self.assertIn("winget", wiz.install_rows[0].detail.text())
         self.assertEqual(wiz._install_cursor, 1)  # Claude: the official installer works without winget
         wiz2, backend2, _ = self.wizard("codex", detection=self.det(winget=False))
         self.assertEqual([r.state for r in wiz2.install_rows[:2]], ["failed", "failed"])
@@ -867,7 +868,8 @@ class WizardRegisterTests(Base):
         self.assertEqual(wiz._register_cursor, 2)
         self.assertEqual([c[2] for c in backend.calls if c[0] == "register"], ["toml", "command"])
         wiz.register_rows[2].button.click()
-        self.assertIn("MCP 서버", wiz.guide_box.findChildren(self.m.QLabel)[1].text())
+        self.assertIn("직접 추가", wiz.guide_box.findChildren(self.m.QLabel)[0].text())
+        self.assertTrue(any("MCP 서버" in label.text() for label in wiz.guide_box.findChildren(self.m.QLabel)))  # the settings path sits under "자세히"
         copies = wiz.guide_box.findChildren(QPushButton, "copyButton")
         self.assertEqual(len(copies), 3)  # name, command, args
         copies[0].click()

@@ -6,8 +6,10 @@ import importlib.util
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QFormLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWizard, QWizardPage,
+    QComboBox, QFormLayout, QFrame, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget, QWizard,
+    QWizardPage,
 )
+from .window_fit import fit_to_available
 from .desktop_timing import MODE_LABELS
 from .overlay_placement import OverlaySettings, PLACEMENTS, PLACEMENT_EFFECTS
 
@@ -41,7 +43,9 @@ class SetupWizard(QWizard):
         self.setButtonText(QWizard.NextButton, "다음")
         self.setButtonText(QWizard.FinishButton, "설정 완료")
         self.setButtonText(QWizard.CancelButton, "나중에 계속")
-        self.resize(700, 540)
+        fit_to_available(self, 700, 540, min_width=480)  # never taller than the screen; each page scrolls inside
+        self._reopened = reopened
+        self.setWizardStyle(QWizard.WizardStyle.ModernStyle)  # the Aero style leaves an empty 75px band on top and pushes the buttons off a short window
 
         intro = self.page_layout("업무 비서 시작" if not reopened else "처음 설정 다시 보기",
                                  "업무와 원본은 이 PC에 저장합니다." if not reopened
@@ -54,7 +58,7 @@ class SetupWizard(QWizard):
         about = QLabel("연결하면 AI 앱에서 \"이 공문 등록해줘\", \"업무 비서 입력함 정리해줘\"처럼 말할 수 있습니다. 앱이 자료를 AI로 보내지는 않습니다.")
         about.setWordWrap(True)
         engine.addWidget(about)
-        self.agent_button = QPushButton("AI 연결 안내 열기")
+        self.agent_button = QPushButton("연결 안내 열기")
         self.agent_button.setObjectName("setup.agentGuide")
         self.agent_button.setEnabled(agent_connection_available())
         self.agent_button.setToolTip("" if self.agent_button.isEnabled() else "AI 연결 안내는 곧 제공됩니다. 설정 › AI 연결에서 나중에 열 수 있습니다.")
@@ -68,7 +72,7 @@ class SetupWizard(QWizard):
         if controller:
             voice.addWidget(controller.controls(self.transcript.setText, lambda: self.currentId() == PAGE_VOICE, self))
         else:
-            voice.addWidget(QLabel("현재 실행 환경에는 음성 헬퍼가 없습니다."))
+            voice.addWidget(QLabel("이 PC에서는 음성 입력을 쓸 수 없습니다. 설치 버전에서 사용할 수 있습니다."))
         voice.addWidget(self.transcript)
 
         imports = self.page_layout("기존 자료 가져오기", "선택 단계입니다. 가져올 행을 확인한 후 반영합니다.")
@@ -97,7 +101,8 @@ class SetupWizard(QWizard):
         form.addRow("평소 근무 종료 시각", self.end_time)
         self.error = QLabel()
         last.addWidget(self.error)
-        self._resume_step = resume_page(self.store.get_setting("setup_step", "0"))
+        # Only an interrupted first run resumes where it stopped; "처음 설정 다시 열기" always starts at the first page.
+        self._resume_step = PAGE_INTRO if reopened else resume_page(self.store.get_setting("setup_step", "0"))
         with self.store._write() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS onboarding_state(
                 id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, step INTEGER NOT NULL,
@@ -119,7 +124,7 @@ class SetupWizard(QWizard):
             close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
             close.rejected.connect(guide.reject)
             layout.addWidget(close)
-            guide.resize(820, 640)
+            fit_to_available(guide, 820, 640)
             guide.exec()
             guide.deleteLater()
         except (ImportError, TypeError) as error:
@@ -132,12 +137,22 @@ class SetupWizard(QWizard):
         page = QWizardPage()
         page.setTitle(title)
         page.setSubTitle(description)
-        layout = QVBoxLayout(page)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        area = QScrollArea()  # the title stays, the body scrolls when the window is short
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setWidget(body)
+        outer.addWidget(area)
         self.addPage(page)
         return layout
 
     def showEvent(self, event):
         super().showEvent(event)
+        fit_to_available(self, min_width=480)
         if self._resume_step:
             step, self._resume_step = self._resume_step, 0
             while self.currentId() < step:

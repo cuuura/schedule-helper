@@ -346,6 +346,8 @@ class Workspace(QMainWindow):
         self.entries.itemActivated.connect(self.open_row)
         from .qt_task_menu import install as install_task_menu
         install_task_menu(self.entries, self, lambda index: index.data(Qt.UserRole) if isinstance(index.data(Qt.UserRole), int) else None)
+        from .qt_list_menu import install_review_menu
+        install_review_menu(self)  # 확인함 rows (task rows keep the task menu above)
         self.day_notice = button("오늘이 바뀌었습니다 · 오늘로 이동", self.go_today)
         self.day_notice.setObjectName("daily.todayChanged")
         self.day_notice.setAccessibleName("오늘이 바뀌었습니다. 오늘로 이동")

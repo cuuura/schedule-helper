@@ -933,16 +933,16 @@ class DesktopStore(WorkspaceMetadata):
                         connection.execute("DELETE FROM ai_registration_receipts WHERE request_id=?", (source_id,))
                 reason = connection.execute("SELECT reason FROM ai_reference_notices WHERE request_id=?", (source_id,)).fetchone()
                 if reason:
-                    lines.append(f"- AI 판단: 처리할 업무 없음 ({reason[0]})")
+                    lines.append(f"- 이전 버전 판단: 처리할 업무 없음 ({reason[0]})")
                 doc = connection.execute("SELECT number,sender,issued FROM ai_document_suggestions WHERE request_id=?",
                                          (source_id,)).fetchone()
                 if doc:
                     lines.append("- 문서 정보 제안: " + " · ".join(str(v) for v in doc if v))
                 if failed:
-                    lines.append("- 이전 AI 분석이 실패해 다시 시도하는 상태였음")
+                    lines.append("- 이전 버전에서 처리에 실패해 다시 시도하던 자료였음")
                 connection.execute("UPDATE ai_registration_requests SET state='pending',failed=0 WHERE id=?", (source_id,))
                 if lines:
-                    note = "앱 안의 AI 분석 기능이 없어지기 전에 만들어진 제안입니다. 참고만 하세요.\n" + "\n".join(lines)
+                    note = "이전 버전에서 만든 기록입니다. 참고만 하세요.\n" + "\n".join(lines)
                     connection.execute(
                         f"INSERT INTO {table}(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                         (self.LEGACY_NOTE_PREFIX + str(source_id), note[:6000]))

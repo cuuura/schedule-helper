@@ -136,3 +136,24 @@
 | 같음 | `windows_python.placement_smoke` | 실행하지 않음(설치된 ScheduleHelper 오버레이가 화면에 있는 이 PC에서 알려진 실패) |
 
 **미검증(실기):** 실제 프로세스 시작 시각(`Win32_Process.CreationDate`)과 설정 파일 수정 시각 비교(`app_restart_needed`)는 가짜 시각으로만 시험했다. 실제 ChatGPT·Claude 앱은 실행·종료하지 않았다.
+
+## RC59 연결 화면·첫 실행·문구 수정 (UI 감사 UA-10·13·13a·14·15·17·24·33~36)
+
+| 항목 | 시험(자동) | 결과 |
+|---|---|---|
+| UA-10 마법사가 화면보다 큼 | `test_rc59_connect.WizardFitTests`: 가용 영역 910×512에서 Codex 직접 편집 단계(가장 긴 쪽)와 모든 단계의 높이 ≤ 472, 단계 표시줄·`문제 보고 복사`·`나중에` 버튼이 창 안, 넉넉한 화면은 680×640 유지 | 통과. 본문만 스크롤(`window_fit.fit_to_available`, 표시될 때도 한 번 더 맞춤) |
+| UA-13 카드 상태와 버튼 | `CardStateTests`: 경로가 달라진 카드는 칩 `다시 등록 필요`, 기본 버튼 `다시 등록`, 보조 버튼 `등록 지우기`(확인 문구도 다름). 등록 안 된 카드는 `연결 해제` 없음. 연결됨은 `연결 해제` 그대로 | 통과 |
+| UA-13a 승인 방식 | `ApprovalPlacementTests`: `ChatGPT(Codex)가 업무를 바꿀 때 묻기`가 Codex 카드 안, Codex가 없으면 숨김, 선택 쪽에 `✓` | 통과 |
+| UA-15 개발자 용어 | `PlainFailureTests`: 단계 제목·설명·실패 이유에 config.toml·종료 코드·오류 코드·MCP 서버·winget·mcpb·claude mcp가 보이지 않고 `자세히`(접힘)와 문제 보고(log_lines)에만 있음. 직접 편집 코드 상자는 내용 높이로 맞춰 안쪽 스크롤 없음(UA-16) | 통과 |
+| UA-14·17 첫 실행 | `test_rc59_lists.FirstRunTests`: 다시 열기는 저장된 `setup_step`과 상관없이 0쪽, 중단된 첫 실행은 이어가기 유지, 910×512에서 창 ≤ 472 높이와 이전/설정 완료/나중에 계속 버튼 보임, 안내 창 820×640도 맞춤. 쪽 본문은 스크롤 영역. Aero 스타일의 빈 띠(UA-18)는 Modern 스타일로 없앰 | 통과 |
+| UA-24 오른쪽 클릭 | `ListMenuTests`: 미처리 자료함(원본 보기·처리 화면 열기(직접 등록)·처리 제외 / 제외함: 원본 보기·제외 취소·영구 삭제…, 처리 제외와 영구 삭제는 기존 확인 창), 확인함(대기 재확인: 계속 대기·이전 상태 복귀·완료, 준비 알림 제안: 확인…·제외, 그 밖: 열기). 업무 행은 기존 업무 메뉴 유지 | 통과 |
+| UA-33~36 옛 문구 | `WordingTests`: 구독 사용량·분석 응답·분석을 마친·AI 분석 문구가 화면 문구에 남지 않음(`mcp_*.py`의 AI용 안내 제외) | 통과 |
+
+**문구 변경:** `연결 안내 다시 보기`/`AI 연결 안내 열기` → `연결 안내`/`연결 안내 열기`, 카드 칩 `연결 안 됨`(경로 달라짐) → `다시 등록 필요`, 자동 설치(winget) → 자동 설치, `종료 코드`/`오류 코드` → 이유는 쉬운 말, 코드는 `자세히`, `설정 > MCP 서버 > 서버 추가` → `앱 설정 화면에서 직접 추가`(경로는 `자세히`), 음성 헬퍼 없음 → `이 PC에서는 음성 입력을 쓸 수 없습니다…`, 위험 영역 안내의 `구독 사용량도 쓰지 않습니다` 삭제, 받아쓰기 교정 오류의 `분석 응답이 저장되었습니다` 삭제, `자료 검토나 분석을 마친 뒤` → `자료를 확인한 뒤`, 이전 버전 제안 메모의 `AI 분석`을 `이전 버전`으로.
+
+| 환경 | 명령 | 결과 |
+|---|---|---|
+| py312direct, 임시 LOCALAPPDATA/APPDATA/USERPROFILE/CODEX_HOME, 오프스크린(`QT_QPA_FONTDIR=C:\Windows\Fonts`), 가짜 백엔드, `widget.grab`만 사용 | 전후 캡처 스크립트(1240×760·900×760·1240×620 설정 › AI 연결, 910×512 가용 영역의 마법사 두 가지와 첫 실행) | 캡처 저장(scratchpad `rc59_connect`의 `before__*`/`after__*`) |
+| 같음 | `python -m windows_python.test_suite` | 89개 모듈, `Ran` 합계 1118. 첫 실행에서 `test_mcp_server` 1개 실패(이전 제안 메모에서 `실패` 낱말 삭제 때문) → 낱말을 되살려 해당 모듈 77개 재실행 통과, 나머지 모듈은 첫 실행에서 모두 OK. `smoke <임시>`: `PASS Qt paste, inbox keep, manual registration, agent notice and undo, sample seed`(종료 0), `verify_workspace_reset <빈 임시> seed`: 고정 자료 준비 완료(종료 0), `test_packaged_smoke_strings` 12개 통과, `placement_smoke`는 실행하지 않음(설치된 오버레이가 화면에 있는 이 PC에서 알려진 실패) |
+
+**미검증(실기):** 실제 Windows 화면 배율 150 %에서의 가용 영역 계산(`QScreen.availableGeometry`)은 910×512를 가정한 재정의(`window_fit.AVAILABLE_OVERRIDE`)로만 시험했다. 실제 ChatGPT·Claude 앱은 실행하지 않았다.
