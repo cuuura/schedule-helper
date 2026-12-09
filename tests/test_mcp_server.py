@@ -156,8 +156,10 @@ class ProtocolTests(Base):
     def test_tool_list_is_strict_and_in_korean(self):
         tools = {tool["name"]: tool for tool in self.rpc("tools/list")["result"]["tools"]}
         self.assertEqual(set(tools), {"today_briefing", "list_tasks", "get_task", "add_task", "add_tasks", "update_task", "set_status",
-                                      "undo_last", "list_inbox", "read_inbox_item", "file_inbox_item"})
+                                      "list_categories", "set_categories", "undo_last", "list_inbox", "read_inbox_item", "file_inbox_item"})
+        self.assertEqual(len(TOOLS), 13)
         self.assertNotIn("delete_task", tools)
+        self.assertNotIn("delete_category", tools)
 
         def strict(schema):
             if schema.get("type") == "object":
@@ -706,3 +708,262 @@ class CrossProcessUndoTests(SubprocessTests):
             agent_notice.undo_batch(store, batch)
             self.assertEqual(store.tasks(), [])
         self.calls(("add_task", {"title": "셋", "due": "2026-12-12"}))
+
+
+class CategoryToolTests(Base):
+    """list_categories / set_categories: the 업무 구분 list through the same rules as the settings page, undoable as one batch."""
+
+    SEEDS = ["학사/학생/교무", "사업/예산", "시설/서무"]
+    WISHED = ["공통개발/유지보수", "사내인프라", "배재대학교프로젝트"]
+
+    def names(self, archived=False):
+        with DesktopStore(self.path, product_profile=True) as store:
+            return [row["name"] for row in store.categories(include_archived=True) if archived or not row["archived"]]
+
+    def rows(self):
+        with DesktopStore(self.path, product_profile=True) as store:
+            return {row["id"]: row for row in store.categories(include_archived=True)}
+
+    def categories_of_tasks(self):
+        return {t["title"]: t["category"] for t in self.tasks()}
+
+    def test_list_categories_shows_counts_defaults_and_uncategorized(self):
+        self.ok("add_task", title="열린 업무", category="사업/예산")
+        self.ok("add_task", title="끝날 업무", category="사업/예산")
+        self.ok("add_task", title="구분 없음")
+        self.ok("set_status", task_id=next(t["id"] for t in self.tasks() if t["title"] == "끝날 업무"), status="완료")
+        data = self.data("list_categories")
+        self.assertEqual(data["count"], 3)
+        self.assertEqual([c["name"] for c in data["categories"]], self.SEEDS)
+        budget = next(c for c in data["categories"] if c["name"] == "사업/예산")
+        self.assertEqual((budget["open_tasks"], budget["total_tasks"], budget["default"]), (1, 2, True))
+        self.assertEqual(data["open_tasks_without_category"], 1)
+        self.assertNotIn("archived", data)
+        self.assertEqual(self.refreshes, [1, 1, 1, 1])  # only the writes pinged the app
+
+    def test_the_users_request_replaces_the_list_with_exactly_three_and_pings_the_app(self):
+        self.refreshes.clear()
+        text = self.ok("set_categories", categories=self.WISHED)
+        self.assertEqual(self.names(), self.WISHED)
+        self.assertEqual(self.names(archived=True), self.WISHED)  # nothing used the old ones: they are deleted, not left archived
+        self.assertIn("새로 만듦: " + ", ".join(self.WISHED), text)
+        self.assertIn("삭제(연결된 업무 없음)", text)
+        self.assertIn("현재 업무 구분: " + ", ".join(self.WISHED), text)
+        self.assertEqual(self.refreshes, [1])
+        self.assertEqual([c["name"] for c in self.data("list_categories")["categories"]], self.WISHED)
+        self.assertEqual([r["sort_order"] for r in self.rows().values()], [0, 1, 2])
+        self.assertTrue(all(len(r["color"]) == 7 and r["color"].startswith("#") for r in self.rows().values()))
+        self.assertEqual(set(self.actors()), {"agent"})
+        self.assertEqual(self.data("list_categories")["categories"][0]["default"], False)
+
+    def test_saving_a_notification_level_keeps_the_category_row(self):
+        """Regression: INSERT OR REPLACE of the setting made the sync trigger replace the category (new id, default color)."""
+        with DesktopStore(self.path, product_profile=True) as store:
+            old = next(c for c in store.categories() if c["name"] == "시설/서무")
+            store.save_category(old["name"], "#00FF00", category_id=old["id"], notification=1)
+            store.save_category(old["name"], category_id=old["id"], notification=2)
+            self.assertEqual(store.get_setting("notification_category:시설/서무"), "2")
+            self.assertEqual(next(c for c in store.categories() if c["name"] == "시설/서무"), {**old, "color": "#00FF00"})
+
+    def test_order_is_kept_and_an_unchanged_list_changes_nothing(self):
+        self.ok("set_categories", categories=["시설/서무", "학사/학생/교무", "사업/예산"])
+        self.assertEqual(self.names(), ["시설/서무", "학사/학생/교무", "사업/예산"])
+        self.refreshes.clear()
+        self.assertIn("이미 같은 목록", self.ok("set_categories", categories=["시설/서무", "학사/학생/교무", "사업/예산"]))
+        self.assertEqual(self.refreshes, [])
+
+    def test_rename_moves_the_tasks_and_keeps_color_settings_and_habits(self):
+        with DesktopStore(self.path, product_profile=True) as store:
+            old = next(c for c in store.categories() if c["name"] == "학사/학생/교무")
+            store.save_category(old["name"], "#123456", category_id=old["id"], notification=2)
+            store.save_habit("category", "공문", str(old["id"]))
+        self.ok("add_task", title="학사 업무", category="학사/학생/교무")
+        text = self.ok("set_categories", categories=["공통개발/유지보수", "사업/예산", "시설/서무"],
+                       rename=[{"from": "학사/학생/교무", "to": "공통개발/유지보수"}])
+        self.assertIn("이름 변경: 학사/학생/교무 → 공통개발/유지보수 (업무 1건이 그대로 따라감)", text)
+        self.assertEqual(self.categories_of_tasks(), {"학사 업무": "공통개발/유지보수"})
+        row = self.rows()[old["id"]]
+        self.assertEqual((row["name"], row["color"], row["archived"]), ("공통개발/유지보수", "#123456", 0))
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertEqual(store.get_setting("notification_category:공통개발/유지보수"), "2")
+            self.assertIsNone(store.get_setting("notification_category:학사/학생/교무"))
+        self.assertEqual(self.data("today_briefing")["habits"][0]["effect"], "분류 공통개발/유지보수")
+        self.assertEqual(next(c for c in self.data("list_categories")["categories"] if c["name"] == "공통개발/유지보수")["open_tasks"], 1)
+
+    def test_a_removed_category_with_open_tasks_is_refused_with_counts_and_changes_nothing(self):
+        self.ok("add_task", title="열린 업무 하나", category="사업/예산")
+        self.ok("add_task", title="열린 업무 둘", category="사업/예산")
+        before = self.rows()
+        self.refreshes.clear()
+        text = self.fails("set_categories", "미완료 업무 2건", categories=self.WISHED)
+        self.assertIn("'사업/예산'", text)
+        self.assertIn("열린 업무 하나", text)
+        self.assertIn("rename", text)
+        self.assertEqual(self.rows(), before)
+        self.assertEqual(self.refreshes, [])
+        self.assertEqual(self.categories_of_tasks(), {"열린 업무 하나": "사업/예산", "열린 업무 둘": "사업/예산"})
+
+    def test_a_removed_category_with_only_finished_tasks_is_archived_and_comes_back_by_name(self):
+        self.ok("add_task", title="끝난 업무", category="시설/서무")
+        self.ok("set_status", task_id=self.tasks()[0]["id"], status="완료")
+        text = self.ok("set_categories", categories=["학사/학생/교무", "사업/예산"])
+        self.assertIn("보관: 시설/서무 (끝난 업무 1건에는 이름이 그대로 남음", text)
+        self.assertEqual(self.names(), ["학사/학생/교무", "사업/예산"])
+        self.assertEqual(self.names(archived=True), self.SEEDS)
+        self.assertEqual(self.data("list_categories")["archived"], ["시설/서무"])
+        self.assertEqual(self.categories_of_tasks(), {"끝난 업무": "시설/서무"})
+        self.fails("add_task", "앱에 없는 분류", title="새 업무", category="시설/서무")
+        text = self.ok("set_categories", categories=["학사/학생/교무", "사업/예산", "시설/서무"])
+        self.assertIn("다시 사용: 시설/서무", text)
+        self.assertEqual(self.names(), self.SEEDS)
+        self.assertNotIn("archived", self.data("list_categories"))
+
+    def test_a_habit_on_a_removed_category_is_reported_not_silently_dropped(self):
+        with DesktopStore(self.path, product_profile=True) as store:
+            store.save_habit("category", "공문", str(next(c["id"] for c in store.categories() if c["name"] == "시설/서무")))
+        text = self.ok("set_categories", categories=["학사/학생/교무", "사업/예산"])
+        self.assertIn("업무 습관 1건은 적용되지 않음", text)
+        self.assertEqual(self.names(archived=True), self.SEEDS)
+
+    def test_rename_to_an_existing_category_merges_the_tasks_and_undo_moves_them_back(self):
+        self.ok("add_task", title="합칠 업무", category="시설/서무")
+        self.ok("add_task", title="남을 업무", category="사업/예산")
+        text = self.ok("set_categories", categories=["학사/학생/교무", "사업/예산"], rename=[{"from": "시설/서무", "to": "사업/예산"}])
+        self.assertIn("합침: 시설/서무 → 사업/예산 (업무 1건 이동, 그중 미완료 1건)", text)
+        self.assertEqual(self.categories_of_tasks(), {"합칠 업무": "사업/예산", "남을 업무": "사업/예산"})
+        self.assertEqual(self.names(archived=True), ["학사/학생/교무", "사업/예산"])
+        self.assertIn("되돌림", self.ok("undo_last"))
+        self.assertEqual(self.names(), self.SEEDS)
+        self.assertEqual(self.categories_of_tasks(), {"합칠 업무": "시설/서무", "남을 업무": "사업/예산"})
+
+    def test_validation_errors_name_the_problem_and_change_nothing(self):
+        before = self.rows()
+        self.fails("set_categories", "비어 있습니다", categories=["가", "  "])
+        self.fails("set_categories", "같은 이름이 두 번", categories=["가", "나", " 가 "])
+        self.fails("set_categories", "같은 이름이 두 번", categories=["Dev", "dev"])
+        self.fails("set_categories", "100자까지", categories=["가" * 101])
+        self.fails("set_categories", "쓸 수 없습니다", categories=["😀" * 51])  # 102 UTF-16 units, the app's own limit
+        self.fails("set_categories", "쓸 수 없습니다", categories=["가\n나"])
+        self.fails("set_categories", "최소 1건", categories=[])
+        self.fails("set_categories", "30건까지", categories=[f"구분{i}" for i in range(31)])
+        self.fails("set_categories", "문자열이어야", categories=["가", 3])
+        self.fails("set_categories", "categories가 필요", rename=[])
+        self.fails("set_categories", "지금 쓰는 업무 구분이 아닙니다", categories=["가"], rename=[{"from": "없는 구분", "to": "가"}])
+        self.fails("set_categories", "categories에도 들어 있어야", categories=["가"], rename=[{"from": "사업/예산", "to": "나"}])
+        self.fails("set_categories", "새 목록에도 있어", categories=["사업/예산", "가"], rename=[{"from": "사업/예산", "to": "가"}])
+        self.fails("set_categories", "두 번", categories=["가"], rename=[{"from": "사업/예산", "to": "가"}, {"from": "시설/서무", "to": "가"}])
+        self.ok("set_categories", categories=["학사/학생/교무", "사업/예산"])  # 시설/서무 is deleted (unused) -> not archived
+        self.ok("add_task", title="보관용", category="사업/예산")
+        self.ok("set_status", task_id=self.tasks()[0]["id"], status="완료")
+        self.ok("set_categories", categories=["학사/학생/교무"])  # 사업/예산 archived (finished task)
+        before = self.rows()
+        self.refreshes.clear()
+        self.fails("set_categories", "보관된 구분이라", categories=["사업/예산"], rename=[{"from": "학사/학생/교무", "to": "사업/예산"}])
+        self.fails("set_categories", "알 수 없는 항목", categories=["가"], rename=[{"from": "사업/예산", "to": "가", "x": 1}])
+        self.assertEqual(self.rows(), before)
+        self.assertEqual(self.refreshes, [])
+
+    def test_a_name_that_only_differs_in_case_or_spacing_is_the_same_category(self):
+        self.ok("add_task", title="업무", category="사업/예산")
+        self.ok("set_categories", categories=["사업/예산 ", "학사/학생/교무", "시설/서무"])
+        self.assertEqual(self.names(), ["사업/예산", "학사/학생/교무", "시설/서무"])
+        self.assertEqual(self.categories_of_tasks(), {"업무": "사업/예산"})
+        self.ok("set_categories", categories=["Dev Ops", "학사/학생/교무", "시설/서무"], rename=[{"from": "사업/예산", "to": "Dev Ops"}])
+        self.ok("set_categories", categories=["dev  ops", "학사/학생/교무", "시설/서무"])  # same name by case/spacing: renamed in place
+        self.assertEqual(self.names()[0], "dev  ops")
+        self.assertEqual(self.categories_of_tasks(), {"업무": "dev  ops"})
+        self.assertEqual(len(self.rows()), 3)
+
+    def test_undo_last_restores_the_list_the_tasks_and_the_deleted_categories(self):
+        self.ok("add_task", title="열린 업무", category="학사/학생/교무")
+        self.ok("add_task", title="끝난 업무", category="시설/서무")
+        self.ok("set_status", task_id=next(t["id"] for t in self.tasks() if t["title"] == "끝난 업무"), status="완료")
+        with DesktopStore(self.path, product_profile=True) as store:
+            budget = next(c for c in store.categories() if c["name"] == "사업/예산")
+            store.save_category(budget["name"], "#ABCDEF", category_id=budget["id"], notification=3)
+        before = self.rows()
+        self.ok("set_categories", categories=["공통개발/유지보수", "사내인프라", "배재대학교프로젝트"],
+                rename=[{"from": "학사/학생/교무", "to": "공통개발/유지보수"}])
+        self.assertEqual(self.names(), ["공통개발/유지보수", "사내인프라", "배재대학교프로젝트"])
+        self.assertEqual(self.names(archived=True).count("시설/서무"), 1)  # kept archived for its finished task
+        self.refreshes.clear()
+        text = self.ok("undo_last")
+        self.assertIn("되돌림: 업무 구분 변경", text)
+        self.assertIn("현재 업무 구분: " + ", ".join(self.SEEDS), text)
+        self.assertEqual(self.refreshes, [1])
+        self.assertEqual(self.rows(), before)  # same ids, names, colors, order, flags and archived state
+        self.assertEqual(self.categories_of_tasks(), {"열린 업무": "학사/학생/교무", "끝난 업무": "시설/서무"})
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertEqual(store.get_setting("notification_category:사업/예산"), "3")
+        self.assertEqual(self.data("today_briefing")["categories"], self.SEEDS)
+        self.ok("add_task", title="되돌린 뒤 등록", category="시설/서무")
+
+    def test_undo_brings_back_a_deleted_category_with_its_notification_setting(self):
+        with DesktopStore(self.path, product_profile=True) as store:
+            facility = next(c for c in store.categories() if c["name"] == "시설/서무")
+            store.save_category(facility["name"], "#00FF00", category_id=facility["id"], notification=1)
+        before = self.rows()
+        self.ok("set_categories", categories=["학사/학생/교무", "사업/예산"])
+        self.assertNotIn(facility["id"], self.rows())
+        self.ok("undo_last")
+        self.assertEqual(self.rows(), before)
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertEqual(store.get_setting("notification_category:시설/서무"), "1")
+
+    def test_undo_walks_back_through_task_and_category_batches_in_order(self):
+        self.ok("add_task", title="업무", category="학사/학생/교무")
+        self.ok("set_categories", categories=["새 구분", "사업/예산", "시설/서무"], rename=[{"from": "학사/학생/교무", "to": "새 구분"}])
+        task_id = self.tasks()[0]["id"]
+        self.ok("update_task", task_id=task_id, category="새 구분", note="메모")
+        self.ok("undo_last")  # the update
+        self.assertEqual(self.categories_of_tasks(), {"업무": "새 구분"})
+        self.ok("undo_last")  # the category change
+        self.assertEqual(self.categories_of_tasks(), {"업무": "학사/학생/교무"})
+        self.ok("undo_last")  # the registration
+        self.assertEqual(self.tasks(), [])
+        self.assertEqual(self.names(), self.SEEDS)
+        self.fails("undo_last", "되돌릴 AI 변경이 없습니다")
+
+    def test_undo_is_refused_when_the_user_changed_the_category_in_the_app_afterwards(self):
+        self.ok("set_categories", categories=["공통개발/유지보수", "사업/예산", "시설/서무"], rename=[{"from": "학사/학생/교무", "to": "공통개발/유지보수"}])
+        with DesktopStore(self.path, product_profile=True) as store:
+            changed = next(c for c in store.categories() if c["name"] == "공통개발/유지보수")
+            store.save_category("직접 바꾼 이름", category_id=changed["id"])
+        self.fails("undo_last", "되돌리지 못했습니다")
+        self.assertIn("직접 바꾼 이름", self.names())
+
+    def test_the_apps_batch_undo_also_reverts_a_category_batch(self):
+        from schedule_helper import agent_notice
+
+        self.ok("set_categories", categories=self.WISHED)
+        with DesktopStore(self.path, product_profile=True) as store:
+            batch = store._connection.execute("SELECT id FROM command_batches WHERE state='applied'").fetchone()[0]
+            agent_notice.undo_batch(store, batch)
+            self.assertEqual([c["name"] for c in store.categories()], self.SEEDS)
+
+    def test_a_category_batch_does_not_show_up_as_a_task_notice(self):
+        from schedule_helper import agent_notice
+
+        with DesktopStore(self.path, product_profile=True) as store:
+            agent_notice.baseline(store)
+        self.ok("set_categories", categories=self.WISHED)
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertEqual(agent_notice.new_batches(store, advance=False), [])
+
+    def test_add_task_only_accepts_listed_categories_and_the_error_lists_them(self):
+        text = self.fails("add_task", "앱에 없는 분류", title="새 업무", category="사내인프라")
+        self.assertIn("사용할 수 있는 분류: " + ", ".join(self.SEEDS), text)
+        self.assertIn("set_categories", text)
+        self.assertEqual(self.tasks(), [])
+        self.ok("set_categories", categories=self.WISHED)
+        self.ok("add_task", title="새 업무", category="사내인프라")
+        self.assertEqual(self.categories_of_tasks(), {"새 업무": "사내인프라"})
+        self.fails("add_task", "앱에 없는 분류", title="옛 업무", category="사업/예산")
+
+    def test_instructions_point_to_the_category_tools_and_the_apps_menu_not_a_web_address(self):
+        text = self.rpc("initialize")["result"]["instructions"]
+        for word in ("list_categories", "set_categories", "rename", "웹", "설정 › 업무 구분", "이 PC"):
+            self.assertIn(word, text)
+        tools = {tool["name"]: tool for tool in TOOLS}
+        self.assertIn("undo_last", tools["set_categories"]["description"])
+        self.assertIn("미완료", tools["set_categories"]["description"])

@@ -871,6 +871,9 @@ class Workspace(QMainWindow):
         categories = [row["name"] for row in self.store.categories()]
         categories.extend(sorted({t["category"] for t in tasks if t["category"]} - set(categories) - {""}))
         current_category = self.category.currentData()
+        meta = getattr(self, "metadata_settings", None)
+        if meta is not None and (meta.categories_section.isVisible() or meta.habits_section.isVisible()):
+            meta.refresh_if_changed()  # the AI app may have changed the 업무 구분 list
         if categories != [self.category.itemData(i) for i in range(1, self.category.count())]:
             self.category.blockSignals(True)
             self.category.clear()

@@ -303,6 +303,14 @@ def store_habit_defaults(db, task_id, source_id, position):
         db.execute("INSERT INTO work_habit_task_defaults VALUES (?,?,?)", (task_id, days, clock))
 
 
+def _set_category_notification(db, name, value):
+    """Delete + plain insert: ``INSERT OR REPLACE`` would make the category-sync trigger replace the category row itself
+    (new id, default color and order) because an outer REPLACE overrides the trigger's own OR IGNORE."""
+    key = "notification_category:" + name
+    db.execute(f"DELETE FROM {settings_table(db)} WHERE key=?", (key,))
+    db.execute(f"INSERT INTO {settings_table(db)}(key,value) VALUES (?,?)", (key, value))
+
+
 def save_category_in_transaction(db, name, color=None, *, category_id=None, sort_order=None,
                                  show_calendar=None, show_board=None, notification=None):
     ensure_workspace_metadata(db)
@@ -339,9 +347,207 @@ def save_category_in_transaction(db, name, color=None, *, category_id=None, sort
     if notification == -1:
         db.execute(f"DELETE FROM {settings_table(db)} WHERE key=?", ("notification_category:" + name,))
     elif notification is not None:
-        db.execute(f"INSERT OR REPLACE INTO {settings_table(db)}(key,value) VALUES (?,?)",
-                   ("notification_category:" + name, str(notification)))
+        _set_category_notification(db, name, str(notification))
     return category_id
+
+
+CATEGORY_LIMIT = 30
+_NEW_COLORS = ("#3B82F6", "#16A34A", "#D97706", "#8B5CF6", "#0EA5E9", "#EC4899", "#64748B")
+
+
+def category_in_use(db, category_id, name):
+    """True while a task, rule or saved proposal still points at the category (a hard delete would orphan it)."""
+    used = any(db.execute(f"SELECT 1 FROM {table} WHERE category=? LIMIT 1", (name,)).fetchone()
+               for table in ("annual_observations", "annual_decisions", "habit_proposals"))
+    used |= db.execute("""SELECT 1 FROM work_category_tasks WHERE category_id=?
+        UNION ALL SELECT 1 FROM work_habits WHERE category_id=?
+        UNION ALL SELECT 1 FROM work_habit_edits WHERE category_id=?
+        UNION ALL SELECT 1 FROM work_habit_suggestion_decisions WHERE category_id=? LIMIT 1""",
+                       (category_id,) * 4).fetchone() is not None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='ai_registration_categories'").fetchone():
+        used |= db.execute("SELECT 1 FROM ai_registration_categories WHERE category=? LIMIT 1", (name,)).fetchone() is not None
+    return used
+
+
+def delete_category_in_transaction(db, category_id):
+    """The 구분 삭제 rule: a category that anything still refers to is refused (ValueError), never silently emptied."""
+    ensure_workspace_metadata(db)
+    row = db.execute("SELECT name FROM work_categories WHERE id=?", (category_id,)).fetchone()
+    if row is None:
+        return False
+    if category_in_use(db, category_id, row[0]):
+        raise ValueError("연결된 업무나 규칙이 있습니다. 구분을 보관하거나 연결을 이전하세요.")
+    db.execute(f"DELETE FROM {settings_table(db)} WHERE key=?", ("notification_category:" + row[0],))
+    db.execute("DELETE FROM work_categories WHERE id=?", (category_id,))
+    return True
+
+
+def move_category_tasks_in_transaction(db, source_id, target_id, actor="category-move"):
+    if source_id == target_id:
+        raise ValueError("다른 업무 구분을 선택하세요.")
+    ensure_workspace_metadata(db)
+    if not db.execute("SELECT 1 FROM work_categories WHERE id=?", (source_id,)).fetchone():
+        raise ValueError("업무 구분을 찾을 수 없습니다.")
+    name = _category(db, target_id)["name"]
+    from .command_store import record_task_change, task_change_before
+    from .desktop_store import _utc_now
+
+    moved = [row[0] for row in db.execute("""SELECT task_id FROM work_category_tasks WHERE category_id=?
+        ORDER BY task_id""", (source_id,))]
+    for task_id in moved:
+        before = task_change_before(db, task_id)
+        db.execute("UPDATE task_board SET category=? WHERE task_id=?", (name, task_id))
+        db.execute("INSERT INTO task_history(task_id,title,event,at_utc) SELECT id,title,?,? FROM tasks WHERE id=?",
+                   ("구분 이동 · " + (before["state"]["task_board"] or {}).get("category", "") + " → " + name,
+                    _utc_now(), task_id))
+        record_task_change(db, task_id, before, actor)
+    return len(moved)
+
+
+def category_usage(db):
+    """{category id: (open tasks, all tasks)} for tasks still on the list (archived tasks are not counted)."""
+    if not has_workspace_metadata(db):
+        return {}
+    return {row[0]: (row[1] or 0, row[2]) for row in db.execute(
+        """SELECT l.category_id,SUM(t.completed_at IS NULL),COUNT(*) FROM work_category_tasks l JOIN tasks t ON t.id=l.task_id
+        WHERE NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id) GROUP BY l.category_id""")}
+
+
+def _open_task_samples(db, category_id, limit=3):
+    return [(row[0], row[1]) for row in db.execute(
+        """SELECT t.id,t.title FROM work_category_tasks l JOIN tasks t ON t.id=l.task_id
+        WHERE l.category_id=? AND t.completed_at IS NULL AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)
+        ORDER BY t.id LIMIT ?""", (category_id, limit))]
+
+
+def _list_name(value, label):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label}의 이름이 비어 있습니다.")
+    try:
+        return _name(value)
+    except ValueError:
+        raise ValueError(f"{label} '{value.strip()[:30]}'은(는) 업무 구분 이름으로 쓸 수 없습니다"
+                         "(100자까지, 제어 문자 불가).") from None
+
+
+def replace_categories_in_transaction(db, names, renames=(), *, actor):
+    """Make the active category list exactly ``names`` (in that order); one transaction, nothing changes on error.
+
+    ``renames`` ({from, to}) carries tasks along: ``to`` new -> the category is renamed in place; ``to`` already a kept
+    category -> its tasks move there and ``from`` goes away.  A category dropped from the list is deleted when nothing
+    refers to it, archived (구분 보관, reversible) when only finished tasks or rules do, and refused while unfinished
+    tasks still use it.  Every touched category (and every moved task) is written to the change log for ``actor``.
+    """
+    from .command_store import category_change_before, record_category_change
+
+    ensure_workspace_metadata(db)
+    if not names:
+        raise ValueError("categories가 비어 있습니다. 업무 구분을 한 개 이상 넘겨 주세요.")
+    if len(names) > CATEGORY_LIMIT:
+        raise ValueError(f"업무 구분은 {CATEGORY_LIMIT}개까지 둘 수 있습니다(받은 개수 {len(names)}).")
+    wanted = [_list_name(value, f"categories[{i}]") for i, value in enumerate(names)]
+    folds = [_fold(name) for name in wanted]
+    for index, fold in enumerate(folds):
+        if fold in folds[:index]:
+            raise ValueError(f"같은 이름이 두 번 들어 있습니다: {wanted[index]}")
+    rows = [dict(row) for row in db.execute("SELECT * FROM work_categories ORDER BY sort_order,id")]
+    by_fold = {_fold(row["name"]): row for row in rows}
+    current = ", ".join(row["name"] for row in rows if not row["archived"]) or "없음"
+    sources, targets = {}, {}
+    for index, item in enumerate(renames or ()):
+        label = f"rename[{index}]"
+        old, new = _list_name(item["from"], label + ".from"), _list_name(item["to"], label + ".to")
+        source = by_fold.get(_fold(old))
+        if source is None or source["archived"]:
+            raise ValueError(f"{label}.from '{old}'은(는) 지금 쓰는 업무 구분이 아닙니다. 현재 구분: {current}")
+        if _fold(new) not in folds:
+            raise ValueError(f"{label}.to '{new}'은(는) categories에도 들어 있어야 합니다.")
+        if _fold(old) in folds:
+            raise ValueError(f"{label}.from '{old}'은(는) 새 목록에도 있어 이름을 바꿀 수 없습니다. rename에서 빼거나 categories에서 빼세요.")
+        if source["id"] in sources or _fold(new) in targets:
+            raise ValueError(f"{label}: 같은 구분을 두 번 바꾸거나 한 이름으로 두 번 모을 수 없습니다. 나누어 호출하세요.")
+        sources[source["id"]] = new
+        targets[_fold(new)] = source
+    plan = []
+    for index, (name, fold) in enumerate(zip(wanted, folds)):
+        existing, source = by_fold.get(fold), targets.get(fold)
+        if source is not None and existing is not None and existing["archived"]:
+            raise ValueError(f"'{name}'은(는) 보관된 구분이라 이름을 바꿔 합칠 수 없습니다. rename 없이 목록에 넣으면 다시 사용합니다.")
+        plan.append((index, name, existing, source))
+    kept = {existing["id"] for _, _, existing, source in plan if existing is not None}
+    kept |= {source["id"] for _, _, existing, source in plan if source is not None and existing is None}
+    merging = {source["id"] for _, _, existing, source in plan if source is not None and existing is not None}
+    usage = category_usage(db)
+    blocked = []
+    for row in rows:
+        if row["archived"] or row["id"] in kept or row["id"] in merging or not usage.get(row["id"], (0, 0))[0]:
+            continue
+        samples = "; ".join(f"#{task} {title[:30]}" for task, title in _open_task_samples(db, row["id"]))
+        blocked.append(f"'{row['name']}' 미완료 업무 {usage[row['id']][0]}건({samples}{' …' if usage[row['id']][0] > 3 else ''})")
+    if blocked:
+        raise ValueError("미완료 업무가 쓰는 구분은 목록에서 뺄 수 없어 아무것도 바꾸지 않았습니다: " + " · ".join(blocked)
+                         + ". 새 이름으로 옮기려면 rename=[{from, to}]을 넣고(to가 이미 있는 구분이면 그쪽으로 합쳐집니다), "
+                         "업무만 다른 구분으로 옮기려면 update_task로 category를 바꾼 뒤 다시 호출하세요.")
+    before = {row["id"]: category_change_before(db, row["id"]) for row in rows}
+    outcome = {"created": [], "renamed": [], "merged": [], "restored": [], "deleted": [], "archived": [], "reordered": 0}
+    colors = len(rows)
+    for index, name, existing, source in plan:
+        if source is not None and existing is not None:
+            moved = move_category_tasks_in_transaction(db, source["id"], existing["id"], actor)
+            outcome["merged"].append({"from": source["name"], "to": existing["name"], "moved_tasks": moved,
+                                      "open_tasks": usage.get(source["id"], (0, 0))[0]})
+            if existing["sort_order"] != index:
+                save_category_in_transaction(db, existing["name"], category_id=existing["id"], sort_order=index)
+        elif source is not None:
+            outcome["renamed"].append({"from": source["name"], "to": name, "tasks": usage.get(source["id"], (0, 0))[1]})
+            save_category_in_transaction(db, name, category_id=source["id"], sort_order=index)
+        elif existing is None:
+            colors += 1
+            before[save_category_in_transaction(db, name, _NEW_COLORS[colors % len(_NEW_COLORS)], sort_order=index)] = None
+            outcome["created"].append(name)
+        else:
+            if existing["archived"]:
+                db.execute("UPDATE work_categories SET archived=0 WHERE id=?", (existing["id"],))
+                outcome["restored"].append(name)
+            if existing["name"] != name or existing["sort_order"] != index:
+                if existing["name"] != name:
+                    outcome["renamed"].append({"from": existing["name"], "to": name, "tasks": usage.get(existing["id"], (0, 0))[1]})
+                elif not existing["archived"]:
+                    outcome["reordered"] += 1
+                save_category_in_transaction(db, name, category_id=existing["id"], sort_order=index)
+    for row in rows:
+        if row["archived"] or row["id"] in kept:
+            continue
+        habits = db.execute("SELECT COUNT(*) FROM work_habits WHERE category_id=? AND enabled=1", (row["id"],)).fetchone()[0]
+        try:
+            delete_category_in_transaction(db, row["id"])
+            outcome["deleted"].append(row["name"])
+        except ValueError:
+            db.execute("UPDATE work_categories SET archived=1 WHERE id=?", (row["id"],))
+            outcome["archived"].append({"name": row["name"], "tasks": usage.get(row["id"], (0, 0))[1], "habits": habits})
+    changed = False
+    for identifier in sorted(before):
+        changed |= record_category_change(db, identifier, before[identifier], actor) is not None
+    outcome["changed"] = changed
+    return outcome
+
+
+def restore_category_in_transaction(db, category_id, before):
+    """Undo of a logged category change: put the row back exactly as it was (name, color, order, flags, archived)."""
+    values = before["values"]
+    if db.execute("SELECT 1 FROM work_categories WHERE id=?", (category_id,)).fetchone() is None:
+        if any(_fold(row[0]) == _fold(values["name"]) for row in db.execute("SELECT name FROM work_categories")):
+            raise ValueError("이미 같은 이름의 업무 구분이 있어 되돌릴 수 없습니다.")
+        db.execute("""INSERT INTO work_categories(id,name,color,sort_order,show_calendar,show_board,archived)
+            VALUES (?,?,?,?,?,?,?)""", (category_id, values["name"], values["color"], values["sort_order"],
+                                        values["show_calendar"], values["show_board"], values["archived"]))
+        if before.get("notification") is not None:
+            _set_category_notification(db, values["name"], before["notification"])
+        return
+    save_category_in_transaction(db, values["name"], values["color"], category_id=category_id,
+                                 sort_order=values["sort_order"], show_calendar=bool(values["show_calendar"]),
+                                 show_board=bool(values["show_board"]))
+    db.execute("UPDATE work_categories SET archived=? WHERE id=?", (values["archived"], category_id))
 
 
 def disable_habit_in_transaction(db, habit_id, expected_revision):
@@ -463,26 +669,10 @@ class WorkspaceMetadata(HabitLearning):
     def delete_category(self, category_id, *, archive=False):
         with self._write() as db:
             ensure_workspace_metadata(db)
-            row = db.execute("SELECT name FROM work_categories WHERE id=?", (category_id,)).fetchone()
-            if row is None:
-                return False
             if archive:
                 return db.execute("UPDATE work_categories SET archived=1 WHERE id=? AND archived=0",
                                   (category_id,)).rowcount == 1
-            used = any(db.execute(f"SELECT 1 FROM {table} WHERE category=? LIMIT 1", (row[0],)).fetchone()
-                       for table in ("annual_observations", "annual_decisions", "habit_proposals"))
-            used |= db.execute("""SELECT 1 FROM work_category_tasks WHERE category_id=?
-                UNION ALL SELECT 1 FROM work_habits WHERE category_id=?
-                UNION ALL SELECT 1 FROM work_habit_edits WHERE category_id=?
-                UNION ALL SELECT 1 FROM work_habit_suggestion_decisions WHERE category_id=? LIMIT 1""",
-                               (category_id,) * 4).fetchone() is not None
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='ai_registration_categories'").fetchone():
-                used |= db.execute("SELECT 1 FROM ai_registration_categories WHERE category=? LIMIT 1", (row[0],)).fetchone() is not None
-            if used:
-                raise ValueError("연결된 업무나 규칙이 있습니다. 구분을 보관하거나 연결을 이전하세요.")
-            db.execute(f"DELETE FROM {settings_table(db)} WHERE key=?", ("notification_category:" + row[0],))
-            db.execute("DELETE FROM work_categories WHERE id=?", (category_id,))
-            return True
+            return delete_category_in_transaction(db, category_id)
 
     def assign_category(self, task_id, category_id):
         with self._write() as db:
@@ -492,23 +682,15 @@ class WorkspaceMetadata(HabitLearning):
         if source_id == target_id:
             raise ValueError("다른 업무 구분을 선택하세요.")
         with self._write() as db:
-            ensure_workspace_metadata(db)
-            if not db.execute("SELECT 1 FROM work_categories WHERE id=?", (source_id,)).fetchone():
-                raise ValueError("업무 구분을 찾을 수 없습니다.")
-            name = _category(db, target_id)["name"]
-            from .command_store import record_task_change, task_change_before
-            from .desktop_store import _utc_now
+            return move_category_tasks_in_transaction(db, source_id, target_id)
 
-            moved = [row[0] for row in db.execute("""SELECT task_id FROM work_category_tasks WHERE category_id=?
-                ORDER BY task_id""", (source_id,))]
-            for task_id in moved:
-                before = task_change_before(db, task_id)
-                db.execute("UPDATE task_board SET category=? WHERE task_id=?", (name, task_id))
-                db.execute("INSERT INTO task_history(task_id,title,event,at_utc) SELECT id,title,?,? FROM tasks WHERE id=?",
-                           ("구분 이동 · " + (before["state"]["task_board"] or {}).get("category", "") + " → " + name,
-                            _utc_now(), task_id))
-                record_task_change(db, task_id, before, "category-move")
-            return len(moved)
+    def category_usage(self):
+        """{category id: (open tasks, all tasks)}"""
+        return category_usage(self._connection)
+
+    def replace_categories(self, names, renames=(), *, actor):
+        with self._write() as db:
+            return replace_categories_in_transaction(db, names, renames, actor=actor)
 
     def category_task_count(self, category_id):
         if not has_workspace_metadata(self._connection):

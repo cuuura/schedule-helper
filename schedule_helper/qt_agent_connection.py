@@ -586,7 +586,7 @@ class PreviewBackend(Backend):
         self.register_result = reg.RegResult(True, "claude_desktop_json", "연결을 추가했습니다", changed=True)
         self.register_results: list[reg.RegResult] = []
         self.unregister_result = reg.RegResult(True, "x", "연결을 지웠습니다", changed=True)
-        self.self_check_result = SelfCheck(True, "", "정상 (도구 11개)", EXPECTED_TOOLS)
+        self.self_check_result = SelfCheck(True, "", f"정상 (도구 {EXPECTED_TOOLS}개)", EXPECTED_TOOLS)
         self.quit_results: list[bool] = [True]
         self.entry_results: list[bool | None] = []  # what the post-relaunch config check finds (default: our entry is there)
         self.codex_entry_results: list[bool | None] = []  # the same for the ChatGPT app's config.toml

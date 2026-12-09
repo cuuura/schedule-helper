@@ -12,7 +12,7 @@
 | MCP-02 알림·알 수 없는 메서드 | notifications/*, server/discover, resources/list, ping | 알림은 응답 없음. id 있는 알 수 없는 메서드는 -32601. 서버는 계속 실행 | 합성·하위 프로세스 |
 | MCP-03 잘못된 입력 줄 | 깨진 JSON, 잘못된 UTF-8, 빈 줄, 배열이 아닌 요청 | -32700/-32600 응답 뒤에도 다음 요청 처리 | 하위 프로세스 |
 | MCP-04 stdout 청결 | 도구 호출 중 print, `--mcp` 진입 | stdout에는 JSON-RPC 줄만 나온다. 진입 경로에서 PySide6를 가져오지 않는다 | 하위 프로세스 |
-| MCP-05 도구 목록 | tools/list | 11개, 삭제 도구 없음, 모든 inputSchema `additionalProperties:false`, 설명은 한국어 | 합성 |
+| MCP-05 도구 목록 | tools/list | 13개(구분 도구 2개 추가), 삭제 도구 없음, 모든 inputSchema `additionalProperties:false`, 설명은 한국어 | 합성 |
 | MCP-06 브리핑 | today_briefing | 오늘 날짜·요일, 기한 지남/오늘/이번 주(내일~일요일), 분류 목록 | 합성 |
 | MCP-07 조회 | list_tasks(status, due_from, due_to, query), get_task | 기본은 미완료만. 연결 원문 포함 | 합성 |
 | MCP-08 등록 | add_task / add_tasks | 마감·시각·분류·중요도·메모·원문 저장. 날짜는 YYYY-MM-DD 실제 날짜, 시각은 HH:MM, 시각은 날짜와 함께만. 없는 분류, 빈 제목, 200자 초과, null 값 처리 | 합성 |
@@ -27,6 +27,13 @@
 | MCP-16b 마지막 도구 호출 | 성공한 `tools/call` | DB가 있으면 설정 `agent.last_tool_call`에 {name(initialize의 clientInfo), version, tool, at(UTC)}. initialize·tools/list·실패한 호출·알 수 없는 도구·자체 점검 이름은 기록 안 함. DB가 없으면 아무것도 만들지 않음. 마법사 확인 단계와 제목줄 칩이 쓴다 | 합성 |
 | MCP-17 창 없는 exe | `ScheduleHelper.exe --mcp --db <DB>` | `--windowed` 빌드에서 sys.stdin/stdout이 없어도 상속된 표준 핸들로 initialize·tools/list·add_task·list_tasks 성공 | 패키지 |
 | MCP-18 실제 AI | Claude Code, Codex에서 공문 1건·"이번주 금요일까지"·완료 처리·브리핑·되돌리기 | 마감 2026-12-18 17:00(시각은 due_time), 2026-12-11. DB 반영 | 실제 구독 |
+| MCP-19 구분 조회 | list_categories | 앱 순서의 구분, 미완료·전체 업무 수, 기본 구분 여부, 구분 없는 미완료 업무 수, 보관된 구분 이름 | 합성 |
+| MCP-20 구분 목록 바꾸기 | set_categories(categories) | 사용 중이 아닌 기존 구분은 삭제, 새 구분 생성(순서 0부터), 같은 이름(대소문자·공백 무시)은 같은 구분, 결과에 만든 것·삭제한 것·현재 목록. 같은 목록이면 바뀐 것 없음, 화면 갱신 알림 없음 | 합성 |
+| MCP-21 이름 변경·합치기 | set_categories(rename) | 새 이름이면 같은 행(id·색·알림 강도·습관)이 이름만 바뀌고 업무가 따라감. 이미 있는 구분이면 업무가 옮겨짐. 연쇄·중복·보관된 구분으로 합치기·목록에 없는 to·목록에 있는 from은 오류 | 합성 |
+| MCP-22 사용 중인 구분 제거 | 미완료 업무가 쓰는 구분을 목록에서 뺌 | 앱 삭제 규칙대로 거절: 아무것도 바꾸지 않고 구분별 미완료 건수·업무를 알림, rename 안내. 끝난 업무만 있으면 보관(업무 이름 유지, 목록에서 숨김, 같은 이름을 넣으면 다시 사용) | 합성 |
+| MCP-23 구분 검증 | 빈 이름, 중복, 100자 초과(UTF-16), 제어 문자, 0건·31건, 문자열 아님 | 한국어 오류, DB·화면 갱신 알림 없음 | 합성 |
+| MCP-24 구분 되돌리기 | set_categories 뒤 undo_last / 앱의 undo_batch | 같은 id·이름·색·순서·표시·보관·알림 강도로 복원(삭제·보관·이름 변경·새로 만든 구분), 이동한 업무 복원, 화면 갱신 알림. 그 뒤 앱에서 구분을 고쳤으면 거절. 구분 묶음은 업무 알림 토스트에 나오지 않음 | 합성 |
+| MCP-25 설정 화면 갱신 | 서버가 구분을 바꾼 뒤 `Workspace.refresh` | 열려 있는 설정 › 업무 구분 목록과 구분 선택 목록이 바뀐 경우에만 다시 그려진다(선택 유지) | Qt 합성 |
 
 **실행 순서:** MCP-17은 빌드 뒤, MCP-18은 MCP-01~16이 통과한 뒤.
 
@@ -69,6 +76,25 @@
 - "공문 하나 등록해줘: …": today_briefing, add_task(분류 생략) → 같은 습관 문구.
 
 **전체 회귀:** `python -m windows_python.test_suite`(모듈 124개) 총 1323개 실패 0(종료 코드 0).
+
+### 2026-12-09 · 브랜치 `claude/mcp-categories` (RC57 기준) · 업무 구분 관리 도구
+
+환경: Windows 11, `py312direct`(venv 없음), LOCALAPPDATA·APPDATA 임시 폴더.
+
+**계기:** ChatGPT(Codex)에서 "구분목록 공통개발/유지보수 사내인프라 배재대학교프로젝트 세개로 변경해줘"라고 했더니 AI가 구분 도구가 없다며 "업무 비서 웹앱 주소"를 물었다. `list_categories`·`set_categories`를 추가해 도구는 13개가 됐다(설계 §3 "업무 구분 관리", 시나리오 MCP-19~25).
+
+**자동 시험** `tests.test_mcp_server`: 77개 통과(새 `CategoryToolTests`). 구분 조회, 정확한 목록 바꾸기와 순서, 같은 목록이면 변경·갱신 알림 없음, 이름 변경이 업무·색·알림 강도·습관을 유지, 미완료 업무가 쓰는 구분 제거는 거절(건수·업무 안내, 변경 없음), 끝난 업무만 있으면 보관·같은 이름으로 재사용, 습관 건수 보고, 합치기와 되돌리기, 검증 오류, 대소문자·공백 같은 이름, undo_last의 목록·업무·삭제 행·알림 강도 복원, 업무·구분 묶음이 섞인 되돌리기 순서, 앱에서 고친 뒤 되돌리기 거절, 앱 `undo_batch`, 업무 알림 토스트에 안 나옴, add_task 없는 분류 거절(목록 안내), instructions 문구. `tests.test_qt_workspace_metadata`: 새 1개(외부 변경 때만 설정 화면 다시 그림). 도구 수 기대값 11 → 13(`test_qt_agent_connection`, `MCP_TOOLS`).
+
+**고친 기존 결함:** `save_category(..., notification=n)`이 `INSERT OR REPLACE`로 설정을 써서 구분 동기화 트리거가 구분 행 자체를 대체했다(새 id, 색 #64748B, 순서 100). 삭제 후 일반 삽입으로 바꾸고 회귀 시험을 추가했다.
+
+**실제 Claude Code(`claude -p`, 임시 DB, 작업 폴더는 저장소 아님)**
+1. 시드 구분 3개, 업무 없음. 프롬프트 "구분목록 공통개발/유지보수 사내인프라 배재대학교프로젝트 세개로 변경해줘": ToolSearch, `list_categories`, `set_categories`(세 이름). 결과 "새로 만듦 …, 삭제(연결된 업무 없음) …". DB 구분 3개로 변경.
+2. 별도 호출 "방금 거 되돌려줘": ToolSearch, `undo_last` → "되돌림: 업무 구분 변경 …". DB: 원래 3개(id 1~3, 같은 색·순서), 배치 1 `undone`.
+3. 시드 구분에 미완료 업무 2건이 있는 DB: `list_categories`, `list_tasks` 뒤 `set_categories`를 부르지 않고 업무를 어느 구분으로 옮길지 되물음(이름 변경 안 제안). DB 변화 없음.
+
+**전체 회귀:** `python -m windows_python.test_suite` 종료 코드 0, 실패 0. `windows_python.smoke` PASS. `verify_workspace_reset <빈 폴더> seed` 종료 코드 0. `tests/test_packaged_smoke_strings.py` 12개 통과. placement_smoke는 설치된 오버레이가 보이는 PC의 알려진 실패라 건너뜀.
+
+**남은 한계:** 업무 알림 토스트(`agent_notice`)는 업무 변경만 읽어 구분 변경은 알리지 않는다. 설정 변경 기록(`SettingsChangeLog`)은 앱 메모리 기록이라 서버가 쓰지 않는다. 끝난 업무가 가진 구분은 삭제 대신 보관되므로 설정 화면에 "보관"으로 남는다.
 
 ## 수정: 새 대화에서의 undo_last (M5 뒤 `claude/mcp-m5-fixes`)
 

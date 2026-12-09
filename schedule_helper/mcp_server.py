@@ -38,7 +38,11 @@ INSTRUCTIONS = (
     "예전 앱 안 AI 분석이 남긴 항목은 read_inbox_item의 previous_ai_proposals에 이전 제안이 있으니 참고만 하고 원문을 보고 직접 판단하세요. "
     "사용자의 업무 습관(today_briefing의 habits)은 서버가 등록 때 자동으로 적용합니다: 분류(category)를 생략하면 습관의 분류가, "
     "알림 시작일과 기본 알림 시각이 있으면 알림 기본값이 들어갑니다. 습관과 다르게 하려면 category를 직접 지정하세요. "
-    "결과의 [습관 …]은 적용된 습관입니다."
+    "결과의 [습관 …]은 적용된 습관입니다. "
+    "업무 구분(분류) 목록은 list_categories로 보고 set_categories로 바꿉니다(이름 변경·합치기는 rename). add_task, update_task의 category는 list_categories에 있는 이름만 받으며, "
+    "없는 이름을 주면 서버가 거절하고 가능한 목록을 알려 줍니다(몰래 새 구분을 만들지 않습니다). 구분 목록 변경도 undo_last로 되돌립니다. "
+    "업무 비서는 이 PC에 설치된 앱이라 웹 주소가 없습니다. 이 도구들로 할 수 없는 일(알림, 백업, 습관 편집 등)은 웹앱 주소를 묻지 말고 "
+    "사용자에게 앱의 메뉴 위치를 안내하세요(예: 업무 구분의 색·표시는 설정 › 업무 구분, 습관은 설정 › 업무 습관)."
 )
 
 
@@ -61,6 +65,11 @@ _NEW_TASK = {
         "due": _DUE, "due_time": _TIME, "category": _CATEGORY, "importance": _IMPORTANCE, "note": _NOTE,
         "source_text": {"type": "string", "description": "근거가 되는 원문(공문 본문 등). 주면 업무와 연결해 저장하고 상세 화면에 보입니다."},
     },
+}
+_RENAME = {
+    "type": "object", "additionalProperties": False, "required": ["from", "to"],
+    "properties": {"from": {"type": "string", "description": "지금 있는 구분 이름. categories에는 없어야 함."},
+                   "to": {"type": "string", "description": "새 이름. categories에 있어야 함. 이미 있는 구분이면 그쪽으로 업무가 합쳐짐."}},
 }
 _FILED_TASK = {**_NEW_TASK, "properties": {key: value for key, value in _NEW_TASK["properties"].items() if key != "source_text"}}
 
@@ -97,7 +106,18 @@ TOOLS = [
                    "category": _CATEGORY, "note": _NOTE}, ["task_id"]), destructiveHint=False),
     _tool("set_status", "업무 상태를 바꿉니다. 상태는 할 일, 하는 중, 기다리는 중, 완료 중 하나입니다.",
           _schema({"task_id": {"type": "integer"}, "status": {"type": "string", "enum": list(STATUSES)}}, ["task_id", "status"]), destructiveHint=False),
-    _tool("undo_last", "이 도구들로 마지막에 한 변경(등록, 수정, 상태 변경 한 번의 호출)을 되돌립니다. 대화나 AI 앱이 바뀌어도 서버에 기록된 마지막 AI 변경을 되돌리므로, "
+    _tool("list_categories", "업무 구분(분류) 목록을 앱의 표시 순서대로 돌려줍니다. 구분마다 미완료 업무 수(open_tasks), 전체 업무 수(total_tasks), "
+          "앱 설치 때 들어 있던 기본 구분인지(default)가 나옵니다. 보관된 구분은 archived에 이름만 나옵니다(set_categories 목록에 같은 이름을 넣으면 다시 사용). "
+          "구분 목록을 바꾸기 전에 먼저 부르세요. add_task, update_task의 category는 여기 있는 이름이어야 합니다.", _schema(), readOnlyHint=True),
+    _tool("set_categories", "업무 구분(분류) 목록을 categories와 똑같이(순서까지) 바꿉니다. 사용자가 '구분을 A B C 세 개로 바꿔줘'라고 하면 사용자가 말한 이름 그대로 넘기세요"
+          "(슬래시 등도 이름의 일부). 사용자가 개수나 이름을 분명히 말하지 않았으면 추측하지 말고 먼저 물어보세요. "
+          "목록에 없는 기존 구분은 정리됩니다: 업무가 전혀 연결돼 있지 않으면 삭제, 끝난 업무나 습관만 연결돼 있으면 보관(앱 설정 › 업무 구분의 '사용 재개'로 복구), "
+          "미완료 업무가 쓰고 있으면 아무것도 바꾸지 않고 오류로 업무 수를 알려 줍니다. 기존 업무를 새 이름으로 옮기려면 rename=[{from:옛 이름, to:새 이름}]을 함께 넘기세요: "
+          "to가 새 이름이면 그 구분의 이름만 바뀌어 색과 설정이 유지되고, to가 이미 있는 구분이면 from의 업무가 그쪽으로 합쳐집니다. "
+          "한 번 호출은 undo_last 한 번으로 되돌릴 수 있습니다(이동한 업무 포함). 결과에 무엇이 새로 생기고 사라지는지 나오니 사용자에게 알려 주세요. 최대 30개, 이름은 100자까지.",
+          _schema({"categories": {"type": "array", "minItems": 1, "maxItems": 30, "items": {"type": "string", "maxLength": 100}},
+                   "rename": {"type": "array", "maxItems": 30, "items": _RENAME}}, ["categories"]), destructiveHint=True),
+    _tool("undo_last", "이 도구들로 마지막에 한 변경(등록, 수정, 상태 변경, 업무 구분 목록 변경 한 번의 호출)을 되돌립니다. 대화나 AI 앱이 바뀌어도 서버에 기록된 마지막 AI 변경을 되돌리므로, "
           "사용자가 새 대화에서 '방금 거 취소해줘', '되돌려줘', '없던 걸로'라고 하면 이 대화에서 한 변경이 없어도 확인을 되묻지 말고 바로 호출하세요. 결과에 무엇을 되돌렸는지 나옵니다. "
           "사용자가 앱에서 직접 한 변경은 건드리지 않습니다. 그 업무를 이후에 다른 곳에서 또 바꿨다면 되돌리지 못합니다.", _schema()),
     _tool("list_inbox", "빠른 입력함에 쌓인, 아직 업무로 정리하지 않은 원문 목록을 돌려줍니다.", _schema(), readOnlyHint=True),
@@ -482,6 +502,21 @@ class McpServer:
             data["note"] = f"{LIST_LIMIT}건까지만 보여 줍니다. due_from, due_to, query로 좁혀 주세요."
         return _json(data)
 
+    def tool_list_categories(self, _):
+        from .workspace_metadata import SEED_CATEGORIES
+
+        defaults = {name for name, _ in SEED_CATEGORIES}
+        with self._open() as store:
+            rows, usage = store.categories(include_archived=True), store.category_usage()
+            uncategorized = sum(1 for t in self._tasks(store) if t["status"] != "끝남" and not t["category"])
+        data = {"count": sum(1 for r in rows if not r["archived"]),
+                "categories": [{"name": r["name"], "open_tasks": usage.get(r["id"], (0, 0))[0], "total_tasks": usage.get(r["id"], (0, 0))[1],
+                                "default": r["name"] in defaults} for r in rows if not r["archived"]],
+                "open_tasks_without_category": uncategorized}
+        if any(r["archived"] for r in rows):
+            data["archived"] = [r["name"] for r in rows if r["archived"]]
+        return _json(data)
+
     def _task(self, store, task_id):
         task = next((t for t in self._tasks(store) if t["id"] == task_id), None)
         if task is None:
@@ -504,7 +539,7 @@ class McpServer:
             return None
         names = [row["name"] for row in store.categories()]
         if name not in names:
-            raise ToolError(f"category '{name}'은(는) 앱에 없는 분류입니다. 사용할 수 있는 분류: {', '.join(names) or '없음'}. 모르면 생략하세요.")
+            raise ToolError(f"category '{name}'은(는) 앱에 없는 분류입니다. 사용할 수 있는 분류: {', '.join(names) or '없음'}. 모르면 생략하세요. 사용자가 새 구분을 원하면 set_categories로 목록을 먼저 바꾸세요.")
         return name
 
     def _normalize(self, store, item, where):
@@ -643,6 +678,37 @@ class McpServer:
                 return _text(f"이미 '{status}' 상태입니다. {_line(task)}\ntask_ids: [{task['id']}]")
         return _text(f"상태를 '{status}'(으)로 바꿈: {_line(task)}\ntask_ids: [{task['id']}]")
 
+    def tool_set_categories(self, args):
+        names = args["categories"]
+        with self._open() as store:
+            before = self._last_transaction(store)
+            outcome = store.replace_categories(names, args.get("rename", ()), actor=ACTOR)
+            final = [row["name"] for row in store.categories()]
+            if not outcome["changed"]:
+                return _text("이미 같은 목록입니다. 바꾼 것이 없습니다.\n현재 업무 구분: " + ", ".join(final))
+            self._commit_batch(store, before, "AI 앱: 업무 구분 변경 (" + ", ".join(final)[:80] + ")")
+        lines = ["업무 구분을 바꿨습니다."]
+        if outcome["created"]:
+            lines.append("새로 만듦: " + ", ".join(outcome["created"]))
+        for item in outcome["renamed"]:
+            lines.append(f"이름 변경: {item['from']} → {item['to']} (업무 {item['tasks']}건이 그대로 따라감)")
+        for item in outcome["merged"]:
+            lines.append(f"합침: {item['from']} → {item['to']} (업무 {item['moved_tasks']}건 이동, 그중 미완료 {item['open_tasks']}건)")
+        if outcome["restored"]:
+            lines.append("보관돼 있던 구분을 다시 사용: " + ", ".join(outcome["restored"]))
+        if outcome["deleted"]:
+            lines.append("삭제(연결된 업무 없음): " + ", ".join(outcome["deleted"]))
+        for item in outcome["archived"]:
+            extra = f"끝난 업무 {item['tasks']}건에는 이름이 그대로 남음" if item["tasks"] else "연결된 기록이 있어 삭제하지 않음"
+            if item["habits"]:
+                extra += f", 이 구분을 쓰던 업무 습관 {item['habits']}건은 적용되지 않음"
+            lines.append(f"보관: {item['name']} ({extra}; 앱 설정 › 업무 구분의 '사용 재개'로 복구)")
+        if outcome["reordered"]:
+            lines.append(f"순서만 바뀐 구분 {outcome['reordered']}개")
+        lines.append("되돌리려면 undo_last를 부르세요.")
+        lines.append("현재 업무 구분: " + ", ".join(final))
+        return _text("\n".join(lines))
+
     def tool_undo_last(self, _):
         from .command_store import CommandService, _exists
 
@@ -657,16 +723,22 @@ class McpServer:
             ids = [r[0] for r in db.execute(
                 "SELECT DISTINCT l.entity_id FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
                 "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='task' ORDER BY 1", (row["id"],))]
+            categories = db.execute("SELECT 1 FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
+                                    "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='category' LIMIT 1", (row["id"],)).fetchone()
             try:
                 CommandService(store).undo(row["id"])
             except ValueError as error:
-                raise ToolError("되돌리지 못했습니다. 그 뒤에 같은 업무가 다시 바뀌었습니다. 앱의 변경 기록에서 확인해 주세요. (" + str(error) + ")") from None
+                raise ToolError("되돌리지 못했습니다. 그 뒤에 같은 업무나 업무 구분이 다시 바뀌었습니다. 앱의 변경 기록에서 확인해 주세요. (" + str(error) + ")") from None
             for source_id in json.loads(row["targets"]).get("inbox", ()):  # the original text goes back to the inbox
                 with store._write() as write:
                     write.execute("UPDATE ai_registration_requests SET state='pending' WHERE id=? AND state='approved' "
                                   "AND NOT EXISTS (SELECT 1 FROM ai_task_sources WHERE request_id=?)", (source_id, source_id))
             self._wrote = True
-        return _text(f"되돌림: {row['summary'].removeprefix('AI 앱: ')}\ntask_ids: {ids}")
+            current = [r["name"] for r in store.categories()] if categories else None
+        text = f"되돌림: {row['summary'].removeprefix('AI 앱: ')}"
+        if current is not None:
+            text += "\n현재 업무 구분: " + ", ".join(current)
+        return _text(text + (f"\ntask_ids: {ids}" if ids or current is None else ""))
 
     # -- inbox
     def tool_list_inbox(self, _):

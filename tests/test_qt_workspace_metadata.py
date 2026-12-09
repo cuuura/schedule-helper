@@ -61,6 +61,30 @@ class WorkspaceMetadataUiTests(unittest.TestCase):
                 self.delete_widget(window)
 
 
+    def test_workspace_refresh_redraws_the_category_page_after_an_outside_change_only(self):
+        from schedule_helper.desktop import Workspace
+        from schedule_helper.desktop_store import DesktopStore
+
+        with TemporaryDirectory() as directory, DesktopStore(Path(directory) / "outside.sqlite") as store:
+            window = Workspace(store)
+            try:
+                window.navigate("설정")
+                show_settings_category(window, "categories")
+                window.show()
+                self.app.processEvents()
+                panel = window.metadata_settings
+                panel.category_rows.setCurrentRow(1)
+                window.refresh()
+                self.assertEqual(panel.category_rows.currentRow(), 1)  # nothing changed: the selection stays
+                with DesktopStore(Path(directory) / "outside.sqlite") as other:  # the MCP server is another process
+                    other.save_category("사내인프라")
+                window.refresh()
+                self.assertEqual(panel.category_rows.count(), 4)
+                self.assertEqual(panel.category_rows.item(3).text(), "사내인프라")
+                self.assertIn("사내인프라", [window.category.itemData(i) for i in range(window.category.count())])
+            finally:
+                self.delete_widget(window)
+
     def test_learned_suggestion_refreshes_on_reopen_and_can_be_approved_and_undone(self):
         from schedule_helper.desktop_store import DesktopStore
         from schedule_helper.operations import save_details

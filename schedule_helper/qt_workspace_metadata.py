@@ -300,16 +300,23 @@ class WorkspaceMetadataPanel(QWidget):
     def refresh(self):
         self.category_rows.clear()
         self.habit_rows.clear()
-        rows = self.store.categories(include_archived=True)
+        rows, habits = self.store.categories(include_archived=True), self.store.work_habits()
+        self._shown = repr((rows, habits))
         names = {str(row["id"]): row["name"] for row in rows}
         for row in rows:
             state = " · 보관" if row["archived"] else ""
             self._row(self.category_rows, row["name"] + state, row).setToolTip(f"표시 순서 {row['sort_order']} · {row['color']}")
-        for row in self.store.work_habits():
+        for row in habits:
             self._row(self.habit_rows, habit_sentence(row, names), row)
         suggestions = self.store.habit_suggestions(include_resolved=True)
         if suggestions or self.store.get_setting("rule_auto_learning", "0") == "1" or not self.suggestion_rows.isHidden():
             self._load_suggestions(suggestions)
+
+    def refresh_if_changed(self):
+        """Another process (the AI app's MCP server) wrote categories or habits: redraw only then, so the selection
+        in the lists survives the workspace's periodic refresh."""
+        if repr((self.store.categories(include_archived=True), self.store.work_habits())) != getattr(self, "_shown", None):
+            self.refresh()
 
     def showEvent(self, event):
         self.refresh()

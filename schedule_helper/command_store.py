@@ -164,6 +164,24 @@ def record_task_change(db, task_id, before, actor):
     return transaction
 
 
+def category_change_before(db, category_id):
+    _ensure(db)
+    return _entity_snapshot(db, "category", category_id)
+
+
+def record_category_change(db, category_id, before, actor):
+    """Log one category row change (created, renamed, reordered, archived, deleted) so a batch can undo it."""
+    _ensure(db)
+    after = _entity_snapshot(db, "category", category_id)
+    if before == after:
+        return None
+    transaction = db.execute("INSERT INTO change_transactions(actor,occurred_utc) VALUES (?,?)",
+                             (actor, _stamp())).lastrowid
+    db.execute("INSERT INTO change_log VALUES (?,0,'category',?,NULL,?,?,1)",
+               (transaction, category_id, _json(before), _json(after)))
+    return transaction
+
+
 def _deadline(snapshot):
     state = snapshot["state"]
     return ((state["task_deadlines"] or {}).get("due_date"), (state["task_plan"] or {}).get("due_time"))
@@ -559,9 +577,9 @@ def _restore_entity(db, kind, key, before, after):
                 raise ValueError("현재 업무가 사용하는 구분을 되돌릴 수 없습니다.")
             db.execute("DELETE FROM work_categories WHERE id=?", (key,))
         else:
-            from .workspace_metadata import save_category_in_transaction
+            from .workspace_metadata import restore_category_in_transaction
 
-            save_category_in_transaction(db, before["values"]["name"], category_id=key)
+            restore_category_in_transaction(db, key, before)
     elif kind == "habit":
         from .workspace_metadata import restore_habit_in_transaction
 
