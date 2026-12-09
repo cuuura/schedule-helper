@@ -2,12 +2,14 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QIODevice, QSaveFile, Qt, QUrl
+from sqlite3 import DatabaseError
+
+from PySide6.QtCore import QIODevice, QSaveFile, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 from .attachments import FILE_TODO, export_for_open, file_label
-from .operations import FieldError, check_details, reminder_value, save_details, task_plan
+from .operations import FieldError, TaskChangedError, check_details, reminder_value, save_details, task_plan
 from .qt_common import button, fit_window_to_screen, heading
 from .waiting import WAIT_MODES, auto_return_enabled
 
@@ -394,16 +396,46 @@ def build_task_dialog(parent,store,task,focus=None):
             note.setText(str(exc))
             note.show()
             field.setFocus()
+        except TaskChangedError as exc:
+            reload_stale(str(exc))
         except (ValueError,RuntimeError) as exc:
             QMessageBox.warning(dialog,"입력 확인",str(exc))
+    def reload_stale(message):
+        """Another window or screen changed the task: say so (nothing of this form was saved) and offer the fresh detail."""
+        box = QMessageBox(QMessageBox.Warning, "다른 곳에서 바뀌었습니다",
+                          message + "\n이 창에서 입력한 내용은 저장되지 않았습니다.", QMessageBox.NoButton, dialog)
+        box.setTextFormat(Qt.PlainText)
+        again = box.addButton("최신 내용으로 다시 열기", QMessageBox.AcceptRole)
+        box.addButton("이 창 유지", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is not again:
+            return
+        owner = parent.window() if parent is not None else None
+        dialog.reject()
+        if hasattr(owner, "detail"):
+            QTimer.singleShot(0, lambda: owner.detail(task["id"]))
     def cancel_task():
+        from .command_store import CommandService
         from .planning import PlanningStore
 
         if QMessageBox.question(dialog, "업무 취소", "이 업무를 취소할까요? 업무와 원본은 기록에 남습니다.",
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        if PlanningStore(store).archive_task(task["id"], cancel=True):
-            dialog.accept()
+        commands = CommandService(store)
+        prior = commands.recent_task_change(task["id"])
+        try:
+            done = PlanningStore(store).archive_task(task["id"], cancel=True)
+        except (ValueError, RuntimeError, DatabaseError) as exc:
+            QMessageBox.warning(dialog, "업무 취소", str(exc))
+            return
+        owner = parent.window() if parent is not None else None
+        if done:
+            change = commands.recent_task_change(task["id"])
+            if change and (not prior or prior["transaction"] != change["transaction"]) and hasattr(owner, "offer_task_undo"):
+                owner.offer_task_undo(change["transaction"])
+        else:
+            QMessageBox.information(dialog, "업무 취소", "이미 보관했거나 끝난 업무입니다. 목록을 새로 고칩니다.")
+        dialog.accept()  # the caller refreshes the list either way
 
     # The buttons live outside the scrolling tabs, so they stay visible. The destructive 업무 취소 is set apart from 변경 저장
     # by a rule and the width of the row, not just a gap.

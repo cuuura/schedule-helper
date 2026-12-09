@@ -199,6 +199,10 @@ class Workspace(QMainWindow):
         self._focus_day = None  # calendar cell to focus after the next redraw
         self.week_anchor = today()
         self.dialog = self.overlay = self.tray = self.entry = None
+        self.task_undo_button = None
+        self._popup_all = False
+        self._hidden_with_window = []
+        QShortcut(QKeySequence("Ctrl+Z"), self, activated=self._undo_shortcut)
         self.day_popup = None  # the "M/D(요일) 업무" popup (qt_day_popup), made on the first day click
         self._overdue = {}
         self.setWindowTitle("업무 비서 · ScheduleHelper")
@@ -790,14 +794,37 @@ class Workspace(QMainWindow):
         if handle and not self._screen_tracking:
             handle.screenChanged.connect(self._on_screen_changed)
             self._screen_tracking = True
+        again, self._hidden_with_window = self._hidden_with_window, []
+        for child in again:  # popups that went with the X come back with the window
+            try:
+                child.show()
+            except RuntimeError:  # closed for good meanwhile
+                pass
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # The date stamp has no room beside the quick-entry button in a narrow window: hide it, do not show "12…".
+        self.stamp.setVisible(event.size().width() >= 700)
 
     def _on_screen_changed(self, screen):
         if screen and not self.isMaximized() and not self.isFullScreen():
             fit_window_to_screen(self, screen)
 
+    _VIEW_FIRST, _VIEW_LAST = date(1, 2, 1), date(9999, 11, 30)  # the grey days of the month grid must stay drawable
+
+    @classmethod
+    def _in_view_range(cls, day):
+        return cls._VIEW_FIRST <= day <= cls._VIEW_LAST
+
     def _step_day(self, amount):
         if self.section == "일자별 업무":
-            self.selected_day = (self.selected_day or today()) + timedelta(days=amount)
+            try:
+                target = (self.selected_day or today()) + timedelta(days=amount)
+            except OverflowError:
+                return
+            if not self._in_view_range(target):
+                return
+            self.selected_day = target
             self._day_auto, self._day_picked_on = False, today()
             self.refresh()
 
@@ -806,10 +833,14 @@ class Workspace(QMainWindow):
         if action == "month":
             month = day.year * 12 + day.month - 1 + amount
             year, number = divmod(month, 12)
+            if not 1 <= year <= 9999:
+                return
             from calendar import monthrange
             target = date(year, number + 1, min(day.day, monthrange(year, number + 1)[1]))
         else:
             target = today() if action == "today" else day
+        if not self._in_view_range(target):
+            return
         self._focus_day = target
         self.view_month = target.replace(day=1)
         self.week_anchor = target
@@ -829,12 +860,21 @@ class Workspace(QMainWindow):
             self._step_day(amount)
             return
         if self.section == "달력" and self.calendar_period.currentIndex() == 1:
-            self.week_anchor += timedelta(weeks=amount)
+            try:
+                anchor = self.week_anchor + timedelta(weeks=amount)
+            except OverflowError:
+                return
+            if not self._in_view_range(anchor):
+                return
+            self.week_anchor = anchor
             self.view_month = self.week_anchor.replace(day=1)
             self.refresh()
             return
         month = self.view_month.year*12 + self.view_month.month-1 + amount
-        self.view_month = date(month//12,month%12+1,1)
+        target = date(month//12, month%12+1, 1) if 1 <= month//12 <= 9999 else None
+        if target is None or not self._in_view_range(target):
+            return
+        self.view_month = target
         self.refresh()
 
     def diagnose(self):
@@ -908,6 +948,7 @@ class Workspace(QMainWindow):
         span = self._visible_span()
         dates = calendar_entries(self.store, self.planning, self.view_month.year, tasks, today(), span=span)
         visible_ids = {task["id"] for task in visible}
+        self._dates_all = dates
         self.dates = {day: [entry for entry in entries if entry[2] is None or entry[2] in visible_ids]
                       for day, entries in dates.items()}
         starts = {ident: day for day, entries in dates.items()
@@ -987,7 +1028,7 @@ class Workspace(QMainWindow):
         self.cal.setVisible(show_cal)
         self.board.setVisible(show_board)
         self.board_title.setVisible(show_board and self.section == "통합 현황")
-        self.category.setVisible(show_cal or show_board or self.section == "일자별 업무")
+        self.category.setVisible(show_cal or show_board or self.section in ("일자별 업무", "브리핑"))
         show_plan = self.section in ("연간 업무", "업무 기록")
         self.plan_panel.setVisible(show_plan)
         self.settings_area.setVisible(self.section == "설정")
@@ -1027,6 +1068,8 @@ class Workspace(QMainWindow):
 
                 academic_today = [row[0] for row in self.store._connection.execute(
                     "SELECT name FROM academic_events WHERE day=? ORDER BY name", (today().isoformat(),))]
+                chosen = self.category.currentData()
+                active = [t for t in active if not chosen or t["category"] == chosen]  # the 구분 box is shown here too
                 for heading, rows in briefing_groups(active, {k: v for k, v in overdue.items() if k in {t["id"] for t in active}},
                                                      today(), academic_today, term=term):
                     self.add_heading(self.entries, f"{heading} {len(rows)}건")
@@ -1144,12 +1187,13 @@ class Workspace(QMainWindow):
             return note if note.startswith("마감 초과") else "마감 " + note
         return kind
 
-    def day_rows(self, day):
-        """What the calendar cell of ``day`` shows, as rows for the day popup."""
+    def day_rows(self, day, *, unfiltered=False):
+        """What the calendar cell of ``day`` shows, as rows for the day popup (``unfiltered``: ignoring 검색 and 구분)."""
         by_id = {task["id"]: task for task in self.store.tasks()}
         hidden = {ident for ident, task in by_id.items() if not task.get("category_calendar", True)}
         rows = []
-        for kind, caption, ident in self.dates.get(day.isoformat(), ()):
+        source = getattr(self, "_dates_all", self.dates) if unfiltered else self.dates
+        for kind, caption, ident in source.get(day.isoformat(), ()):
             if ident in hidden:
                 continue
             task = by_id.get(ident)
@@ -1175,7 +1219,8 @@ class Workspace(QMainWindow):
 
         if self.day_popup is None:
             self.day_popup = DayTasksDialog(self)
-        self.day_popup.show_day(day, self.day_rows(day))
+        self._popup_all = False
+        self._fill_day_popup(day)
         self.day_popup.show()
         self.day_popup.raise_()
         self.day_popup.activateWindow()
@@ -1183,7 +1228,23 @@ class Workspace(QMainWindow):
     def _sync_day_popup(self):
         popup = self.day_popup
         if popup is not None and popup.isVisible() and popup.day is not None:
-            popup.show_day(popup.day, self.day_rows(popup.day))
+            self._fill_day_popup(popup.day)
+
+    def _fill_day_popup(self, day):
+        """The popup follows the 검색·구분 filter like the calendar, and says so (with the hidden count) instead of silently."""
+        shown = self.day_rows(day)
+        everything = self.day_rows(day, unfiltered=True)
+        hidden = len(everything) - len(shown)
+        filtering = bool(self.search.text().strip() or self.category.currentData())
+        if getattr(self, "_popup_all", False) and filtering:
+            self.day_popup.show_day(day, everything, hidden=hidden, showing_all=True)
+        else:
+            self.day_popup.show_day(day, shown, hidden=hidden if filtering else 0)
+
+    def set_day_popup_all(self, value):
+        self._popup_all = bool(value)
+        if self.day_popup is not None and self.day_popup.day is not None:
+            self._fill_day_popup(self.day_popup.day)
 
     def open_calendar_task(self, day, ident):
         """A click on a task's chip in a calendar cell: its detail popup (an entry without a task opens the day list)."""
@@ -1452,7 +1513,11 @@ class Workspace(QMainWindow):
         from . import planning_ui
         from .waiting import auto_return_enabled, parse_recheck
         current = next((task for task in self.store.tasks() if task["id"] == ident), None)
-        waiting = current is not None and current["status"] == "기다리는 중" and current["recheck_date"]
+        if current is None or current.get("completed_utc") or current.get("status") in ("끝남", "완료"):
+            QMessageBox.information(self, "대기 재확인", "이미 끝났거나 보관된 업무입니다.")
+            self.refresh()
+            return
+        waiting = current["status"] == "기다리는 중" and current["recheck_date"]
         answer = planning_ui.ask_wait_settings(
             self, current["recheck_date"] if waiting else (today()+timedelta(days=1)).isoformat(),
             clock=(current.get("recheck_time") or "") if waiting else "",
@@ -1475,8 +1540,13 @@ class Workspace(QMainWindow):
         from .operations import task_plan
         from .qt_details import confirm_completion
         from .desktop_store import completion_question
+        current = next((task for task in self.store.tasks() if task["id"] == ident), None)
+        if current is None or current.get("completed_utc") or current.get("status") in ("끝남", "완료"):
+            QMessageBox.information(self, "업무 완료", "이미 끝났거나 보관된 업무입니다.")
+            self.refresh()
+            return None
         question = (task_plan(self.store, ident).get("completion_check") or "").strip()
-        title = next((task["title"] for task in self.store.tasks() if task["id"] == ident), "")
+        title = current["title"]
         # Every new task is stored with the stock question "‘제목’ 업무를 완료하셨나요?": that one is not a deliberate
         # 완료 확인 문구, so only a question that differs from it is asked.
         if question and question != completion_question(title) and not confirm_completion(self, question):
@@ -1488,6 +1558,7 @@ class Workspace(QMainWindow):
         change = commands.recent_task_change(ident)
         self.refresh()
         if change and (not prior or prior["transaction"] != change["transaction"]):
+            self.offer_task_undo(change["transaction"])  # the panel, the reminder card and the menu all leave 변경 취소 here
             return change["transaction"]
         return None
 
@@ -1499,6 +1570,27 @@ class Workspace(QMainWindow):
         except (OSError, ValueError, DatabaseError) as error:
             QMessageBox.warning(self, "업무 변경 복구", str(error))
         self.refresh()
+
+    def _undo_shortcut(self):
+        """Ctrl+Z presses the 변경 취소 button while it is offered (it does not touch text fields' own undo)."""
+        from PySide6.QtWidgets import QPlainTextEdit, QTextEdit
+
+        button = getattr(self, "task_undo_button", None)
+        if button is not None and not isinstance(QApplication.focusWidget(), (QLineEdit, QTextEdit, QPlainTextEdit)):
+            button.click()
+
+    def closeEvent(self, event):
+        """The X hides the window to the tray: popups that belong to it (day list, detail, quick entry) go with it and
+        come back when the window is shown again, so no orphan stays on the screen and no typed draft is lost."""
+        from .qt_day_popup import DayTasksDialog
+
+        hidden = []
+        for child in self.findChildren(QDialog):
+            if child.isVisible() and (isinstance(child, DayTasksDialog) or not child.isModal()):
+                child.hide()
+                hidden.append(child)
+        self._hidden_with_window = hidden
+        super().closeEvent(event)
 
     def offer_task_undo(self, transaction):
         from .command_store import CommandService

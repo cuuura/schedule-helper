@@ -7,7 +7,7 @@ or open the 일자별 업무 list. The Workspace refills it after every refresh,
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .qt_board import _CARD_DATA_ROLE, BoardCards, BoardRows
 from .qt_common import EmptyState
@@ -35,6 +35,22 @@ class DayTasksDialog(QDialog):
         self.heading.setObjectName("dayPopup.title")
         self.heading.setStyleSheet("font-size:15px;font-weight:700;color:#24374C;")
         layout.addWidget(self.heading)
+        self.filter_row = QWidget()
+        self.filter_row.setObjectName("dayPopup.filter")
+        filter_layout = QHBoxLayout(self.filter_row)
+        filter_layout.setContentsMargins(0, 0, 0, 0)
+        self.filter_note = QLabel()
+        self.filter_note.setObjectName("dayPopup.filterNote")
+        self.filter_note.setWordWrap(True)
+        self.filter_note.setStyleSheet("color:#8A5A00;")
+        filter_layout.addWidget(self.filter_note, 1)
+        self.filter_toggle = QPushButton("모두 보기")
+        self.filter_toggle.setObjectName("dayPopup.showAll")
+        self.filter_toggle.clicked.connect(self._toggle_all)
+        filter_layout.addWidget(self.filter_toggle)
+        self.filter_row.hide()
+        layout.addWidget(self.filter_row)
+        self.showing_all = False
         self.rows = BoardRows()
         self.rows.setObjectName("dayPopup.list")
         self.rows.setDragEnabled(False)
@@ -65,9 +81,21 @@ class DayTasksDialog(QDialog):
 
         install(self.rows, host)
 
-    def show_day(self, day, entries):
-        """``entries``: dicts with title, subtitle, id (or None), status, category, color."""
+    def _toggle_all(self):
+        self.host.set_day_popup_all(not self.showing_all)
+
+    def show_day(self, day, entries, hidden=0, showing_all=False):
+        """``entries``: dicts with title, subtitle, id (or None), status, category, color. ``hidden``: how many of the
+        day's entries the main window's 검색·구분 filter keeps out of ``entries``."""
         self.day = day
+        self.showing_all = showing_all
+        if showing_all:
+            self.filter_note.setText("검색·구분 필터를 무시하고 모두 표시 중")
+            self.filter_toggle.setText("필터 적용")
+        else:
+            self.filter_note.setText(f"검색·구분 필터 적용 중 · {hidden}건 숨김" if hidden else "")
+            self.filter_toggle.setText("모두 보기")
+        self.filter_row.setVisible(bool(showing_all or hidden))
         self.setWindowTitle(day_title(day))
         self.heading.setText(day_title(day))
         self.rows.setAccessibleName(day_title(day))

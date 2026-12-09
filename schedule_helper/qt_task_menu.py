@@ -104,9 +104,7 @@ def archive(host, ident):
 def _complete(host, ident):
     """Workspace.complete finishes the task (asking only a deliberate 완료 확인 문구) and returns its change; the main
     window offers its own 변경 취소 for it, as the panel offers 되돌리기 for a panel completion."""
-    transaction = host.complete(ident)
-    if transaction is not None and hasattr(host, "offer_task_undo"):
-        host.offer_task_undo(transaction)
+    host.complete(ident)
 
 
 BOARD_STATES = ("할 일", "하는 중", "기다리는 중", "끝남")

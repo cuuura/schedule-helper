@@ -1753,8 +1753,7 @@ class OverlayController(QObject):
         self._editing = False
         self._heading.setText("업무 비서")
         self._set_input(False)
-        self._done_rows.clear()
-        self._draw_tasks()
+        self._draw_tasks()  # a 되돌리기 row stays for its full time (it is text only until the next 조작 모드)
         if restore_focus and was_foreground and self._windows:
             self._windows.restore(*self._previous)
         self._previous = 0, None
@@ -2020,12 +2019,14 @@ class OverlayController(QObject):
         row = QHBoxLayout(frame)
         row.setContentsMargins(10, 6, 8, 6)
         label, verb = entry.get("label", "완료함"), entry.get("verb", "완료")
-        text = _text(f"{entry['title']} · {label}", "doneText", wrap=True)
+        hint = "" if self._editing else " (되돌리기: 메인 창 변경 취소 · Ctrl+Z)"
+        text = _text(f"{entry['title']} · {label}{hint}", "doneText", wrap=True)
         text.setAccessibleName(f"{entry['title']} {label}")
         row.addWidget(text, 1)
         undo = _button("되돌리기", "completeAction", lambda: self._undo_done(entry))
         undo.setAccessibleName(f"{entry['title']} {verb} 되돌리기")
         undo.setProperty("role", "undo")
+        undo.setVisible(self._editing)
         row.addWidget(undo, 0, Qt.AlignmentFlag.AlignVCenter)
         return frame
 
@@ -2165,6 +2166,8 @@ class OverlayController(QObject):
     def sync_reminder_card(self, active_modes: Mapping[Any, str]) -> None:
         if self._alert_subject is not None:
             task_id, mode = self._alert_subject
+            if self._alert is not None and self._alert.property("keepOpen"):
+                return  # the card shows 업무 완료함 / 알림 끔 and its 되돌리기: the refresh that follows must not close it
             if active_modes.get(task_id) != mode:
                 self._close_reminder_card()
 
@@ -2273,8 +2276,12 @@ class OverlayController(QObject):
         actions.setSpacing(5)
         if task_id is not None:
             def complete() -> None:
+                # The completion refreshes the workspace, whose sync_reminder_card closes a card of a task that is no
+                # longer active: keepOpen holds this card until it has turned into 업무 완료함 · 되돌리기.
+                alert.setProperty("keepOpen", True)
                 transaction = self._complete_task(task_id)
                 if not transaction:
+                    alert.setProperty("keepOpen", False)
                     return  # a configured 완료 확인 문구 was answered with No: the card stays
                 if self._undo_task is None:
                     alert.hide()

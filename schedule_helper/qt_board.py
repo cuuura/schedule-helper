@@ -571,6 +571,9 @@ def _task_caption(task, state, current, zone, overdue):
     return " · ".join(details) or "기한 미정", accent, ink
 
 
+LANE_MIN_WIDTH = 150
+
+
 def make_lane(state, tasks, current, zone, selected_task, select, activate, *, overdue, wait=None, context=None,
               move=None):
     """``activate(id)`` opens the detail on a click or Enter; ``move(id, state)`` takes a card dropped on this lane."""
@@ -580,7 +583,7 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
     lane.setAccessibleName(state)
     lane.setStyleSheet("QFrame#boardLane{background:#F1F4F8;border:1px solid #E0E6EF;border-radius:9px;}"
                        "QFrame#boardLane[dropTarget=\"true\"]{background:#DCEFE7;border:1px solid #14685D;}")
-    lane.setMinimumWidth(0)
+    lane.setMinimumWidth(LANE_MIN_WIDTH)  # narrower windows scroll sideways instead of cutting titles to a letter
     layout = QVBoxLayout(lane)
     layout.setContentsMargins(7, 5, 7, 5)
     layout.setSpacing(4)
