@@ -576,3 +576,40 @@ def period_text(start: str, end: str | None) -> str:
         return f"{first.month}/{first.day}"
     last = date.fromisoformat(end)
     return f"{first.month}/{first.day}~{last.month}/{last.day}"
+
+
+# What a school's calendar page is made of; the MCP server uses it to notice a bulk task registration of such a page.
+GUARD_WORDS = ("방학", "개강", "종강", "수강신청", "수강정정", "휴업", "공휴일", "고사", "졸업식", "입학식", "개교기념", "계절학기",
+               "성적입력", "성적공시", "성적이의", "휴학", "복학", "등록금", "신정", "설날", "추석", "탄신", "개천절", "한글날",
+               "삼일절", "광복절", "현충일", "어린이날", "부처님오신날", "연휴")
+DEFAULT_PREPARATION_OFFSET = -3  # the approved default: three calendar days before the start day
+
+
+def looks_academic(title: str, known_names=()) -> bool:
+    text = "".join(str(title).split())
+    return any(word in text for word in GUARD_WORDS) or any(name and "".join(name.split()) in text for name in known_names)
+
+
+def preparation_day(calendar, base: date, offset: int, units: str = "calendar") -> date:
+    """The day ``offset`` days (negative: before) from ``base`` for preparation work. A day that is not a working day moves
+    to the working day before it (after it when the offset is positive), like the app's other preparation days."""
+    step = 1 if offset > 0 else -1
+    if units == "workday":
+        day = base
+        for _ in range(abs(offset)):
+            day += timedelta(days=step)
+            while not calendar.working(day):
+                day += timedelta(days=step)
+        return day
+    day = base + timedelta(days=offset)
+    while not calendar.working(day):
+        day += timedelta(days=step if offset else -1)
+    return day
+
+
+def lead_workdays(calendar, base: date, due: date) -> int:
+    """How many working days before ``base`` the work starts when it is due on ``due`` (0 when due is not before base)."""
+    lead = 0
+    while lead < 366 and calendar.subtract_workdays(base, lead) > due:
+        lead += 1
+    return lead

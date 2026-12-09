@@ -17,7 +17,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from . import __version__
+from . import __version__, academic_events
 from .korean_text import josa
 
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -37,6 +37,13 @@ INSTRUCTIONS = (
     "사용자가 '방금 한 변경 되돌려줘'처럼 말하면, 이전 대화(다른 AI 앱 포함)에서 한 변경이어도 이 서버의 undo_last를 바로 호출하세요(코드 저장소의 git 작업이 아닙니다). "
     "사용자의 빠른 입력함 정리 요청에는 list_inbox, read_inbox_item, file_inbox_item을 쓰세요. "
     "예전 앱 안 AI 분석이 남긴 항목은 read_inbox_item의 previous_ai_proposals에 이전 제안이 있으니 참고만 하고 원문을 보고 직접 판단하세요. "
+    "학사일정(방학·개강·수강신청·시험·행사·공휴일 등 학교가 정한 날짜) 안내 페이지나 표를 받으면 업무로 등록하지 말고 add_academic_events로 등록하세요. "
+    "업무(add_task)는 사용자가 직접 해야 한다고 말한 일, 공문의 제출기한처럼 완료해야 하는 일에만 씁니다. 여러 날에 걸친 일정은 start와 end를 모두 넣으세요(end는 마지막 날 포함). "
+    "종류(kind)는 학기·방학(개강·종강·방학·계절학기), 공휴일·휴업(공휴일·휴업일·개교기념일), 수강·등록(수강신청·정정·등록금·휴복학), 성적·시험(시험·성적), 행사(입학식·졸업식), 기타 중에서 고르세요. "
+    "페이지 주소는 source_url에 넣으세요. 연도가 없는 날짜는 지어내지 말고 사용자에게 물어보세요. 법정 공휴일은 앱 달력에 이미 있으니 올려도 서버가 건너뜁니다. "
+    "등록한 뒤에는 결과(추가·건너뜀·충돌 건수)와 기간을 사용자에게 알리세요. 일정이 바뀌었으면 list_academic_events로 번호를 찾아 update_academic_event로 고칩니다. "
+    "'그 일정 3일 전에 준비해야 해'처럼 말하면 list_academic_events로 번호를 찾아 add_task에 academic_event_id와 offset_days(-3)를 넣으세요. "
+    "학사 일정도 undo_last로 되돌립니다. "
     "사용자의 업무 습관(자동 채움 규칙, list_habits로 봄)은 서버가 등록 때 자동으로 적용합니다: 분류(category)를 생략하면 습관의 분류가, "
     "알림 시작일과 기본 알림 시각이 있으면 알림 기본값이 들어갑니다. 습관과 다르게 하려면 category를 직접 지정하세요. "
     "결과의 [습관 …]은 적용된 습관입니다. 사용자가 '공문이 들어가면 학사로 분류해줘'처럼 규칙을 말하면 set_habits로 습관을 만드세요"
@@ -66,6 +73,25 @@ _NEW_TASK = {
         "title": {"type": "string", "maxLength": 200, "description": "업무 제목(200자까지). 날짜와 시각은 넣지 말고 due, due_time에 넣으세요."},
         "due": _DUE, "due_time": _TIME, "category": _CATEGORY, "importance": _IMPORTANCE, "note": _NOTE,
         "source_text": {"type": "string", "description": "근거가 되는 원문(공문 본문 등). 주면 업무와 연결해 저장하고 상세 화면에 보입니다."},
+        "academic_event_id": {"type": "integer", "description": "준비 업무일 때 기준이 되는 학사 일정 번호(list_academic_events의 id). 주면 due를 생략해도 "
+                              "서버가 기준일과 offset_days로 마감을 계산하고 그 일정에 묶습니다."},
+        "offset_days": {"type": "integer", "description": "academic_event_id의 기준일에서 며칠 전(음수)·후(양수)인지. 생략하면 -3(3일 전). 휴일에 걸리면 앞 근무일로 당깁니다."},
+        "offset_from": {"type": "string", "enum": ["start", "end"], "description": "기준일: 일정의 시작일(start, 기본) 또는 종료일(end)."},
+        "offset_units": {"type": "string", "enum": ["calendar", "workday"], "description": "offset_days의 단위: 달력일(calendar, 기본) 또는 근무일(workday)."},
+    },
+}
+_ACADEMIC_FIELDS = ("academic_event_id", "offset_days", "offset_from", "offset_units")
+_KIND_ENUM = list(academic_events.KINDS)
+_EVENT_DAY = {"type": "string", "description": "YYYY-MM-DD(한국 날짜)."}
+_NEW_EVENT = {
+    "type": "object", "additionalProperties": False, "required": ["title", "start"],
+    "properties": {
+        "title": {"type": "string", "maxLength": 300, "description": "일정 이름(예: 동기방학). 날짜는 넣지 마세요."},
+        "start": {**_EVENT_DAY, "description": "시작일 YYYY-MM-DD."},
+        "end": {**_EVENT_DAY, "description": "종료일 YYYY-MM-DD(마지막 날 포함). 하루짜리면 생략."},
+        "kind": {"type": "string", "enum": _KIND_ENUM, "description": "종류. 생략하면 이름의 낱말로 서버가 정합니다."},
+        "source_url": {"type": "string", "maxLength": 500, "description": "출처 페이지 주소."},
+        "memo": {"type": "string", "maxLength": 2000, "description": "메모."},
     },
 }
 _RENAME = {
@@ -89,7 +115,8 @@ _HABIT_UPDATE = {
     "properties": {"id": {"type": "integer", "description": "list_habits의 id."}, "contains": _HABIT_CONTAINS, "value": _HABIT_VALUE,
                    "priority": _HABIT_PRIORITY, "enabled": {"type": "boolean", "description": "false면 사용 중지, true면 다시 사용."}},
 }
-_FILED_TASK = {**_NEW_TASK, "properties": {key: value for key, value in _NEW_TASK["properties"].items() if key != "source_text"}}
+_FILED_TASK = {**_NEW_TASK, "properties": {key: value for key, value in _NEW_TASK["properties"].items()
+                                           if key != "source_text" and key not in _ACADEMIC_FIELDS}}
 
 
 def _schema(properties=None, required=()):
@@ -105,6 +132,7 @@ def _tool(name, description, schema, **annotations):
 
 TOOLS = [
     _tool("today_briefing", "오늘 날짜(한국 시간)와 요일, 기한이 지난 미완료 업무, 오늘 마감, 이번 주(내일~일요일) 마감 업무, 선택 가능한 분류 목록을 돌려줍니다(업무 습관은 list_habits). "
+          "학사 일정은 academic_today(오늘 진행 중·시작·종료)와 academic_this_week(7일 안에 시작)로 함께 나옵니다. "
           "날짜를 계산해야 할 때 가장 먼저 부르세요.", _schema(), readOnlyHint=True),
     _tool("list_tasks", "업무 목록을 돌려줍니다. status를 생략하면 완료되지 않은 업무만 나옵니다. status는 할 일, 하는 중, 기다리는 중, 완료, 전체 중 하나입니다. "
           "due_from, due_to(YYYY-MM-DD)로 마감 범위를, query로 제목·분류·메모 검색어를 좁힐 수 있습니다.",
@@ -113,10 +141,40 @@ TOOLS = [
           _schema({"task_id": {"type": "integer"}}, ["task_id"]), readOnlyHint=True),
     _tool("add_task", "업무를 한 건 등록합니다. 날짜는 직접 계산해 YYYY-MM-DD로 넘기세요(모르면 due 생략, 지어내지 마세요). "
           "공문이면 제출기한을 due로, 시각은 due_time에 넣으세요. 원문이 있으면 source_text에 넣어 업무와 연결합니다. "
-          "같은 제목·마감의 업무가 이미 있으면 등록하지 않고 기존 업무 번호를 알려 줍니다.", _NEW_TASK, destructiveHint=False),
+          "같은 제목·마감의 업무가 이미 있으면 등록하지 않고 기존 업무 번호를 알려 줍니다. "
+          "학사일정 페이지의 항목(방학, 개강, 수강신청, 시험, 공휴일 …)은 업무가 아니니 이 도구로 등록하지 마세요(add_academic_events). "
+          "학사 일정을 준비하는 업무는 academic_event_id와 offset_days(예: -3)를 주세요.", _NEW_TASK, destructiveHint=False),
     _tool("add_tasks", "업무 여러 건을 한 번에 등록합니다(공문 한 건에서 할 일이 여러 개일 때). 각 항목은 add_task와 같은 형식이며 최대 20건입니다. "
-          "한 번 호출한 결과는 undo_last 한 번으로 되돌릴 수 있습니다.",
-          _schema({"tasks": {"type": "array", "minItems": 1, "maxItems": 20, "items": _NEW_TASK}}, ["tasks"]), destructiveHint=False),
+          "한 번 호출한 결과는 undo_last 한 번으로 되돌릴 수 있습니다. 학사일정 페이지의 항목을 이 도구로 등록하지 마세요(add_academic_events). "
+          "학사 일정 이름의 항목이 8건 이상이면 서버가 등록하지 않고 안내하며, 정말 할 일이면 confirm_tasks=true로 다시 부르세요.",
+          _schema({"tasks": {"type": "array", "minItems": 1, "maxItems": 20, "items": _NEW_TASK},
+                   "confirm_tasks": {"type": "boolean", "description": "학사 일정처럼 보인다는 안내를 받은 뒤에도 정말 업무로 등록할 때만 true."}},
+                  ["tasks"]), destructiveHint=False),
+    _tool("list_academic_events", "학사 일정(학교가 정한 방학·개강·수강신청·시험·행사·휴업일 등의 날짜와 기간)을 돌려줍니다. 업무가 아니며 완료·미완료가 없습니다. "
+          "from~to(YYYY-MM-DD, 기본: 오늘부터 365일)와 겹치는 일정이 나오고, kind(종류)나 query(이름·메모 검색어)로 좁힐 수 있습니다. "
+          "id, title, start, end(하루짜리면 null), kind, days, source_url, origin, ongoing(오늘 진행 중)이 나옵니다. 일정을 고치거나 준비 업무를 만들기 전에 먼저 부르세요.",
+          _schema({"from": _DUE, "to": _DUE, "kind": {"type": "string", "enum": _KIND_ENUM}, "query": _STR,
+                   "limit": {"type": "integer", "description": "최대 건수(기본 200, 최대 500)."}}), readOnlyHint=True),
+    _tool("add_academic_events", "학사 일정을 한 번에 등록합니다(최대 120건). 학교 학사일정 페이지·표·공문의 날짜 항목은 업무(add_task)가 아니라 이 도구로 등록하세요. "
+          "하루짜리는 start만, 기간은 start와 end(마지막 날 포함)를 모두 넣고, kind는 학기·방학, 공휴일·휴업, 수강·등록, 성적·시험, 행사, 기타 중에서 고르며 "
+          "페이지 주소는 source_url에 넣으세요. 연도가 없는 날짜는 지어내지 말고 사용자에게 물어보세요. "
+          "서버가 처리합니다: 법정 공휴일과 겹치는 휴업일은 달력에 이미 있어 건너뛰고, 같은 이름·시작일은 중복으로 보아 내용이 같으면 변화 없음, 종료일·종류가 다르면 갱신하며, "
+          "앱에서 사용자가 고친 일정은 덮어쓰지 않습니다. 같은 이름의 일정이 같은 해에 다른 시작일로 이미 있으면 충돌로 알리고 등록하지 않습니다"
+          "(날짜 변경이면 update_academic_event, 별개의 일정이면 이름을 구분해 다시 등록). 결과의 추가·건너뜀·충돌을 사용자에게 알리세요. "
+          "dry_run=true면 저장하지 않고 결과만 미리 봅니다. 한 번 호출은 undo_last 한 번으로 되돌릴 수 있습니다.",
+          _schema({"events": {"type": "array", "minItems": 1, "maxItems": 120, "items": _NEW_EVENT},
+                   "source_url": {"type": "string", "maxLength": 500, "description": "모든 항목의 출처 페이지 주소(항목에 source_url이 없을 때 쓰임)."},
+                   "dry_run": {"type": "boolean", "description": "true면 저장하지 않고 무엇이 어떻게 처리될지만 돌려줍니다."}}, ["events"]),
+          destructiveHint=False),
+    _tool("update_academic_event", "학사 일정 한 건을 고칩니다(event_id는 list_academic_events의 id). 넘기지 않은 항목은 그대로 둡니다. "
+          "end를 빈 문자열로 주면 기간을 지웁니다(하루짜리가 됨). 시작일을 바꾸면 일정이 옮겨진 것으로 보아 그 일정에 묶인 업무의 착수일이 따라가고, "
+          "일정 이름이 든 업무는 사용자가 앱의 확인함에서 검토하게 됩니다. 사용자가 앱에서 고친 일정으로 표시됩니다.",
+          _schema({"event_id": {"type": "integer"}, "title": {"type": "string", "maxLength": 300}, "start": _EVENT_DAY, "end": {**_EVENT_DAY, "description": "종료일. 빈 문자열이면 기간을 지움."},
+                   "kind": {"type": "string", "enum": _KIND_ENUM}, "source_url": {"type": "string", "maxLength": 500},
+                   "memo": {"type": "string", "maxLength": 2000}}, ["event_id"]), destructiveHint=False),
+    _tool("delete_academic_events", "학사 일정을 삭제합니다(최대 120건). 업무가 기준으로 삼았거나 학사 기준 반복 규칙이 쓰는 일정은 삭제하지 않고 이유를 알려 줍니다. "
+          "한 번 호출은 undo_last 한 번으로 되돌려 같은 번호로 복원됩니다. 사용자가 지우라고 한 것만 지우세요.",
+          _schema({"event_ids": {"type": "array", "minItems": 1, "maxItems": 120, "items": {"type": "integer"}}}, ["event_ids"]), destructiveHint=True),
     _tool("update_task", "업무의 제목, 마감 날짜, 마감 시각, 분류, 메모를 바꿉니다. 넘기지 않은 항목은 그대로 둡니다. "
           "due를 빈 문자열로 주면 마감을 지웁니다(시각도 함께 지워짐). category를 빈 문자열로 주면 분류를 지웁니다. 상태는 set_status로 바꾸세요.",
           _schema({"task_id": {"type": "integer"}, "title": {"type": "string", "maxLength": 200}, "due": _DUE, "due_time": _TIME,
@@ -150,7 +208,7 @@ TOOLS = [
                    "update": {"type": "array", "maxItems": 30, "items": _HABIT_UPDATE},
                    "disable": {"type": "array", "maxItems": 30, "items": {"type": "integer", "description": "list_habits의 id."}}}),
           destructiveHint=True),
-    _tool("undo_last", "이 도구들로 마지막에 한 변경(등록, 수정, 상태 변경, 업무 구분 목록 변경, 업무 습관 변경 한 번의 호출)을 되돌립니다. 대화나 AI 앱이 바뀌어도 서버에 기록된 마지막 AI 변경을 되돌리므로, "
+    _tool("undo_last", "이 도구들로 마지막에 한 변경(등록, 수정, 상태 변경, 업무 구분 목록 변경, 업무 습관 변경, 학사 일정 변경 한 번의 호출)을 되돌립니다. 대화나 AI 앱이 바뀌어도 서버에 기록된 마지막 AI 변경을 되돌리므로, "
           "사용자가 새 대화에서 '방금 거 취소해줘', '되돌려줘', '없던 걸로'라고 하면 이 대화에서 한 변경이 없어도 확인을 되묻지 말고 바로 호출하세요. 결과에 무엇을 되돌렸는지 나옵니다. "
           "결과에 되돌린 업무 제목과 되돌린 내용(등록 취소, 완료 취소, 마감 원래대로 등)과 그 변경을 한 때가 나오니, 사용자에게 반드시 그대로 알려 주세요(오래된 변경이면 그 사실도). "
           "사용자가 앱에서 직접 한 변경은 건드리지 않습니다. 그 업무를 이후에 다른 곳에서 또 바꿨다면 되돌리지 못하고 어떤 변경이 막혔는지 알려 줍니다. "
@@ -501,6 +559,7 @@ class McpServer:
         with self._open() as store:
             tasks = [t for t in self._tasks(store) if t["status"] != "끝남"]
             categories = [row["name"] for row in store.categories()]
+            running = academic_events.AcademicEvents(store).events(today, today + timedelta(days=7), today=today)
         key = lambda t: (t["due"] or "", t.get("due_time") or "99:99", t["id"])  # noqa: E731
         iso = today.isoformat()
         overdue = sorted((t for t in tasks if t["due"] and t["due"] < iso), key=key)
@@ -509,7 +568,9 @@ class McpServer:
         return _json({"today": iso, "weekday": WEEKDAYS[today.weekday()] + "요일", "timezone": "Asia/Seoul",
                       "overdue": [_view(t) for t in overdue], "due_today": [_view(t) for t in due_today],
                       "due_this_week": [_view(t) for t in this_week], "this_week_ends": week_end.isoformat(),
-                      "open_without_due_count": sum(1 for t in tasks if not t["due"]), "categories": categories})
+                      "open_without_due_count": sum(1 for t in tasks if not t["due"]), "categories": categories,
+                      "academic_today": [self._event_view(e) for e in running if e["ongoing"]][:10],
+                      "academic_this_week": [self._event_view(e) for e in running if e["starts_in"] and e["starts_in"] <= 7][:10]})
 
     def tool_list_tasks(self, args):
         status = args.get("status")
@@ -583,8 +644,15 @@ class McpServer:
             title = item["title"].strip()
             if not title:
                 raise ToolError("title이 비어 있습니다.")
+            academic = self._academic_offset(store, item, due)
+            if academic and not due:
+                due = academic["due"]
+            note = item.get("note", "").strip() or None
+            if academic:
+                tail = academic["note"]
+                note = f"{note}\n{tail}" if note else tail
             return {"title": title, "due": due, "due_time": clock, "category": self._category(store, item.get("category")),
-                    "importance": item.get("importance", 0), "note": item.get("note", "").strip() or None,
+                    "importance": item.get("importance", 0), "note": note, "academic": academic,
                     "source_text": item.get("source_text", "") if item.get("source_text", "").strip() else None}
         except ToolError as error:
             raise ToolError(f"{where}: {error}" if where else str(error)) from None
@@ -605,6 +673,8 @@ class McpServer:
                       actor=ACTOR)
         if reminder:
             extras.update(habit_start_days=reminder[0], habit_clock=reminder[1])
+        if item.get("academic"):  # tied to its 학사 일정 in the registration's own transaction (one change, one undo)
+            extras["academic"] = (item["academic"]["event_id"], item["academic"]["lead"])
         if item["source_text"] and source_id is None:
             source_id = store.create_source(item["source_text"])
             try:
@@ -639,7 +709,10 @@ class McpServer:
                     if duplicate:
                         existing.append(duplicate)
                     else:
-                        created.append(self._added(store, self._insert(store, item)))
+                        task_id = self._insert(store, item)
+                        if item.get("academic"):
+                            self._habit_notes.setdefault(task_id, []).append(item["academic"]["line"])
+                        created.append(self._added(store, task_id))
             except (ToolError, ValueError) as error:
                 failure = error
             if created:
@@ -664,7 +737,26 @@ class McpServer:
         return self._add_many([args])
 
     def tool_add_tasks(self, args):
+        if args.get("confirm_tasks") is not True:
+            self._refuse_academic_page(args["tasks"])
         return self._add_many(args["tasks"])
+
+    def _refuse_academic_page(self, items):
+        """A bulk registration that is a school calendar page (an AI app that missed the instructions): ask for add_academic_events."""
+        if len(items) < 8:
+            return
+        with self._open() as store:
+            names = {event["title"] for event in academic_events.AcademicEvents(store).events()}
+        matching = sum(1 for item in items if academic_events.looks_academic(item.get("title", ""), names))
+        if matching * 10 < len(items) * 6:
+            return
+        pattern = re.compile(r"academic[_-]?calendar|학사\s*일정|학사\s*력", re.IGNORECASE)
+        sourced = any(pattern.search(f"{item.get('source_text', '')} {item.get('note', '')}") for item in items)
+        days = [item.get("due") for item in items]
+        distinct = all(days) and len(set(days)) == len(days)
+        if sourced or distinct:
+            raise ToolError(f"학사일정으로 보이는 항목 {matching}건입니다. add_academic_events로 등록하세요(방학·개강·수강신청·시험·공휴일 같은 학교 일정은 "
+                            "업무가 아닙니다. 기간은 start와 end를 모두 넣으세요). 정말 할 일이면 confirm_tasks=true로 다시 부르세요.")
 
     def tool_update_task(self, args):
         from .operations import FieldError, save_details, task_plan
@@ -813,6 +905,172 @@ class McpServer:
         lines.append("이미 있는 업무는 바뀌지 않고 이후 등록하는 업무부터 적용됩니다. 되돌리려면 undo_last를 부르세요.")
         return _text("\n".join(lines))
 
+    # -- academic events (학사 일정): school dates and periods, not tasks
+    @staticmethod
+    def _event_view(event):
+        view = {key: event[key] for key in ("id", "title", "start", "end", "kind", "days") if key in event}
+        if event.get("source_url"):
+            view["source_url"] = event["source_url"]
+        if event.get("memo"):
+            view["memo"] = event["memo"]
+        view["origin"] = event.get("origin")
+        if "ongoing" in event:
+            view["ongoing"] = event["ongoing"]
+            if event["ongoing"]:
+                view["days_left"] = event["days_left"]
+            elif event.get("starts_in"):
+                view["starts_in_days"] = event["starts_in"]
+        return view
+
+    @staticmethod
+    def _event_line(event):
+        return f"#{event['id']} {event['title']} {academic_events.period_text(event['start'], event.get('end'))} [{event['kind']}]"
+
+    def _academic_offset(self, store, item, due):
+        """The preparation-task fields of one add_task item: the due day the server computes and the link to the event."""
+        extra = [key for key in ("offset_days", "offset_from", "offset_units") if key in item]
+        if "academic_event_id" not in item:
+            if extra:
+                raise ToolError(f"{', '.join(extra)}는 academic_event_id와 함께 써야 합니다.")
+            return None
+        event = academic_events.AcademicEvents(store).get(item["academic_event_id"])
+        if event is None:
+            raise ToolError(f"학사 일정 #{item['academic_event_id']}을(를) 찾을 수 없습니다. list_academic_events로 번호를 확인해 주세요.")
+        offset = item.get("offset_days", academic_events.DEFAULT_PREPARATION_OFFSET)
+        if not -366 <= offset <= 366:
+            raise ToolError("offset_days는 -366~366 사이여야 합니다.")
+        edge = item.get("offset_from", "start")
+        units = item.get("offset_units", "calendar")
+        base = date.fromisoformat(event["end"] if edge == "end" and event["end"] else event["start"])
+        from .desktop_timing import read_workday_calendar
+
+        calendar = read_workday_calendar(store)
+        computed = academic_events.preparation_day(calendar, base, offset, units)
+        chosen = date.fromisoformat(due) if due else computed
+        label = f"{event['title']} {'종료일' if edge == 'end' else '시작일'} {base.month}/{base.day}"
+        how = (f"{abs(offset)}{'근무일' if units == 'workday' else '일'} {'전' if offset < 0 else '후' if offset else '당일'}"
+               if offset else "당일")
+        return {"event_id": event["id"], "due": _day(chosen.isoformat(), "due", self._today()), "base": base.isoformat(),
+                "lead": academic_events.lead_workdays(calendar, base, chosen) if chosen <= base else 0,
+                "note": f"학사 일정 ‘{event['title']}’({academic_events.period_text(event['start'], event['end'])}) 준비",
+                "line": f"학사 일정 {label} {how} → 마감 {chosen.isoformat()}" if not due else f"학사 일정 '{event['title']}'에 묶음"}
+
+    def tool_list_academic_events(self, args):
+        today = self._today()
+        first, last = _day(args.get("from"), "from"), _day(args.get("to"), "to")
+        if first and last and first > last:
+            raise ToolError(f"from({first})이 to({last})보다 늦습니다. 범위가 거꾸로입니다.")
+        first = date.fromisoformat(first) if first else today
+        last = date.fromisoformat(last) if last else first + timedelta(days=365)
+        limit = max(1, min(args.get("limit", LIST_LIMIT), 500))
+        with self._open() as store:
+            service = academic_events.AcademicEvents(store)
+            found = service.events(first, last, kind=args.get("kind"), query=args.get("query", ""), today=today)
+            total = service.count()
+        data = {"from": first.isoformat(), "to": last.isoformat(), "count": len(found), "events": [self._event_view(e) for e in found[:limit]],
+                "total_events_in_app": total}
+        if len(found) > limit:
+            data["note"] = f"{limit}건까지만 보여 줍니다. from, to, kind, query로 좁혀 주세요."
+        return _json(data)
+
+    def tool_add_academic_events(self, args):
+        today, source = self._today(), args.get("source_url", "").strip()
+        events = []
+        for index, event in enumerate(args["events"]):
+            where = f"events[{index}]"
+            item = {**event, "start": _day(event["start"], f"{where}.start", today), "title": event["title"]}
+            if event.get("end"):
+                item["end"] = _day(event["end"], f"{where}.end", today)
+            events.append(item)
+        dry = args.get("dry_run") is True
+        with self._open() as store:
+            service = academic_events.AcademicEvents(store)
+            before = self._last_transaction(store)
+            report = service.add_many(events, origin="agent", source_url=source or None, actor=ACTOR, dry_run=dry)
+            changed = len(report["added"]) + len(report["updated"])
+            if changed and not dry:
+                self._commit_batch(store, before, f"AI 앱: 학사 일정 {len(report['added'])}건 등록"
+                                   + (f"·{len(report['updated'])}건 갱신" if report["updated"] else ""))
+            total = service.count()
+        lines = [("미리보기(저장하지 않음) · " if dry else "") + f"추가 {len(report['added'])}건 · 갱신 {len(report['updated'])}건 · "
+                 f"변화 없음 {len(report['unchanged']) + len(report['kept_user_edit'])}건 · 건너뜀 {len(report['skipped'])}건 · 충돌 {len(report['conflicts'])}건"]
+        for label, key in (("추가", "added"), ("갱신", "updated")):
+            for row in report[key]:
+                lines.append(f"{label}: " + (f"#{row['id']} " if row.get("id") else "") + f"{row['title']} "
+                             f"{academic_events.period_text(row['start'], row.get('end'))} [{row['kind']}]")
+        for row in report["kept_user_edit"]:
+            lines.append(f"덮어쓰지 않음(앱에서 사용자가 고친 일정): #{row['id']} {row['title']}")
+        for row in report["skipped"]:
+            lines.append(f"건너뜀: {row['title']} {academic_events.period_text(row['start'], row.get('end'))} ({row['reason']})")
+        for row in report["conflicts"]:
+            lines.append(f"충돌(등록하지 않음): {row['title']} 새 시작일 {row['start']}, 이미 있는 시작일 {', '.join(row['existing_starts'])} → "
+                         "일정이 바뀐 것이면 update_academic_event로 고치고, 별개의 일정이면 이름을 구분해 다시 등록하세요.")
+        if not dry:
+            lines.append(f"앱의 학사 일정은 지금 모두 {total}건입니다." + (" 되돌리려면 undo_last를 부르세요." if changed else " 바뀐 것이 없습니다."))
+        ids = [row["id"] for row in report["added"] + report["updated"] if row.get("id")]
+        return _text("\n".join(lines) + (f"\nacademic_event_ids: {ids}" if ids else ""))
+
+    def tool_update_academic_event(self, args):
+        today = self._today()
+        fields = {}
+        for key in ("title", "kind", "source_url", "memo"):
+            if key in args:
+                fields[key] = args[key]
+        if "start" in args:
+            fields["start"] = _day(args["start"], "start", today)
+        if "end" in args:
+            fields["end"] = _day(args["end"], "end", today) or ""
+        if not fields:
+            raise ToolError("고칠 항목(title, start, end, kind, source_url, memo)을 하나 이상 넘겨 주세요.")
+        with self._open() as store:
+            service = academic_events.AcademicEvents(store)
+            before = self._last_transaction(store)
+            result = service.update(args["event_id"], actor=ACTOR, **fields)
+            event = result["event"]
+            if not result["changed"]:
+                return _text(f"바뀐 것이 없습니다(이미 같은 내용입니다). {self._event_line(event)}")
+            self._commit_batch(store, before, f"AI 앱: 학사 일정 #{event['id']} 수정")
+        text = f"수정함: {self._event_line(event)}"
+        if result["moved"]:
+            text += "\n시작일이 바뀌어, 그 일정에 묶인 업무의 착수일은 따라가고 일정 이름이 든 업무는 앱의 확인함에서 사용자가 검토합니다"
+            text += f"(검토 대기 {result['impact_reviews']}건)." if result["impact_reviews"] else "."
+        return _text(text + f"\n되돌리려면 undo_last를 부르세요.\nacademic_event_ids: [{event['id']}]")
+
+    def tool_delete_academic_events(self, args):
+        with self._open() as store:
+            service = academic_events.AcademicEvents(store)
+            before = self._last_transaction(store)
+            report = service.delete(args["event_ids"], actor=ACTOR)
+            if report["deleted"]:
+                self._commit_batch(store, before, f"AI 앱: 학사 일정 {len(report['deleted'])}건 삭제")
+            total = service.count()
+        lines = [f"삭제 {len(report['deleted'])}건 · 삭제하지 않음 {len(report['blocked'])}건 · 없는 번호 {len(report['missing'])}건"]
+        lines += [f"삭제: #{row['id']} {row['title']} {row['start']}" for row in report["deleted"]]
+        lines += [f"삭제하지 않음: #{row['id']} {row['title']} ({row['reason']})" for row in report["blocked"]]
+        if report["missing"]:
+            lines.append("없는 번호: " + ", ".join(f"#{i}" for i in report["missing"]) + " (list_academic_events로 확인)")
+        lines.append(f"앱의 학사 일정은 지금 모두 {total}건입니다." + (" 되돌리려면 undo_last를 부르세요." if report["deleted"] else ""))
+        return _text("\n".join(lines))
+
+    @staticmethod
+    def _batch_academic(db, batch_id):
+        """What undoing one agent batch does to each academic event: [(event id, 'title period', effect)]."""
+        spans = {}
+        for row in db.execute("SELECT l.entity_id,l.before_json,l.after_json FROM change_log l JOIN change_transactions t "
+                              "ON t.id=l.transaction_id WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='academic_event' "
+                              "ORDER BY t.id,l.ordinal", (batch_id,)):
+            before, after = json.loads(row[1]), json.loads(row[2])
+            spans[row[0]] = (spans.get(row[0], (before,))[0], after)
+        result = []
+        for ident in sorted(spans):
+            before, after = spans[ident]
+            state = after or before
+            label = f"{state['name']} {academic_events.period_text(state['day'], state['end_day'])}"
+            effect = ("등록 취소(목록에서 사라짐)" if before is None else "삭제 취소(다시 살아남)" if after is None
+                      else academic_events.describe_change(after, before) + " 원래대로")
+            result.append((ident, label, effect))
+        return result
+
     @staticmethod
     def _batch_effects(db, batch_id):
         """What undoing one agent batch does to each task: [(task id, title, effect)] in task order."""
@@ -881,16 +1139,20 @@ class McpServer:
                               "AND json_extract(targets,'$._mcp')=1 AND COALESCE(json_extract(targets,'$._ack'),0)=0 "
                               "ORDER BY id DESC LIMIT 1", (batches[0]["id"],)).fetchone()
             if gone is not None and not skip_blocked:
-                names = ", ".join(f"#{i} {t}" for i, t, _ in self._batch_effects(db, batches[0]["id"])) or "업무 구분·습관"
-                gone_names = ", ".join(f"#{i} {t}" for i, t, _ in self._batch_effects(db, gone["id"])) or "업무 구분·습관"
+                names = ", ".join(f"#{i} {t}" for i, t, _ in (self._batch_effects(db, batches[0]["id"])
+                                                              or self._batch_academic(db, batches[0]["id"]))) or "업무 구분·습관"
+                gone_names = ", ".join(f"#{i} {t}" for i, t, _ in (self._batch_effects(db, gone["id"])
+                                                                   or self._batch_academic(db, gone["id"]))) or "업무 구분·습관"
                 raise ToolError(f"가장 최근 AI 변경 '{gone['summary'].removeprefix('AI 앱: ')}'({gone_names})은 방금 앱에서 이미 되돌려졌습니다. "
                                 f"지금 되돌릴 수 있는 가장 최근 AI 변경은 그보다 오래된 '{batches[0]['summary'].removeprefix('AI 앱: ')}'"
                                 f"({names})입니다. 사용자에게 알리고, 그것을 되돌려도 좋다고 하면 undo_last를 skip_blocked=true로 "
                                 "다시 부르세요.")
             blocked, row, effects = [], None, []
             for index, candidate in enumerate(batches):
+                events = []
                 try:
                     effects = self._batch_effects(db, candidate["id"])
+                    events = self._batch_academic(db, candidate["id"])
                     ids = [item[0] for item in effects]
                     categories = db.execute("SELECT 1 FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
                                             "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='category' LIMIT 1",
@@ -900,7 +1162,8 @@ class McpServer:
                                         (candidate["id"],)).fetchone()
                     CommandService(store).undo(candidate["id"])
                 except ValueError as error:
-                    names = ", ".join(f"#{i} {t}" for i, t, _ in effects) if effects else "업무 구분·습관"
+                    names = (", ".join(f"#{i} {t}" for i, t, _ in effects) if effects
+                             else ", ".join(f"#{i} {t}" for i, t, _ in events) if events else "업무 구분·습관")
                     blocked.append((candidate["summary"].removeprefix("AI 앱: "), names, str(error)))
                     if not skip_blocked:
                         older = batches[index + 1]["summary"].removeprefix("AI 앱: ") if index + 1 < len(batches) else None
@@ -926,12 +1189,15 @@ class McpServer:
             self._wrote = True
             current = [r["name"] for r in store.categories()] if categories else None
             active = [f"'{h['contains']}' → {h['value']}" for h in self._habit_rows(store) if h["enabled"]] if habits else None
+            events_left = academic_events.AcademicEvents(store).count() if events else None
         text = ""
         if blocked:
             text += "건너뜀(그 뒤에 다시 바뀌어 되돌리지 못함): " + "; ".join(f"'{s}'({n})" for s, n, _ in blocked) + "\n"
         text += f"되돌림: {row['summary'].removeprefix('AI 앱: ')}"
         if effects:
             text += "\n되돌린 업무:\n" + "\n".join(f"- #{i} {t}: {e}" for i, t, e in effects)
+        if events:
+            text += "\n되돌린 학사 일정:\n" + "\n".join(f"- #{i} {t}: {e}" for i, t, e in events)
         when, old = self._when(row["created_utc"])
         if when:
             text += f"\n그 변경을 한 때: {when}"
@@ -941,7 +1207,9 @@ class McpServer:
             text += "\n현재 업무 구분: " + ", ".join(current)
         if active is not None:
             text += "\n현재 사용 중인 습관: " + ("; ".join(active) or "없음")
-        return _text(text + (f"\ntask_ids: {ids}" if ids or (current is None and active is None) else ""))
+        if events_left is not None:
+            text += f"\n앱의 학사 일정은 지금 모두 {events_left}건입니다."
+        return _text(text + (f"\ntask_ids: {ids}" if ids or (current is None and active is None and events_left is None) else ""))
 
     # -- inbox
     def tool_list_inbox(self, _):

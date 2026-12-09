@@ -157,8 +157,9 @@ class ProtocolTests(Base):
         tools = {tool["name"]: tool for tool in self.rpc("tools/list")["result"]["tools"]}
         self.assertEqual(set(tools), {"today_briefing", "list_tasks", "get_task", "add_task", "add_tasks", "update_task", "set_status",
                                       "list_categories", "set_categories", "list_habits", "set_habits", "undo_last", "list_inbox",
-                                      "read_inbox_item", "file_inbox_item"})
-        self.assertEqual(len(TOOLS), 15)
+                                      "read_inbox_item", "file_inbox_item", "list_academic_events", "add_academic_events",
+                                      "update_academic_event", "delete_academic_events"})
+        self.assertEqual(len(TOOLS), 19)
         self.assertNotIn("delete_task", tools)
         self.assertNotIn("delete_category", tools)
 

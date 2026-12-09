@@ -601,6 +601,8 @@ def _restore_entity(db, kind, key, before, after):
             db.execute("DELETE FROM task_archive WHERE task_id=?", (key,))
             db.execute("DELETE FROM task_deadlines WHERE task_id=?", (key,))
             db.execute("DELETE FROM ai_task_sources WHERE task_id=?", (key,))  # a registration that was linked to its source text
+            if _exists(db, "task_academic_anchors"):  # a preparation task registered against a 학사 일정
+                db.execute("DELETE FROM task_academic_anchors WHERE task_id=?", (key,))
             db.execute("DELETE FROM tasks WHERE id=?", (key,))
             # Undoing a registration means the task was never registered: no record of it stays (AR-08).
             db.execute("DELETE FROM task_history WHERE task_id=?", (key,))
