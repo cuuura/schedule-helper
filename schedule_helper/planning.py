@@ -161,8 +161,13 @@ class PlanningStore:
         with self.store._write() as db:
             if academic:
                 rows = self._academic_import_rows(db, rows)
+            if academic:
+                from .academic_events import _now, classify
+
+                stamp = _now()
+                rows = [(name, day, classify(name), "file", stamp) for name, day in rows]  # new rows only (OR IGNORE)
             statement = (
-                "INSERT OR IGNORE INTO academic_events(name,day) VALUES (?,?)" if academic
+                "INSERT OR IGNORE INTO academic_events(name,day,kind,origin,created_utc) VALUES (?,?,?,?,?)" if academic
                 else "INSERT OR REPLACE INTO annual_observations(title,observed,category,anchor) VALUES (?,?,?,?)"
             )
             db.executemany(statement, rows)
@@ -617,32 +622,40 @@ class PlanningStore:
             return [dict(row) for row in db.execute("SELECT * FROM academic_event_ids ORDER BY day,name")]
 
     def move_academic_event(self, event_id: int, expected: date, scheduled: date) -> bool:
-        from .academic_impact import queue
-
         with self.store._write() as db:
             self._prepare_repeat_schema(db)
-            current = db.execute("SELECT name,day FROM academic_event_ids WHERE id=?", (event_id,)).fetchone()
-            if current is None or current["day"] != expected.isoformat():
-                return False
-            if scheduled == expected:
-                return True
-            if db.execute("SELECT 1 FROM academic_events WHERE name=? AND day=?",
-                          (current["name"], scheduled.isoformat())).fetchone():
-                raise ValueError(f"‘{current['name']}’ 일정이 {scheduled.isoformat()}에 이미 있습니다. 다른 날짜를 고르세요.")
-            repeats.freeze_academic_preparations(db, event_id, expected, read_workday_calendar(self.store))
-            changed = db.execute("""
-                UPDATE academic_events SET day=? WHERE day=? AND (name,day)=(
-                    SELECT name,day FROM academic_event_ids WHERE id=?
-                )
-                """, (scheduled.isoformat(), expected.isoformat(), event_id)).rowcount == 1
-            if changed:
-                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reference_reminders'").fetchone():
-                    db.execute("UPDATE OR REPLACE reference_reminders SET day=? WHERE kind='학사' AND title=? AND day=?",
-                               (scheduled.isoformat(), current["name"], expected.isoformat()))
-                write_setting(db, f"{_MOVED_PREFIX}{current['name']}\x1f{expected.isoformat()}", scheduled.isoformat())
-                write_setting(db, f"{_MOVED_PREFIX}{current['name']}\x1f{scheduled.isoformat()}", None)
+            return self._move_academic_event(db, event_id, expected, scheduled)
+
+    def _move_academic_event(self, db, event_id: int, expected: date, scheduled: date) -> bool:
+        """The move itself, inside the caller's transaction (the app's change and the AI app's update share it)."""
+        from .academic_events import HOLIDAY_KIND
+        from .academic_impact import queue
+
+        current = db.execute("SELECT name,day FROM academic_event_ids WHERE id=?", (event_id,)).fetchone()
+        if current is None or current["day"] != expected.isoformat():
+            return False
+        if scheduled == expected:
+            return True
+        if db.execute("SELECT 1 FROM academic_events WHERE name=? AND day=?",
+                      (current["name"], scheduled.isoformat())).fetchone():
+            raise ValueError(f"‘{current['name']}’ 일정이 {scheduled.isoformat()}에 이미 있습니다. 다른 날짜를 고르세요.")
+        repeats.freeze_academic_preparations(db, event_id, expected, read_workday_calendar(self.store))
+        kind = db.execute("SELECT kind FROM academic_events WHERE name=? AND day=?",
+                          (current["name"], expected.isoformat())).fetchone()[0]
+        changed = db.execute("""
+            UPDATE academic_events SET day=? WHERE day=? AND (name,day)=(
+                SELECT name,day FROM academic_event_ids WHERE id=?
+            )
+            """, (scheduled.isoformat(), expected.isoformat(), event_id)).rowcount == 1
+        if changed:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reference_reminders'").fetchone():
+                db.execute("UPDATE OR REPLACE reference_reminders SET day=? WHERE kind='학사' AND title=? AND day=?",
+                           (scheduled.isoformat(), current["name"], expected.isoformat()))
+            write_setting(db, f"{_MOVED_PREFIX}{current['name']}\x1f{expected.isoformat()}", scheduled.isoformat())
+            write_setting(db, f"{_MOVED_PREFIX}{current['name']}\x1f{scheduled.isoformat()}", None)
+            if kind != HOLIDAY_KIND:  # a public-holiday style closure never "moves" a task's deadline
                 queue(db, event_id, current["name"], expected, scheduled)
-            return changed
+        return changed
 
     def add_repeat(self, title: str, rule: repeats.RecurrenceRule, *, through: date | None = None,
                    transaction=None) -> int:

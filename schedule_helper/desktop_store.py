@@ -230,6 +230,8 @@ class DesktopStore(WorkspaceMetadata):
             existing, alterations, new_schema = workspace_schema_plan(connection)
             if existing and not product_profile:  # the C# sample file is read as it is: no never-reuse mark for it
                 new_schema = [sql for sql in new_schema if "task_id_floor" not in sql]
+                # nor the 학사 일정 columns: AcademicEvents adds them the first time that feature touches the file
+                alterations = [sql for sql in alterations if not sql.startswith('ALTER TABLE "academic_events"')]
             if require_existing and not existing:
                 raise ValueError(f"업무 DB에 저장 구조가 없습니다. {self.path}")
 

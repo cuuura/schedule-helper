@@ -754,7 +754,17 @@ class Workspace(QMainWindow):
                              ("되돌리기", lambda batch=batch: self.undo_agent_batch(batch))], batch)
 
     def show_agent_batch(self, batch):
-        """Open the first task of the batch (a single task: its detail; several: the daily list of its day)."""
+        """Open the first task of the batch (a single task: its detail; several: the daily list of its day).
+        A batch of academic events opens the calendar on the first event's month."""
+        if batch.academic:
+            self.open_dashboard()
+            if batch.days:
+                first = date.fromisoformat(batch.days[0])
+                self.selected_day, self.view_month = first, first.replace(day=1)
+                self.week_anchor = first
+                self._day_auto, self._day_picked_on = False, today()
+            self.navigate("달력")
+            return
         tasks = {task["id"]: task for task in self.store.tasks()}
         found = [tasks[ident] for ident in batch.task_ids if ident in tasks]
         self.open_dashboard()
