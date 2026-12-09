@@ -415,7 +415,7 @@ def _task_caption(task, state, current, zone, overdue):
     return " · ".join(details) or "기한 미정", accent, ink
 
 
-def make_lane(state, tasks, current, zone, selected_task, select, activate, *, overdue, wait=None):
+def make_lane(state, tasks, current, zone, selected_task, select, activate, *, overdue, wait=None, context=None):
     lane = QFrame()
     lane.setObjectName("boardLane")
     lane.setAccessibleName(state)
@@ -479,7 +479,9 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
     rows.itemDoubleClicked.connect(lambda item: activate(item.data(Qt.UserRole)))
     rows.openItem.connect(lambda item: activate(item.data(Qt.UserRole)))
     rows.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
-    if wait is not None and state != "끝남":
+    if context is not None:
+        context(rows)  # the shared task menu (qt_task_menu)
+    elif wait is not None and state != "끝남":
         from PySide6.QtWidgets import QMenu
 
         def menu(position):

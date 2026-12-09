@@ -1,0 +1,211 @@
+"""One right-click (context) menu for every list that shows tasks.
+
+Every action calls the code the rest of the app already uses, so confirmations and the undo offer behave the
+same as from the detail dialog, the board or the completion button:
+
+* 완료 -> ``Workspace.complete`` (completion check and undo),
+* 대기로 전환… -> ``Workspace.wait_task``,
+* 상태 · 구분 · 완료 취소 -> ``operations.save_details`` (what the detail dialog saves), then ``offer_task_undo``,
+* 마감 변경… -> the detail dialog with the focus on 실제 마감,
+* 보관… -> ``PlanningStore.archive_task`` after a confirmation.
+"""
+from __future__ import annotations
+
+from sqlite3 import DatabaseError
+
+from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QPoint, Qt
+from PySide6.QtGui import QContextMenuEvent, QGuiApplication
+from PySide6.QtWidgets import QAbstractItemView, QMenu, QMessageBox
+
+MENU_NAME = "task.contextMenu"
+_CLOSED = ("끝남", "완료")
+_MOVABLE = ("할 일", "하는 중")
+
+
+def _run(menu, point):
+    """The one place a menu is shown (tests replace it)."""
+    return menu.exec(point)
+
+
+def _is_closed(task):
+    return bool(task.get("completed_utc")) or task.get("status") in _CLOSED
+
+
+def _task(store, ident):
+    return next((row for row in store.tasks() if row["id"] == ident), None)
+
+
+def _warn(host, error):
+    QMessageBox.warning(host, "업무 변경", str(error))
+
+
+def save_changes(host, ident, *, status=None, category=None):
+    """Save a status or category change the way the detail dialog does; the undo offer follows."""
+    from .operations import save_details, task_plan
+
+    task = _task(host.store, ident)
+    if task is None:
+        host.refresh()
+        return
+    plan = task_plan(host.store, ident)
+    details = {"internal_due": plan.get("internal_due") or "", "due_time": plan.get("due_time") or "",
+               "condition": plan.get("condition", ""), "completion_check": plan.get("completion_check", ""),
+               "priority": plan.get("priority", 0), "lead_days": plan.get("lead_days", 0),
+               "anchor_task": plan.get("anchor_task"), "anchor_event": plan.get("anchor_event")}
+    if "anchor_event_id" in plan:
+        details["anchor_event_id"] = plan["anchor_event_id"]
+    try:
+        transaction = save_details(
+            host.store, task, task["title"], task["due"], details,
+            task["category"] if category is None else category, task["recheck_date"], task["reminder_utc"],
+            status=status or task["status"], recheck_time=task.get("recheck_time"))
+    except (ValueError, RuntimeError, DatabaseError) as error:
+        _warn(host, error)
+        return
+    if transaction and hasattr(host, "offer_task_undo"):
+        host.offer_task_undo(transaction)
+    host.refresh()
+
+
+def edit_deadline(host, ident):
+    from .qt_details import show_task
+
+    task = _task(host.store, ident)
+    if task is not None and show_task(host, host.store, task, focus="due"):
+        host.refresh()
+
+
+def archive(host, ident):
+    from .command_store import CommandService
+    from .planning import PlanningStore
+
+    task = _task(host.store, ident)
+    if task is None:
+        host.refresh()
+        return
+    if QMessageBox.question(host, "업무 보관", f"'{task['title']}' 업무를 보관할까요?\n보관한 업무는 업무 기록의 "
+                            "'보관된 업무'에서 되돌릴 수 있습니다.", QMessageBox.Yes | QMessageBox.No,
+                            QMessageBox.No) != QMessageBox.Yes:
+        return
+    commands = CommandService(host.store)
+    prior = commands.recent_task_change(ident)
+    try:
+        done = PlanningStore(host.store).archive_task(ident)
+    except (ValueError, RuntimeError, DatabaseError) as error:
+        _warn(host, error)
+        return
+    if done:
+        change = commands.recent_task_change(ident)
+        if change and (not prior or prior["transaction"] != change["transaction"]):
+            host.offer_task_undo(change["transaction"])
+    host.refresh()
+
+
+def build_menu(host, ident, parent=None):
+    """The menu for one task, with only the items valid for its state; None when the task is gone."""
+    task = _task(host.store, ident)
+    if task is None:
+        return None
+    closed = _is_closed(task)
+    menu = QMenu(parent or host)
+    menu.setObjectName(MENU_NAME)
+    menu.setAccessibleName("업무 메뉴 · " + task["title"])
+    opener = menu.addAction("상세 열기", lambda: host.detail(ident))
+    opener.setObjectName("task.menu.open")
+    menu.setDefaultAction(opener)
+    menu.addSeparator()
+    if closed:
+        menu.addAction("완료 취소", lambda: save_changes(host, ident, status="할 일")).setObjectName("task.menu.reopen")
+    else:
+        menu.addAction("완료", lambda: host.complete(ident)).setObjectName("task.menu.complete")
+        waiting = task["status"] == "기다리는 중"
+        menu.addAction("대기 재확인 다시 설정…" if waiting else "대기로 전환…",
+                       lambda: host.wait_task(ident)).setObjectName("task.menu.wait")
+        moves = [state for state in _MOVABLE if state != task["status"]]
+        if moves:
+            sub = menu.addMenu("상태")
+            sub.setObjectName("task.menu.status")
+            for state in moves:
+                sub.addAction(state, lambda state=state: save_changes(host, ident, status=state)).setObjectName(
+                    "task.menu.status." + state)
+        menu.addAction("마감 변경…", lambda: edit_deadline(host, ident)).setObjectName("task.menu.due")
+    sub = menu.addMenu("구분 변경")
+    sub.setObjectName("task.menu.category")
+    names = [("미분류", "")] + [(row["name"], row["name"]) for row in host.store.categories()]
+    for text, value in names:
+        action = sub.addAction(text, lambda value=value: save_changes(host, ident, category=value))
+        action.setCheckable(True)
+        action.setChecked(value == (task["category"] or ""))
+        action.setObjectName("task.menu.category." + (value or "none"))
+    menu.addSeparator()
+    menu.addAction("제목 복사", lambda: QGuiApplication.clipboard().setText(task["title"])).setObjectName("task.menu.copy")
+    menu.addAction("보관…", lambda: archive(host, ident)).setObjectName("task.menu.archive")
+    return menu
+
+
+def _default_resolve(index):
+    value = index.data(Qt.ItemDataRole.UserRole)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+class TaskMenuController(QObject):
+    """Right click (selects the row first) and Menu key / Shift+F10 (on the current row) for one view."""
+
+    def __init__(self, view, host, resolve=_default_resolve):
+        super().__init__(view)
+        self.view, self._host, self._resolve = view, host, resolve
+        self._last = QElapsedTimer()
+        view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        view.customContextMenuRequested.connect(self._mouse)
+        view.installEventFilter(self)
+
+    @property
+    def host(self):
+        return self._host() if callable(self._host) else self._host
+
+    def _show(self, index, point):
+        host = self.host
+        ident = self._resolve(index) if index.isValid() else None
+        if host is None or ident is None:
+            return False
+        if hasattr(self.view, "selectRow"):
+            self.view.selectRow(index.row())
+        self.view.setCurrentIndex(index)
+        menu = build_menu(host, ident, self.view)
+        if menu is None:
+            host.refresh()
+            return False
+        _run(menu, point)
+        return True
+
+    def _mouse(self, position):
+        self._show(self.view.indexAt(position), self.view.viewport().mapToGlobal(position))
+
+    def _keyboard(self):
+        if self._last.isValid() and self._last.elapsed() < 300:
+            return True  # the key press and the platform's context-menu event are one request
+        index = self.view.currentIndex()
+        if not index.isValid():
+            return False
+        rect = self.view.visualRect(index)
+        self._last.start()
+        self._show(index, self.view.viewport().mapToGlobal(QPoint(rect.left() + 24, rect.bottom())))
+        return True
+
+    def eventFilter(self, watched, event):
+        if watched is self.view:
+            kind = event.type()
+            if kind == QEvent.Type.KeyPress and (
+                    event.key() == Qt.Key.Key_Menu
+                    or (event.key() == Qt.Key.Key_F10 and event.modifiers() == Qt.KeyboardModifier.ShiftModifier)):
+                return self._keyboard()
+            if kind == QEvent.Type.ContextMenu and isinstance(event, QContextMenuEvent) \
+                    and event.reason() == QContextMenuEvent.Reason.Keyboard:
+                return self._keyboard()
+        return False
+
+
+def install(view: QAbstractItemView, host, resolve=_default_resolve):
+    """Give ``view`` the task menu. ``host`` is the Workspace (or a callable returning it); ``resolve(index)``
+    returns the task id of a row, or None for rows that are not tasks."""
+    return TaskMenuController(view, host, resolve)
