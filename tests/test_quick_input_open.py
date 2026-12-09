@@ -77,7 +77,7 @@ class QuickInputOpenTests(unittest.TestCase):
         window = Workspace(store)
         self.addCleanup(window.close)
         window.clock.stop()
-        overlay = OverlayController(window.open_dashboard, window.open_input, window.complete, settings=store,
+        overlay = OverlayController(window.open_dashboard, window.open_quick_entry, window.complete, settings=store,
                                     screens=lambda: [S1])
         if overlay._windows is None:
             self.skipTest("global hot keys need Windows")
@@ -297,13 +297,14 @@ class QuickInputOpenTests(unittest.TestCase):
     # QI-11 ----------------------------------------------------------------------------------------------------
     def test_qi11_pressing_the_key_again_brings_the_window_forward_without_closing_it(self):
         window, overlay, _ = self.start()
-        overlay._hotkeys[0x245]()
-        dialog = window.dialog
+        overlay._hotkeys[0x245]()  # 빠른 입력 now opens the manual entry popup (docs/qa/QUICK-INPUT-OPEN.md QM-01)
+        dialog = window.entry
         self.assertTrue(dialog.isVisible())
+        self.assertFalse(window.dialog is not None and window.dialog.isVisible())
         window.lower()
         for _ in range(2):
             overlay._hotkeys[0x245]()
-            self.assertIs(window.dialog, dialog)
+            self.assertIs(window.entry, dialog)
             self.assertTrue(dialog.isVisible())
         dialog.reject()
 

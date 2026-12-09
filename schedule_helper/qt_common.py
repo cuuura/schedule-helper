@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QWidget
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+                               QWidget)
 
 from .display_text import current_day
 
@@ -86,9 +88,49 @@ def _habit_note():
     return note
 
 
+class _PasteSwitch(QObject):
+    """Ctrl+V of a capture, a file or a long / multi-line text in the quick entry hands over to the paste window."""
+
+    def __init__(self, owner, name, switch):
+        super().__init__(owner)
+        self._name, self._switch = name, switch
+
+    def wants(self, watched):
+        from .qt_input import QuickInput
+
+        mime = QApplication.clipboard().mimeData()
+        if mime is None:
+            return False
+        what, value = QuickInput._clip(mime)
+        if what in ("files", "image"):
+            return True
+        if what != "text" or watched is not self._name:
+            return False
+        return QuickInput._multiline(value) or len(self._name.text()) + len(value.strip()) > self._name.maxLength()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Paste) and self.wants(watched):
+            self._switch()
+            return True
+        return False
+
+
 def manual_fields(parent, title="", due="", source_text=""):
-    """The 직접 등록 form.  Fields the user's habits can fill (업무 구분, 알림 시작일, 기본 알림 시각) are pre-filled from the
-    title and ``source_text`` with a note ``습관 '<글자>' 적용``; a field the user touched is never overwritten."""
+    """The modal 직접 등록 form (``manual_form`` run to completion); None when cancelled."""
+    dialog = manual_form(parent, title, due, source_text)
+    return dialog.fields() if dialog.exec() == QDialog.Accepted else None
+
+
+def manual_form(parent, title="", due="", source_text="", *, quick=False, register=None, switch_to_paste=None):
+    """The 직접 등록 form as an unshown dialog; after ``accept`` ``dialog.fields()`` has the entered values.
+
+    Fields the user's habits can fill (업무 구분, 알림 시작일, 기본 알림 시각) are pre-filled from the title and
+    ``source_text`` with a note ``습관 '<글자>' 적용``; a field the user touched is never overwritten.
+
+    ``quick=True`` is the compact 빠른 입력 popup: date chips (오늘 · 내일 · 이번 주 금 · 다음 주 월), an optional memo, Enter
+    registers, the habit reminder defaults stay out of sight (summarised in one line) and a link switches to the
+    original/capture window through ``switch_to_paste(title, memo, clipboard)``.  ``register(fields)`` (quick mode) stores the
+    task before the dialog closes; a ``ValueError`` it raises is shown in the form and keeps it open."""
     from PySide6.QtCore import QDate
     from PySide6.QtWidgets import (QCalendarWidget, QComboBox, QDialogButtonBox, QMenu, QSpinBox, QToolButton,
                                    QWidgetAction)
@@ -98,12 +140,25 @@ def manual_fields(parent, title="", due="", source_text=""):
     dialog = QDialog(parent)
     dialog.setWindowTitle("직접 등록")
     form = QFormLayout(dialog)
-    name = QLineEdit(title)
+    if quick:
+        from .qt_input import _SourceLineEdit as Line  # Enter commits a Hangul composition first and never presses a button
+
+        dialog.setObjectName("manualEntry")
+        dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        dialog.setMinimumWidth(480)
+    else:
+        Line = QLineEdit
+    name = Line()
+    name.setText(title)
     name.setMinimumWidth(320)
     name.setMaxLength(200)
-    deadline = QLineEdit(due or "")
+    name.setObjectName("manual.name")
+    name.setAccessibleName("업무명")
+    deadline = Line()
+    deadline.setText(due or "")
     deadline.setObjectName("manual.due")
-    deadline.setPlaceholderText("2027-01-05 · 1/5 · 2027년 1월 5일 · 기한이 없으면 비워 두세요")
+    deadline.setPlaceholderText("1/5 · 2027-01-05 · 기한 없으면 비움" if quick else
+                                "2027-01-05 · 1/5 · 2027년 1월 5일 · 기한이 없으면 비워 두세요")
     form.addRow("업무명", name)
     date_row = QHBoxLayout()
     date_row.addWidget(deadline)
@@ -128,11 +183,30 @@ def manual_fields(parent, title="", due="", source_text=""):
     picker.setMenu(menu)
     picker.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
     date_row.addWidget(picker)
-    form.addRow("실제 마감", date_row)
+    form.addRow("마감 날짜" if quick else "실제 마감", date_row)
+    if quick:
+        from datetime import timedelta
+
+        chips = QWidget()
+        chips_layout = QHBoxLayout(chips)
+        chips_layout.setContentsMargins(0, 0, 0, 0)
+        first = current_day()
+        for caption, day in (("오늘", first), ("내일", first + timedelta(days=1)),
+                             ("이번 주 금", first + timedelta(days=(4 - first.weekday()) % 7)),  # the next Friday once past
+                             ("다음 주 월", first + timedelta(days=7 - first.weekday()))):
+            chip = QPushButton(caption)
+            chip.setObjectName("manual.chip")
+            chip.setAccessibleName(f"마감 {caption}")
+            chip.setToolTip(f"{day.month}월 {day.day}일 ({'월화수목금토일'[day.weekday()]})")
+            chip.setAutoDefault(False)
+            chip.clicked.connect(lambda _=False, chosen_day=day: deadline.setText(chosen_day.isoformat()))
+            chips_layout.addWidget(chip)
+        chips_layout.addStretch()
+        form.addRow("", chips)
     clock_row = QWidget()  # inside a holder, so the form's own direct children stay the title and date fields
     clock_layout = QHBoxLayout(clock_row)
     clock_layout.setContentsMargins(0, 0, 0, 0)
-    clock = QLineEdit()
+    clock = Line()
     clock.setObjectName("manual.dueTime")
     clock.setAccessibleName("마감 시각")
     clock.setPlaceholderText("HH:MM · 선택")
@@ -226,13 +300,87 @@ def manual_fields(parent, title="", due="", source_text=""):
     importance.setAccessibleName("중요도")
     importance.addItems(IMPORTANCE_LABELS)
     form.addRow("중요도", importance)
+    memo = habit_summary = None
+    if quick:
+        from PySide6.QtWidgets import QToolButton as Toggle, QVBoxLayout
+        from .desktop_store import MAX_MEMO
+
+        memo_holder = QWidget()
+        memo_layout = QVBoxLayout(memo_holder)
+        memo_layout.setContentsMargins(0, 0, 0, 0)
+        memo_toggle = Toggle()
+        memo_toggle.setObjectName("manual.memoToggle")
+        memo_toggle.setText("메모 추가")
+        memo_toggle.setAccessibleName("메모 추가")
+        memo_toggle.setCheckable(True)
+        memo = Line()
+        memo.setObjectName("manual.memo")
+        memo.setAccessibleName("메모")
+        memo.setMaxLength(MAX_MEMO)
+        memo.setPlaceholderText("업무에 덧붙일 메모 (선택)")
+        memo.hide()
+
+        def show_memo(on):
+            memo.setVisible(on)
+            memo_toggle.setText("메모 접기" if on else "메모 추가")
+            memo_toggle.setAccessibleName("메모 접기" if on else "메모 추가")
+            if on:
+                memo.setFocus()
+            dialog.adjustSize()
+
+        memo_toggle.toggled.connect(show_memo)
+        memo_layout.addWidget(memo_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
+        memo_layout.addWidget(memo)
+        form.addRow("메모", memo_holder)
+        # The reminder defaults the habits fill stay out of the compact popup: one line says what will be applied.
+        form.setRowVisible(start_row, False)
+        form.setRowVisible(habit_clock_row, False)
+        habit_summary = QLabel()
+        habit_summary.setObjectName("manual.habitSummary")
+        habit_summary.setTextFormat(Qt.TextFormat.PlainText)
+        habit_summary.setWordWrap(True)
+        habit_summary.setStyleSheet("color:#54667b;font-size:9pt;")
+        habit_summary.hide()
+        form.addRow("", habit_summary)
+
+        def summarize(*_):
+            parts = []
+            if start_days.value() >= 0 and due_text_ok():
+                parts.append(f"마감 {start_days.value()}일 전부터 알림")
+            if habit_clock.text().strip() and due_text_ok():
+                parts.append(f"{habit_clock.text().strip()}에 알림")
+            habit_summary.setText("습관 적용 · " + " · ".join(parts) if parts else "")
+            habit_summary.setVisible(bool(parts))
+
+        def due_text_ok():
+            return bool(deadline.text().strip())  # reminder defaults need a deadline
+
+        name.textChanged.connect(summarize)
+        deadline.textChanged.connect(summarize)
+        start_days.valueChanged.connect(summarize)
+        habit_clock.textChanged.connect(summarize)
     actions = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
     actions.button(QDialogButtonBox.Save).setText("등록")
     actions.button(QDialogButtonBox.Cancel).setText("취소")
     error = QLabel()
+    error.setWordWrap(True)
     form.addRow(error)
     fill_from_habits()
+    if quick:
+        summarize()
     chosen = {}
+
+    def build():
+        result = ManualFields((name.text().strip(), chosen["due"]))
+        result.extra = {"due_time": clock.text().strip() or None, "category": category.currentData() or None,
+                        "importance": importance.currentIndex()}
+        if memo is not None and memo.text().strip():
+            result.extra["memo"] = memo.text().strip()
+        if chosen["due"] and (start_days.value() >= 0 or habit_clock.text().strip()):  # reminder defaults need a deadline
+            result.extra.update(habit_start_days=start_days.value() if start_days.value() >= 0 else None,
+                                habit_clock=habit_clock.text().strip() or None)
+        return result
+
     def submit():
         from .desktop_store import _title
         try:
@@ -281,20 +429,73 @@ def manual_fields(parent, title="", due="", source_text=""):
                                      QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         chosen["due"] = day.isoformat() if day else None
+        if register is not None:
+            from sqlite3 import DatabaseError
+            try:
+                register(build())
+            except (ValueError, OSError, DatabaseError) as problem:
+                error.setText(str(problem) if not isinstance(problem, DatabaseError) else
+                              "업무를 저장하지 못했습니다. 데이터베이스 상태를 확인하세요.")
+                return
         error.setText("")
         dialog.accept()
     actions.accepted.connect(submit)
     actions.rejected.connect(dialog.reject)
-    form.addRow(actions)
-    if dialog.exec() == QDialog.Accepted:
-        result = ManualFields((name.text().strip(), chosen["due"]))
-        result.extra = {"due_time": clock.text().strip() or None, "category": category.currentData() or None,
-                        "importance": importance.currentIndex()}
-        if chosen["due"] and (start_days.value() >= 0 or habit_clock.text().strip()):  # reminder defaults need a deadline
-            result.extra.update(habit_start_days=start_days.value() if start_days.value() >= 0 else None,
-                                habit_clock=habit_clock.text().strip() or None)
-        return result
-    return None
+    if quick:
+        actions.button(QDialogButtonBox.Save).setDefault(True)
+        for edit_field in (name, deadline, clock, memo):
+            edit_field.returnPressed.connect(submit)  # the field accepts Enter itself, so no button is pressed twice
+        if switch_to_paste is not None:
+            def switch(clipboard):
+                owner_text = (name.text().strip(), memo.text().strip())
+                dialog.reject()
+                switch_to_paste(*owner_text, clipboard)
+
+            paste_link = QPushButton("원문·캡처 붙여넣기(입력함)")
+            paste_link.setObjectName("quick.pasteLink")
+            paste_link.setAccessibleName("원문·캡처 붙여넣기(입력함)")
+            paste_link.setToolTip("긴 글·캡처·파일은 입력함에 보관해 AI 앱이나 나중에 직접 등록합니다.")
+            paste_link.setFlat(True)
+            paste_link.setCursor(Qt.CursorShape.PointingHandCursor)
+            paste_link.setAutoDefault(False)
+            paste_link.setStyleSheet("QPushButton{color:#1f5fa8;text-decoration:underline;border:0;padding:2px 0;"
+                                     "text-align:left;background:transparent;}")
+            paste_link.clicked.connect(lambda: switch(False))
+            filter_ = _PasteSwitch(dialog, name, lambda: switch(True))
+            for edit_field in (name, memo):
+                edit_field.installEventFilter(filter_)
+            shortcut = QShortcut(QKeySequence.StandardKey.Paste, dialog)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(lambda: switch(True) if filter_.wants(None) else None)
+            footer = QHBoxLayout()
+            footer.addWidget(paste_link)
+            footer.addStretch()
+            footer.addWidget(actions)
+            form.addRow(footer)
+        else:
+            form.addRow(actions)
+        name.setFocus()
+    else:
+        form.addRow(actions)
+    dialog.fields = lambda: build() if "due" in chosen else None
+    return dialog
+
+
+def place_compact_popup(window, owner=None):
+    """Centre a small popup on the screen the pointer is on (or on the visible main window) and keep it inside the work area."""
+    from PySide6.QtGui import QCursor, QGuiApplication
+
+    screen = QGuiApplication.screenAt(QCursor.pos())
+    if owner is not None and owner.isVisible() and (screen is None or owner.screen() is screen):
+        screen = owner.screen()
+        area = owner.frameGeometry()
+    else:
+        screen = screen or window.screen() or QGuiApplication.primaryScreen()
+        area = screen.availableGeometry() if screen is not None else None
+    if area is not None:
+        window.adjustSize()
+        window.move(area.center().x() - window.width() // 2, area.center().y() - window.height() // 2)
+    fit_window_to_screen(window, screen)
 
 
 def troubleshoot_hint(text):

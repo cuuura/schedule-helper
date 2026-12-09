@@ -198,7 +198,7 @@ class Workspace(QMainWindow):
         self._day_picked_on = None  # what today was when the user chose the shown day (DI-11)
         self._focus_day = None  # calendar cell to focus after the next redraw
         self.week_anchor = today()
-        self.dialog = self.overlay = self.tray = None
+        self.dialog = self.overlay = self.tray = self.entry = None
         self.day_popup = None  # the "M/D(요일) 업무" popup (qt_day_popup), made on the first day click
         self._overdue = {}
         self.setWindowTitle("업무 비서 · ScheduleHelper")
@@ -228,7 +228,7 @@ class Workspace(QMainWindow):
         split_layout = QHBoxLayout(split)
         split_layout.setContentsMargins(0, 0, 0, 0)
         split_layout.setSpacing(0)
-        quick = button("＋  빠른 입력", lambda: self.open_input())
+        quick = button("＋  빠른 입력", lambda: self.open_quick_entry())
         quick.setObjectName("masthead.quickInput")
         quick.setAccessibleName("＋  빠른 입력")
         split_layout.addWidget(quick)
@@ -246,6 +246,8 @@ class Workspace(QMainWindow):
         quick_menu = QMenu(arrow)
         manual_action = quick_menu.addAction("직접 등록", self.manual)
         manual_action.setObjectName("masthead.manual")
+        paste_action = quick_menu.addAction("원문 붙여넣기(입력함)", lambda: self.open_input())
+        paste_action.setObjectName("masthead.pasteInbox")
         arrow.setMenu(quick_menu)
         self.quick_menu = quick_menu
         split_layout.addWidget(arrow)
@@ -578,7 +580,7 @@ class Workspace(QMainWindow):
 
     def _workspace_reset_blocker(self):
         quick = self.dialog
-        if quick and (quick.isVisible() or quick.attachment_job is not None):
+        if (quick and (quick.isVisible() or quick.attachment_job is not None)) or (self.entry and self.entry.isVisible()):
             return "빠른 입력의 첨부를 마친 뒤 창을 닫고 다시 확인하세요."
         if getattr(getattr(self, "voice", None), "session", None) is not None:
             return "음성 입력을 마친 뒤 다시 확인하세요."
@@ -739,6 +741,10 @@ class Workspace(QMainWindow):
         if not applied:
             return
         self.clock.stop()
+        if self.entry:
+            self.entry.hide()
+            self.entry.deleteLater()
+            self.entry = None
         # Closing Quick Input normally commits its text and memo. Discard that editor on reset.
         if self.dialog:
             self.dialog.hide()
@@ -1187,13 +1193,8 @@ class Workspace(QMainWindow):
             self.show_day_tasks(day)
 
     def register_on_day(self, day):
-        """The day popup's 이 날짜로 등록…: the 직접 등록 form with the date filled in."""
-        from .qt_common import manual_fields
-
-        fields = manual_fields(self, due=day.isoformat())
-        if fields:
-            self.store.add_manual(*fields[:2], **getattr(fields, "extra", {}))
-            self.refresh()
+        """The day popup's 이 날짜로 등록…: the 빠른 입력 popup with the date filled in (same registration and undo)."""
+        return self.open_quick_entry(due=day.isoformat())
 
     def move_board_task(self, ident, state):
         """A card dropped on a board lane: the same change as the task menu (qt_task_menu.move_task)."""
@@ -1320,11 +1321,51 @@ class Workspace(QMainWindow):
             self.refresh()
 
     def manual(self):
-        from .qt_common import manual_fields
-        fields = manual_fields(self)
-        if fields:
-            self.store.add_manual(*fields[:2], **getattr(fields, "extra", {}))
-            self.refresh()
+        self.open_quick_entry()
+
+    def open_quick_entry(self, due=""):
+        """빠른 입력: the compact manual entry popup (업무명 · 마감 · 구분 · 중요도 · 메모). Open already: it comes forward
+        (what is typed there is kept; ``due`` only fills a new popup, e.g. the day popup's 이 날짜로 등록…)."""
+        if self._workspace_reset_active:
+            return
+        if self.entry is not None and self.entry.isVisible():
+            self.entry.raise_()
+            self.entry.activateWindow()
+            return
+        from .qt_common import manual_form, place_compact_popup
+        closed = self.entry
+        self.entry = manual_form(self, due=due, quick=True, register=self._register_quick, switch_to_paste=self._switch_to_paste)
+        if closed is not None:
+            closed.deleteLater()
+        place_compact_popup(self.entry, self)
+        self.entry.show()
+        self.entry.raise_()
+        self.entry.activateWindow()
+        return self.entry
+
+    def _register_quick(self, fields):
+        """Store the popup's task, then offer 변경 취소 on the main window and the panel."""
+        from .command_store import CommandService
+
+        task_id = self.store.add_manual(*fields[:2], actor="manual", **getattr(fields, "extra", {}))
+        self.refresh()
+        change = CommandService(self.store).recent_task_change(task_id)
+        if change:
+            self.offer_task_undo(change["transaction"])
+            if self.overlay is not None:
+                self.overlay.offer_registration_undo(task_id, fields[0], change["transaction"])
+
+    def _switch_to_paste(self, title="", memo="", clipboard=False):
+        """The popup hands what it holds (typed title, memo, the clipboard) to the original/capture window."""
+        if not self._show_input(None):
+            return
+        quick = self.dialog
+        if title and not quick.typed.text():
+            quick.typed.setText(title)
+        if memo and not quick.memo.text():
+            quick.memo.setText(memo)
+        if clipboard:
+            quick.paste()
 
     def detail(self,ident):
         task = next((t for t in self.store.tasks() if t["id"]==ident), None)
@@ -1700,7 +1741,7 @@ def install_tray(window, app):
     menu.addAction("대시보드",window.open_dashboard)
     window.tray_review_action = menu.addAction("확인함", lambda: window.open_queue("확인함"))
     window.tray_inbox_action = menu.addAction("미처리 자료함", lambda: window.open_queue("미처리 자료함"))
-    window.tray_quick_action = menu.addAction("빠른 입력", lambda: window.open_input())  # not the checked flag as ident
+    window.tray_quick_action = menu.addAction("빠른 입력", lambda: window.open_quick_entry())  # not the checked flag as ident
     window._refresh_quick_hint()
     menu.addAction("상시 패널 표시 / 숨김",window.overlay._toggle_visible)
     window.overlay.add_tray_position_menu(menu)
@@ -1761,7 +1802,7 @@ def main(argv=None):
         window.workspace_reset_completed.connect(app.quit)
         from .qt_voice import VoiceInputController
         window.voice = VoiceInputController(window.open_input,window)
-        window.attach_overlay(OverlayController(window.open_dashboard, window.open_input, window.complete, settings=store,
+        window.attach_overlay(OverlayController(window.open_dashboard, window.open_quick_entry, window.complete, settings=store,
             open_review=lambda: window.open_queue("확인함"), open_pending=lambda: window.open_queue("미처리 자료함"),
             open_task=window.detail, wait_task=window.wait_task, undo_task=window.undo_task_change))
         from .desktop_timing import ReminderRuntime

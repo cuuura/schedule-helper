@@ -231,22 +231,29 @@ class DashboardInteractionTests(unittest.TestCase):
         self.assertEqual(popup.empty.text(), "이 날 등록된 업무가 없습니다")
         self.assertTrue(popup.register.isEnabled())
 
-    def test_register_button_opens_the_manual_form_for_the_day_and_the_new_task_shows(self):
+    def test_register_button_opens_the_quick_entry_for_the_day_and_the_new_task_shows(self):
+        from PySide6.QtWidgets import QLineEdit, QMessageBox, QPushButton
         day = CURRENT + timedelta(days=10)
         self.click_empty(self.cell(day))
-        with patch("schedule_helper.qt_common.manual_fields", return_value=["새 업무", day.isoformat()]) as form:
-            self.window.day_popup.register.click()
-        self.assertEqual(form.call_args.kwargs, {"due": day.isoformat()})
+        self.window.day_popup.register.click()
+        entry = self.window.entry
+        self.assertTrue(entry.isVisible())
+        self.assertEqual(entry.findChild(QLineEdit, "manual.due").text(), day.isoformat())
+        entry.findChild(QLineEdit, "manual.name").setText("새 업무")
+        # The form judges past dates against the real today while this test's calendar is fixed in 2026-08: say yes.
+        with patch("schedule_helper.qt_common.QMessageBox.question", return_value=QMessageBox.Yes):
+            next(b for b in entry.findChildren(QPushButton) if b.text() == "등록").click()
+        self.app.processEvents()
         self.assertTrue(any(t["title"] == "새 업무" and t["due"] == day.isoformat() for t in self.store.tasks()))
         popup = self.window.day_popup
         self.assertEqual(popup.rows.count(), 1)  # refilled by the refresh
         self.assertFalse(popup.empty.isVisible())
 
-    def test_cancelling_the_manual_form_adds_nothing(self):
+    def test_cancelling_the_quick_entry_adds_nothing(self):
         before = len(self.store.tasks())
         self.click_empty(self.cell(CURRENT + timedelta(days=10)))
-        with patch("schedule_helper.qt_common.manual_fields", return_value=None):
-            self.window.day_popup.register.click()
+        self.window.day_popup.register.click()
+        self.window.entry.reject()
         self.assertEqual(len(self.store.tasks()), before)
 
     def test_daily_button_opens_the_day_list_and_closes_the_popup(self):
