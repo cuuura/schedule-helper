@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QStyle, QStyleOptionButton
+    from PySide6.QtWidgets import QApplication, QCheckBox, QFrame, QLabel, QPushButton, QStyle, QStyleOptionButton
 except ModuleNotFoundError:
     QApplication = None
 else:
@@ -138,7 +138,8 @@ class OverlayNotificationTests(unittest.TestCase):
         for card in overlay._cards.findChildren(QFrame, "taskCard"):
             if card.isVisible():
                 self.assertGreaterEqual(card.height(), card.minimumSizeHint().height())
-                self.assertEqual(len(card.findChildren(QPushButton)), 3)
+                self.assertEqual(len(card.findChildren(QPushButton)), 2)  # 대기, 상세
+                self.assertEqual(len(card.findChildren(QCheckBox)), 1)  # the completion box
 
     def test_persistent_card_exposes_deadline_and_detail_at_fixed_width(self):
         opened = []
