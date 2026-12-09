@@ -1,0 +1,106 @@
+"""The compact "M/D(요일) 업무" popup a click on the empty part of a calendar day opens.
+
+It lists what the day cell shows (tasks and other entries) in the board's card style. Double click / Enter opens the
+task detail, the right-click menu is the shared task menu (qt_task_menu), and the buttons register a task for the day
+or open the 일자별 업무 list. The Workspace refills it after every refresh, so a change made from its menu shows at once.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+
+from .qt_board import _CARD_DATA_ROLE, BoardCards, BoardRows
+from .qt_common import EmptyState
+
+_WEEKDAYS = "월화수목금토일"
+_NEUTRAL = "#8092A6"
+
+
+def day_title(day):
+    return f"{day.month}/{day.day}({_WEEKDAYS[day.weekday()]}) 업무"
+
+
+class DayTasksDialog(QDialog):
+    def __init__(self, host):
+        super().__init__(host)
+        self.host = host
+        self.day = None
+        self.setObjectName("dayPopup")
+        self.setModal(False)
+        self.setMinimumWidth(380)
+        self.resize(420, 360)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(8)
+        self.heading = QLabel()
+        self.heading.setObjectName("dayPopup.title")
+        self.heading.setStyleSheet("font-size:15px;font-weight:700;color:#24374C;")
+        layout.addWidget(self.heading)
+        self.rows = BoardRows()
+        self.rows.setObjectName("dayPopup.list")
+        self.rows.setDragEnabled(False)
+        self.rows.setItemDelegate(BoardCards(self.rows))
+        self.rows.setMouseTracking(True)
+        self.rows.setUniformItemSizes(True)
+        self.rows.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.rows.itemDoubleClicked.connect(self._open)
+        self.rows.openItem.connect(self._open)
+        self.empty = EmptyState(self.rows, "이 날 등록된 업무가 없습니다", "dayPopup.empty")
+        layout.addWidget(self.rows, 1)
+        buttons = QHBoxLayout()
+        self.register = QPushButton("이 날짜로 등록…")
+        self.register.setObjectName("dayPopup.register")
+        self.register.clicked.connect(lambda: self.host.register_on_day(self.day))
+        self.daily = QPushButton("일자별 업무에서 보기")
+        self.daily.setObjectName("dayPopup.daily")
+        self.daily.clicked.connect(self._daily)
+        close = QPushButton("닫기")
+        close.setObjectName("dayPopup.close")
+        close.clicked.connect(self.close)
+        buttons.addWidget(self.register)
+        buttons.addWidget(self.daily)
+        buttons.addStretch()
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
+        from .qt_task_menu import install
+
+        install(self.rows, host)
+
+    def show_day(self, day, entries):
+        """``entries``: dicts with title, subtitle, id (or None), status, category, color."""
+        self.day = day
+        self.setWindowTitle(day_title(day))
+        self.heading.setText(day_title(day))
+        self.rows.setAccessibleName(day_title(day))
+        selected = self.current_id()
+        self.rows.clear()
+        for entry in entries:
+            from PySide6.QtWidgets import QListWidgetItem
+
+            item = QListWidgetItem(f"{entry['title']}\n{entry['subtitle']}")
+            item.setData(Qt.ItemDataRole.UserRole, entry["id"])
+            item.setData(_CARD_DATA_ROLE, (entry["title"], entry["subtitle"], entry["color"] or _NEUTRAL, entry["status"],
+                                           None, entry["category"], entry["color"]))
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, entry["title"])
+            item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"{entry['subtitle']}. " + (
+                "업무 상세 열기." if entry["id"] is not None else ""))
+            item.setToolTip(f"{entry['title']}\n{entry['subtitle']}")
+            self.rows.addItem(item)
+            if entry["id"] is not None and entry["id"] == selected:
+                self.rows.setCurrentItem(item)
+        if self.rows.currentRow() < 0 and self.rows.count():
+            self.rows.setCurrentRow(0)
+        self.empty.sync(not entries)
+
+    def current_id(self):
+        item = self.rows.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+
+    def _open(self, item):
+        ident = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(ident, int):
+            self.host.detail(ident)
+
+    def _daily(self):
+        day = self.day
+        self.close()
+        self.host.day(day)

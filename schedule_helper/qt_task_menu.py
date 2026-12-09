@@ -109,6 +109,44 @@ def _complete(host, ident):
         host.offer_task_undo(transaction)
 
 
+BOARD_STATES = ("할 일", "하는 중", "기다리는 중", "끝남")
+
+
+def can_move(source, target):
+    """Board drag and drop rules: any open task may go to another lane; a finished task may only be reopened
+    (할 일 / 하는 중), like the menu's 완료 취소 (a finished task cannot wait)."""
+    if source not in BOARD_STATES or target not in BOARD_STATES or source == target:
+        return False
+    return target in _MOVABLE if source == "끝남" else True
+
+
+def move_task(host, ident, target):
+    """Change a task's state to a board lane through the code the menu uses; True when the move was started.
+
+    할 일 / 하는 중 (also reopening from 끝남): save_details; 기다리는 중: the 대기 dialog (dismissing it leaves the task
+    where it is); 끝남: Workspace.complete (asks only a deliberate completion question). One undo is offered."""
+    task = _task(host.store, ident)
+    if task is None:
+        host.refresh()
+        return False
+    if not can_move("끝남" if _is_closed(task) else task["status"], target):
+        return False
+    if target in _MOVABLE:
+        save_changes(host, ident, status=target)
+    elif target == "끝남":
+        _complete(host, ident)
+    else:
+        from .command_store import CommandService
+
+        commands = CommandService(host.store)
+        prior = commands.recent_task_change(ident)
+        host.wait_task(ident)
+        change = commands.recent_task_change(ident)
+        if change and (not prior or prior["transaction"] != change["transaction"]) and hasattr(host, "offer_task_undo"):
+            host.offer_task_undo(change["transaction"])
+    return True
+
+
 def build_menu(host, ident, parent=None):
     """The menu for one task, with only the items valid for its state; None when the task is gone."""
     task = _task(host.store, ident)

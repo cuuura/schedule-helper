@@ -1,17 +1,19 @@
 """Calendar days and task cards for the native dashboard."""
 
+import json
 from calendar import Calendar
 from datetime import date, datetime, timedelta
 from html import escape
 
-from PySide6.QtCore import QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QMimeData, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
+    QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
     QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
 from .qt_common import EmptyState
+from .qt_task_menu import can_move
 from .display_text import (
     OVERDUE_FILL, OVERDUE_INK, SOON_FILL, SOON_INK, deadline_tone, is_far, relative_day, schedule_date,
     schedule_from_iso, schedule_with_relative, split_overdue,
@@ -41,6 +43,7 @@ _LANE_COLORS = ("#91623A", "#237861", "#486C8F", "#677B72")
 _LANE_EMPTY = {"할 일": "할 일이 없습니다", "하는 중": "하는 중인 업무가 없습니다", "기다리는 중": "기다리는 업무가 없습니다",
                "끝남": "최근 7일간 완료한 업무가 없습니다"}
 _CARD_DATA_ROLE = Qt.ItemDataRole.UserRole + 1
+TASK_MIME = "application/x-schedulehelper-task"  # what a dragged board card carries: {"id": task id, "state": lane}
 
 
 def _font(basis, size, bold=False):
@@ -127,6 +130,7 @@ class CalendarDay(QPushButton):
         self.neighbors = {}
         self.group = {}  # every cell of the grid: one of them is the Tab stop (roving focus)
         self.request = None  # callback(action, day, amount) for moves that leave the grid
+        self.last_hit = None  # the (kind, title, id) chip under the mouse release that is being turned into a click
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setObjectName("calendarDay")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
@@ -138,7 +142,7 @@ class CalendarDay(QPushButton):
         states = [name for shown, name in ((current, "오늘"), (selected, "선택됨"), (outside, "다른 달"), (bool(holiday), holiday)) if shown]
         details = [f"{self._kind_text(kind, ident)} · {title}" + (f" · 구분 {name}" if name else "")
                    for kind, title, ident in self.events for name in [self._category(kind, ident)[0]]]
-        self.setAccessibleDescription(". ".join([*states, *(details or ["일정 없음"]), "일자별 업무 열기"]))
+        self.setAccessibleDescription(". ".join([*states, *(details or ["일정 없음"]), "이 날 업무 목록 열기"]))
         self._tooltip_lines = [self.accessibleName(), *states, *details]
         self._update_tooltip()
 
@@ -147,6 +151,24 @@ class CalendarDay(QPushButton):
         height = self.height() - 6
         step = 16 if height < 57 else 19
         return step, step - 2, min(len(self.events), max(0, (height - 17) // step), 3)
+
+    def chip_rect(self, index):
+        """Where chip ``index`` is painted (paint and click hit-testing share it)."""
+        step, chip_height, _visible = self._layout()
+        content = self.rect().adjusted(5, 3, -5, -3)
+        return QRect(content.x(), content.y() + 18 + index * step, content.width(), chip_height)
+
+    def event_at(self, position):
+        """The visible (kind, title, id) chip at ``position``, or None for the empty part of the cell."""
+        for index in range(self._layout()[2]):
+            if self.chip_rect(index).contains(position):
+                return self.events[index]
+        return None
+
+    def mouseReleaseEvent(self, event):
+        self.last_hit = self.event_at(event.position().toPoint()) if event.button() == Qt.MouseButton.LeftButton else None
+        super().mouseReleaseEvent(event)  # emits clicked(), which reads last_hit
+        self.last_hit = None
 
     def _update_tooltip(self):
         lines = list(self._tooltip_lines)
@@ -273,8 +295,7 @@ class CalendarDay(QPushButton):
             _draw_text(painter, name, self.holiday, "#A63A32", _font(self.font(), 10, True))
         for index, (kind, title, ident) in enumerate(self.events[:visible]):
             fill, ink, caption, icon = self.chip(kind, title, ident, content.width())
-            y = content.y() + 18 + index * step
-            chip = QRect(content.x(), y, content.width(), chip_height)
+            chip = self.chip_rect(index)
             if chip.width() > 10:
                 _rounded(painter, chip, fill, "#8092A6" if kind == "예상" else None, dashed=kind == "예상", radius=3)
                 text = chip.adjusted(4, 0, -4, 0)
@@ -301,8 +322,19 @@ class CalendarDay(QPushButton):
             painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 4, 4)
 
 
+def _cell_clicked(cell, day, activate, open_task):
+    hit = cell.last_hit
+    cell.last_hit = None
+    if hit is not None and hit[2] is not None and open_task is not None:
+        open_task(day, hit[2])
+    else:
+        activate(day)
+
+
 def fill_calendar(grid, month, current, selected, events, overdue, activate, *, week_anchor=None, closed=frozenset(),
-                  holidays=None, request=None, stop=None, categories=None):
+                  holidays=None, request=None, stop=None, categories=None, open_task=None):
+    """``activate(day)`` runs for a click on the empty part of a cell (or Enter); ``open_task(day, id)`` for a click on a
+    task's chip."""
     cells = {}
     for column, text in enumerate(_WEEKDAYS):
         head = QLabel(text)
@@ -329,7 +361,7 @@ def fill_calendar(grid, month, current, selected, events, overdue, activate, *, 
                                holiday=(holidays or {}).get(day.isoformat(), ""), categories=categories)
             cell.group = cells
             cell.request = request
-            cell.clicked.connect(lambda _checked, value=day: activate(value))
+            cell.clicked.connect(lambda _checked, value=day, cell=cell: _cell_clicked(cell, value, activate, open_task))
             grid.addWidget(cell, row, column)
             cells[day] = cell
     tab_stop = next((cells[day] for day in (stop, selected, current) if day in cells), None)
@@ -378,13 +410,114 @@ class BoardCards(QStyledItemDelegate):
 
 
 class BoardRows(QListWidget):
+    """One lane's cards. A card can be dragged to another lane (BoardLane takes the drop)."""
     openItem = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.state = ""
+        self._press = None
+        self.setDragEnabled(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)  # the lane, not the list, accepts the drop
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+
+    def mousePressEvent(self, event):
+        self._press = event.position().toPoint()
+        super().mousePressEvent(event)
+
+    def drag_pixmap(self, item):
+        card = self.viewport().grab(self.visualItemRect(item))
+        faded = QPixmap(card.size())
+        faded.setDevicePixelRatio(card.devicePixelRatio())
+        faded.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(faded)
+        painter.setOpacity(0.85)
+        painter.drawPixmap(0, 0, card)
+        painter.end()
+        return faded
+
+    def startDrag(self, _actions):
+        item = next(iter(self.selectedItems()), None) or self.currentItem()
+        ident = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if ident is None:
+            return
+        mime = QMimeData()
+        mime.setData(TASK_MIME, json.dumps({"id": ident, "state": self.state}).encode("utf-8"))
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.setPixmap(self.drag_pixmap(item))
+        origin = self.visualItemRect(item).topLeft()
+        size = self.visualItemRect(item).size()
+        hot = (self._press - origin) if self._press is not None else QPoint(12, 12)
+        drag.setHotSpot(QPoint(max(0, min(hot.x(), size.width() - 1)), max(0, min(hot.y(), size.height() - 1))))
+        drag.exec(Qt.DropAction.MoveAction)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentItem():
             self.openItem.emit(self.currentItem())
             return
         super().keyPressEvent(event)
+
+
+class BoardLane(QFrame):
+    """A lane that takes a dragged card: ``allow(from lane, this lane)`` decides (a refused drop shows the forbidden
+    cursor) and ``moved(task id, this lane)`` runs after the drop, from the event loop and not from inside the drag."""
+
+    def __init__(self, state):
+        super().__init__()
+        self.state = state
+        self.allow = can_move
+        self.moved = None
+        self.drop_target = False
+        self.setAcceptDrops(True)
+
+    @staticmethod
+    def payload(event):
+        mime = event.mimeData()
+        if not mime.hasFormat(TASK_MIME):
+            return None
+        try:
+            data = json.loads(bytes(mime.data(TASK_MIME)).decode("utf-8"))
+            return data if isinstance(data.get("id"), int) and isinstance(data.get("state"), str) else None
+        except (ValueError, AttributeError):
+            return None
+
+    def _mark(self, on):
+        if self.drop_target != on:
+            self.drop_target = on
+            self.setProperty("dropTarget", on)
+            self.style().unpolish(self)
+            self.style().polish(self)
+
+    def _accepts(self, event):
+        data = self.payload(event)
+        return data is not None and self.moved is not None and bool(self.allow(data["state"], self.state))
+
+    def dragEnterEvent(self, event):
+        self.dragMoveEvent(event)
+
+    def dragMoveEvent(self, event):
+        if self._accepts(event):
+            event.setDropAction(Qt.DropAction.MoveAction)
+            event.accept()
+            self._mark(True)
+        else:
+            event.ignore()
+            self._mark(False)
+
+    def dragLeaveEvent(self, event):
+        self._mark(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        self._mark(False)
+        if not self._accepts(event):
+            event.ignore()
+            return
+        event.setDropAction(Qt.DropAction.MoveAction)
+        event.accept()
+        ident = self.payload(event)["id"]
+        QTimer.singleShot(0, lambda: self.moved(ident, self.state))
 
 
 def _task_caption(task, state, current, zone, overdue):
@@ -438,11 +571,15 @@ def _task_caption(task, state, current, zone, overdue):
     return " · ".join(details) or "기한 미정", accent, ink
 
 
-def make_lane(state, tasks, current, zone, selected_task, select, activate, *, overdue, wait=None, context=None):
-    lane = QFrame()
+def make_lane(state, tasks, current, zone, selected_task, select, activate, *, overdue, wait=None, context=None,
+              move=None):
+    """``activate(id)`` opens the detail on a click or Enter; ``move(id, state)`` takes a card dropped on this lane."""
+    lane = BoardLane(state)
+    lane.moved = move
     lane.setObjectName("boardLane")
     lane.setAccessibleName(state)
-    lane.setStyleSheet("QFrame#boardLane{background:#F1F4F8;border:1px solid #E0E6EF;border-radius:9px;}")
+    lane.setStyleSheet("QFrame#boardLane{background:#F1F4F8;border:1px solid #E0E6EF;border-radius:9px;}"
+                       "QFrame#boardLane[dropTarget=\"true\"]{background:#DCEFE7;border:1px solid #14685D;}")
     lane.setMinimumWidth(0)
     layout = QVBoxLayout(lane)
     layout.setContentsMargins(7, 5, 7, 5)
@@ -466,6 +603,7 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
     layout.addWidget(header)
 
     rows = BoardRows()
+    rows.state = state
     rows.setObjectName("boardRows")
     rows.setAccessibleName(f"{state} 업무" + (" · 최근 7일" if state == "끝남" else ""))
     rows.setStyleSheet("""
@@ -503,8 +641,7 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
         if task["id"] == selected_task:
             rows.setCurrentItem(item)
     rows.currentItemChanged.connect(lambda item, _previous: select(item.data(Qt.UserRole)) if item else None)
-    rows.itemClicked.connect(lambda item: select(item.data(Qt.UserRole)))
-    rows.itemDoubleClicked.connect(lambda item: activate(item.data(Qt.UserRole)))
+    rows.itemClicked.connect(lambda item: (select(item.data(Qt.UserRole)), activate(item.data(Qt.UserRole))))
     rows.openItem.connect(lambda item: activate(item.data(Qt.UserRole)))
     rows.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
     if context is not None:

@@ -87,9 +87,11 @@ class DashboardCalendarBoardTests(TestCase):
         if window.isActiveWindow():
             self.assertTrue(next_cell.hasFocus())
         QTest.keyClick(next_cell, Qt.Key.Key_Return)
-        self.assertEqual(window.section, "일자별 업무")
-        self.assertEqual(window.selected_day, next_day)
+        self.assertEqual(window.section, "통합 현황")  # Enter on a day opens the day popup (DASHBOARD-INTERACTIONS DI-01)
+        self.assertTrue(window.day_popup.isVisible())
+        self.assertEqual((window.day_popup.day, window.selected_day), (next_day, next_day))
         window.navigate("달력")
+        self.assertFalse(window.day_popup.isVisible())
         self.assertTrue(self.day_cell(window, next_day).selected)
 
     def test_board_keeps_four_lanes_and_opens_same_task_with_mouse_and_keyboard(self):
@@ -108,10 +110,9 @@ class DashboardCalendarBoardTests(TestCase):
         self.assertEqual(window._dashboard_board_rows["기다리는 중"].count(), 1)
         coords = rows.visualItemRect(rows.item(0)).center()
         with mock.patch("schedule_helper.qt_details.show_task", return_value=False) as opened:
-            QTest.mouseClick(rows.viewport(), Qt.MouseButton.LeftButton, pos=coords)
+            QTest.mouseClick(rows.viewport(), Qt.MouseButton.LeftButton, pos=coords)  # one click opens the detail
             self.assertEqual(window.task_selection, ident)
-            self.assertFalse(opened.called)
-            QTest.mouseDClick(rows.viewport(), Qt.MouseButton.LeftButton, pos=coords)
+            self.assertEqual([call.args[2]["id"] for call in opened.call_args_list], [ident])
             QTest.keyClick(rows, Qt.Key.Key_Return)
             self.assertEqual([call.args[2]["id"] for call in opened.call_args_list], [ident, ident])
 
