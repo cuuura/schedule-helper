@@ -2018,6 +2018,11 @@ class OverlayController(QObject):
         self._draw_tasks()
 
     def _expire_done(self, entry: dict[str, Any]) -> None:
+        if entry in self._done_rows and (QApplication.activeModalWidget() is not None
+                                         or QApplication.activePopupWidget() is not None):
+            # A confirmation or menu started from a panel row runs on top of the rows: redraw after it (CH-02).
+            QTimer.singleShot(500, self, lambda: self._expire_done(entry))
+            return
         if entry in self._done_rows:
             self._done_rows.remove(entry)
             self._draw_tasks()

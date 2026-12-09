@@ -993,9 +993,40 @@ class Workspace(QMainWindow):
         self._day_auto, self._day_picked_on = self.section == "일자별 업무", None
         self.refresh()
 
+    def _refresh_must_wait(self):
+        """A menu, a modal dialog or a card drag runs its own event loop on top of the widgets that refresh() rebuilds
+        (the board cards, the day list, the panel rows): deleting them there is a use-after-free in Qt (CH-01)."""
+        from .qt_board import drag_active
+
+        return (QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None
+                or drag_active())
+
     def refresh(self, *_):
         if self.store.closed or self._workspace_reset_active:
             return
+        if self._refresh_must_wait():
+            retry = getattr(self, "_refresh_retry", None)
+            if retry is None:
+                retry = self._refresh_retry = QTimer(self)
+                retry.setSingleShot(True)
+                retry.setInterval(250)
+                retry.timeout.connect(self.refresh)
+            if not retry.isActive():
+                retry.start()  # the redraw follows as soon as the menu / dialog / drag has ended
+            return
+        if getattr(self, "_refreshing", False):
+            self._refresh_again = True  # a handler called refresh() while it ran: once more afterwards, never nested
+            return
+        self._refreshing = True
+        try:
+            self._refresh_now()
+        finally:
+            self._refreshing = False
+        if getattr(self, "_refresh_again", False):
+            self._refresh_again = False
+            QTimer.singleShot(0, self, self.refresh)
+
+    def _refresh_now(self):
         if self.dialog is not None and self.dialog.isVisible():
             self.dialog.sync_source_state()
         now = datetime.now(KST)

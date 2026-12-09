@@ -409,6 +409,14 @@ class BoardCards(QStyledItemDelegate):
         painter.restore()
 
 
+_DRAGS_RUNNING = [0]
+
+
+def drag_active() -> bool:
+    """True while a card drag runs its own event loop (QDrag.exec): the cards must not be rebuilt under it (CH-01)."""
+    return _DRAGS_RUNNING[0] > 0
+
+
 class BoardRows(QListWidget):
     """One lane's cards. A card can be dragged to another lane (BoardLane takes the drop)."""
     openItem = Signal(object)
@@ -450,7 +458,11 @@ class BoardRows(QListWidget):
         size = self.visualItemRect(item).size()
         hot = (self._press - origin) if self._press is not None else QPoint(12, 12)
         drag.setHotSpot(QPoint(max(0, min(hot.x(), size.width() - 1)), max(0, min(hot.y(), size.height() - 1))))
-        drag.exec(Qt.DropAction.MoveAction)
+        _DRAGS_RUNNING[0] += 1
+        try:
+            drag.exec(Qt.DropAction.MoveAction)
+        finally:
+            _DRAGS_RUNNING[0] -= 1
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentItem():
@@ -517,7 +529,7 @@ class BoardLane(QFrame):
         event.setDropAction(Qt.DropAction.MoveAction)
         event.accept()
         ident = self.payload(event)["id"]
-        QTimer.singleShot(0, lambda: self.moved(ident, self.state))
+        QTimer.singleShot(0, self, lambda: self.moved(ident, self.state))  # context: a deleted lane drops the call
 
 
 def _task_caption(task, state, current, zone, overdue):
