@@ -575,7 +575,7 @@ class QuickInput(QDialog):
             if not self.store.correct_voice_input(ident, selected["ordinal"], corrected,
                                                   expected_revision=record["revision"]):
                 self.reload()
-                self.message.setText("자료가 변경됐거나 분석 응답이 저장되었습니다. 자료를 다시 확인하세요.")
+                self.message.setText("자료가 변경됐습니다. 자료를 다시 확인하세요.")
                 return
         except (DatabaseError, OSError, ValueError, RuntimeError) as error:
             self.message.setText(str(error))

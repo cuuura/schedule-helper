@@ -369,7 +369,7 @@ class VoiceInputController(QObject):
         if mode != "A":
             self.open_quick()
         if self.target is None or not self.target[2]():
-            self._status("자료 검토나 분석을 마친 뒤 음성을 입력하세요.")
+            self._status("자료를 확인한 뒤 음성을 입력하세요.")
             return
         run = self.session = _Session(mode, self.target)
         if mode == "C":

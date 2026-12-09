@@ -1180,7 +1180,7 @@ def register_codex_command(approval: str = "approve", db_path: str | None = None
         found = codex_exe_from_package(next((p for p in packages if p.get("Name") == CODEX_PACKAGE_NAME), None))
         exe = found
     if not exe or not Path(exe).exists():
-        return _done(_fail(method, "ChatGPT 앱의 codex 실행 파일을 찾지 못했습니다", "codex.exe not found"), "register")
+        return _done(_fail(method, "ChatGPT 앱에서 자동 등록 기능을 찾지 못했습니다", "codex.exe not found"), "register")
     env = dict(os.environ)
     if config is not None:
         env["CODEX_HOME"] = str(config.parent)
@@ -1188,7 +1188,7 @@ def register_codex_command(approval: str = "approve", db_path: str | None = None
     result = _run([str(exe), "mcp", "add", SERVER_NAME, "--", command, *args], timeout, env)
     if not result.ok:
         why = "시간 초과" if result.timed_out else f"종료 코드 {result.returncode}"
-        return _done(_fail(method, f"등록 명령이 실패했습니다({why})", f"{why}: {(result.stderr or result.stdout)[-300:]}"), "register")
+        return _done(_fail(method, "ChatGPT 앱의 자동 등록이 끝나지 않았습니다", f"{why}: {(result.stderr or result.stdout)[-300:]}"), "register")
     approved = register_codex_toml(approval, db_path, config=config, command_args=(command, args))
     if not approved.ok:
         return _done(RegResult(True, method, "연결은 등록했지만 도구 승인 설정은 적용하지 못했습니다", changed=True,
@@ -1198,12 +1198,15 @@ def register_codex_command(approval: str = "approve", db_path: str | None = None
                            detail="mcp add ok + approval text edit", changed=True, extra={"approval_applied": True}), "register")
 
 
+CODEX_MANUAL_NOTE = "ChatGPT 앱 설정 화면에 아래 값을 넣거나, 설정 파일 끝에 아래 내용을 붙여 넣으세요."
+
+
 def codex_manual(db_path: str | None = None, approval: str = "approve", *,
                  command_args: tuple[str, list[str]] | None = None) -> ManualGuide:
     """Fallbacks ③/④: the app's "서버 추가" form values and the TOML block for config.toml."""
     command, args = command_args or server_entry(db_path)
     return ManualGuide(codex_toml_block(command, args, approval), str(codex_config_path().parent),
-                       "설정 > MCP 서버 > 서버 추가에 아래 값을 넣거나, config.toml 끝에 TOML 블록을 붙여 넣으세요.",
+                       CODEX_MANUAL_NOTE,
                        {"이름": SERVER_NAME, "명령": command, "인수": " ".join(args)})
 
 
@@ -1227,7 +1230,7 @@ def register_claude_code(db_path: str | None = None, *, cli: str | None = None,
     result = _run([cli, "mcp", "add", "-s", "user", SERVER_NAME, "--", command, *args], timeout)
     if not result.ok:
         why = "시간 초과" if result.timed_out else f"종료 코드 {result.returncode}"
-        return _done(_fail(method, f"Claude Code 등록 명령이 실패했습니다({why})", f"{why}: {(result.stderr or result.stdout)[-300:]}"), "register")
+        return _done(_fail(method, "Claude Code 자동 등록이 끝나지 않았습니다", f"{why}: {(result.stderr or result.stdout)[-300:]}"), "register")
     return _done(RegResult(True, method, "Claude Code에 연결을 등록했습니다", detail="claude mcp add ok", changed=True), "register")
 
 
@@ -1242,7 +1245,7 @@ def unregister_claude_code(*, cli: str | None = None, timeout: float = 40) -> Re
     result = _run([cli, "mcp", "remove", "-s", "user", SERVER_NAME], timeout)
     if not result.ok:
         why = "시간 초과" if result.timed_out else f"종료 코드 {result.returncode}"
-        return _done(_fail(method, f"Claude Code 해제 명령이 실패했습니다({why})", why), "unregister")
+        return _done(_fail(method, "Claude Code 연결 해제가 끝나지 않았습니다", why), "unregister")
     return _done(RegResult(True, method, "Claude Code 연결을 지웠습니다", changed=True), "unregister")
 
 

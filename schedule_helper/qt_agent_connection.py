@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
-from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
@@ -24,6 +24,8 @@ from PySide6.QtWidgets import (
 )
 
 from . import agent_registration as reg
+from . import window_fit
+from .window_fit import fit_to_available
 
 # --- UI helper shim -----------------------------------------------------------------------------------------------
 # ``button`` and ``heading`` live in qt_input.py today and are being moved.  Update ONLY this block when they move.
@@ -43,6 +45,10 @@ except ImportError:  # pragma: no cover
 # ------------------------------------------------------------------------------------------------------------------
 
 APPROVAL_SETTING = "agent.codex_approval"
+APPROVAL_TITLE = "ChatGPT(Codex)가 업무를 바꿀 때 묻기"
+APPROVAL_NOTE = "연결을 등록할 때 적용됩니다. 이미 연결돼 있으면 바로 다시 등록합니다."
+APPROVE_TEXT = "묻지 않고 실행 (되돌리기 가능)"
+PROMPT_TEXT = "매번 확인"
 LAST_CLIENT_SETTING = "agent.last_client"  # initialize only: the AI app loaded the server (it does so for every server when it starts)
 LAST_TOOL_CALL_SETTING = "agent.last_tool_call"  # a successful tools/call: the only proof that the AI really used it
 SELF_CHECK_CLIENT = "schedule-helper-selfcheck"
@@ -66,6 +72,8 @@ CHECKLIST = ("AI 앱을 트레이 아이콘까지 완전히 종료했다가 다�
 CODEX_TEST_NOTE = ("ChatGPT 앱의 Codex 화면에 시험 문장이 들어가 있습니다. 전송을 누르세요. "
                    "(일반 ChatGPT 대화창에서는 업무 비서를 쓸 수 없습니다.)")
 CODEX_MODE_NOTE = "(일반 ChatGPT 대화창에서는 업무 비서를 쓸 수 없습니다.)"
+CODEX_MANUAL_NOTE = reg.CODEX_MANUAL_NOTE
+CODEX_SETTINGS_PATH_NOTE = "ChatGPT 앱 > 설정 > MCP 서버 > 서버 추가 화면에 입력합니다. 열린 화면에 MCP 서버 항목이 없으면 설정 목록에서 직접 찾아 주세요."
 CODEX_LOST_NOTE = "ChatGPT 앱이 설정 파일을 다시 써서 연결 항목이 사라졌습니다"
 
 STYLE = """
@@ -187,7 +195,7 @@ def format_last_used(at: datetime | None, now: datetime | None = None) -> str:
     return f"{local.month}월 {local.day}일 {local:%H:%M}"
 
 
-MISSING_DETAIL = "등록된 업무 비서 파일을 찾을 수 없습니다(폴더를 옮기거나 지웠을 수 있음). 다시 등록하거나 연결을 해제하세요"
+MISSING_DETAIL = "AI 앱에 등록된 업무 비서 파일을 찾을 수 없습니다(폴더를 옮기거나 지웠을 수 있음). [다시 등록]을 누르거나 등록을 지우세요"
 PORTABLE_NOTE = ("포터블 버전입니다. 폴더를 옮기면 업무 비서를 한 번 실행해야 AI 연결이 새 위치로 바뀝니다. "
                  "폴더를 지우기 전에는 여기서 연결 해제를 눌러 주세요.")
 LOADED_NOTE = "Claude가 업무 비서를 불러왔습니다 — 이제 대화창에서 말해 보세요"
@@ -238,7 +246,8 @@ def card_state(target: str, status: reg.TargetStatus, last: LastClient | None = 
         return CardState(chip="연결 끊김", kind="warn", detail=" · ".join(bits + [MISSING_DETAIL]),
                          primary=("reregister", "다시 등록"), **base)
     if status.stale:
-        return CardState(chip="연결 안 됨", kind="warn", detail=" · ".join(bits + ["등록된 앱 경로가 달라 다시 등록해야 합니다"]),
+        return CardState(chip="다시 등록 필요", kind="warn",
+                         detail=" · ".join(bits + ["업무 비서 앱의 위치가 바뀌었습니다. [다시 등록]을 누르세요"]),
                          primary=("reregister", "다시 등록"), **base)
     mine = last if last is not None and last.family == target else None
     seen = loaded if loaded is not None and loaded.family == target else None
@@ -272,6 +281,8 @@ def summarize(states: list[CardState]) -> str:
         return f"{'·'.join(connected)} 연결됨"
     if any(s.chip == "확인 필요" for s in states):
         return "연결 확인 필요"
+    if any(s.chip in ("다시 등록 필요", "연결 끊김") for s in states):
+        return "다시 등록 필요"
     if states and all(s.blocked for s in states):
         return "사용할 수 없음"
     return "연결 안 됨"
@@ -290,9 +301,9 @@ SELF_CHECK_ADVICE = {
     "exe_missing": "업무 비서 실행 파일을 찾지 못했습니다. 앱을 옮겼거나 지웠다면 연결을 다시 등록하세요.",
     "db_missing": "업무 DB 파일이 없습니다. 업무 비서를 한 번 실행해 주세요.",
     "timeout": "응답이 없습니다. 보안 프로그램에서 ScheduleHelper를 허용했는지 확인하세요.",
-    "exited": "서버가 바로 종료됐습니다. 보안 프로그램에서 ScheduleHelper를 허용했는지 확인하세요.",
-    "protocol": "서버 응답이 올바르지 않습니다. 앱을 최신 버전으로 업데이트하세요.",
-    "tools": "도구 목록이 예상과 다릅니다. 앱을 최신 버전으로 업데이트하세요.",
+    "exited": "업무 비서가 바로 종료됐습니다. 보안 프로그램에서 ScheduleHelper를 허용했는지 확인하세요.",
+    "protocol": "업무 비서의 응답이 올바르지 않습니다. 앱을 최신 버전으로 업데이트하세요.",
+    "tools": "업무 비서 기능 목록이 예상과 다릅니다. 앱을 최신 버전으로 업데이트하세요.",
 }
 
 
@@ -661,7 +672,7 @@ class PreviewBackend(Backend):
         if target == CODEX:
             command, args = self.command_args()
             return reg.ManualGuide(reg.codex_toml_block(command, args, approval), r"C:\Users\me\.codex",
-                                   "설정 > MCP 서버 > 서버 추가에 아래 값을 넣거나, config.toml 끝에 TOML 블록을 붙여 넣으세요.",
+                                   CODEX_MANUAL_NOTE,
                                    {"이름": reg.SERVER_NAME, "명령": command, "인수": " ".join(args)})
         return reg.ManualGuide('{\n  "mcpServers": {\n    "schedule-helper": {"command": "..."}\n  }\n}',
                                r"C:\Users\me\AppData\Roaming\Claude", "붙여 넣을 내용입니다.",
@@ -784,6 +795,13 @@ class _AgentCard(QFrame):
         self.note = _label("", "acNote")
         self.note.hide()
         outer.addWidget(self.note)
+        self.extra = QFrame()  # card-specific settings (the ChatGPT(Codex) approval choice)
+        self.extra.setObjectName("acRow")
+        self.extra_layout = QVBoxLayout(self.extra)
+        self.extra_layout.setContentsMargins(10, 8, 10, 8)
+        self.extra_layout.setSpacing(6)
+        self.extra.hide()
+        outer.addWidget(self.extra)
         self.actions = QWidget()
         row = QHBoxLayout(self.actions)
         row.setContentsMargins(0, 0, 0, 0)
@@ -791,6 +809,7 @@ class _AgentCard(QFrame):
         self.reregister = button("다시 등록", lambda: self.action.emit(target, "reregister"))
         self.guide = button("연결 안내", lambda: self.action.emit(target, "guide"))
         self.disconnect_button = button("연결 해제", lambda: self._ask_disconnect())
+        self.disconnect_button.setToolTip("AI 앱에서 업무 비서 연결을 지웁니다. 업무 자료는 지워지지 않고, 다시 연결할 수 있습니다.")
         for widget, name in ((self.primary, "primaryAction"), (self.reregister, "reregisterButton"),
                              (self.guide, "guideCardButton"), (self.disconnect_button, "disconnectButton")):
             widget.setObjectName(name)
@@ -803,7 +822,8 @@ class _AgentCard(QFrame):
         self.confirm = QWidget()
         crow = QHBoxLayout(self.confirm)
         crow.setContentsMargins(0, 0, 0, 0)
-        crow.addWidget(_label("이 AI 앱과의 연결을 해제할까요? 다시 연결할 수 있습니다.", "acNote"), 1)
+        self.confirm_text = _label("이 AI 앱과의 연결을 해제할까요? 다시 연결할 수 있습니다.", "acNote")
+        crow.addWidget(self.confirm_text, 1)
         self.confirm_yes = button("해제", lambda: self._confirm(True), True)
         self.confirm_no = button("취소", lambda: self._confirm(False))
         self.confirm_yes.setObjectName("confirmDisconnect")
@@ -828,6 +848,11 @@ class _AgentCard(QFrame):
         registered = state.registered and not state.blocked
         self.reregister.setVisible(registered and not state.stale and not (state.primary and state.primary[0] == "reregister"))
         self.guide.setVisible(state.chip == "연결됨")  # the connected summary of the wizard (the other states open it by the primary button)
+        broken = state.chip in ("다시 등록 필요", "연결 끊김")  # the entry exists but points nowhere: say what the button erases
+        self.disconnect_button.setText("등록 지우기" if broken else "연결 해제")
+        self.confirm_text.setText("AI 앱에 남아 있는 업무 비서 등록을 지울까요? 필요하면 다시 연결할 수 있습니다." if broken
+                                  else "이 AI 앱과의 연결을 해제할까요? 다시 연결할 수 있습니다.")
+        self.confirm_yes.setText("지우기" if broken else "해제")
         self.disconnect_button.setVisible(registered)
         self.actions.setVisible(has_primary or registered)
         for widget in (self.primary, self.reregister, self.guide, self.disconnect_button):
@@ -881,9 +906,19 @@ class _AltRow(QFrame):
         self.sub.setVisible(bool(sub))
         self.reason = _label("", "acMuted")
         self.reason.hide()
+        self.more = QPushButton("자세히")  # technical details stay folded; they also go to the problem report
+        self.more.setObjectName("acLink")
+        self.more.setCheckable(True)
+        self.more.hide()
+        self.detail = _label("", "acMuted")
+        self.detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.detail.hide()
+        self.more.toggled.connect(self._toggle_detail)
         text.addWidget(self.title)
         text.addWidget(self.sub)
         text.addWidget(self.reason)
+        text.addWidget(self.more, 0, Qt.AlignLeft)
+        text.addWidget(self.detail)
         layout.addLayout(text, 1)
         self.status = _make_chip()
         self.status.hide()
@@ -891,8 +926,19 @@ class _AltRow(QFrame):
         self.button = button(button_label, lambda: self.clicked.emit(self.index))
         layout.addWidget(self.button, 0, Qt.AlignTop)
 
+    def _toggle_detail(self, shown: bool) -> None:
+        self.detail.setVisible(shown and bool(self.detail.text()))
+        self.more.setText("자세히 접기" if shown else "자세히")
+
     def set_state(self, state: str, reason: str = "", *, primary: bool = False, enabled: bool = True,
-                  label: str | None = None) -> None:
+                  label: str | None = None, detail: str | None = None) -> None:
+        if detail is None:  # unchanged reason (a row refresh) keeps its details; a new or empty reason drops them
+            detail = self.detail.text() if reason and reason == self.reason.text() else ""
+        self.detail.setText(detail)
+        self.more.setVisible(bool(detail))
+        if not detail:
+            self.more.setChecked(False)
+        self.detail.setVisible(bool(detail) and self.more.isChecked())
         self.state = state
         shown = "current" if (primary and state == "pending") else state
         _set_prop(self, "state", shown)
@@ -981,7 +1027,7 @@ class AgentConnectionPage(QWidget):
         head = QHBoxLayout()
         head.addWidget(_label("AI 앱과 연결", "acTitle", wrap=False))
         head.addStretch(1)
-        self.guide_button = button("연결 안내 다시 보기", self._open_guide)
+        self.guide_button = button("연결 안내", self._open_guide)
         self.guide_button.setObjectName("guideButton")
         self.refresh_button = button("새로 확인", self.refresh)
         self.refresh_button.setObjectName("refreshButton")
@@ -998,7 +1044,7 @@ class AgentConnectionPage(QWidget):
         self.cards = {CLAUDE: _AgentCard(CLAUDE), CODEX: _AgentCard(CODEX)}
         for card in self.cards.values():
             card.action.connect(self._on_card_action)
-            self.cards_layout.addWidget(card, 1)
+            self.cards_layout.addWidget(card, 1, Qt.AlignTop)
             card.hide()
         inner.addLayout(self.cards_layout)
         self.loading = _label("AI 앱 설치 상태를 확인하는 중…", "acMuted")
@@ -1025,15 +1071,14 @@ class AgentConnectionPage(QWidget):
         layout.addWidget(panel)
 
         # --- approval and checks
-        panel, inner = self._panel()
-        head = QHBoxLayout()
-        head.addWidget(_label("AI가 바꿀 때", "acTitle", wrap=False))
-        head.addStretch(1)
-        head.addWidget(_label("ChatGPT(Codex) 등록 시 적용", "acMuted", wrap=False))
-        inner.addLayout(head)
+        extra = self.cards[CODEX].extra_layout
+        title = _label(APPROVAL_TITLE, "acTitle", wrap=False)
+        title.setStyleSheet("font-size:10pt;")
+        extra.addWidget(title)
+        extra.addWidget(_label(APPROVAL_NOTE, "acMuted"))
         row = QHBoxLayout()
-        self.approve_button = QPushButton("묻지 않고 실행 (되돌리기 가능)")
-        self.prompt_button = QPushButton("매번 확인")
+        self.approve_button = QPushButton(APPROVE_TEXT)
+        self.prompt_button = QPushButton(PROMPT_TEXT)
         self.approval_group = QButtonGroup(self)
         self.approval_group.setExclusive(True)
         for value, widget, name in (("approve", self.approve_button, "approvalApprove"), ("prompt", self.prompt_button, "approvalPrompt")):
@@ -1043,7 +1088,8 @@ class AgentConnectionPage(QWidget):
             widget.clicked.connect(lambda _=False, v=value: self.set_approval(v))
             row.addWidget(widget)
         row.addStretch(1)
-        inner.addLayout(row)
+        extra.addLayout(row)
+        panel, inner = self._panel()
         row = QHBoxLayout()
         row.addWidget(_label("연결이 안 되나요?", "acMuted", wrap=False))
         self.check_button = button("연결 점검", self.run_check)
@@ -1136,6 +1182,8 @@ class AgentConnectionPage(QWidget):
             card.apply(self.states[target], target == recommended, self._busy)
             card.set_note(RESTART_NOTE if target == CLAUDE and self.states[target].stale and reg.claude_restart_pending() else "")
             card.show()
+        codex = self.states[CODEX]
+        self.cards[CODEX].extra.setVisible(codex.installed and not codex.blocked)  # nothing to ask while ChatGPT is not there
         self.summary_changed.emit(self.status_summary())
 
     def status_summary(self) -> str:
@@ -1245,8 +1293,9 @@ class AgentConnectionPage(QWidget):
 
     def _sync_approval_buttons(self) -> None:
         current = get_approval(self.store)
-        for value, widget in (("approve", self.approve_button), ("prompt", self.prompt_button)):
+        for value, widget, text in (("approve", self.approve_button, APPROVE_TEXT), ("prompt", self.prompt_button, PROMPT_TEXT)):
             widget.setChecked(value == current)
+            widget.setText(("✓ " if value == current else "") + text)  # the choice is not shown by colour alone
             _set_prop(widget, "primary", value == current)
 
     def set_approval(self, value: str) -> None:
@@ -1326,12 +1375,12 @@ RESTART_HINTS = {CLAUDE: "Claude를 완전히 종료했다가 다시 열어야 �
 def _install_specs(target: str) -> list[dict]:
     """Design 4.3: the ordered install fallbacks."""
     if target == CLAUDE:
-        return [dict(kind="auto", step=1, title="자동 설치 (winget)", sub="관리자 권한 없이 설치합니다. 1분쯤 걸립니다.", button="진행"),
+        return [dict(kind="auto", step=1, title="자동 설치", sub="관리자 권한 없이 설치합니다. 1분쯤 걸립니다.", button="진행"),
                 dict(kind="auto", step=2, title="공식 설치 파일 받아서 실행", sub="claude.ai에서 받은 파일의 서명(Anthropic)을 확인한 뒤 실행합니다.", button="진행"),
                 dict(kind="store", step=0, title="Microsoft Store에서 설치", sub="", button="Store 열기"),
                 dict(kind="manual", step=0, title="직접 설치하기 (안내)", sub="", button="안내 보기")]
-    return [dict(kind="auto", step=1, title="자동 설치 (winget)", sub="관리자 권한 없이 설치합니다. 10초에서 1분쯤 걸립니다.", button="진행"),
-            dict(kind="auto", step=2, title="Microsoft Store 경로로 설치 (winget)", sub="", button="진행"),
+    return [dict(kind="auto", step=1, title="자동 설치", sub="관리자 권한 없이 설치합니다. 10초에서 1분쯤 걸립니다.", button="진행"),
+            dict(kind="auto", step=2, title="Microsoft Store 방식으로 자동 설치", sub="", button="진행"),
             dict(kind="store", step=0, title="Microsoft Store에서 설치", sub="", button="Store 열기"),
             dict(kind="manual", step=0, title="직접 설치하기 (안내)", sub="", button="안내 보기")]
 
@@ -1340,29 +1389,39 @@ def _register_specs(target: str) -> list[dict]:
     """Design 4.5: the ordered registration fallbacks (Claude Code CLI is not a Claude Desktop fallback)."""
     if target == CLAUDE:
         return [dict(kind="json", title="설정 파일에 연결 추가", sub="Claude를 한 번 종료했다가 다시 시작합니다. 기존 설정은 백업하고 유지합니다.", button="다시 시작하고 연결"),
-                dict(kind="mcpb", title="Claude 안에서 확장 파일로 설치", sub=".mcpb 파일을 만들어 폴더를 열어 드립니다.", button="파일 만들기"),
+                dict(kind="mcpb", title="Claude 안에서 확장 파일로 설치", sub="Claude에 끼워 넣는 확장 파일을 만들고 그 폴더를 열어 드립니다.", button="파일 만들기"),
                 dict(kind="manual", title="직접 편집 안내", sub="설정 파일에 붙여 넣을 내용을 복사합니다.", button="안내 보기")]
     if target == CODEX:
-        return [dict(kind="toml", title="설정 파일에 연결 추가", sub="config.toml에 업무 비서 항목만 추가합니다. 기존 설정은 백업하고 유지합니다.", button="연결하기"),
-                dict(kind="command", title="ChatGPT 앱의 등록 명령 사용", sub="앱에 들어 있는 codex 명령으로 등록합니다.", button="진행"),
-                dict(kind="values", title="앱 안에서 서버 추가", sub="설정 > MCP 서버 > 서버 추가에 넣을 값을 복사합니다.", button="값 보기"),
-                dict(kind="manual", title="직접 편집 안내", sub="config.toml 끝에 붙여 넣을 내용을 복사합니다.", button="안내 보기")]
-    return [dict(kind="cli", title="Claude Code 명령으로 등록", sub="claude mcp add 명령을 실행합니다.", button="연결하기"),
+        return [dict(kind="toml", title="설정 파일에 연결 추가", sub="ChatGPT 앱의 설정 파일에 업무 비서 항목만 추가합니다. 기존 설정은 백업하고 유지합니다.", button="연결하기"),
+                dict(kind="command", title="ChatGPT 앱의 등록 기능 사용", sub="ChatGPT 앱에 들어 있는 등록 기능으로 연결합니다.", button="진행"),
+                dict(kind="values", title="앱 설정 화면에서 직접 추가", sub="ChatGPT 앱 설정에서 연결을 직접 추가할 때 넣을 값을 복사합니다.", button="값 보기"),
+                dict(kind="manual", title="직접 편집 안내", sub="ChatGPT 앱의 설정 파일 끝에 붙여 넣을 내용을 복사합니다.", button="안내 보기")]
+    return [dict(kind="cli", title="Claude Code에 자동 등록", sub="Claude Code에 업무 비서를 등록합니다.", button="연결하기"),
             dict(kind="manual", title="직접 명령 안내", sub="터미널에 붙여 넣을 명령을 복사합니다.", button="안내 보기")]
 
 
 def _install_reason(result: Any) -> str:
+    """What happened, in plain words; the exit code is :func:`_install_detail` (folded under "자세히")."""
     if result is None:
-        return "예상하지 못한 오류"
+        return "예상하지 못한 문제가 생겼습니다"
     if getattr(result, "cancelled", False):
         return "취소했습니다"
     if getattr(result, "timed_out", False):
-        return "시간이 초과됐습니다"
+        return "시간이 너무 오래 걸려 중단했습니다"
     code = getattr(result, "exit_code", None)
     if code is None:
-        return getattr(result, "message_ko", "") or "실행하지 못했습니다"
+        return getattr(result, "message_ko", "") or "설치를 시작하지 못했습니다"
+    return "설치가 끝까지 진행되지 않았습니다"
+
+
+def _install_detail(result: Any) -> str:
+    if result is None:
+        return ""
+    code = getattr(result, "exit_code", None)
+    if code is None:
+        return ""
     shown = f"0x{code & 0xFFFFFFFF:X}" if code < 0 or code > 255 else str(code)
-    return f"오류 코드 {shown}"
+    return f"설치 프로그램 오류 코드 {shown}"
 
 
 class AgentSetupWizard(QDialog):
@@ -1413,8 +1472,7 @@ class AgentSetupWizard(QDialog):
         self.setWindowTitle(f"{SHORT_TITLES[target]} 연결")
         self.setModal(False)
         self.setStyleSheet(STYLE)
-        self.resize(680, 640)
-        self.setMinimumWidth(520)
+        fit_to_available(self, 680, 640)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(18, 16, 18, 14)
@@ -1470,6 +1528,14 @@ class AgentSetupWizard(QDialog):
             self.start()
 
     # ------------------------------------------------------------------ helpers
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        fit_to_available(self)  # the screen it opens on may be smaller than the one it was built for
+        area = window_fit.available_size(self)
+        top_left = self.pos()
+        if window_fit.AVAILABLE_OVERRIDE is None and top_left.y() + self.height() > area.height() + 8:
+            self.move(QPoint(top_left.x(), 0))
+
     def _log(self, event: str, ok: bool | None, detail: str = "") -> None:
         self.backend.log(f"wizard:{self.target}:{event}", ok, detail)
 
@@ -1554,11 +1620,12 @@ class AgentSetupWizard(QDialog):
             if det is not None and not det.winget:
                 for i, spec in enumerate(self.install_specs):
                     if spec["kind"] == "auto" and (spec["step"] == 1 or self.target == CODEX):
-                        self.install_rows[i].set_state("failed", "winget이 없는 PC입니다")
+                        self.install_rows[i].set_state("failed", "이 PC에서는 자동 설치를 쓸 수 없습니다",
+                                                       detail="Windows 패키지 관리자(winget)를 찾지 못했습니다")
                         self._install_cursor = max(self._install_cursor, i + 1)
             self._refresh_install_rows()
             self.install_hint.setText(f"{SHORT_TITLES[self.target]} 앱이 아직 설치되어 있지 않습니다. 자동으로 설치합니다."
-                                      if self._install_cursor == 0 else "자동 설치(winget)를 쓸 수 없어 다음 방법으로 이어서 설치합니다.")
+                                      if self._install_cursor == 0 else "자동 설치를 쓸 수 없어 다음 방법으로 이어서 설치합니다.")
             if self._install_cursor == 0:
                 self._run_install(0)
         self.poll_timer.start()
@@ -1628,15 +1695,16 @@ class AgentSetupWizard(QDialog):
             self._log(f"install_{self.install_specs[index]['step']}", True, "ok")
             self._run(self.backend.detect, lambda det, err: self._after_install_detect(index, det, err))
             return
-        reason = _install_reason(result) if error is None else f"예상하지 못한 오류 ({type(error).__name__})"
-        self._log(f"install_{self.install_specs[index]['step']}", False, reason)
-        self._install_failed(index, reason)
+        reason = _install_reason(result) if error is None else "예상하지 못한 문제가 생겼습니다"
+        detail = _install_detail(result) if error is None else f"{type(error).__name__}: {error}"
+        self._log(f"install_{self.install_specs[index]['step']}", False, f"{reason} | {detail}" if detail else reason)
+        self._install_failed(index, reason, detail)
 
-    def _install_failed(self, index: int, reason: str) -> None:
-        self.install_rows[index].set_state("failed", reason)
+    def _install_failed(self, index: int, reason: str, detail: str = "") -> None:
+        self.install_rows[index].set_state("failed", reason, detail=detail)
         self._install_cursor = max(self._install_cursor, index + 1)
         self._install_cursor = min(self._install_cursor, len(self.install_rows) - 1)
-        self.install_hint.setText(f"{self.install_specs[index]['title']}이(가) 끝나지 않았습니다 · {reason}. 다음 방법으로 이어서 설치할게요.")
+        self.install_hint.setText(f"{self.install_specs[index]['title']} 방법으로는 설치하지 못했습니다. 다음 방법으로 이어서 설치할게요.")
         self._refresh_install_rows()
 
     def _after_install_detect(self, index: int, det: Any, error: BaseException | None) -> None:
@@ -1647,7 +1715,7 @@ class AgentSetupWizard(QDialog):
             self.done_steps.add(STEP_INSTALL)
             self._advance_after_install()
         else:
-            self._install_failed(index, "설치 뒤에도 앱의 실행 파일을 찾지 못했습니다")
+            self._install_failed(index, "설치는 끝났지만 앱을 찾지 못했습니다", "설치 뒤에도 앱의 실행 파일을 찾지 못했습니다")
 
     def cancel_install(self) -> None:
         self._cancel.set()
@@ -1734,10 +1802,10 @@ class AgentSetupWizard(QDialog):
             panel = QFrame()
             panel.setObjectName("acPanel")
             pl = QVBoxLayout(panel)
-            pl.addWidget(_label("AI가 바꿀 때 (ChatGPT(Codex) 등록에 적용)", "acMuted"))
+            pl.addWidget(_label(APPROVAL_TITLE, "acMuted"))
             arow = QHBoxLayout()
-            self.wiz_approve = QPushButton("묻지 않고 실행 (되돌리기 가능)")
-            self.wiz_prompt = QPushButton("매번 확인")
+            self.wiz_approve = QPushButton(APPROVE_TEXT)
+            self.wiz_prompt = QPushButton(PROMPT_TEXT)
             self.wiz_group = QButtonGroup(self)
             for value, widget, name in (("approve", self.wiz_approve, "wizApprove"), ("prompt", self.wiz_prompt, "wizPrompt")):
                 widget.setObjectName(name)
@@ -1753,7 +1821,7 @@ class AgentSetupWizard(QDialog):
         self.lost_box.setObjectName("acPanel")
         ll = QVBoxLayout(self.lost_box)
         self.lost_label = _label(CODEX_LOST_NOTE + ". 앱이 실행 중일 때 설정 파일을 다시 쓰면 이런 일이 생깁니다. "
-                                 "앱을 완전히 닫은 뒤 다시 등록하거나, 앱 안에서 직접 서버를 추가하세요.", "acWarn")
+                                 "앱을 완전히 닫은 뒤 다시 등록하거나, 앱 설정 화면에서 직접 추가하세요.", "acWarn")
         ll.addWidget(self.lost_label)
         lrow = QHBoxLayout()
         self.lost_retry = button("ChatGPT 앱 종료 후 다시 등록", self._codex_lost_retry, True)
@@ -1786,8 +1854,9 @@ class AgentSetupWizard(QDialog):
         if self.target != CODEX:
             return
         current = self._approval()
-        for value, widget in (("approve", self.wiz_approve), ("prompt", self.wiz_prompt)):
+        for value, widget, text in (("approve", self.wiz_approve, APPROVE_TEXT), ("prompt", self.wiz_prompt, PROMPT_TEXT)):
             widget.setChecked(value == current)
+            widget.setText(("✓ " if value == current else "") + text)
             _set_prop(widget, "primary", value == current)
 
     def _wizard_set_approval(self, value: str) -> None:
@@ -1841,12 +1910,12 @@ class AgentSetupWizard(QDialog):
             row.set_state(state, row.reason.text(), primary=(i == self._register_cursor), enabled=not self._register_busy,
                           label=None)
 
-    def _register_failed(self, index: int, reason: str) -> None:
+    def _register_failed(self, index: int, reason: str, detail: str = "") -> None:
         self._register_busy = False
-        self.register_rows[index].set_state("failed", reason)
+        self.register_rows[index].set_state("failed", reason, detail=detail)
         self._register_cursor = min(max(self._register_cursor, index + 1), len(self.register_rows) - 1)
         self._say("")
-        self.register_hint.setText(f"{self.register_specs[index]['title']}에 실패했습니다 · {reason}. 다음 방법으로 이어서 해 볼게요.")
+        self.register_hint.setText(f"{self.register_specs[index]['title']} 방법으로는 연결하지 못했습니다. 다음 방법으로 이어서 해 볼게요.")
         self._refresh_register_rows()
 
     def _register_action(self, index: int) -> None:
@@ -1883,9 +1952,10 @@ class AgentSetupWizard(QDialog):
         self._say("")
         if error is not None or result is None:
             self._log(f"register_{self.register_specs[index]['kind']}", False, f"{type(error).__name__}" if error else "no result")
-            self._register_failed(index, "예상하지 못한 오류")
+            self._register_failed(index, "예상하지 못한 문제가 생겼습니다", f"{type(error).__name__}: {error}" if error else "")
         elif not result.ok:
-            self._register_failed(index, result.message_ko or "등록하지 못했습니다")
+            shown = result.detail if result.detail and result.detail != result.message_ko else ""
+            self._register_failed(index, result.message_ko or "등록하지 못했습니다", shown)
         else:
             self._changed = True
             self.register_rows[index].set_state("done")
@@ -2082,25 +2152,35 @@ class AgentSetupWizard(QDialog):
         guide = self.backend.manual(self.target, self._approval())
         self.register_rows[index].set_state("opened", primary=True)
         opened = self.backend.open_url(reg.CODEX_SETTINGS_URL) if self.target == CODEX else False
-        intro = "ChatGPT 앱의 설정 > MCP 서버 > 서버 추가에 아래 값을 넣으세요."
+        intro = "ChatGPT 앱 설정에서 연결을 직접 추가하는 방법입니다. 아래 값을 복사해 넣으세요."
         if opened:
-            intro = "ChatGPT 앱의 설정 화면을 열었습니다. " + intro + " (열린 화면에 MCP 서버 항목이 없으면 설정 목록에서 직접 찾아 주세요.)"
-        self._show_guide("앱 안에서 서버 추가", intro, values=guide.values, folder=None)
+            intro = "ChatGPT 앱의 설정 화면을 열었습니다. 아래 값을 복사해 넣으세요."
+        self._show_guide("앱 설정 화면에서 직접 추가", intro, values=guide.values, folder=None, detail=CODEX_SETTINGS_PATH_NOTE)
         self._log("manual_values", True, f"settings link {'opened' if opened else 'not opened'}")
         self._refresh_register_rows()
 
     def _show_manual(self, index: int) -> None:
         guide = self.backend.manual(self.target, self._approval())
         self.register_rows[index].set_state("opened", primary=True)
-        self._show_guide("직접 편집", guide.message_ko, text=guide.text, values=None, folder=guide.folder or None)
+        self._show_guide("직접 편집", guide.message_ko, text=guide.text, values=None, folder=guide.folder or None,
+                         detail=CODEX_SETTINGS_PATH_NOTE if self.target == CODEX else None)
         self._log("manual_text", True, "")
         self._refresh_register_rows()
 
     def _show_guide(self, title: str, intro: str, *, text: str | None = None, values: dict[str, str] | None = None,
-                    folder: str | None = None) -> None:
+                    folder: str | None = None, detail: str | None = None) -> None:
         _clear_layout(self.guide_layout)
         self.guide_layout.addWidget(_label(title, "acTitle"))
         self.guide_layout.addWidget(_label(intro, "acMuted"))
+        if detail:
+            more = QPushButton("자세히")
+            more.setObjectName("acLink")
+            more.setCheckable(True)
+            body = _label(detail, "acMuted")
+            body.hide()
+            more.toggled.connect(lambda on, b=body, m=more: (b.setVisible(on), m.setText("자세히 접기" if on else "자세히")))
+            self.guide_layout.addWidget(more, 0, Qt.AlignLeft)
+            self.guide_layout.addWidget(body)
         for key, value in (values or {}).items():
             row = QHBoxLayout()
             row.addWidget(_label(key, "acMuted", wrap=False))
@@ -2113,7 +2193,9 @@ class AgentSetupWizard(QDialog):
             box = QPlainTextEdit(text)
             box.setObjectName("acCode")
             box.setReadOnly(True)
-            box.setMaximumHeight(120)
+            lines = text.count("\n") + 1
+            box.setFixedHeight(16 + 17 * lines)  # fits its text: the page's own scroll bar is the only one
+            box.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             self.guide_layout.addWidget(box)
             row = QHBoxLayout()
             row.addWidget(copy_button(text, "전체 복사"))
@@ -2141,7 +2223,7 @@ class AgentSetupWizard(QDialog):
         page, layout = self._page()
         self.verify_hint = _label("", "acHint")
         layout.addWidget(self.verify_hint)
-        self.self_row = _AltRow(0, "업무 비서 자체 점검", "AI 없이 업무 비서 서버를 직접 띄워 도구 목록을 확인합니다.", "다시 점검")
+        self.self_row = _AltRow(0, "업무 비서 자체 점검", "AI 앱 없이 업무 비서만 따로 실행해 정상인지 확인합니다.", "다시 점검")
         self.self_row.clicked.connect(lambda _i: self._run_self_check())
         layout.addWidget(self.self_row)
         self.self_detail = _label("", "acMuted")
@@ -2632,7 +2714,7 @@ def render_snapshots(out_dir: str | os.PathLike, widths: tuple[int, ...] = (0, 7
             det = make_detection(codex=dict(installed=True, logged_in=True))
             wizard = AgentSetupWizard(store, CODEX, backend=PreviewBackend(det), runner=InlineRunner(), detection=det)
             wizard.register_rows[0].set_state("failed", "설정 파일을 읽을 수 없습니다")
-            wizard.register_rows[1].set_state("failed", "등록 명령이 실패했습니다(종료 코드 1)")
+            wizard.register_rows[1].set_state("failed", "ChatGPT 앱의 자동 등록이 끝나지 않았습니다", detail="종료 코드 1")
             wizard._register_cursor = 2
             wizard._register_action(3)
             wizard._refresh_register_rows()

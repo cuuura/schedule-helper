@@ -3,13 +3,14 @@ from datetime import datetime, timedelta, timezone
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
+    QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox,
     QTabBar, QVBoxLayout, QWidget,
 )
 
 from .display_text import record_time
 from .qt_details import source_view
 from .qt_common import button, heading
+from .qt_list_menu import INBOX_MENU_NAME, ListMenuController
 from .qt_work_list import WorkListDelegate
 
 _KST = timezone(timedelta(hours=9))
@@ -46,6 +47,9 @@ class MaterialsInbox(QWidget):
         self.rows.setItemDelegate(WorkListDelegate(self.rows))
         self.rows.setUniformItemSizes(True)
         self.rows.itemActivated.connect(self.activate_source)
+        self.menu_controller = ListMenuController(
+            self.rows, lambda ident, view: self.build_menu(ident),
+            lambda index: index.data(Qt.ItemDataRole.UserRole))
         layout.addWidget(self.rows, 1)
         self.empty = QLabel()
         self.empty.setObjectName("muted")
@@ -160,6 +164,35 @@ class MaterialsInbox(QWidget):
     def process_selected(self):
         if self.process.isEnabled():
             self.process_source(self.selected_id())
+
+    def dismiss_selected(self):
+        ident = self.selected_id()
+        if ident is None or self.filters.currentIndex() != 0:
+            return
+        if QMessageBox.question(self, "처리 제외", "이 자료를 처리 대기열에서 제외할까요?") == QMessageBox.StandardButton.Yes:
+            self.store.dismiss_source(ident)
+            self.changed()
+
+    def build_menu(self, ident):
+        """Right-click menu of the row: the same actions as the buttons below the list (the row is selected first)."""
+        self.sync_actions()
+        menu = QMenu(self.rows)
+        menu.setObjectName(INBOX_MENU_NAME)
+        menu.setAccessibleName("자료 메뉴")
+        view = menu.addAction("원본 보기", self.view_selected)
+        view.setObjectName("inbox.menu.view")
+        if self.filters.currentIndex() == 1:
+            menu.addSeparator()
+            menu.addAction("제외 취소", self.restore_selected).setObjectName("inbox.menu.restore")
+            menu.addAction("영구 삭제…", self.purge_selected).setObjectName("inbox.menu.purge")
+            menu.setDefaultAction(view)
+        else:
+            opener = menu.addAction("처리 화면 열기 (직접 등록)", self.process_selected)
+            opener.setObjectName("inbox.menu.process")
+            menu.addSeparator()
+            menu.addAction("처리 제외", self.dismiss_selected).setObjectName("inbox.menu.dismiss")
+            menu.setDefaultAction(opener)
+        return menu
 
     def restore_selected(self):
         ident = self.selected_id()

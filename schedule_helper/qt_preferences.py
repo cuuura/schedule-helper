@@ -271,7 +271,7 @@ class PreferencesPanel(QWidget):
             self.danger_card = QGroupBox("위험 영역")
             self.danger_card.setObjectName("settingsDanger")
             danger = QVBoxLayout(self.danger_card)
-            hint = QLabel("업무 데이터를 모두 지웁니다. 확인함에서 한 번 더 승인해야 실행됩니다. 자료를 보내지 않으며 구독 사용량도 쓰지 않습니다.")
+            hint = QLabel("업무 데이터를 모두 지웁니다. 확인함에서 한 번 더 승인해야 실행됩니다. 자료를 보내지 않습니다.")
             hint.setObjectName("presetHint")
             hint.setWordWrap(True)
             danger.addWidget(hint)

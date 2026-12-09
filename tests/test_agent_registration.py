@@ -374,7 +374,7 @@ class SubprocessTests(Isolated):
         with mock.patch.object(ar, "_run", return_value=ar.RunResult(None, timed_out=True)):
             result = ar.register_codex_command(codex_exe=exe, config=self.toml_path, command_args=ENTRY)
         self.assertFalse(result.ok)
-        self.assertIn("시간 초과", result.message_ko)
+        self.assertIn("끝나지 않았습니다", result.message_ko)
 
     def test_codex_command_then_approval_edit(self):
         exe = self.root / "codex.exe"
