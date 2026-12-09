@@ -219,3 +219,5 @@ class SettingsFooter(QWidget):
         else:
             self.line.clear()
             self.undo_button.hide()
+        # Nothing to report and no reset on this page (e.g. AI 연결): the footer would only take space from the page.
+        self.setVisible(self.reset_button is not None or change is not None or undone is not None)

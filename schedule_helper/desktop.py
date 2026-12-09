@@ -440,11 +440,14 @@ class Workspace(QMainWindow):
             self.agent_page.summary_changed.connect(lambda _summary: self._refresh_settings_status())
         if hasattr(self.agent_page, "connection_changed"):
             self.agent_page.connection_changed.connect(lambda: self.refresh_agent_chip())
-        ai_options = QWidget()
-        ai_layout = QVBoxLayout(ai_options)
-        ai_layout.addWidget(self.agent_page)
-        ai_layout.addStretch()
-        self.ai_page = add_page("ai", scrolled(ai_options))
+        if isinstance(self.agent_page, QLabel):  # the placeholder: a short text at the top of a scrollable page
+            ai_options = QWidget()
+            ai_layout = QVBoxLayout(ai_options)
+            ai_layout.addWidget(self.agent_page)
+            ai_layout.addStretch()
+            self.ai_page = add_page("ai", scrolled(ai_options))
+        else:  # the connection page scrolls by itself: wrapping it again left it at its hint height above an empty band
+            self.ai_page = add_page("ai", self.agent_page)
         from .qt_backup_settings import BackupSettings
         self.backup_settings = BackupSettings(store, self.backup_guard, self.refresh, adopt_restored=adopt_restored,
                                               log=self.settings_log)

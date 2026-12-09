@@ -82,6 +82,13 @@ class SettingsCategoryTests(unittest.TestCase):
             self.assertEqual([k for k in SETTINGS_CATEGORIES
                               if window.findChild(QPushButton, f"settingsCat.{k}").isChecked()], [key])
 
+    def test_ai_connection_page_fills_its_page_without_a_second_scroll_or_an_empty_footer(self):
+        """RC56: the self-scrolling connection page sat in another scroll area above a stretch (empty band, early scroll)."""
+        window = self.open_window()
+        page = window.settings_pages["ai"]
+        self.assertIs(page.layout().itemAt(0).widget(), window.agent_page)
+        self.assertFalse(page.footer.isVisibleTo(page))  # nothing to undo and no reset on this page
+
     def test_status_lines_follow_the_saved_state_and_never_claim_unverified_connections(self):
         window = self.open_window()
         status = {key: window.settings_bar.buttons[key].status_label.text() for key in SETTINGS_CATEGORIES}
