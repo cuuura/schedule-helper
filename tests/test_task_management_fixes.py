@@ -586,7 +586,7 @@ class RecordsTests(QtCase):
         self.edit(ident, title="화면2")
         _, panel = self.records(HISTORY)
         cells = [(panel.records.item(row, 3).text(), panel.records.item(row, 3).toolTip()) for row in range(panel.records.rowCount())]
-        self.assertEqual(cells[0], ("복구…", "복구…"))
+        self.assertEqual(cells[0], ("복원…", "복원…"))
         self.assertEqual(cells[1][0], "되돌릴 수 없음")
         self.assertIn("이후 변경", cells[1][1])
         panel.records.setCurrentCell(1, 0)
@@ -599,7 +599,7 @@ class RecordsTests(QtCase):
             panel._open_record()
         self.assertEqual(self.row(ident)["title"], "화면1")
         cells = [panel.records.item(row, 3).text() for row in range(panel.records.rowCount())]
-        self.assertEqual(cells[:3], ["처리됨", "처리됨", "복구…"])
+        self.assertEqual(cells[:3], ["처리됨", "처리됨", "복원…"])
 
     def test_tm15_archive_row_menu_offers_permanent_delete_through_the_confirmation(self):
         ident = self.store.add_manual("영구 삭제 대상")

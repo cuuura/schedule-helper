@@ -396,7 +396,7 @@ class InputAttachFixesTests(unittest.TestCase):
         dialog = self.quick()
         self.attach(dialog, path)
         self.assertIn("재분석 지점", dialog.message.text())
-        self.assertIn("설정 › 백업·복구의 원본 보관을 '복사'로 바꾸면 추가할 수 있습니다", dialog.message.text())
+        self.assertIn("설정 › 백업·복원의 원본 보관을 '복사'로 바꾸면 추가할 수 있습니다", dialog.message.text())
         self.assertEqual(self.store.get_setting("source_retention"), "path")
 
     # IA-13 / IA-14 ---------------------------------------------------------------------------------------------

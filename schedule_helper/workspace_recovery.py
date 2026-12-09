@@ -57,7 +57,7 @@ def startup_recovery_details(error, default, legacy, *, explicit=None, attempted
         "\n".join(paths),
         "\n".join([f"원인  {error}", *(f"복원에 사용할 수 있는 백업 후보  {path}" for path in candidates)]),
         "앱을 모두 종료하고 표시된 원본·백업을 보존하세요. 업데이트 전 마지막으로 사용한 "
-        "Python 포터블 버전을 별도 폴더에 풀어 복구 사본을 --db 옵션으로 여세요. "
+        "Python 포터블 버전을 별도 폴더에 풀어 복원 사본을 --db 옵션으로 여세요. "
         "업데이트 전 파일에는 그 파일을 마지막으로 사용한 버전을 선택하세요.",
         f"Python 배포 목록  {RELEASES}\n이전 1.0 후보 RC5  {LAST_LEGACY_RELEASE}\n"
         f"0.8.5 배포 파일  {LEGACY_UPGRADE_FIXTURE}",

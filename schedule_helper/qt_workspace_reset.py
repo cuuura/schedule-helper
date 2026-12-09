@@ -44,17 +44,17 @@ class WorkspaceResetDialog(QDialog):
         self.exit_notice.setWordWrap(True)
         layout.addWidget(self.exit_notice)
 
-        self.path_details = QPlainTextEdit(f"작업공간 · {workspace}\n복구 사본 폴더 · {backup_folder}")
-        self.path_details.setAccessibleName("작업공간과 복구 사본 경로")
+        self.path_details = QPlainTextEdit(f"작업공간 · {workspace}\n복원 사본 폴더 · {backup_folder}")
+        self.path_details.setAccessibleName("작업공간과 복원 사본 경로")
         self.path_details.setReadOnly(True)
         self.path_details.setTabChangesFocus(True)
         self.path_details.setFixedHeight(100)
         self.path_details.hide()
         layout.addWidget(self.path_details)
 
-        self.skip_backup = QCheckBox("복구 사본도 만들지 않기")
+        self.skip_backup = QCheckBox("복원 사본도 만들지 않기")
         self.skip_backup.setObjectName("reset.skipBackup")
-        self.skip_backup.setToolTip("고르면 백업 폴더에 복구 사본을 남기지 않습니다. 한 번 더 확인합니다.")
+        self.skip_backup.setToolTip("고르면 백업 폴더에 복원 사본을 남기지 않습니다. 한 번 더 확인합니다.")
         layout.addWidget(self.skip_backup)
 
         self.path_toggle = QPushButton("경로 자세히 보기")

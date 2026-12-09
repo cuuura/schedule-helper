@@ -301,7 +301,7 @@ class ResetTests(Base):
         self.assertEqual(dialog.warning.text(), "되돌릴 수 없는 작업입니다")
         self.assertIn("업무 3건", dialog.count_table.text())
         self.assertFalse(dialog.skip_backup.isChecked())
-        self.assertEqual(dialog.skip_backup.text(), "복구 사본도 만들지 않기")
+        self.assertEqual(dialog.skip_backup.text(), "복원 사본도 만들지 않기")
 
 
 class FirstRunTests(Base):

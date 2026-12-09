@@ -485,7 +485,7 @@ function Open-WorkspaceReset($Window, $Row) {
     $content = ($dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any) | ForEach-Object {
         if (-not $_.Current.IsOffscreen) { $_.Current.Name }
     }) -join "`n"
-    foreach ($fragment in @('원본 사본', '업무 이력', '반복', '습관', '사용자 설정', '업무 구분', '연결 경로의 원래 파일', '30일', '복구', '종료')) {
+    foreach ($fragment in @('원본 사본', '업무 이력', '반복', '습관', '사용자 설정', '업무 구분', '연결 경로의 원래 파일', '30일', '복원', '종료')) {
         if ($content.IndexOf($fragment, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
             throw "Reset confirmation did not show [$fragment]"
         }

@@ -1,4 +1,4 @@
-"""PHASE 4 (SN-20, SN-24): backup and restore live in the 백업·복구 settings category and share one job guard."""
+"""PHASE 4 (SN-20, SN-24): backup and restore live in the 백업·복원 settings category and share one job guard."""
 import os
 import re
 import sqlite3
@@ -74,7 +74,7 @@ class BackupSettingsTests(unittest.TestCase):
         window = self.open_window()
         self.assertEqual(SETTINGS_CATEGORIES, ("general", "categories", "habits", "ai", "backup", "troubleshoot"))
         self.assertEqual(window.settings_bar.keys, SETTINGS_CATEGORIES)
-        self.assertEqual(self.find(window, "settingsCat.backup", QPushButton).text(), "백업·복구")
+        self.assertEqual(self.find(window, "settingsCat.backup", QPushButton).text(), "백업·복원")
         self.assertEqual(settings_category(window), "backup")
         self.assertIs(window.settings_page.currentWidget(), window.settings_pages["backup"])
         for name in ("backup.automatic", "backup.todayBackup", "backup.save", "backup.restore", "backup.extraChoose",
@@ -88,7 +88,7 @@ class BackupSettingsTests(unittest.TestCase):
         self.assertFalse(hasattr(window.preferences_panel, "backup_card"))
         show_settings_category(window, "troubleshoot")
         self.assertEqual([w for w in window.settings_pages["troubleshoot"].findChildren(QWidget)
-                          if w.accessibleName() == "백업·복구"], [])
+                          if w.accessibleName() == "백업·복원"], [])
         for old in ("업무 보관…", "백업 저장…"):
             self.assertFalse(any(b.text() == old for b in window.plan_panel.findChildren(QPushButton)
                                  if "backup" in b.objectName()))
@@ -384,7 +384,7 @@ class BackupSettingsTests(unittest.TestCase):
         self.assertEqual(offenders, [])
         readme = (root / "README.md").read_text(encoding="utf-8")
         self.assertFalse("보관·백업" in readme)
-        self.assertIn("설정 → 백업·복구", readme)
+        self.assertIn("설정 → 백업·복원", readme)
 
 
 if __name__ == "__main__":

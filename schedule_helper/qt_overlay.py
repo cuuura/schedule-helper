@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import sys
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from ctypes import wintypes
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QPoint, 
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QCursor, QIcon, QKeySequence, QPainter, QPen, QPixmap,
                            QPolygonF, QShortcut)
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication,
     QFrame,
     QHBoxLayout,
@@ -50,6 +52,8 @@ _EDGE_UNFOLD_DELAY = 0.35  # seconds the pointer must stay outside that area bef
 _ADJUST_HINT = "방향키로 이동 · Enter 확정 · Esc 취소"
 _ADJUST_STEP, _ADJUST_FINE_STEP, _ADJUST_EDGE_MARGIN = 10, 1, DEFAULT_OFFSET[0]
 _SNAP_DISTANCE = 12  # logical px from a work-area edge inside which a dragged panel sticks to it
+_WAKE_DELAY = 0.4  # seconds the pointer must rest on one card before it wakes (input is accepted over that card only)
+_HIDDEN_KEY = "panel.hiddenTasks"  # {task id: first day the task is shown again (ISO date)}
 _DRAG_HINT = "헤더를 끌어 패널을 옮길 수 있습니다. 키보드는 ≡ 메뉴의 패널 위치를 사용하세요."
 # Status labels the "마감 … · 오늘/내일" date line already says.
 _DATE_LINE_STATUSES = {"할 일", "마감 초과", "알림 도달", "24시간 이내", "기다리는 중", "오늘 마감", "내일 마감"}
@@ -83,6 +87,8 @@ QFrame#taskCard { background: #ffffff; border: 1px solid #dce4ee; border-left: 3
 QFrame#taskCard[tone="late"] { background: #fff6f4; border-color: #ecd0ce; border-left: 3px solid #ad3c33; }
 QFrame#taskCard[tone="soon"] { background: #fffbf1; border-color: #eddfc1; border-left: 3px solid #b87122; }
 QFrame#taskCard[tone="waiting"] { border-left-color: #899caf; }
+QFrame#taskCard[awake="true"] { background: #eaf3ff; border: 2px solid #245c97; border-left: 4px solid #245c97; }
+QWidget#overlayWake { background: transparent; }
 QLabel#taskTitle { color: #172b43; font-size: 13px; font-weight: 700; }
 QLabel#taskMeta { color: #245c97; font-size: 11px; font-weight: 650; }
 QLabel#taskMeta[tone="late"] { color: #962e28; }
@@ -153,6 +159,57 @@ class _CompleteCheck(QCheckBox):
             painter.setPen(QPen(QColor("#ffffff"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPolyline(QPolygonF([QPointF(6.5, 11.5), QPointF(9.5, 14.5), QPointF(15.5, 7.5)]))
+
+
+class _WakeWindow(QWidget):
+    """The awake panel card: a small window over exactly one card. The panel body stays click-through; only this
+    window takes the mouse, and it never takes the keyboard (no activation, no focus). Hiding it is the whole of
+    "back to click-through"."""
+
+    left = Signal()
+    clicked = Signal()
+    double_clicked = Signal()
+    menu_requested = Signal(QPoint)
+
+    def __init__(self, card: QFrame, task_id: Any) -> None:
+        super().__init__(None, _TOOL_FLAGS | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.task_id = task_id
+        self.setObjectName("overlayWake")
+        self.setAccessibleName("업무 카드 · 조작 가능")
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setStyleSheet(_STYLE)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(card)
+        self._click = QTimer(self)  # a single click waits out the double-click interval
+        self._click.setSingleShot(True)
+        self._click.timeout.connect(self.clicked.emit)
+        self._second = False  # the release that ends a double click is not a click
+
+    def mousePressEvent(self, event) -> None:
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self._second:
+            self._second = False
+            return
+        self._click.start(QApplication.doubleClickInterval())
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._click.stop()
+            self._second = True
+            self.double_clicked.emit()
+
+    def contextMenuEvent(self, event) -> None:
+        self._click.stop()
+        self.menu_requested.emit(event.globalPos())
+        event.accept()
+
+    def leaveEvent(self, event) -> None:
+        self.left.emit()
 
 
 def _visual_state(widget: QWidget, name: str, value: bool) -> None:
@@ -456,7 +513,9 @@ class OverlayController(QObject):
                  open_review: Callable[[], Any] | None = None, open_pending: Callable[[], Any] | None = None,
                  open_task: Callable[[int], Any] | None = None, wait_task: Callable[[int], Any] | None = None,
                  screens: Callable[[], Sequence[ScreenInfo]] | None = None,
-                 undo_task: Callable[[Any], Any] | None = None) -> None:
+                 undo_task: Callable[[Any], Any] | None = None,
+                 open_task_day: Callable[[int], Any] | None = None, open_overview: Callable[[], Any] | None = None,
+                 snooze_task: Callable[[int, str], Any] | None = None) -> None:
         app = QApplication.instance()
         if app is None:
             raise RuntimeError("Create a QApplication before the overlay.")
@@ -468,6 +527,20 @@ class OverlayController(QObject):
         self._open_task = open_task
         self._wait_task = wait_task
         self._undo_task = undo_task
+        self._open_task_day = open_task_day  # double click on an awake card: 일자별 업무 of the task's day
+        self._open_overview = open_overview  # 미완료 chip: 통합 현황
+        self._snooze_task = snooze_task  # panel menu 알림 미루기: (task id, "hour" | "morning")
+        self._wake: _WakeWindow | None = None  # the awake card (None: the whole panel is click-through)
+        self._wake_hwnd = 0
+        self._wake_candidate: tuple[Any, float] | None = None  # (task id, when the pointer came onto its card)
+        self._cards_by_id: dict[Any, QFrame] = {}
+        self._card_args: dict[Any, tuple] = {}
+        self._menu_open = False  # a panel card menu is running its own event loop
+        self._redraw_waiting = False
+        self._hidden_memory: dict[str, str] = {}
+        self._hidden_count = 0
+        self._last_tasks: list[Mapping[str, Any]] = []
+        self._chip_down = False
         self._done_rows: list[dict[str, Any]] = []  # 완료함 rows with 되돌리기, shown for a few seconds
         self._windows = _WindowsInput() if sys.platform == "win32" else None
         self._appbar = WindowsAppBar(self._windows.win) if self._windows else None
@@ -557,6 +630,7 @@ class OverlayController(QObject):
         head.addWidget(self._heading, 1)
         self._count = _text("미완료 0", "countChip")
         self._count.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)  # presses reach the header
+        self._count.setToolTip("미완료 업무 · 누르면 통합 현황을 엽니다")
         head.addWidget(self._count)
         self.header.setAccessibleDescription(_DRAG_HINT)
         self.header.installEventFilter(self)
@@ -585,6 +659,7 @@ class OverlayController(QObject):
         self._card_layout.setSpacing(5)
         self._card_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         scroll.setWidget(self._cards)
+        self._scroll = scroll
         layout.addWidget(scroll, 1)
         footer = QWidget()
         footer.setObjectName("overlayFooter")
@@ -603,6 +678,10 @@ class OverlayController(QObject):
         self._recovery_button.hide()
         actions.addWidget(self._recovery_button)
         footer_layout.addLayout(actions)
+        self._hidden_button = _button("숨긴 업무 0건 · 다시 보기", "footerAction", self.show_hidden)
+        self._hidden_button.setAccessibleName("숨긴 업무 다시 보기")
+        self._hidden_button.hide()
+        footer_layout.addWidget(self._hidden_button)
         queues = QHBoxLayout()
         queues.setSpacing(5)
         self._queue_buttons = {}
@@ -723,6 +802,7 @@ class OverlayController(QObject):
                    for window in self._workspace_windows(active))
 
     def hide(self) -> None:
+        self._sleep_card()
         self._end_drag(commit=False)
         self._leave_edit(True)
         if self._appbar:
@@ -1101,6 +1181,10 @@ class OverlayController(QObject):
         dashboard = menu.addAction("대시보드 열기")
         dashboard.setObjectName("overlay.menu.dashboard")
         dashboard.triggered.connect(lambda _checked=False: self._visit_dashboard())
+        if self._hidden_count:
+            shown = menu.addAction(f"숨긴 업무 {self._hidden_count}건 · 다시 보기")
+            shown.setObjectName("overlay.menu.showHidden")
+            shown.triggered.connect(lambda _checked=False: self.show_hidden())
         position = menu.addMenu("패널 위치")
         position.setObjectName("overlay.menu.position")
         self.fill_position_menu(position)
@@ -1203,7 +1287,7 @@ class OverlayController(QObject):
     def _passive_window(self, hwnd: int) -> bool:
         # winId() can create a window and synchronously dispatch another native
         # event. Only compare cached handles inside the application-wide filter.
-        return bool(hwnd) and (hwnd == self._hotkey_window or hwnd == self._alert_hwnd
+        return bool(hwnd) and (hwnd == self._hotkey_window or hwnd == self._alert_hwnd or hwnd == self._wake_hwnd
                                or (not self._editing and hwnd == self._body_hwnd))
 
     def _restore_if_taken(self, prior: int) -> None:
@@ -1216,6 +1300,8 @@ class OverlayController(QObject):
         self.body.setWindowOpacity(min(normal, 1 - self._preferences.hover_transparency / 100) if dim else normal)
 
     def _set_input(self, editing: bool) -> None:
+        if editing:
+            self._sleep_card()  # in 조작 모드 every card is live already
         for widget in (self.header, self.body):
             _visual_state(widget, "editing", editing)
         self.body.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not editing)
@@ -1232,6 +1318,7 @@ class OverlayController(QObject):
                 self.body.show()
         self._quick_button.setEnabled(editing)
         self._recovery_button.setEnabled(editing)
+        self._hidden_button.setEnabled(editing)
         self._layout_handles()
 
     def _poll_pointer(self) -> None:
@@ -1249,6 +1336,7 @@ class OverlayController(QObject):
         should_show = not self._edge_folded
         if self._overlaps_workspace(should_show):
             self._leave_edit(False, refresh=False)
+            self._sleep_card()
             self.header.hide()
             self.body.hide()
             return
@@ -1266,6 +1354,152 @@ class OverlayController(QObject):
             self._set_body_opacity(hovered)
             if self._windows:
                 self._windows.style(int(self.body.winId()), passive=True, transparent=True)
+        self._update_wake(cursor)
+
+    # -- an awake card: the only part of the passive panel that takes the mouse ------------------------------------
+    def _wake_allowed(self) -> bool:
+        return (self._visible and not self._editing and self._drag is None and self._resize is None
+                and self._adjust is None and self.body.isVisible() and not self._edge_folded
+                and (self._menu_open or (QApplication.activeModalWidget() is None
+                                         and QApplication.activePopupWidget() is None)))
+
+    def _card_at(self, cursor: QPoint) -> Any:
+        viewport = self._scroll.viewport()
+        visible = QRect(viewport.mapToGlobal(QPoint(0, 0)), viewport.size())
+        if not visible.contains(cursor):
+            return None
+        for ident, card in tuple(self._cards_by_id.items()):
+            try:
+                rect = QRect(card.mapToGlobal(QPoint(0, 0)), card.size())
+            except RuntimeError:  # redrawn meanwhile
+                continue
+            if rect.intersected(visible).contains(cursor):
+                return ident
+        return None
+
+    def _update_wake(self, cursor: QPoint) -> None:
+        """Pointer polling: a card wakes after the pointer has rested on it for _WAKE_DELAY; it sleeps (the window is
+        hidden, so the pointer is over click-through glass again) the moment the pointer is off it."""
+        if not self._wake_allowed():
+            self._sleep_card()
+            return
+        if self._menu_open:
+            return  # the card's menu is open: the card stays until the menu has ended
+        if self._wake is not None:
+            if self._wake.frameGeometry().contains(cursor):
+                return
+            self._sleep_card()
+        ident = self._card_at(cursor)
+        now = self.clock()
+        if ident is None:
+            self._wake_candidate = None
+        elif self._wake_candidate is None or self._wake_candidate[0] != ident:
+            self._wake_candidate = (ident, now)
+        elif now - self._wake_candidate[1] >= _WAKE_DELAY:
+            self._wake_card(ident)
+
+    def _wake_card(self, ident: Any) -> None:
+        args, card = self._card_args.get(ident), self._cards_by_id.get(ident)
+        if args is None or card is None:
+            return
+        clone = self._task_card(*args, awake=True)
+        for control in clone.findChildren(QAbstractButton):
+            control.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the user's own application keeps the keyboard
+        window = _WakeWindow(clone, ident)
+        width = card.width()
+        window.setFixedWidth(width)
+        height = max(card.height(), window.layout().totalHeightForWidth(width))
+        window.setFixedSize(width, height)
+        viewport = self._scroll.viewport()
+        top = viewport.mapToGlobal(QPoint(0, 0)).y()
+        origin = card.mapToGlobal(QPoint(0, 0))
+        y = max(top, min(origin.y(), top + viewport.height() - height))  # the taller awake card stays inside the list
+        window.move(origin.x(), y)
+        window.left.connect(lambda: self._wake_left(window))
+        window.clicked.connect(lambda: self._wake_run(lambda: self._open_task and self._open_task(ident)))
+        window.double_clicked.connect(lambda: self._wake_run(lambda: (self._open_task_day or self._open_task or (lambda _i: None))(ident)))
+        window.menu_requested.connect(self._wake_menu)
+        self._wake, self._wake_candidate = window, None
+        window.show()
+        if self._windows:
+            self._wake_hwnd = int(window.winId())
+            self._windows.style(self._wake_hwnd, passive=True)  # WS_EX_NOACTIVATE: a click never takes the foreground
+
+    def _wake_left(self, window: _WakeWindow) -> None:
+        if window is self._wake and not self._menu_open and not window.frameGeometry().contains(QCursor.pos()):
+            self._sleep_card()
+
+    def _sleep_card(self) -> None:
+        window, self._wake = self._wake, None
+        self._wake_hwnd, self._wake_candidate = 0, None
+        if window is not None:
+            window.hide()
+            window.deleteLater()
+
+    def _wake_run(self, action: Callable[[], Any]) -> None:
+        """An awake card's click, button or menu item: the card goes back to sleep, then the action runs."""
+        self._sleep_card()
+        action()
+
+    def _wake_menu(self, point: QPoint) -> None:
+        ident = self._wake.task_id if self._wake is not None else None
+        host = self._workspace
+        if ident is None or host is None or not hasattr(host, "store"):
+            return
+        from . import qt_task_menu
+
+        menu = qt_task_menu.build_menu(host, ident, self.body)
+        if menu is None:
+            return
+        self._add_panel_items(menu, ident)
+        self._menu_open = True
+        try:
+            qt_task_menu._run(menu, point)
+        finally:
+            self._menu_open = False
+            menu.deleteLater()
+
+    def _add_panel_items(self, menu: QMenu, ident: Any) -> None:
+        menu.addSeparator()
+        snooze = menu.addMenu("알림 미루기")
+        snooze.setObjectName("panel.menu.snooze")
+        snooze.addAction("1시간 뒤", lambda: self.snooze_task(ident, "hour")).setObjectName("panel.menu.snooze.hour")
+        snooze.addAction("내일 아침", lambda: self.snooze_task(ident, "morning")).setObjectName("panel.menu.snooze.morning")
+        menu.addAction("오늘은 패널에서 숨기기", lambda: self.hide_for_today(ident)).setObjectName("panel.menu.hideToday")
+
+    def snooze_task(self, ident: Any, when: str) -> None:
+        if self._snooze_task is not None:
+            self._snooze_task(ident, when)
+
+    # -- 오늘은 패널에서 숨기기: hidden until the next day starts (KST), kept in the settings ----------------------------
+    def _hidden_map(self) -> dict[str, str]:
+        store = self._settings_store
+        raw = store.get_setting(_HIDDEN_KEY) if store is not None and hasattr(store, "get_setting") else None
+        try:
+            saved = json.loads(raw) if raw else dict(self._hidden_memory)
+        except ValueError:
+            saved = {}
+        today = self.today_source().isoformat()
+        return {str(key): str(until) for key, until in saved.items() if str(until) > today}
+
+    def _save_hidden(self, hidden: dict[str, str]) -> None:
+        self._hidden_memory = dict(hidden)
+        store = self._settings_store
+        if store is not None and hasattr(store, "set_setting"):
+            store.set_setting(_HIDDEN_KEY, json.dumps(hidden, sort_keys=True) if hidden else None)
+
+    def hide_for_today(self, ident: Any) -> None:
+        hidden = self._hidden_map()
+        hidden[str(ident)] = (self.today_source() + timedelta(days=1)).isoformat()
+        self._save_hidden(hidden)
+        self.update(self._last_tasks)
+
+    def hidden_tasks(self) -> tuple[str, ...]:
+        return tuple(self._hidden_map())
+
+    def show_hidden(self) -> None:
+        self._save_hidden({})
+        self.update(self._last_tasks)
 
     def _set_edge_fold(self, folded: bool) -> None:
         if folded == self._edge_folded:
@@ -1375,6 +1609,7 @@ class OverlayController(QObject):
         point = event.globalPosition().toPoint()
         on_heading = watched is self._heading
         if kind == QEvent.Type.MouseButtonPress:
+            self._chip_down = event.button() == Qt.MouseButton.LeftButton and self._on_chip(point)
             if event.button() == Qt.MouseButton.LeftButton and self._drag_allowed():
                 self._press = (point, on_heading)
             elif self._drag is not None:
@@ -1400,11 +1635,23 @@ class OverlayController(QObject):
             self._drag_to(point)
             self._end_drag(commit=True)
             return True
+        chip, self._chip_down = self._chip_down, False
+        if chip and self._on_chip(point):
+            self._visit_overview()  # the 미완료 chip opens 통합 현황
+            return True
         if press is not None and not press[1] and self.header.rect().contains(event.position().toPoint()):
             self._toggle_edit()  # the bare header toggles like the 업무 비서 button does
         return False
 
+    def _on_chip(self, point: QPoint) -> bool:
+        return self._count.isVisible() and self._count.rect().contains(self._count.mapFromGlobal(point))
+
+    def _visit_overview(self) -> None:
+        self._leave_edit(False)
+        (self._open_overview or self._open_dashboard)()
+
     def _begin_drag(self, start: QPoint) -> None:
+        self._sleep_card()
         target = self._target
         self._capture_lost_at = None
         if self._actual_placement == 1:
@@ -1831,7 +2078,18 @@ class OverlayController(QObject):
                     self.configure(current)
                 except ValueError as error:
                     self._heading.setAccessibleDescription(str(error))
+        self._last_tasks = list(tasks)
         active = [task for task in tasks if task.get("status") not in {"완료", "끝남", "취소", "보관"}]
+        hidden_all = self._hidden_map()
+        active_ids = {str(task["id"]) for task in active}
+        hidden = {key: until for key, until in hidden_all.items() if key in active_ids}
+        if hidden != hidden_all:
+            self._save_hidden(hidden)  # a finished task's entry goes
+        active = [task for task in active if str(task["id"]) not in hidden]
+        self._hidden_count = len(hidden)
+        self._hidden_button.setText(f"숨긴 업무 {len(hidden)}건 · 다시 보기")
+        self._hidden_button.setVisible(bool(hidden))
+        self._hidden_button.setEnabled(self._editing)
         snapshot = tuple((task["id"], str(task["title"]), str(task.get("due") or ""), str(task.get("status") or ""),
                           -1 if task.get("importance") == 3 else int(task.get("importance", task.get("priority")) or 0),
                           str(task.get("recommended_start") or ""),
@@ -1872,6 +2130,15 @@ class OverlayController(QObject):
         return 3 if due or recommended_start else 5
 
     def _draw_tasks(self) -> None:
+        if self._menu_open or QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
+            # A menu or dialog started from a card runs on top of the cards: rebuilding them there is a use-after-free.
+            if not self._redraw_waiting:
+                self._redraw_waiting = True
+                QTimer.singleShot(300, self, self._redraw_now)
+            return
+        self._sleep_card()
+        self._cards_by_id.clear()
+        self._card_args.clear()
         self._drawn_day = self.today_source()
         focused = QApplication.focusWidget()
         selected = focused.property("taskId") if focused in self._complete_buttons else None
@@ -1910,8 +2177,8 @@ class OverlayController(QObject):
             heading.addStretch()
             self._card_layout.addWidget(heading_row)
             for identifier, title, due, status, priority, recommended_start, recheck, estimate, finish, period in items:
-                self._card_layout.addWidget(self._task_card(identifier, title, due, status, tone, priority,
-                                                            recommended_start, recheck, estimate, finish, period))
+                self._card_layout.addWidget(self._panel_card((identifier, title, due, status, tone, priority,
+                                                              recommended_start, recheck, estimate, finish, period)))
         if len(self._snapshot) > self._shown:
             more = _button(f"외 {len(self._snapshot) - self._shown}건 · 대시보드에서 보기", "footerAction", self._visit_dashboard)
             self._card_layout.addWidget(more)
@@ -1927,11 +2194,26 @@ class OverlayController(QObject):
                 if self._complete_buttons:
                     self._complete_buttons[min(position, len(self._complete_buttons) - 1)].setFocus()
 
+    def _redraw_now(self) -> None:
+        self._redraw_waiting = False
+        self._draw_tasks()
+
+    def _panel_card(self, args: tuple) -> QFrame:
+        """One card of the list; its arguments are kept so that the awake copy is built the same way."""
+        card = self._task_card(*args)
+        self._cards_by_id[args[0]] = card
+        self._card_args[args[0]] = args
+        return card
+
     def _task_card(self, identifier: Any, title: str, due: str, status: str, tone: str, priority: int,
-                   recommended_start: str, recheck: str, estimate: str, finish: str, period: str) -> QFrame:
+                   recommended_start: str, recheck: str, estimate: str, finish: str, period: str,
+                   awake: bool = False) -> QFrame:
         card = QFrame()
         card.setObjectName("taskCard")
         card.setProperty("tone", tone)
+        card.setProperty("awake", awake)
+        live = self._editing or awake  # 조작 모드, or the hovered (awake) card: checkbox, 대기 and 상세
+        act = self._wake_run if awake else (lambda action: action())
         card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         if self._memos.get(identifier):
             from .qt_board import _tooltip, memo_tooltip_lines
@@ -1948,11 +2230,12 @@ class OverlayController(QObject):
             marker.setProperty("tone", "late" if priority > 1 else "normal")
             headline.addWidget(marker, alignment=Qt.AlignmentFlag.AlignTop)
         complete = None
-        if self._editing:  # 완료 sits at the right end of the title row, centred on the title
+        if live:  # 완료 sits at the right end of the title row, centred on the title
             complete = _CompleteCheck(title)
             complete.setProperty("taskId", identifier)
-            complete.clicked.connect(lambda checked=False, box=complete: self._complete_from_card(identifier, title, box))
-            self._complete_buttons.append(complete)
+            complete.clicked.connect(lambda checked=False, box=complete: act(lambda: self._complete_from_card(identifier, title, box)))
+            if not awake:
+                self._complete_buttons.append(complete)
             headline.addWidget(complete, 0, Qt.AlignmentFlag.AlignVCenter)
         labels.addLayout(headline)
         day = self._drawn_day or self.today_source()
@@ -1978,14 +2261,14 @@ class OverlayController(QObject):
         if recheck:
             labels.addWidget(_text(f"재확인 · {schedule_from_iso(recheck, day)}", "recommendedStart", wrap=True))
         row.addLayout(labels, 1)
-        if self._editing:
+        if live:
             actions = QHBoxLayout()
             if self._wait_task:
-                waiting = _button("대기", "completeAction", lambda: self._wait_task(identifier))
+                waiting = _button("대기", "completeAction", lambda: act(lambda: self._wait_task(identifier)))
                 waiting.setAccessibleName(f"{title} 대기")
                 actions.addWidget(waiting)
             if self._open_task:
-                detail = _button("상세", "completeAction", lambda: self._open_task(identifier))
+                detail = _button("상세", "completeAction", lambda: act(lambda: self._open_task(identifier)))
                 detail.setAccessibleName(f"{title} 상세")
                 actions.addWidget(detail)
             actions.addStretch()
