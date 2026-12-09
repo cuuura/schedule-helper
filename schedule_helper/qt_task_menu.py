@@ -101,6 +101,14 @@ def archive(host, ident):
     host.refresh()
 
 
+def _complete(host, ident):
+    """Workspace.complete finishes the task (asking only a deliberate 완료 확인 문구) and returns its change; the main
+    window offers its own 변경 취소 for it, as the panel offers 되돌리기 for a panel completion."""
+    transaction = host.complete(ident)
+    if transaction is not None and hasattr(host, "offer_task_undo"):
+        host.offer_task_undo(transaction)
+
+
 def build_menu(host, ident, parent=None):
     """The menu for one task, with only the items valid for its state; None when the task is gone."""
     task = _task(host.store, ident)
@@ -117,7 +125,7 @@ def build_menu(host, ident, parent=None):
     if closed:
         menu.addAction("완료 취소", lambda: save_changes(host, ident, status="할 일")).setObjectName("task.menu.reopen")
     else:
-        menu.addAction("완료", lambda: host.complete(ident)).setObjectName("task.menu.complete")
+        menu.addAction("완료", lambda: _complete(host, ident)).setObjectName("task.menu.complete")
         waiting = task["status"] == "기다리는 중"
         menu.addAction("대기 재확인 다시 설정…" if waiting else "대기로 전환…",
                        lambda: host.wait_task(ident)).setObjectName("task.menu.wait")

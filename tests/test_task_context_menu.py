@@ -56,6 +56,10 @@ class TaskContextMenuTests(unittest.TestCase):
         widget.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
+    def set_completion_question(self, task, question):
+        with self.store._write() as db:
+            db.execute("UPDATE task_plan SET completion_check=? WHERE task_id=?", (question, task))
+
     def show(self, key):
         nav_action(self.window, key).trigger()
         self.app.processEvents()
@@ -206,14 +210,17 @@ class TaskContextMenuTests(unittest.TestCase):
         self.show("daily")
         with patch("schedule_helper.qt_details.confirm_completion", return_value=True) as ask:
             self.action(self.right_click(self.window.entries, self.todo), "task.menu.complete").trigger()
-        ask.assert_called_once()
+        ask.assert_not_called()  # the stock question is not asked (same rule as the panel checkbox)
         self.assertEqual(next(t for t in self.store.tasks() if t["id"] == self.todo)["status"], "끝남")
         undo = self.window.task_undo_button
         undo.click()
         self.assertEqual(next(t for t in self.store.tasks() if t["id"] == self.todo)["status"], "할 일")
 
     def test_complete_keeps_the_completion_check_question(self):
+        from schedule_helper.operations import task_plan
         self.show("daily")
+        self.set_completion_question(self.todo, "회신 공문을 보냈나요?")
+        self.assertEqual(task_plan(self.store, self.todo)["completion_check"], "회신 공문을 보냈나요?")
         with patch("schedule_helper.qt_details.confirm_completion", return_value=False) as ask:
             self.action(self.right_click(self.window.entries, self.todo), "task.menu.complete").trigger()
         ask.assert_called_once()
