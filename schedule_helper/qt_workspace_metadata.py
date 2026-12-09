@@ -181,8 +181,9 @@ def habit_sentence(row, names):
                                                   else "독립 결과물마다 업무를 나눕니다."))
     else:
         description = f"기본 알림 시각을 {value}으로 사용합니다."
+    priority = f" · 우선순위 {row['priority']}" if row.get("priority") else ""  # ES-06: same text, different priority
     state = " · 중지" if not row["enabled"] else ""
-    return f"‘{row['match_text']}’ 자료에서 {description}{state}"
+    return f"‘{row['match_text']}’ 자료에서 {description}{priority}{state}"
 
 
 def show_all_habits(parent, store):
@@ -327,7 +328,11 @@ class WorkspaceMetadataPanel(QWidget):
         self.category_rows.clear()
         self.habit_rows.clear()
         rows, habits = self.store.categories(include_archived=True), self.store.work_habits()
-        self._shown = repr((rows, habits))
+        previous, self._shown = getattr(self, "_shown", None), repr((rows, habits))
+        if previous is not None and previous != self._shown:
+            from .metadata_bus import notify
+
+            notify()  # open forms (빠른 입력 popup) follow the new 구분 and 습관 (ES-08, ES-09)
         names = {str(row["id"]): row["name"] for row in rows}
         for row in rows:
             state = " · 보관" if row["archived"] else ""
@@ -369,9 +374,18 @@ class WorkspaceMetadataPanel(QWidget):
             self.refresh()
             self.changed()
 
+    log = None  # the shared SettingsChangeLog (set by the workspace); its footer shows messages that changed nothing
+
+    def _tell(self, category):
+        if self.log is not None:
+            self.log.tell(category, "이미 기본값입니다. 바꿀 것이 없습니다.")
+
+    NOTHING_SELECTED = "선택한 항목이 없습니다. 목록에서 항목을 먼저 고르세요."
+
     def _remove_category(self, archive):
         row = self._selected(self.category_rows)
         if row is None:
+            self.category_notice.setText(self.NOTHING_SELECTED)
             return
         if not archive and QMessageBox.question(self, "업무 구분 삭제", f"‘{row['name']}’ 구분을 삭제할까요?",
                                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
@@ -380,7 +394,9 @@ class WorkspaceMetadataPanel(QWidget):
 
     def _restore_category(self):
         row = self._selected(self.category_rows)
-        if row:
+        if row is None:
+            self.category_notice.setText(self.NOTHING_SELECTED)
+        else:
             self._run(lambda: self.store.restore_category(row["id"]), self.category_notice)
 
     def _move_category(self):
@@ -421,13 +437,19 @@ class WorkspaceMetadataPanel(QWidget):
 
     def _stop_habit(self):
         row = self._selected(self.habit_rows)
-        if row and row["enabled"]:
+        if row is None:
+            self.notice.setText(self.NOTHING_SELECTED)
+        elif not row["enabled"]:
+            self.notice.setText("이미 중지된 습관입니다.")
+        else:
             self._run(lambda: self.store.save_habit(row["kind"], row["match_text"], row["effect"], enabled=False,
                                                   habit_id=row["id"], expected_revision=row["revision"]))
 
     def _undo_habit(self):
         row = self._selected(self.habit_rows)
-        if row:
+        if row is None:
+            self.notice.setText(self.NOTHING_SELECTED)
+        else:
             self._run(lambda: self.store.undo_habit(row["id"], row["revision"]))
 
     def _sync_suggestion_buttons(self):
@@ -484,6 +506,7 @@ class WorkspaceMetadataPanel(QWidget):
                   if not row["show_calendar"] or not row["show_board"]]
         if not hidden:
             self.category_notice.setText("이 화면은 이미 기본값입니다.")
+            self._tell("categories")
             return False
         listing = "\n".join(f"• {name}: 달력·진행판 표시 켬" for name in hidden)
         if not confirm_reset(self, "이 화면 기본값으로",
@@ -506,6 +529,7 @@ class WorkspaceMetadataPanel(QWidget):
                 if self.store.get_setting(key, "0") == "1"]
         if not rows:
             self.notice.setText("이 화면은 이미 기본값입니다.")
+            self._tell("habits")
             return False
         listing = "\n".join(f"• {label}: 켬 → 끔" for _, label in rows)
         if not confirm_reset(self, "이 화면 기본값으로",

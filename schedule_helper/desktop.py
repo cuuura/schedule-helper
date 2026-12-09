@@ -442,6 +442,7 @@ class Workspace(QMainWindow):
         add_page("general", general_page, lambda: self.preferences_panel.reset_defaults())
         from .qt_workspace_metadata import WorkspaceMetadataPanel
         self.metadata_settings = WorkspaceMetadataPanel(store, self.refresh)
+        self.metadata_settings.log = self.settings_log  # footer messages such as "이미 기본값입니다" (ES-23)
         add_page("categories", scrolled(self.metadata_settings.categories_section), lambda: self.metadata_settings.reset_category_defaults())
         add_page("habits", scrolled(self.metadata_settings.habits_section), lambda: self.metadata_settings.reset_habit_defaults())
         self.agent_page = make_agent_page(store, self)

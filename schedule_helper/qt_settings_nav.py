@@ -209,7 +209,11 @@ class SettingsFooter(QWidget):
     def refresh(self) -> None:
         change = self.log.latest(self.category)
         undone = self.log.last_undo if self.log.last_undo and self.log.last_undo[0] == self.category else None
-        if undone is not None:
+        info = self.log.info[1] if self.log.info and self.log.info[0] == self.category else None
+        if info is not None:
+            self.line.setText(f"ℹ {info}")
+            self.undo_button.setVisible(change is not None)
+        elif undone is not None:
             result = undone[1]
             self.line.setText(f"↩ {datetime.now():%H:%M} {result.message}" if result.ok else result.message)
             self.undo_button.setVisible(not result.ok and change is not None)
@@ -220,4 +224,4 @@ class SettingsFooter(QWidget):
             self.line.clear()
             self.undo_button.hide()
         # Nothing to report and no reset on this page (e.g. AI 연결): the footer would only take space from the page.
-        self.setVisible(self.reset_button is not None or change is not None or undone is not None)
+        self.setVisible(self.reset_button is not None or change is not None or undone is not None or info is not None)

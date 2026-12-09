@@ -295,6 +295,30 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     start_days.valueChanged.connect(edited("days", start_note))
     habit_clock.textEdited.connect(edited("clock", habit_clock_note))
     name.textChanged.connect(fill_from_habits)
+
+    def follow_settings():
+        """ES-08/09: the 업무 구분 list or the habits changed while this form is open: reload them (small hook, RC62)."""
+        wanted = category.currentData()
+        busy.append(1)
+        try:
+            category.clear()
+            category.addItem("미분류", "")
+            for row in store.categories() if store is not None else ():
+                category.addItem(row["name"], row["name"])
+            index = category.findData(wanted)
+            category.setCurrentIndex(max(index, 0))
+        finally:
+            busy.pop()
+        gone = bool(wanted) and index < 0
+        if gone:
+            touched.discard("category")
+        fill_from_habits()
+        if gone and not category.currentData():
+            category_note.setText(f"‘{wanted}’ 구분이 설정에서 보관·삭제되어 미분류로 돌렸습니다.")
+
+    from .metadata_bus import follow
+
+    follow(dialog, follow_settings)
     importance = QComboBox()
     importance.setObjectName("manual.importance")
     importance.setAccessibleName("중요도")

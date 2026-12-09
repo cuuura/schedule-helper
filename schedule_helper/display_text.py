@@ -20,7 +20,13 @@ RECORD_TIME_HEADER = "한국 시각"
 def korean_error(failure: BaseException) -> str:
     """Words for a file or database failure: keep our own Korean messages, replace system/English ones."""
     text = str(failure)
-    if any("가" <= char <= "힣" for char in text):
+    winerror = getattr(failure, "winerror", None)
+    if isinstance(failure, OSError) and (winerror is not None or failure.errno is not None):
+        # System errors carry raw "[WinError 3] ... 'C:\\...'" text with temp file names: say it in plain words instead (ES-10).
+        names = [str(name) for name in (failure.filename, getattr(failure, "filename2", None)) if name]
+        if winerror in (206, 123, 161) or failure.errno in (36, 22) or any(len(name) > 240 for name in names):
+            return "파일 이름이나 폴더 경로가 너무 길거나 쓸 수 없는 글자가 있습니다. 더 짧은 이름이나 위치를 선택하세요."
+    elif any("가" <= char <= "힣" for char in text):
         return text
     if isinstance(failure, PermissionError):
         return "파일에 쓸 권한이 없거나 다른 프로그램이 파일을 사용 중입니다. 다른 위치나 이름을 선택하세요."

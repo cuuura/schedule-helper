@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from . import agent_registration as reg
 from . import window_fit
+from .korean_text import josa
 from .window_fit import fit_to_available
 
 # --- UI helper shim -----------------------------------------------------------------------------------------------
@@ -1243,9 +1244,9 @@ class AgentConnectionPage(QWidget):
         elif action == "open":
             if target == CODEX:  # a new Codex thread: local servers only work on the app's Codex screen, not in plain chat
                 ok = self.backend.open_url(codex_new_thread_url())
-                self._show_message("ChatGPT 앱의 Codex 화면을 열었습니다." if ok else "ChatGPT(Codex)을(를) 열지 못했습니다.")
+                self._show_message("ChatGPT 앱의 Codex 화면을 열었습니다." if ok else "ChatGPT(Codex)를 열지 못했습니다.")
                 return
-            self._job(lambda: self.backend.launch(target), lambda ok:f"{SHORT_TITLES[target]}을(를) 열었습니다." if ok else f"{SHORT_TITLES[target]}을(를) 열지 못했습니다.", refresh=False)
+            self._job(lambda: self.backend.launch(target), lambda ok:f"{SHORT_TITLES[target]}{josa(SHORT_TITLES[target], '을/를')} 열었습니다." if ok else f"{SHORT_TITLES[target]}{josa(SHORT_TITLES[target], '을/를')} 열지 못했습니다.", refresh=False)
         elif action == "reregister":
             if self.detection is not None and getattr(self.detection, target).running:
                 self.open_wizard(target, start_step=STEP_REGISTER)  # the app must restart: the wizard asks first, as the first time
@@ -1875,7 +1876,7 @@ class AgentSetupWizard(QDialog):
         def done(ok, err):
             if ok and self.target == CODEX and self.detection is not None:
                 self.detection.codex.running = True  # the registration step then asks for a restart first
-            self._say("" if ok else f"{SHORT_TITLES[self.target]}을(를) 열지 못했습니다. 시작 메뉴에서 직접 열어 주세요.")
+            self._say("" if ok else f"{SHORT_TITLES[self.target]}{josa(SHORT_TITLES[self.target], '을/를')} 열지 못했습니다. 시작 메뉴에서 직접 열어 주세요.")
         self._run(lambda: self.backend.launch(self.target), done)
 
     def _login_done(self, manual: bool = False) -> None:

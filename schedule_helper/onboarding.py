@@ -42,7 +42,7 @@ class SetupWizard(QWizard):
         self.setButtonText(QWizard.BackButton, "이전")
         self.setButtonText(QWizard.NextButton, "다음")
         self.setButtonText(QWizard.FinishButton, "설정 완료")
-        self.setButtonText(QWizard.CancelButton, "나중에 계속")
+        self.setButtonText(QWizard.CancelButton, "닫기" if reopened else "나중에 계속")
         fit_to_available(self, 700, 540, min_width=480)  # never taller than the screen; each page scrolls inside
         self._reopened = reopened
         self.setWizardStyle(QWizard.WizardStyle.ModernStyle)  # the Aero style leaves an empty 75px band on top and pushes the buttons off a short window
@@ -107,8 +107,15 @@ class SetupWizard(QWizard):
             db.execute("""CREATE TABLE IF NOT EXISTS onboarding_state(
                 id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, step INTEGER NOT NULL,
                 disposition TEXT NOT NULL, notice_ack_utc TEXT, completed_utc TEXT)""")
-            db.execute("INSERT OR IGNORE INTO onboarding_state VALUES(1,1,?,'started',NULL,NULL)",
-                       (self._resume_step,))
+            if self.store.get_setting("setup_completed_version") == "1":
+                # ES-19: a user who finished the setup stays completed however often the page is reopened and closed
+                db.execute("INSERT OR IGNORE INTO onboarding_state VALUES(1,1,?,'completed',NULL,?)",
+                           (PAGE_LAST, datetime.now(timezone.utc).isoformat()))
+                db.execute("UPDATE onboarding_state SET disposition='completed',completed_utc=COALESCE(completed_utc,?) WHERE id=1",
+                           (datetime.now(timezone.utc).isoformat(),))
+            else:
+                db.execute("INSERT OR IGNORE INTO onboarding_state VALUES(1,1,?,'started',NULL,NULL)",
+                           (self._resume_step,))
         self.currentIdChanged.connect(self._remember_step)
 
     def open_agent_guide(self):
@@ -168,7 +175,7 @@ class SetupWizard(QWizard):
             with self.store._write() as db:
                 self.store.set_setting("setup_step", str(step))
                 db.execute("""UPDATE onboarding_state SET step=?, disposition='started',
-                    notice_ack_utc=COALESCE(notice_ack_utc,?) WHERE id=1""",
+                    notice_ack_utc=COALESCE(notice_ack_utc,?) WHERE id=1 AND completed_utc IS NULL""",
                     (step, datetime.now(timezone.utc).isoformat() if step > 0 else None))
 
     def finish_setup(self):

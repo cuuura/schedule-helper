@@ -20,6 +20,7 @@ from ._desktop_schema import (
 from .deadline_evidence import date_grounded, ground_details, normalize_details, omitted_deadline_cue, requires_date_confirmation
 from .workspace_settings import TASK_NOTIFICATION_PREFIX, settings_table, write_setting
 from . import attachments
+from .korean_text import josa
 from .workspace_metadata import (
     SEED_CATEGORIES, WorkspaceMetadata, attach_work_group, ensure_workspace_metadata, group_proposal_fields,
     has_workspace_metadata, store_group_proposals, store_habit_defaults,
@@ -417,7 +418,7 @@ class DesktopStore(WorkspaceMetadata):
         if category:
             if has_workspace_metadata(connection) and not connection.execute(
                     "SELECT 1 FROM work_categories WHERE name=? AND archived=0", (category,)).fetchone():
-                raise ValueError("업무 구분을 확인하세요.")
+                raise ValueError(f"‘{category}’{josa(category, '은/는')} 없는 구분이거나 보관된 구분입니다. 업무 구분을 다시 고르세요.")
             connection.execute("INSERT INTO task_board(task_id,state,category) VALUES (?,'할 일',?) "
                                "ON CONFLICT(task_id) DO UPDATE SET category=excluded.category",
                                (task_id, _category_name(category)))

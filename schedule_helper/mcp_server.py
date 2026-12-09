@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from . import __version__
+from .korean_text import josa
 
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 KST = timezone(timedelta(hours=9))
@@ -172,7 +173,7 @@ def _check(value, schema, where):
     label = where or "입력"
     if kind == "object":
         if not isinstance(value, dict):
-            raise ToolError(f"{label}은(는) 객체여야 합니다.")
+            raise ToolError(f"{label}{josa(label, '은/는')} 객체여야 합니다.")
         properties = schema.get("properties", {})
         for key in value:
             if key not in properties:
@@ -184,23 +185,23 @@ def _check(value, schema, where):
             _check(item, properties[key], f"{where + '.' if where else ''}{key}")
     elif kind == "array":
         if not isinstance(value, list):
-            raise ToolError(f"{label}은(는) 배열이어야 합니다.")
+            raise ToolError(f"{label}{josa(label, '은/는')} 배열이어야 합니다.")
         if len(value) < schema.get("minItems", 0):
             raise ToolError(f"{label}에 최소 {schema['minItems']}건이 필요합니다.")
         if len(value) > schema.get("maxItems", 10**9):
-            raise ToolError(f"{label}은(는) 한 번에 {schema['maxItems']}건까지 보낼 수 있습니다.")
+            raise ToolError(f"{label}{josa(label, '은/는')} 한 번에 {schema['maxItems']}건까지 보낼 수 있습니다.")
         for index, item in enumerate(value):
             _check(item, schema["items"], f"{where}[{index}]")
     elif kind == "string":
         if not isinstance(value, str):
-            raise ToolError(f"{label}은(는) 문자열이어야 합니다.")
+            raise ToolError(f"{label}{josa(label, '은/는')} 문자열이어야 합니다.")
         if len(value) > schema.get("maxLength", 10**9):
-            raise ToolError(f"{label}은(는) {schema['maxLength']}자까지 입력할 수 있습니다(지금 {len(value)}자).")
+            raise ToolError(f"{label}{josa(label, '은/는')} {schema['maxLength']}자까지 입력할 수 있습니다(지금 {len(value)}자).")
     elif kind == "integer":
         if type(value) is not int:
-            raise ToolError(f"{label}은(는) 정수여야 합니다.")
+            raise ToolError(f"{label}{josa(label, '은/는')} 정수여야 합니다.")
     if "enum" in schema and value not in schema["enum"]:
-        raise ToolError(f"{label}은(는) 다음 중 하나여야 합니다: {', '.join(map(str, schema['enum']))}")
+        raise ToolError(f"{label}{josa(label, '은/는')} 다음 중 하나여야 합니다: {', '.join(map(str, schema['enum']))}")
 
 
 def _drop_nulls(value):
@@ -571,7 +572,7 @@ class McpServer:
             return None
         names = [row["name"] for row in store.categories()]
         if name not in names:
-            raise ToolError(f"category '{name}'은(는) 앱에 없는 분류입니다. 사용할 수 있는 분류: {', '.join(names) or '없음'}. 모르면 생략하세요. 사용자가 새 구분을 원하면 set_categories로 목록을 먼저 바꾸세요.")
+            raise ToolError(f"category '{name}'{josa(name, '은/는')} 앱에 없는 분류입니다. 사용할 수 있는 분류: {', '.join(names) or '없음'}. 모르면 생략하세요. 사용자가 새 구분을 원하면 set_categories로 목록을 먼저 바꾸세요.")
         return name
 
     def _normalize(self, store, item, where):
@@ -619,7 +620,7 @@ class McpServer:
     def _register(store, source_id, item, extras, finish):
         before = {row["id"] for row in store.tasks()}
         if not store.register_source_manually(source_id, item["title"], item["due"], finish=finish, **extras):
-            raise ToolError(f"입력함 항목 #{source_id}은(는) 이미 처리되었거나 정리할 수 없는 상태입니다.")
+            raise ToolError(f"입력함 항목 #{source_id}{josa(source_id, '은/는')} 이미 처리되었거나 정리할 수 없는 상태입니다.")
         return next(row["id"] for row in store.tasks() if row["id"] not in before)
 
     def _tagged(self, task):
@@ -768,7 +769,7 @@ class McpServer:
                 value = value.strip()
                 if kind == "category":
                     if value not in ids:
-                        raise ToolError(f"{where}.value '{value}'은(는) 앱에 없는 업무 구분입니다. 사용할 수 있는 구분: {', '.join(ids) or '없음'}. "
+                        raise ToolError(f"{where}.value '{value}'{josa(value, '은/는')} 앱에 없는 업무 구분입니다. 사용할 수 있는 구분: {', '.join(ids) or '없음'}. "
                                         "새 구분이 필요하면 set_categories로 먼저 만드세요.")
                     return ids[value]
                 if kind == "reminder_start":
@@ -785,7 +786,7 @@ class McpServer:
             edits = []
             for i, it in enumerate(update):
                 if it["id"] not in kinds:
-                    raise ToolError(f"update[{i}].id {it['id']}은(는) 없는 습관입니다. list_habits로 id를 확인하세요.")
+                    raise ToolError(f"update[{i}].id {it['id']}{josa(it['id'], '은/는')} 없는 습관입니다. list_habits로 id를 확인하세요.")
                 change = {"id": it["id"]}
                 if "contains" in it:
                     change["match_text"] = phrase(it, f"update[{i}]")
@@ -807,7 +808,7 @@ class McpServer:
         for label, key in (("추가", "added"), ("수정", "updated"), ("사용 중지", "disabled")):
             for habit_id in outcome[key]:
                 row = rows[habit_id]
-                lines.append(f"{label}: #{habit_id} '{row['match_text']}'이(가) 들어 있으면 {habit_effect_text(row, names)}"
+                lines.append(f"{label}: #{habit_id} '{row['match_text']}'{josa(row['match_text'], '이/가')} 들어 있으면 {habit_effect_text(row, names)}"
                              f"(우선순위 {row['priority']}{'' if row['enabled'] else ', 사용 중지'})")
         lines.append("이미 있는 업무는 바뀌지 않고 이후 등록하는 업무부터 적용됩니다. 되돌리려면 undo_last를 부르세요.")
         return _text("\n".join(lines))
@@ -941,7 +942,7 @@ class McpServer:
             source = store.source(args["source_id"])
             previous = store.legacy_ai_note(args["source_id"]) if source is not None else None
         if source is None or source["state"] not in ("pending", "ready"):
-            raise ToolError(f"입력함 항목 #{args['source_id']}을(를) 찾을 수 없습니다. list_inbox로 번호를 확인해 주세요.")
+            raise ToolError(f"입력함 항목 #{args['source_id']}{josa(args['source_id'], '을/를')} 찾을 수 없습니다. list_inbox로 번호를 확인해 주세요.")
         images, used, skipped = [], 0, 0
         for media_type, data in source["images"]:
             if used + len(data) > IMAGE_BYTES_LIMIT:
@@ -963,7 +964,7 @@ class McpServer:
         with self._open() as store:
             source = store.source(source_id)
             if source is None or source["state"] != "pending":
-                raise ToolError(f"입력함 항목 #{source_id}은(는) 정리할 수 없습니다(없거나 이미 처리됨). list_inbox로 확인해 주세요.")
+                raise ToolError(f"입력함 항목 #{source_id}{josa(source_id, '은/는')} 정리할 수 없습니다(없거나 이미 처리됨). list_inbox로 확인해 주세요.")
             clean = [self._normalize(store, item, f"tasks[{i}]") for i, item in enumerate(args["tasks"])]
             before, created, failure = self._last_transaction(store), [], None
             self._habit_notes = {}
@@ -980,7 +981,7 @@ class McpServer:
         if failure is not None:
             tail = f" 먼저 등록된 {len(created)}건: " + " · ".join(self._tagged(t) for t in created) + f"\ntask_ids: {ids}" if created else ""
             return {"content": [{"type": "text", "text": f"정리하지 못했습니다: {failure}{tail}"}], "isError": True}
-        return _text(f"입력함 #{source_id}을(를) 정리함, 업무 {len(created)}건 등록: " + " · ".join(self._tagged(t) for t in created) + f"\ntask_ids: {ids}")
+        return _text(f"입력함 #{source_id}{josa(source_id, '을/를')} 정리함, 업무 {len(created)}건 등록: " + " · ".join(self._tagged(t) for t in created) + f"\ntask_ids: {ids}")
 
 
 class _ProtocolError(Exception):

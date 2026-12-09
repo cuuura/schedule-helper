@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from .korean_text import josa
+
 CHANGED_ELSEWHERE = "그 사이 값이 바뀌어 되돌리지 않았습니다."
 
 
@@ -48,6 +50,7 @@ class SettingsChangeLog:
         self._entries: list[SettingsChange] = []
         self._listeners: list[Callable[[], Any]] = []
         self.last_undo: tuple[str, UndoResult] | None = None
+        self.info: tuple[str, str] | None = None  # (category, text): a message for the footer that changed nothing (ES-23)
 
     @property
     def entries(self) -> tuple[SettingsChange, ...]:
@@ -67,8 +70,14 @@ class SettingsChangeLog:
         self._entries = [entry for entry in self._entries if (entry.category, entry.key) != (category, key)]
         self._entries.append(change)
         self.last_undo = None
+        self.info = None
         self._notify()
         return change
+
+    def tell(self, category: str, text: str) -> None:
+        """Show ``text`` in the category's footer line (e.g. "이미 기본값입니다") without recording a change."""
+        self.info = (category, text)
+        self._notify()
 
     def latest(self, category: str) -> SettingsChange | None:
         for entry in reversed(self._entries):
@@ -93,9 +102,10 @@ class SettingsChangeLog:
         except Exception as error:
             return self._finish(category, UndoResult(False, f"되돌리지 못했습니다. {error}", change))
         self._entries.remove(change)
-        return self._finish(category, UndoResult(True, f"‘{change.label}’을(를) 되돌렸습니다.", change))
+        return self._finish(category, UndoResult(True, f"‘{change.label}’{josa(change.label, '을/를')} 되돌렸습니다.", change))
 
     def _finish(self, category: str, result: UndoResult) -> UndoResult:
         self.last_undo = (category, result)
+        self.info = None
         self._notify()
         return result

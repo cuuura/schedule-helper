@@ -218,6 +218,8 @@ class BackupSettings(QWidget):
                          "없음"))
         if not rows:
             self.feedback.setText("이 화면은 이미 기본값입니다.")
+            if getattr(self, "log", None) is not None:
+                self.log.tell("backup", "이미 기본값입니다. 바꿀 것이 없습니다.")
             return False
         listing = "\n".join(f"• {label}: {current} → {default}" for _, label, current, default in rows)
         if not confirm_reset(self, "이 화면 기본값으로",
@@ -307,6 +309,9 @@ class BackupSettings(QWidget):
                                               options=QFileDialog.Option.DontConfirmOverwrite)
         if not path:
             return
+        if len(path) > 240 or len(Path(path).name) > 120:
+            self.feedback.setText(f"파일 이름이나 폴더 경로가 너무 깁니다(지금 {len(path)}자). 더 짧은 이름이나 위치를 선택하세요.")
+            return
         replace = self._confirm_overwrite(path)
         if replace is None:
             return
@@ -343,13 +348,13 @@ class BackupSettings(QWidget):
         keys = ("additional_backup_root", "additional_backup_device")
         old = {key: self.store.get_setting(key) for key in keys}
         try:
-            self.planning.set_additional_backup(path)
+            warning = self.planning.set_additional_backup(path)
         except (ValueError, OSError, DatabaseError) as exc:
-            self.feedback.setText(f"적용하지 못했습니다. {exc}")
+            self.feedback.setText(f"적용하지 못했습니다. {korean_error(exc) if isinstance(exc, OSError) else exc}")
             self._show_extra_label()
             return
         new = {key: self.store.get_setting(key) for key in keys}
-        self.feedback.setText("저장했습니다.")
+        self.feedback.setText("저장했습니다." + (f" 주의: {warning}" if warning else ""))
         if new != old:
             self._record("additional_backup", "추가 자동 백업 폴더", old, new)
         self._show_extra_label()

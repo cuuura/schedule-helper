@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, time, timezone
 import re
 import unicodedata
+from .korean_text import josa
 from .workspace_settings import settings_table
 from .habit_learning import HabitLearning, ensure_habit_learning, validate_habit_learning
 
@@ -252,11 +253,14 @@ def _fold(value):
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
 
 
-def _name(value):
-    if (not isinstance(value, str) or not value.strip()
-            or any(unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for char in value)
-            or len(value.encode("utf-16-le")) // 2 > 100):
-        raise ValueError("업무 구분 이름을 확인하세요.")
+def _name(value, label="업무 구분 이름"):
+    """A trimmed name of 1-100 characters without control characters; the message names ``label`` and the problem."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label}{josa(label, '을/를')} 입력하세요.")
+    if any(unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for char in value):
+        raise ValueError(f"{label}에 줄바꿈이나 탭 같은 보이지 않는 문자는 쓸 수 없습니다.")
+    if len(value.encode("utf-16-le")) // 2 > 100:
+        raise ValueError(f"{label}{josa(label, '은/는')} 100자까지 입력할 수 있습니다(이모지는 2자로 셉니다).")
     return value.strip()
 
 
@@ -354,6 +358,9 @@ def save_category_in_transaction(db, name, color=None, *, category_id=None, sort
         raise ValueError("이미 같은 이름의 업무 구분이 있습니다.")
     values = (name, color.upper(), sort_order, int(bool(show_calendar)), int(bool(show_board)))
     if category_id is None:
+        if db.execute("SELECT count(*) FROM work_categories WHERE archived=0").fetchone()[0] >= CATEGORY_LIMIT:
+            # the AI's set_categories takes at most CATEGORY_LIMIT names: the app keeps the same ceiling (ES-07)
+            raise ValueError(f"업무 구분은 {CATEGORY_LIMIT}개까지 둘 수 있습니다. 쓰지 않는 구분을 보관한 뒤 추가하세요.")
         category_id = db.execute("""INSERT INTO work_categories(name,color,sort_order,show_calendar,show_board)
             VALUES (?,?,?,?,?)""", values).lastrowid
     else:
@@ -449,7 +456,7 @@ def _list_name(value, label):
     try:
         return _name(value)
     except ValueError:
-        raise ValueError(f"{label} '{value.strip()[:30]}'은(는) 업무 구분 이름으로 쓸 수 없습니다"
+        raise ValueError(f"{label} '{value.strip()[:30]}'{josa(value.strip()[:30], '은/는')} 업무 구분 이름으로 쓸 수 없습니다"
                          "(100자까지, 제어 문자 불가).") from None
 
 
@@ -482,11 +489,11 @@ def replace_categories_in_transaction(db, names, renames=(), *, actor):
         old, new = _list_name(item["from"], label + ".from"), _list_name(item["to"], label + ".to")
         source = by_fold.get(_fold(old))
         if source is None or source["archived"]:
-            raise ValueError(f"{label}.from '{old}'은(는) 지금 쓰는 업무 구분이 아닙니다. 현재 구분: {current}")
+            raise ValueError(f"{label}.from '{old}'{josa(old, '은/는')} 지금 쓰는 업무 구분이 아닙니다. 현재 구분: {current}")
         if _fold(new) not in folds:
-            raise ValueError(f"{label}.to '{new}'은(는) categories에도 들어 있어야 합니다.")
+            raise ValueError(f"{label}.to '{new}'{josa(new, '은/는')} categories에도 들어 있어야 합니다.")
         if _fold(old) in folds:
-            raise ValueError(f"{label}.from '{old}'은(는) 새 목록에도 있어 이름을 바꿀 수 없습니다. rename에서 빼거나 categories에서 빼세요.")
+            raise ValueError(f"{label}.from '{old}'{josa(old, '은/는')} 새 목록에도 있어 이름을 바꿀 수 없습니다. rename에서 빼거나 categories에서 빼세요.")
         if source["id"] in sources or _fold(new) in targets:
             raise ValueError(f"{label}: 같은 구분을 두 번 바꾸거나 한 이름으로 두 번 모을 수 없습니다. 나누어 호출하세요.")
         sources[source["id"]] = new
@@ -495,7 +502,7 @@ def replace_categories_in_transaction(db, names, renames=(), *, actor):
     for index, (name, fold) in enumerate(zip(wanted, folds)):
         existing, source = by_fold.get(fold), targets.get(fold)
         if source is not None and existing is not None and existing["archived"]:
-            raise ValueError(f"'{name}'은(는) 보관된 구분이라 이름을 바꿔 합칠 수 없습니다. rename 없이 목록에 넣으면 다시 사용합니다.")
+            raise ValueError(f"'{name}'{josa(name, '은/는')} 보관된 구분이라 이름을 바꿔 합칠 수 없습니다. rename 없이 목록에 넣으면 다시 사용합니다.")
         plan.append((index, name, existing, source))
     kept = {existing["id"] for _, _, existing, source in plan if existing is not None}
     kept |= {source["id"] for _, _, existing, source in plan if source is not None and existing is None}
@@ -604,7 +611,7 @@ def _refuse_overlap(db, kind, match_text, effect, priority, enabled, habit_id):
 
 def save_habit_in_transaction(db, kind, match_text, effect, *, priority=None, habit_id=None,
                               expected_revision=None, enabled=None):
-    match_text = _name(match_text)
+    match_text = _name(match_text, "습관 문구")
     if (kind not in HABIT_LABELS or not isinstance(effect, str)
             or priority is not None and (type(priority) is not int or not 0 <= priority <= 100)):
         raise ValueError("습관의 동작과 우선순위를 확인하세요.")
@@ -683,20 +690,20 @@ def apply_habit_changes_in_transaction(db, add=(), update=(), disable=(), *, act
         row = db.execute("SELECT * FROM work_habits WHERE id=?", (habit_id,)).fetchone()
         if row is None:
             known = ", ".join(str(r[0]) for r in db.execute("SELECT id FROM work_habits ORDER BY id")) or "없음"
-            raise ValueError(f"습관 #{habit_id}을(를) 찾을 수 없습니다. list_habits의 id를 확인하세요(있는 id: {known}).")
+            raise ValueError(f"습관 #{habit_id}{josa(habit_id, '을/를')} 찾을 수 없습니다. list_habits의 id를 확인하세요(있는 id: {known}).")
         return row
 
     for item in disable:
         row = current(item)
         if not row["enabled"]:
-            raise ValueError(f"습관 #{item}은(는) 이미 사용하지 않는 상태입니다.")
+            raise ValueError(f"습관 #{item}{josa(item, '은/는')} 이미 사용하지 않는 상태입니다.")
         remember(item)
         disable_habit_in_transaction(db, item, row["revision"])
         outcome["disabled"].append(item)
     for item in update:
         row = current(item["id"])
         if row["kind"] not in OFFERED_HABIT_KINDS and any(key in item for key in ("effect", "match_text")):
-            raise ValueError(f"습관 #{item['id']}은(는) 더 이상 쓰지 않는 '{LEGACY_HABIT_LABEL}' 종류라 사용 중지(disable)만 할 수 있습니다.")
+            raise ValueError(f"습관 #{item['id']}{josa(item['id'], '은/는')} 더 이상 쓰지 않는 '{LEGACY_HABIT_LABEL}' 종류라 사용 중지(disable)만 할 수 있습니다.")
         remember(item["id"])
         save_habit_in_transaction(db, row["kind"], item.get("match_text", row["match_text"]),
                                   item.get("effect", row["effect"]), priority=item.get("priority"),

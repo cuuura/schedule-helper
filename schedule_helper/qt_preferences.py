@@ -598,6 +598,7 @@ class PreferencesPanel(QWidget):
         plan = self._default_plan()
         if not plan:
             self._report("이 화면은 이미 기본값입니다.")
+            self.log.tell("general", "이미 기본값입니다. 바꿀 것이 없습니다.")
             return False
         listing = "\n".join(f"• {label}: {current} → {default}" for _, label, _, current, default in plan)
         if not confirm_reset(

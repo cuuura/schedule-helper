@@ -1100,9 +1100,20 @@ class PlanningStore:
             root = Path(directory).expanduser().resolve(strict=True)
             if not root.is_dir() or root.is_relative_to(self.backup_directory.resolve()):
                 raise ValueError("로컬 자동 백업과 별개의 기존 폴더를 고르세요.")
+            if root.parent == root:
+                raise ValueError("드라이브 맨 위(루트)는 고를 수 없습니다. 그 안의 폴더를 고르세요.")
+            database_folder = Path(self.store.path).resolve().parent
+            if root == database_folder:
+                raise ValueError("업무 파일이 있는 폴더와 같습니다. 원본과 같은 곳에는 백업이 의미가 없으니 다른 폴더나 다른 드라이브를 고르세요.")
             self.store.set_setting("backup_workspace_id", self.store.get_setting("backup_workspace_id") or uuid4().hex)
             self.store.set_setting("additional_backup_root", str(root))
             self.store.set_setting("additional_backup_device", str(root.stat().st_dev))
+            try:
+                same_disk = root.stat().st_dev == database_folder.stat().st_dev
+            except OSError:
+                same_disk = False
+            return ("추가 백업 폴더가 업무 파일과 같은 디스크에 있습니다. 디스크가 고장 나면 둘 다 잃으니 가능하면 다른 드라이브나 USB를 고르세요."
+                    if same_disk else None)
 
     def _extra_backup(self, current, source, *, refresh=True):
         directory = self.additional_backup_directory
