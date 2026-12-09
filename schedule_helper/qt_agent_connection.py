@@ -799,6 +799,9 @@ def _finish_install(job: InstallJob, result: Any, error: BaseException | None) -
             del _INSTALL_JOBS[job.target]
 
 
+_CARD_ROW_HEIGHT = [126]  # placeholder height for the card row while the first detection runs (updated from the real cards)
+
+
 class _AgentCard(QFrame):
     """One AI app: status chip, detail line, the next action and the two secondary actions."""
     action = Signal(str, str)  # target, action id
@@ -1080,6 +1083,8 @@ class AgentConnectionPage(QWidget):
             card.hide()
         inner.addLayout(self.cards_layout)
         self.loading = _label("AI 앱 설치 상태를 확인하는 중…", "acMuted")
+        self.loading.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.loading.setMinimumHeight(_CARD_ROW_HEIGHT[0])  # UA-13b: hold the cards' place so the page does not jump when they appear
         inner.addWidget(self.loading)
         self.message = _label("", "acNote")
         self.message.hide()
@@ -1216,6 +1221,7 @@ class AgentConnectionPage(QWidget):
             card.show()
         codex = self.states[CODEX]
         self.cards[CODEX].extra.setVisible(codex.installed and not codex.blocked)  # nothing to ask while ChatGPT is not there
+        _CARD_ROW_HEIGHT[0] = max(self.cards_layout.sizeHint().height(), 60)  # remembered for the next time the page opens
         self.summary_changed.emit(self.status_summary())
 
     def status_summary(self) -> str:

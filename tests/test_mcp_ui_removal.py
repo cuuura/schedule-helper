@@ -385,9 +385,9 @@ class OnboardingStepTests(Base):
             self.assertEqual(onboarding.resume_page(unknown), 0)
 
     def test_wizard_resumes_on_the_stored_page_and_the_voice_check_follows_the_voice_page(self):
-        from schedule_helper.onboarding import PAGE_AGENT, PAGE_VOICE, SetupWizard
+        from schedule_helper.onboarding import PAGE_AGENT, PAGE_IMPORT, PAGE_VOICE, SetupWizard
         window = self.window()
-        for stored, expected in (("2", PAGE_VOICE), ("1", PAGE_AGENT), ("0", 0)):
+        for stored, expected in (("2", PAGE_IMPORT), ("1", PAGE_AGENT), ("0", 0)):  # no voice helper here: page 2 is skipped
             self.store.set_setting("setup_step", stored)
             wizard = SetupWizard(window)
             self.addCleanup(wizard.deleteLater)

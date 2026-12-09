@@ -62,6 +62,18 @@ QLineEdit,QComboBox,QAbstractSpinBox {padding:6px 9px;selection-background-color
 QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus,QTextEdit:focus,QPlainTextEdit:focus {border:1px solid #386da4;}
 QLineEdit:disabled,QComboBox:disabled,QAbstractSpinBox:disabled,QTextEdit:disabled,QPlainTextEdit:disabled {background:#edf2f7;color:#566881;border-color:#d3dce6;}
 QCheckBox:disabled,QRadioButton:disabled {color:#566881;}
+QComboBox {padding-right:26px;}
+QComboBox::drop-down {subcontrol-origin:padding;subcontrol-position:center right;width:24px;border:0;border-left:1px solid #e3e9f0;}
+QComboBox::down-arrow,QDateEdit::down-arrow,QAbstractSpinBox::down-arrow {image:url(@ARROW_DOWN@);width:10px;height:6px;}
+QComboBox::down-arrow:disabled,QDateEdit::down-arrow:disabled,QAbstractSpinBox::down-arrow:disabled,QAbstractSpinBox::down-arrow:off {image:url(@ARROW_DOWN_OFF@);}
+QAbstractSpinBox::up-arrow {image:url(@ARROW_UP@);width:10px;height:6px;}
+QAbstractSpinBox::up-arrow:disabled,QAbstractSpinBox::up-arrow:off {image:url(@ARROW_UP_OFF@);}
+QAbstractSpinBox {padding-right:24px;}
+QAbstractSpinBox::up-button,QAbstractSpinBox::down-button {subcontrol-origin:border;width:22px;border:0;border-left:1px solid #e3e9f0;background:transparent;}
+QAbstractSpinBox::up-button {subcontrol-position:top right;border-top-right-radius:5px;}
+QAbstractSpinBox::down-button {subcontrol-position:bottom right;border-bottom-right-radius:5px;}
+QAbstractSpinBox::up-button:hover,QAbstractSpinBox::down-button:hover {background:#eff4fa;}
+QDateEdit::drop-down {subcontrol-origin:padding;subcontrol-position:center right;width:24px;border-left:1px solid #e3e9f0;}
 QComboBox QAbstractItemView,QMenu {background:#ffffff;color:#20334c;selection-background-color:#245c97;selection-color:#ffffff;border:1px solid #bccddd;}
 QMenu::item:selected {background:#245c97;color:white;}
 QMenu::item:disabled {color:#566881;}
@@ -89,6 +101,40 @@ QFrame#rail QPushButton[agentChip="true"] {background:transparent;color:#d8e4f1;
 QFrame#rail QPushButton[agentChip="true"][connected="true"] {color:#ffffff;border-color:#8fd0a6;}
 QFrame#rail QPushButton[agentChip="true"]:hover,QFrame#rail QPushButton[agentChip="true"]:focus {background:#223d5d;border-color:#c9d8e8;}
 """ + NAVIGATION_STYLE + SETTINGS_NAV_STYLE
+
+
+def _arrow_style(style):
+    """Fill the @ARROW_*@ tokens: small triangle PNGs written once to the temp folder (Qt style sheets cannot draw them)."""
+    import tempfile
+    from pathlib import Path
+
+    from PySide6.QtGui import QImage, QPainter, QPolygonF
+    from PySide6.QtCore import QPointF
+
+    folder = Path(tempfile.gettempdir()) / "ScheduleHelperUI-arrows-1"
+    names = {}
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for token, up, color in (("ARROW_DOWN", False, "#44596f"), ("ARROW_DOWN_OFF", False, "#9aa8b8"),
+                                 ("ARROW_UP", True, "#44596f"), ("ARROW_UP_OFF", True, "#9aa8b8")):
+            target = folder / (token.lower() + ".png")
+            if not target.exists():
+                image = QImage(10, 6, QImage.Format.Format_ARGB32)
+                image.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(image)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(color))
+                points = [(0.5, 5.5), (9.5, 5.5), (5, 0.5)] if up else [(0.5, 0.5), (9.5, 0.5), (5, 5.5)]
+                painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in points]))
+                painter.end()
+                image.save(str(target))
+            names[token] = target.as_posix()
+    except OSError:
+        pass
+    for token in ("ARROW_DOWN_OFF", "ARROW_UP_OFF", "ARROW_DOWN", "ARROW_UP"):
+        style = style.replace(f"@{token}@", names.get(token, ""))
+    return style
 
 
 def apply_theme(app):
@@ -120,7 +166,7 @@ def apply_theme(app):
         for target, color in colors.items():
             palette.setColor(group, target, QColor(color))
     app.setPalette(palette)
-    app.setStyleSheet(STYLE)
+    app.setStyleSheet(_arrow_style(STYLE))
 
 
 def today():
@@ -140,6 +186,9 @@ def make_agent_page(store, parent=None):
     from .agent_registration import explicit_db_from_argv
 
     return AgentConnectionPage(store, explicit_db_from_argv(), parent=parent)
+
+
+RIGHT_CLICK_HINT = "행을 오른쪽 클릭하면 더 많은 작업(상세 열기, 구분 변경, 제목 복사…)을 고를 수 있습니다."
 
 
 def label(text, name):
@@ -287,9 +336,10 @@ class Workspace(QMainWindow):
         bar = QHBoxLayout()
         self.title = heading(self.section)
         bar.addWidget(self.title)
-        self.summary = label("", "muted")
+        from .qt_common import SummaryLabel
+        self.summary = SummaryLabel("")
+        self.summary.setObjectName("muted")
         self.summary.setTextFormat(Qt.TextFormat.RichText)
-        self.summary.setWordWrap(True)
         summary_size = self.summary.sizePolicy()
         summary_size.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
         self.summary.setSizePolicy(summary_size)
@@ -335,8 +385,15 @@ class Workspace(QMainWindow):
         self.category.setMaximumWidth(200)
         self.category.addItem("전체 구분", "")
         self.category.currentIndexChanged.connect(self.refresh)
-        tools.addWidget(self.category)
-        tools.addWidget(self.search)
+        self._filters = QWidget()  # the 구분 box and the search box travel together (UA-25: no lone row under the title)
+        filters = QHBoxLayout(self._filters)
+        filters.setContentsMargins(0, 0, 0, 0)
+        filters.setSpacing(6)
+        filters.addWidget(self.category)
+        filters.addWidget(self.search)
+        self._tools_layout, self._title_bar = tools, bar
+        self._filters_in_title = False
+        tools.addWidget(self._filters)
         layout.addLayout(tools)
         self.cal = QFrame()
         self.cal.setObjectName("surface")
@@ -354,6 +411,8 @@ class Workspace(QMainWindow):
         self.entries = QListWidget()
         self.entries.setItemDelegate(WorkListDelegate(self.entries))
         self.entries.setUniformItemSizes(False)
+        self.entries.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)  # a 20px overflow scrolls 20px, not a whole row
+        self.entries.setToolTip(RIGHT_CLICK_HINT)
         self.entries.itemActivated.connect(self.open_row)
         from .qt_task_menu import install as install_task_menu
         install_task_menu(self.entries, self, lambda index: index.data(Qt.UserRole) if isinstance(index.data(Qt.UserRole), int) else None)
@@ -1034,10 +1093,19 @@ class Workspace(QMainWindow):
         self.board.setVisible(show_board)
         self.board_title.setVisible(show_board and self.section == "통합 현황")
         self.category.setVisible(show_cal or show_board or self.section in ("일자별 업무", "브리핑"))
+        in_title = self.section in ("브리핑", "업무 진행판")  # these pages have no month/day controls, so the filters share the title row
+        if in_title != self._filters_in_title:
+            (self._title_bar if not in_title else self._tools_layout).removeWidget(self._filters)
+            if in_title:
+                self._title_bar.insertWidget(self._title_bar.indexOf(self.reference_settings), self._filters)
+            else:
+                self._tools_layout.addWidget(self._filters)
+            self._filters_in_title = in_title
         show_plan = self.section in ("연간 업무", "업무 기록")
         self.plan_panel.setVisible(show_plan)
         self.settings_area.setVisible(self.section == "설정")
         self.search.setVisible(self.section in ("일자별 업무","업무 진행판","통합 현황","달력","브리핑"))
+        self._filters.setVisible(not (self.category.isHidden() and self.search.isHidden()))
         if show_plan:
             self.plan_panel.refresh()
         self.entries.setVisible(self.section in ("일자별 업무","브리핑","확인함"))
@@ -1084,8 +1152,11 @@ class Workspace(QMainWindow):
             else:
                 if self.section == "확인함":
                     for idx, row in enumerate(self.review_items):
-                        caption = "  ·  ".join(filter(None, (row["caption"], row["category"])))
                         title = (row["title"] or row["caption"]).splitlines()[0]
+                        caption_text = row["caption"]
+                        if caption_text.startswith(title):  # "업무 데이터 초기화" / "업무 데이터 초기화 확인" said the same thing twice
+                            caption_text = caption_text[len(title):].strip(" ·") or "확인 요청"
+                        caption = " · ".join(filter(None, (caption_text, row["category"])))
                         self.add_row(self.entries, title + "\n" + caption, f"review/{idx}")
                     self.empty_note.setText("확인할 항목이 없습니다")
             self.entries.blockSignals(False)
@@ -1309,7 +1380,7 @@ class Workspace(QMainWindow):
                 group = board_order(group, set(overdue), current)
             pane, rows = make_lane(state, group, current, KST, self.task_selection, self.select_task, self.detail, overdue=overdue,
                                    wait=self.wait_task, context=lambda view: install_task_menu(view, self),
-                                   move=self.move_board_task)
+                                   move=self.move_board_task, first_task=not tasks and not self.search.text().strip() and not self.category.currentData())
             self._dashboard_board_rows[state] = rows
             self.board_grid.addWidget(pane, 1)
         self.board_grid.activate()

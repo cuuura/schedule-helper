@@ -15,8 +15,7 @@ from .attachments import describe_files
 from .desktop_store import MAX_MEMO, MAX_SOURCE_TEXT, _bounded
 from .qt_common import button, fit_window_to_screen, heading, manual_fields
 
-INBOX_HINT = ('AI 앱이 연결되어 있으면 Claude나 ChatGPT(Codex)에서 "업무 비서 입력함 정리해줘"라고 말하세요. '
-              '바로 등록하려면 직접 등록을 누르세요.')
+INBOX_HINT = 'AI 앱에서 "업무 비서 입력함 정리해줘"라고 말하거나, 바로 등록하려면 직접 등록을 누르세요.'
 STORED_MESSAGE = "입력함에 보관했습니다. AI 앱에서 \"업무 비서 입력함 정리해줘\"라고 말하면 정리해 등록합니다."
 # A source in one of these states is shown like a pending one: nothing is analysed inside the app any more.
 OPEN_STATES = ("pending", "ready", "analysing", "failed")
@@ -136,6 +135,8 @@ class QuickInput(QDialog):
         toolbar.addStretch()
         self.inspect_button = button("원본·공문 정보", self.inspect)
         self.dismiss_button = button("처리 제외", self.dismiss)
+        self.inspect_button.setToolTip("보관한 원본의 출처, 공문 번호, 첨부 파일을 확인하고 캡처를 확대합니다.")
+        self.dismiss_button.setToolTip("이 자료를 처리 대기열에서 뺍니다. 미처리 자료함의 제외함에서 되돌릴 수 있습니다.")
         toolbar.addWidget(self.inspect_button)
         toolbar.addWidget(self.dismiss_button)
         source.addLayout(toolbar)

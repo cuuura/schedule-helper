@@ -16,7 +16,7 @@ from .qt_work_list import WorkListDelegate
 _KST = timezone(timedelta(hours=9))
 _FILTERS = ("처리 대기", "제외함")  # the 처리 대기 number is the badge; every unfinished source (any legacy state) is in it
 _EMPTY = ("처리를 기다리는 자료가 없습니다.", "제외한 자료가 없습니다.")
-INBOX_HINT = 'AI 앱에서 "업무 비서 입력함 정리해줘"라고 말하면 이 자료를 읽고 업무로 등록합니다. 직접 등록하려면 ‘처리 화면 열기’를 누르세요.'
+INBOX_HINT = '직접 등록하려면 자료를 고르고 ‘처리 화면 열기’를 누르세요. AI 앱을 연결했다면 "업무 비서 입력함 정리해줘"라고 말해도 됩니다.'
 
 
 class MaterialsInbox(QWidget):
@@ -44,6 +44,7 @@ class MaterialsInbox(QWidget):
 
         self.rows = QListWidget()
         self.rows.setAccessibleName("저장한 자료 목록")
+        self.rows.setToolTip("행을 오른쪽 클릭하면 처리 화면 열기, 원본 보기, 처리 제외를 고를 수 있습니다.")
         self.rows.setItemDelegate(WorkListDelegate(self.rows))
         self.rows.setUniformItemSizes(True)
         self.rows.itemActivated.connect(self.activate_source)
@@ -89,14 +90,14 @@ class MaterialsInbox(QWidget):
                 continue
             first_line = next((line.strip() for line in record["input"].splitlines() if line.strip()), "")
             title = first_line[:100] or record["first_document"] or f"첨부 자료 #{ident}"
-            details = [status]
+            details = [] if group == 0 else [status]  # the tab already says 처리 대기; only 제외함 rows keep a status
             if record["image_count"]:
                 details.append(f"캡처 {record['image_count']}장")
             if record["document_count"]:
                 details.append(f"문서 {record['document_count']}개")
             if record["created_utc"]:
                 details.append(record_time(record["created_utc"]) + " (한국 시각)")
-            row = (ident, title, "  ·  ".join(details))
+            row = (ident, title, " · ".join(details))
             self.groups[group].append(row)
         for index, (caption, group) in enumerate(zip(_FILTERS, self.groups)):
             self.filters.setTabText(index, f"{caption} {len(group)}")

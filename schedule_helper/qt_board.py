@@ -574,8 +574,11 @@ def _task_caption(task, state, current, zone, overdue):
 LANE_MIN_WIDTH = 150
 
 
+FIRST_TASK_HINT = "첫 업무를 등록해 보세요 · 위쪽 ‘빠른 입력’ 또는 Ctrl+Space"
+
+
 def make_lane(state, tasks, current, zone, selected_task, select, activate, *, overdue, wait=None, context=None,
-              move=None):
+              move=None, first_task=False):
     """``activate(id)`` opens the detail on a click or Enter; ``move(id, state)`` takes a card dropped on this lane."""
     lane = BoardLane(state)
     lane.moved = move
@@ -624,7 +627,8 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
     rows.setUniformItemSizes(True)
     rows.setMouseTracking(True)
     rows.setItemDelegate(BoardCards(rows))
-    empty = EmptyState(rows, _LANE_EMPTY.get(state, "업무가 없습니다"), "boardLane.empty")
+    empty = EmptyState(rows, FIRST_TASK_HINT if first_task and state == "할 일" else _LANE_EMPTY.get(state, "업무가 없습니다"),
+                       "boardLane.empty")
     empty.sync(not tasks)
     for task in tasks:
         subtitle, accent, ink = _task_caption(task, state, current, zone, overdue.get(task["id"]))

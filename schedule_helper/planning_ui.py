@@ -298,7 +298,7 @@ class PlanningPanel(QWidget):
                               _button("저장한 초안…", self._open_drafts)))
         self.annual = _table(["예상 업무", "분류", "관측 근거", "착수 후보", "상태"], "연간 업무 후보", "이 연도에 예상되는 업무가 없습니다. 업무일지를 가져오면 후보가 생깁니다.")
         self.annual.setColumnWidth(2, 150)
-        self.annual.setColumnWidth(3, 152)
+        self.annual.setColumnWidth(3, 230)  # "11/30(월) · 9일 지남 · …" must not be cut
         layout.addWidget(self.annual, 3)
         self.annual_evidence = QLabel()
         self.annual_evidence.setObjectName("muted")
@@ -358,7 +358,8 @@ class PlanningPanel(QWidget):
         self.earliest = _day_input(today() - timedelta(days=29))
         self.latest = _day_input(today())
         self.lookup = _button("조회", self.refresh)
-        layout.addLayout(_row(self.record_kind, self.term, self.lookup))
+        self.export_button = _button("내보내기…", self._export)
+        layout.addLayout(_row(self.record_kind, self.term, self.lookup, self.export_button))  # one row, not a lone button below
         self.search_category = QComboBox()
         self.search_status = QComboBox()
         self.search_status.addItem("모든 상태", None)
@@ -377,8 +378,7 @@ class PlanningPanel(QWidget):
         self.search_range.addItem("시작일 이후", "first")
         self.search_range.addItem("종료일 이전", "last")
         layout.addLayout(_row(self.search_category, self.search_status, self.search_priority, self.search_field))
-        self.export_button = _button("내보내기…", self._export)
-        layout.addLayout(_row(self.search_period, self.search_range, self.earliest, self.latest, self.export_button))
+        layout.addLayout(_row(self.search_period, self.search_range, self.earliest, self.latest))
         self.records_note = QLabel()
         self.records_note.setObjectName("records.note")
         self.records_note.setAccessibleName("검색 결과 안내")

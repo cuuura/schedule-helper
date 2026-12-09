@@ -18,6 +18,41 @@ def button(label, action, primary=False):
     return widget
 
 
+class SummaryLabel(QLabel):
+    """A wrapping one-to-two line label that does not make the page ask for height-for-width.
+
+    A plain word-wrapped ``QLabel`` makes the whole page layout report height-for-width, and a ``QScrollArea`` then forces
+    the sum of every child's *preferred* height as the page minimum (689px on the dashboard) instead of the minimum hints.
+    This label wraps for its current width but only reports its current wrapped height as its minimum.
+    """
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+        self._hint_height = -1
+
+    def hasHeightForWidth(self):
+        return False
+
+    def minimumSizeHint(self):
+        size = super().minimumSizeHint()
+        if self.width() > 0:
+            size.setHeight(max(size.height(), QLabel.heightForWidth(self, self.width())))
+        return size
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        size.setHeight(self.minimumSizeHint().height())
+        return size
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        wanted = QLabel.heightForWidth(self, self.width()) if self.width() > 0 else -1
+        if wanted != self._hint_height:
+            self._hint_height = wanted
+            self.updateGeometry()
+
+
 class EmptyState(QLabel):
     """The one empty-list message: centred inside the list's own viewport instead of a label below or beside it.
 
@@ -242,7 +277,8 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     deadline.setText(due or "")
     deadline.setObjectName("manual.due")
     deadline.setPlaceholderText("1/5 · 2027-01-05 · 기한 없으면 비움" if quick else
-                                "2027-01-05 · 1/5 · 2027년 1월 5일 · 기한이 없으면 비워 두세요")
+                                "예: 1/5 · 기한이 없으면 비움")
+    deadline.setToolTip("1/5, 2027-01-05, 2027년 1월 5일 형식으로 입력할 수 있습니다. 기한이 없으면 비워 두세요.")
     form.addRow("업무명", name)
     form.addRow("", name_count)
     date_row = QHBoxLayout()

@@ -33,6 +33,8 @@ def setup_needed(store):
 
 
 class SetupWizard(QWizard):
+    _voice_available = True
+
     def __init__(self, workspace, *, reopened=False):
         super().__init__(workspace)
         self.workspace = workspace
@@ -73,15 +75,24 @@ class SetupWizard(QWizard):
             voice.addWidget(controller.controls(self.transcript.setText, lambda: self.currentId() == PAGE_VOICE, self))
         else:
             voice.addWidget(QLabel("이 PC에서는 음성 입력을 쓸 수 없습니다. 설치 버전에서 사용할 수 있습니다."))
+        self._voice_available = bool(controller)  # without a voice helper the page is skipped (nextId / resume)
         voice.addWidget(self.transcript)
 
         imports = self.page_layout("기존 자료 가져오기", "선택 단계입니다. 가져올 행을 확인한 후 반영합니다.")
-        for title, action in (("업무일지 가져오기", workspace.plan_panel._import_mixed),
-                              ("표준 업무일지 가져오기", lambda: workspace.plan_panel._import(False)),
-                              ("학사일정 가져오기", lambda: workspace.plan_panel._import(True))):
+        for title, explanation, action in (
+                ("업무일지 가져오기", "문서·표 등 형식이 자유로운 기존 업무일지를 읽고 반복 업무 후보를 찾습니다.", workspace.plan_panel._import_mixed),
+                ("표준 업무일지 가져오기", "이 앱의 CSV·TSV 양식에 맞춰 정리한 업무 목록을 불러옵니다.", lambda: workspace.plan_panel._import(False)),
+                ("학사일정 가져오기", "학사일정 CSV·TSV 파일을 불러와 달력에 표시합니다.", lambda: workspace.plan_panel._import(True))):
             button = QPushButton(title)
+            button.setAutoDefault(False)  # the first button must not look like a preselected choice
+            button.setDefault(False)
             button.clicked.connect(action)
-            imports.addWidget(button)
+            imports.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+            note = QLabel(explanation)
+            note.setObjectName("muted")
+            note.setWordWrap(True)
+            imports.addWidget(note)
+        imports.addStretch()
         last = self.page_layout("패널과 근무 시간", "날짜만 있는 업무는 지정한 근무 종료 시각부터 마감 초과로 표시합니다.")
         form = QFormLayout()
         last.addLayout(form)
@@ -103,6 +114,8 @@ class SetupWizard(QWizard):
         last.addWidget(self.error)
         # Only an interrupted first run resumes where it stopped; "처음 설정 다시 열기" always starts at the first page.
         self._resume_step = PAGE_INTRO if reopened else resume_page(self.store.get_setting("setup_step", "0"))
+        if self._resume_step == PAGE_VOICE and not self._voice_available:
+            self._resume_step = PAGE_IMPORT
         with self.store._write() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS onboarding_state(
                 id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, step INTEGER NOT NULL,
@@ -117,6 +130,12 @@ class SetupWizard(QWizard):
                 db.execute("INSERT OR IGNORE INTO onboarding_state VALUES(1,1,?,'started',NULL,NULL)",
                            (self._resume_step,))
         self.currentIdChanged.connect(self._remember_step)
+
+    def nextId(self):
+        following = super().nextId()
+        if following == PAGE_VOICE and not self._voice_available:
+            return PAGE_IMPORT  # a build without the voice helper has nothing to test on that page
+        return following
 
     def open_agent_guide(self):
         try:

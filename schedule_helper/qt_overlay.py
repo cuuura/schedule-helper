@@ -1890,7 +1890,10 @@ class OverlayController(QObject):
         for entry in self._done_rows:
             self._card_layout.addWidget(self._done_row(entry))
         if not shown:
-            self._card_layout.addWidget(_text("표시할 업무가 없습니다." if self._snapshot else "미완료 업무가 없습니다.", "empty"))
+            empty = _text("표시할 업무가 없습니다." if self._snapshot else "미완료 업무가 없습니다.", "empty", wrap=True)
+            empty.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
+            empty.setMinimumHeight(96)  # centred in the list area, like every other empty list
+            self._card_layout.addWidget(empty)
         for number, items in enumerate(groups):
             if not items:
                 continue
@@ -2313,7 +2316,9 @@ class OverlayController(QObject):
                 snooze()
                 alert.hide()
             actions.addWidget(_button("60분 연기" if mode == "normal" else "10분 연기", "footerAction", defer))
-        actions.addWidget(_button("확인", "footerAction", alert.hide))
+        close = _button("알림 닫기", "footerAction", alert.hide)  # 완료 marks the task done; this only hides the card
+        close.setToolTip("업무는 그대로 두고 이 알림 카드만 닫습니다.")
+        actions.addWidget(close)
         layout.addLayout(actions)
         alert.resize(_PANEL_WIDTH, max(115, layout.totalHeightForWidth(_PANEL_WIDTH)))
         screen = self._app.screenAt(QCursor.pos()) or self._app.primaryScreen()

@@ -22,7 +22,7 @@ def briefing_groups(tasks, overdue, today: date, academic_today=(), *, term=""):
 
     def put(name, task, prefix=""):
         note = deadline_note(task, today, overdue.get(task["id"], ""))
-        groups[name].append((task["id"], task["title"], (prefix + note) + "  ·  " + task["status"]))
+        groups[name].append((task["id"], task["title"], (prefix + note) + " · " + task["status"]))
         taken.add(task["id"])
 
     shown = [task for task in tasks if term in task["title"].casefold()]
