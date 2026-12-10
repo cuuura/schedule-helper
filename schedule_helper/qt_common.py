@@ -3,12 +3,46 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
                                QWidget)
 
 from .display_text import current_day
+
+
+def _painted_icon(size, draw):
+    """A QIcon painted at devicePixelRatio 2 so thin strokes stay crisp on high-DPI screens."""
+    pixmap = QPixmap(size * 2, size * 2)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(2)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    draw(painter)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def chevron_icon(direction, color="#44596f", size=14, stroke=1.6):
+    """A stroked "<" / ">" chevron (direction "left" or "right")."""
+    def draw(painter):
+        painter.setPen(QPen(QColor(color), stroke, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        centre, reach = size / 2, size * 0.22
+        if direction == "left":
+            points = [(centre + reach * 0.6, centre - reach * 1.5), (centre - reach * 0.9, centre), (centre + reach * 0.6, centre + reach * 1.5)]
+        else:
+            points = [(centre - reach * 0.6, centre - reach * 1.5), (centre + reach * 0.9, centre), (centre - reach * 0.6, centre + reach * 1.5)]
+        painter.drawPolyline([QPointF(*point) for point in points])
+    return _painted_icon(size, draw)
+
+
+def magnifier_icon(color="#6b7f95", size=16):
+    """A search magnifier for the leading position of a search box."""
+    def draw(painter):
+        painter.setPen(QPen(QColor(color), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawEllipse(QRectF(2.5, 2.5, 8, 8))
+        painter.drawLine(QPointF(9.3, 9.3), QPointF(13.2, 13.2))
+    return _painted_icon(size, draw)
 
 
 def button(label, action, primary=False):

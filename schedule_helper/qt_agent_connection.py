@@ -104,6 +104,7 @@ QLabel#wizStep[state="done"] {color:#175a30;border-bottom:3px solid #4c9a66;}
 QLabel#wizStep[state="cur"] {color:#245c97;font-weight:700;border-bottom:3px solid #245c97;}
 QPushButton#acLink {border:0;background:transparent;color:#205889;padding:3px 4px;}
 QPushButton#acLink:hover {text-decoration:underline;}
+QPushButton#acLink:pressed {color:#1a4878;}
 QPlainTextEdit#acCode {background:#f7f9fc;border:1px solid #d3dde8;border-radius:6px;font-family:Consolas,'Malgun Gothic',monospace;font-size:9pt;}
 """
 

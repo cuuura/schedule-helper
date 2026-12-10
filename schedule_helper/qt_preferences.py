@@ -66,19 +66,20 @@ QLabel#presetHint {color:#54667b;font-size:9pt;}
 QLabel[fieldError="true"] {color:#a1261f;font-size:9pt;}
 QGroupBox#preferencesOverview {padding:9px 10px 4px;}
 QRadioButton#preferenceOption {
-    background:#fff;color:#243951;border:1px solid #bdcbd9;border-radius:5px;padding:4px 8px;spacing:0;
+    background:#fff;color:#243951;border:1px solid #d0dae5;border-radius:6px;padding:4px 8px;spacing:0;
 }
 QRadioButton#preferenceOption::indicator {width:0;height:0;border:none;background:transparent;image:none;}
 /* Hover and focus are outline-only: a fill belongs to the checked option alone. */
-QRadioButton#preferenceOption:hover {background:#fff;border-color:#5f86ad;}
+QRadioButton#preferenceOption:hover {background:#fff;border-color:#aebfd2;}
 QRadioButton#preferenceOption:checked, QRadioButton#preferenceOption:checked:hover {background:#245c97;color:#fff;border-color:#245c97;}
-QRadioButton#preferenceOption:focus {background:#fff;border:2px solid #316ba7;padding:3px 7px;}
+QRadioButton#preferenceOption:focus {background:#fff;border:2px solid #3d78b6;padding:3px 7px;}
 QRadioButton#preferenceOption:checked:focus {background:#245c97;border-color:#122f52;}
 QRadioButton#preferenceOption:disabled {background:#edf2f7;color:#566881;border-color:#d3dce6;}
-QToolButton[sectionToggle="true"] {background:transparent;border:1px solid transparent;border-radius:4px;color:#263f5b;
+QToolButton[sectionToggle="true"] {background:transparent;border:1px solid transparent;border-radius:6px;color:#263f5b;
     font-weight:700;padding:3px 6px;}
-QToolButton[sectionToggle="true"]:hover {background:#edf3fa;}
-QToolButton[sectionToggle="true"]:focus {border:2px solid #316ba7;padding:2px 5px;}
+QToolButton[sectionToggle="true"]:hover {background:#f2f6fb;}
+QToolButton[sectionToggle="true"]:pressed {background:#e4ecf5;}
+QToolButton[sectionToggle="true"]:focus {border:2px solid #3d78b6;padding:2px 5px;}
 
 
 """

@@ -72,10 +72,12 @@ QWidget#overlayBody[editing="true"] { border: 2px solid #245c97; }
 QWidget#overlayHeader[urgent="true"], QWidget#overlayBody[urgent="true"] { border: 2px solid #c57a23; }
 QLabel#countChip { background: #314b67; color: #ffffff; border-radius: 9px; padding: 4px 8px; font-size: 11px; font-weight: 700; }
 QLabel#countChip[urgent="true"] { background: #ffdfab; color: #59320b; }
-QPushButton#headerAction { background: transparent; color: #ffffff; border: none; border-radius: 4px;
-    padding: 4px 6px; text-align: left; font-size: 14px; font-weight: 700; }
-QPushButton#dashboard { background: #314b67; color: #ffffff; border: 1px solid #486382; border-radius: 5px; font-size: 15px; }
+QPushButton#headerAction { background: transparent; color: #ffffff; border: 1px solid transparent; border-radius: 6px;
+    padding: 3px 5px; text-align: left; font-size: 14px; font-weight: 700; }
+QPushButton#dashboard { background: #314b67; color: #ffffff; border: 1px solid #486382; border-radius: 6px; font-size: 15px; }
 QPushButton#dashboard:hover, QPushButton#headerAction:hover { background: #3c5c7e; }
+QPushButton#dashboard:pressed, QPushButton#headerAction:pressed { background: #284662; }
+QPushButton#dashboard:focus, QPushButton#headerAction:focus { border: 1px solid #9cc2ea; }
 QWidget#taskList, QScrollArea#taskScroll { background: transparent; border: none; }
 QScrollArea#taskScroll QScrollBar:vertical { width: 7px; background: #e9eff6; border: none; border-radius: 3px; }
 QScrollArea#taskScroll QScrollBar::handle:vertical { background: #a9bad0; min-height: 24px; border-radius: 3px; }
@@ -100,15 +102,17 @@ QLabel#priorityMark { color: #315477; background: #e8eff8; border-radius: 7px; p
 QLabel#priorityMark[tone="late"] { color: #962e28; background: #fae3df; }
 QWidget#overlayFooter { background: #e8eef6; border: 1px solid #d8e2ee; border-radius: 6px; }
 QLabel#waitingChip { color: #334c66; font-size: 11px; font-weight: 700; }
-QPushButton#footerAction, QPushButton#completeAction { color: #203f61; background: #ffffff; border: 1px solid #cbd7e4;
-    border-radius: 5px; padding: 4px 8px; font-size: 11px; font-weight: 650; }
-QPushButton#footerAction:hover, QPushButton#completeAction:hover { background: #e9f0fa; }
-QPushButton#footerAction:disabled { background: #edf2f8; border-color: #d7e1ec; color: #52657c; }
-QPushButton#footerAction:focus, QPushButton#completeAction:focus { border-color: #245c97; }
-QPushButton#academicLine, QPushButton#academicLine:disabled { text-align: left; color: #2b4a68; background: #eef3f9; border: 1px solid #d3deea;
-    border-radius: 5px; padding: 3px 8px; font-size: 11px; font-weight: 600; }
-QPushButton#academicLine:hover:enabled { background: #e1ebf7; }
-QPushButton#academicLine:focus { border-color: #245c97; }
+QPushButton#footerAction, QPushButton#completeAction { color: #23405f; background: #ffffff; border: 1px solid #d0dae5;
+    border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600; }
+QPushButton#footerAction:hover, QPushButton#completeAction:hover { background: #f2f6fb; border-color: #aebfd2; }
+QPushButton#footerAction:pressed, QPushButton#completeAction:pressed { background: #e4ecf5; }
+QPushButton#footerAction:focus, QPushButton#completeAction:focus { background: #ffffff; border: 1px solid #3d78b6; }
+QPushButton#footerAction:disabled, QPushButton#completeAction:disabled { background: #edf1f5; border-color: #d8e0e8; color: #69798a; }
+QPushButton#academicLine, QPushButton#academicLine:disabled { text-align: left; color: #2b4d70; background: #eef3f9; border: 1px solid #d0dae5;
+    border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 600; }
+QPushButton#academicLine:hover:enabled { background: #e9f0f8; }
+QPushButton#academicLine:pressed:enabled { background: #dde7f2; }
+QPushButton#academicLine:focus { background: #eef3f9; border: 1px solid #3d78b6; }
 QFrame#doneRow { background: #eef7ef; border: 1px solid #b9d7bd; border-left: 3px solid #3f8f4f; border-radius: 6px; }
 QLabel#doneText { color: #1f5a2b; font-size: 12px; font-weight: 650; }
 QWidget#overlayAlert { background: #ffffff; border: 1px solid #cbd7e4; border-radius: 9px; }
@@ -118,8 +122,11 @@ QLabel#alertBand[tone="persistent"] { background: #ad3c33; color: white; }
 QLabel#alertTitle { color: #172b43; font-size: 16px; font-weight: 700; }
 QLabel#alertDeadline { color: #794710; background: #fff4df; border-radius: 4px; font-size: 11px; font-weight: 700; padding: 4px 7px; }
 QLabel#alertDetail { color: #425670; font-size: 12px; }
-QWidget#overlayAlert QPushButton#completeAction { background: #245c97; color: #ffffff; border-color: #245c97; }
-QWidget#overlayAlert QPushButton#completeAction:hover { background: #174878; }
+QWidget#overlayAlert QPushButton#completeAction { background: #2563a6; color: #ffffff; border: 1px solid #2563a6; font-weight: 700; }
+QWidget#overlayAlert QPushButton#completeAction:hover { background: #1f5490; border-color: #1f5490; }
+QWidget#overlayAlert QPushButton#completeAction:pressed { background: #1a4878; border-color: #1a4878; }
+QWidget#overlayAlert QPushButton#completeAction:focus { background: #2563a6; border: 1px solid #1a4878; }
+QWidget#overlayAlert QPushButton#completeAction:disabled { background: #dde5ef; color: #647488; border-color: #d4deea; }
 """
 
 
