@@ -29,7 +29,8 @@ class FirstRunRecordsTests(unittest.TestCase):
     def test_end_time_requires_explicit_valid_input_and_survives_restart(self):
         from schedule_helper.onboarding import SetupWizard, setup_needed
         wizard = SetupWizard(self.window)
-        self.assertEqual(wizard.end_time.text(), "")
+        self.assertEqual(wizard.end_time.text(), "18:00")
+        wizard.end_time.setText("")
         self.assertFalse(wizard.finish_setup())
         wizard.end_time.setText("26:00")
         self.assertFalse(wizard.finish_setup())
@@ -39,6 +40,16 @@ class FirstRunRecordsTests(unittest.TestCase):
         with DesktopStore(self.store.path) as reopened:
             self.assertFalse(setup_needed(reopened))
             self.assertEqual(reopened.get_setting("work_end"), "16:45")
+
+    def test_end_time_prefill_uses_stored_value_and_defaults_to_1800(self):
+        from schedule_helper.onboarding import SetupWizard, setup_needed
+        wizard = SetupWizard(self.window)
+        self.assertEqual(wizard.end_time.text(), "18:00")
+        self.assertTrue(wizard.finish_setup())
+        self.assertEqual(self.store.get_setting("work_end"), "18:00")
+        self.assertFalse(setup_needed(self.store))
+        self.store.set_setting("work_end", "17:30")
+        self.assertEqual(SetupWizard(self.window).end_time.text(), "17:30")
 
     def test_resuming_optional_steps_preserves_back_navigation(self):
         from schedule_helper.onboarding import SetupWizard

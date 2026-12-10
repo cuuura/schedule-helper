@@ -18,6 +18,9 @@ from .overlay_placement import OverlaySettings, PLACEMENTS, PLACEMENT_EFFECTS
 PAGE_INTRO, PAGE_AGENT, PAGE_VOICE, PAGE_IMPORT, PAGE_LAST = range(5)
 STEP_VALUES = tuple(str(page) for page in range(5))
 
+# Pre-filled in the wizard when no work end time is stored yet (the user can still clear it on a reopened wizard).
+DEFAULT_WORK_END = "18:00"
+
 
 def resume_page(stored):
     """The wizard page a stored ``setup_step`` value resumes on (anything unknown starts at the first page)."""
@@ -113,7 +116,7 @@ class SetupWizard(QWizard):
         self.intensity.addItems(MODE_LABELS)
         level = self.store.get_setting("notification_mode", "1")
         self.intensity.setCurrentIndex(int(level) if level in ("0","1","2","3") else 1)
-        self.end_time = QLineEdit(self.store.get_setting("work_end", ""))
+        self.end_time = QLineEdit(self.store.get_setting("work_end") or DEFAULT_WORK_END)
         self.end_time.setPlaceholderText("HH:MM · 비워 두면 설정 안 함")
         form.addRow("패널 표시", self.placement)
         form.addRow("알림 강도", self.intensity)
