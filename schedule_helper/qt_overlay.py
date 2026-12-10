@@ -103,6 +103,10 @@ QPushButton#footerAction, QPushButton#completeAction { color: #203f61; backgroun
 QPushButton#footerAction:hover, QPushButton#completeAction:hover { background: #e9f0fa; }
 QPushButton#footerAction:disabled { background: #edf2f8; border-color: #d7e1ec; color: #52657c; }
 QPushButton#footerAction:focus, QPushButton#completeAction:focus { border-color: #245c97; }
+QPushButton#academicLine, QPushButton#academicLine:disabled { text-align: left; color: #2b4a68; background: #eef3f9; border: 1px solid #d3deea;
+    border-radius: 5px; padding: 3px 8px; font-size: 11px; font-weight: 600; }
+QPushButton#academicLine:hover:enabled { background: #e1ebf7; }
+QPushButton#academicLine:focus { border-color: #245c97; }
 QFrame#doneRow { background: #eef7ef; border: 1px solid #b9d7bd; border-left: 3px solid #3f8f4f; border-radius: 6px; }
 QLabel#doneText { color: #1f5a2b; font-size: 12px; font-weight: 650; }
 QWidget#overlayAlert { background: #ffffff; border: 1px solid #cbd7e4; border-radius: 9px; }
@@ -131,6 +135,28 @@ def _button(text: str, name: str, action: Callable[[], Any]) -> QPushButton:
     button.setAccessibleName(text)
     button.clicked.connect(action)
     return button
+
+
+class _ElidedButton(QPushButton):
+    """A one-line button whose text is cut with an ellipsis to the width it has (the full text stays in the tooltip)."""
+
+    def __init__(self, name: str, action: Callable[[], Any]) -> None:
+        super().__init__("")
+        self.setObjectName(name)
+        self.full_text = ""
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.clicked.connect(action)
+
+    def set_full_text(self, text: str) -> None:
+        self.full_text = text
+        self._elide()
+
+    def _elide(self) -> None:
+        self.setText(self.fontMetrics().elidedText(self.full_text, Qt.TextElideMode.ElideRight, max(20, self.width() - 18)))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._elide()
 
 
 class _CompleteCheck(QCheckBox):
@@ -515,7 +541,8 @@ class OverlayController(QObject):
                  screens: Callable[[], Sequence[ScreenInfo]] | None = None,
                  undo_task: Callable[[Any], Any] | None = None,
                  open_task_day: Callable[[int], Any] | None = None, open_overview: Callable[[], Any] | None = None,
-                 snooze_task: Callable[[int, str], Any] | None = None) -> None:
+                 snooze_task: Callable[[int, str], Any] | None = None,
+                 open_academic: Callable[[], Any] | None = None) -> None:
         app = QApplication.instance()
         if app is None:
             raise RuntimeError("Create a QApplication before the overlay.")
@@ -531,6 +558,7 @@ class OverlayController(QObject):
         self._undo_task = undo_task
         self._open_task_day = open_task_day  # double click on an awake card: 일자별 업무 of the task's day
         self._open_overview = open_overview  # 미완료 chip: 통합 현황
+        self._open_academic = open_academic  # the 학사 일정 line: the 학사 일정 tab filtered to today
         self._snooze_task = snooze_task  # panel menu 알림 미루기: (task id, "hour" | "morning")
         self._wake: _WakeWindow | None = None  # the awake card (None: the whole panel is click-through)
         self._wake_hwnd = 0
@@ -663,6 +691,11 @@ class OverlayController(QObject):
         self._card_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         scroll.setWidget(self._cards)
         self._scroll = scroll
+        self._academic_line = _ElidedButton("academicLine", self._visit_academic)
+        self._academic_line.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._academic_line.setEnabled(False)  # the passive panel is click-through, like the footer buttons: 조작 모드 only
+        self._academic_line.hide()
+        layout.addWidget(self._academic_line)
         layout.addWidget(scroll, 1)
         footer = QWidget()
         footer.setObjectName("overlayFooter")
@@ -1322,6 +1355,7 @@ class OverlayController(QObject):
         self._quick_button.setEnabled(editing)
         self._recovery_button.setEnabled(editing)
         self._hidden_button.setEnabled(editing)
+        self._academic_line.setEnabled(editing)
         self._layout_handles()
 
     def _poll_pointer(self) -> None:
@@ -2017,6 +2051,26 @@ class OverlayController(QObject):
 
     def _visit_dashboard(self) -> None:
         self._visit(self._open_dashboard)
+
+    def _visit_academic(self) -> None:
+        self._visit(self._open_academic or self._open_dashboard)
+
+    def sync_academic(self, text: str, lines=()) -> None:
+        """The one 학사 일정 line above the cards (e.g. '오늘: 동기방학 (12/21~2/28) 외 1건'); hidden when ``text`` is empty.
+        It never touches the task cards or the 미완료 count, and redraws only when the text changed."""
+        lines = tuple(lines)
+        tip = "\n".join((*lines, "조작 모드에서 누르면 학사 일정을 엽니다")) if text else ""
+        line = self._academic_line
+        if line.full_text == text and line.toolTip() == tip and line.isVisibleTo(self.body) == bool(text):
+            return
+        line.set_full_text(text)
+        line.setToolTip(tip)
+        line.setAccessibleName("학사 일정 · " + text if text else "학사 일정")
+        line.setAccessibleDescription("\n".join(lines))
+        line.setVisible(bool(text))
+
+    def academic_text(self) -> str:
+        return self._academic_line.full_text if not self._academic_line.isHidden() else ""
 
     def _visit_quick(self) -> None:
         self._visit(self._open_quick)

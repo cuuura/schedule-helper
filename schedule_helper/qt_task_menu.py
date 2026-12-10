@@ -220,9 +220,10 @@ def _default_resolve(index):
 class TaskMenuController(QObject):
     """Right click (selects the row first) and Menu key / Shift+F10 (on the current row) for one view."""
 
-    def __init__(self, view, host, resolve=_default_resolve):
+    def __init__(self, view, host, resolve=_default_resolve, builder=None):
         super().__init__(view)
         self.view, self._host, self._resolve = view, host, resolve
+        self._builder = builder or build_menu
         self._last = QElapsedTimer()
         view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         view.customContextMenuRequested.connect(self._mouse)
@@ -240,7 +241,7 @@ class TaskMenuController(QObject):
         if hasattr(self.view, "selectRow"):
             self.view.selectRow(index.row())
         self.view.setCurrentIndex(index)
-        menu = build_menu(host, ident, self.view)
+        menu = self._builder(host, ident, self.view)
         if menu is None:
             host.refresh()
             return False
@@ -274,7 +275,8 @@ class TaskMenuController(QObject):
         return False
 
 
-def install(view: QAbstractItemView, host, resolve=_default_resolve):
+def install(view: QAbstractItemView, host, resolve=_default_resolve, builder=None):
     """Give ``view`` the task menu. ``host`` is the Workspace (or a callable returning it); ``resolve(index)``
-    returns the task id of a row, or None for rows that are not tasks."""
-    return TaskMenuController(view, host, resolve)
+    returns the task id of a row, or None for rows that are not tasks. ``builder(host, ident, parent)`` makes the menu
+    when a row can be something else than a task (the day popup's 학사 일정 rows)."""
+    return TaskMenuController(view, host, resolve, builder)

@@ -16,10 +16,10 @@ from schedule_helper.desktop_store import DesktopStore
 from ui_ids import nav_action
 
 VIEW = ("통합 현황", "달력", "업무 진행판", "일자별 업무", "브리핑")
-PLAN = ("연간 업무", "업무 기록")
+PLAN = ("연간 업무", "업무 기록", "학사 일정")
 RIGHT = ("확인함", "미처리 자료함", "설정")
 KEYS = {"통합 현황": "dashboard", "달력": "calendar", "업무 진행판": "board", "일자별 업무": "daily", "브리핑": "briefing",
-        "연간 업무": "annual", "업무 기록": "records", "확인함": "review", "미처리 자료함": "materials", "설정": "settings"}
+        "연간 업무": "annual", "업무 기록": "records", "학사 일정": "academic", "확인함": "review", "미처리 자료함": "materials", "설정": "settings"}
 
 
 class NavigationTests(unittest.TestCase):

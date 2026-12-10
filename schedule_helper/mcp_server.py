@@ -175,8 +175,8 @@ TOOLS = [
                    "dry_run": {"type": "boolean", "description": "true면 저장하지 않고 무엇이 어떻게 처리될지만 돌려줍니다."}}, ["events"]),
           destructiveHint=False),
     _tool("update_academic_event", "학사 일정 한 건을 고칩니다(event_id는 list_academic_events의 id). 넘기지 않은 항목은 그대로 둡니다. "
-          "end를 빈 문자열로 주면 기간을 지웁니다(하루짜리가 됨). 시작일을 바꾸면 일정이 옮겨진 것으로 보아 그 일정에 묶인 업무의 착수일이 따라가고, "
-          "일정 이름이 든 업무는 사용자가 앱의 확인함에서 검토하게 됩니다. 사용자가 앱에서 고친 일정으로 표시됩니다.",
+          "end를 빈 문자열로 주면 기간을 지웁니다(하루짜리가 됨). 시작일을 바꾸면 일정이 옮겨진 것으로 보아 그 일정에 묶인 업무의 권장 착수일이 따라가고(마감은 자동으로 바뀌지 않고 사용자가 앱의 확인함에서 옮길지 정합니다), "
+          "일정 이름이 든 업무도 사용자가 확인함에서 검토하게 됩니다. 사용자가 앱에서 고친 일정으로 표시됩니다.",
           _schema({"event_id": {"type": "integer"}, "title": {"type": "string", "maxLength": 300}, "start": _EVENT_DAY, "end": {**_EVENT_DAY, "description": "종료일. 빈 문자열이면 기간을 지움."},
                    "kind": {"type": "string", "enum": _KIND_ENUM}, "source_url": {"type": "string", "maxLength": 500},
                    "memo": {"type": "string", "maxLength": 2000}}, ["event_id"]), destructiveHint=False),
@@ -694,7 +694,7 @@ class McpServer:
         if reminder:
             extras.update(habit_start_days=reminder[0], habit_clock=reminder[1])
         if item.get("academic"):  # tied to its 학사 일정 in the registration's own transaction (one change, one undo)
-            extras["academic"] = (item["academic"]["event_id"], item["academic"]["lead"])
+            extras["academic"] = (item["academic"]["event_id"], item["academic"]["lead"], item["academic"].get("edge", "start"))
         if item["source_text"] and source_id is None:
             source_id = store.create_source(item["source_text"])
             try:
@@ -972,10 +972,12 @@ class McpServer:
         label = f"{event['title']} {'종료일' if edge == 'end' else '시작일'} {base.month}/{base.day}"
         how = (f"{abs(offset)}{'근무일' if units == 'workday' else '일'} {'전' if offset < 0 else '후' if offset else '당일'}"
                if offset else "당일")
-        return {"event_id": event["id"], "due": _day(chosen.isoformat(), "due", self._today()), "base": base.isoformat(),
+        return {"event_id": event["id"], "edge": "end" if edge == "end" and event["end"] else "start",
+                "due": _day(chosen.isoformat(), "due", self._today()), "base": base.isoformat(),
                 "lead": academic_events.lead_workdays(calendar, base, chosen) if chosen <= base else 0,
                 "note": f"학사 일정 ‘{event['title']}’({academic_events.period_text(event['start'], event['end'])}) 준비",
-                "line": f"학사 일정 {label} {how} → 마감 {chosen.isoformat()}" if not due else f"학사 일정 '{event['title']}'에 묶음"}
+                "line": (f"학사 일정 {label} {how} → 마감 {chosen.isoformat()}" if not due else f"학사 일정 '{event['title']}'에 묶음")
+                + " (일정이 옮겨지면 권장 착수일만 따라가고, 마감은 앱의 확인함에서 사용자가 옮길지 정합니다)"}
 
     def tool_list_academic_events(self, args):
         today = self._today()
@@ -1054,7 +1056,8 @@ class McpServer:
             self._commit_batch(store, before, f"AI 앱: 학사 일정 #{event['id']} 수정")
         text = f"수정함: {self._event_line(event)}"
         if result["moved"]:
-            text += "\n시작일이 바뀌어, 그 일정에 묶인 업무의 착수일은 따라가고 일정 이름이 든 업무는 앱의 확인함에서 사용자가 검토합니다"
+            text += ("\n시작일이 바뀌어, 그 일정에 묶인 업무의 권장 착수일은 따라가고 마감은 앱의 확인함에서 사용자가 옮길지 정하며, "
+                     "일정 이름이 든 업무도 사용자가 검토합니다")
             text += f"(검토 대기 {result['impact_reviews']}건)." if result["impact_reviews"] else "."
         return _text(text + f"\n되돌리려면 undo_last를 부르세요.\nacademic_event_ids: [{event['id']}]")
 

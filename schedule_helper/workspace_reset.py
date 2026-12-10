@@ -39,7 +39,7 @@ _CLOCK_STATE = {"reminder_checkpoint", "notification_dispatch", "missed_reminder
 _CALLBACK_IDS = ("tasks", "workspace_chat", "ai_registration_requests", "history_import_drafts", "recurrence_rules",
                  "academic_event_ids", "academic_impact_reviews", "habit_proposals", "missed_reminders", "notification_dispatch")
 _KEY_PATTERNS = ("notification_task:*", "task_chat_session/*", "notification_date_only_seen:*",
-                 "annual_preparation_snooze:*", "annual_later:*", "academic_moved:*")  # [4], [5]: cleared, not in the digest
+                 "annual_preparation_snooze:*", "annual_later:*", "academic_moved:*", "academic_edge:*", "academic_workday:*")  # [4], [5]: cleared, not in the digest
 _DATA_KEYS = ("chat_session", "queued_notifications_v1", "reminder_recovery_counts_v1",
               "reminder_recovery_overdue_v1", "reminder_inactive_interval_v1")
 _GENERATION = "workspace_reset_generation"

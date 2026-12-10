@@ -32,6 +32,13 @@ def setup_needed(store):
     return store.get_setting("setup_completed_version") != "1"  # a blank work end is allowed ("설정 안 함")
 
 
+def _import_academic(workspace, wizard):
+    """The wizard's 학사일정 가져오기: the 학사 일정 screen's import (preview, undo), with the wizard as its dialogs' owner."""
+    from .qt_academic import import_file
+
+    import_file(workspace, parent=wizard)
+
+
 class SetupWizard(QWizard):
     _voice_available = True
 
@@ -82,7 +89,8 @@ class SetupWizard(QWizard):
         for title, explanation, action in (
                 ("업무일지 가져오기", "문서·표 등 형식이 자유로운 기존 업무일지를 읽고 반복 업무 후보를 찾습니다.", workspace.plan_panel._import_mixed),
                 ("표준 업무일지 가져오기", "이 앱의 CSV·TSV 양식에 맞춰 정리한 업무 목록을 불러옵니다.", lambda: workspace.plan_panel._import(False)),
-                ("학사일정 가져오기", "학사일정 CSV·TSV 파일을 불러와 달력에 표시합니다.", lambda: workspace.plan_panel._import(True))):
+                ("학사일정 가져오기", "학사일정 CSV·TSV 파일(일정명·날짜 2열 또는 시작·종료·종류·출처가 있는 5열)을 불러와 달력과 학사 일정 탭에 표시합니다.",
+                 lambda: _import_academic(workspace, self))):
             button = QPushButton(title)
             button.setAutoDefault(False)  # the first button must not look like a preselected choice
             button.setDefault(False)

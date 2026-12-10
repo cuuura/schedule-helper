@@ -13,11 +13,11 @@ from schedule_helper.desktop_store import DesktopStore
 from ui_ids import NAV, PLAN_TABS, SETTINGS_CATEGORIES, nav_action, plan_tab, preset_option, settings_category, show_settings_category
 
 NAV_TEXT = {"dashboard": "통합 현황", "calendar": "달력", "board": "업무 진행판", "daily": "일자별 업무",
-            "briefing": "브리핑", "annual": "연간 업무", "records": "업무 기록", "review": "확인함",
+            "briefing": "브리핑", "annual": "연간 업무", "records": "업무 기록", "academic": "학사 일정", "review": "확인함",
             "materials": "미처리 자료함", "settings": "설정"}
 # (visible text, accessible name). The AI chip shows the connection state in its text; the menu entry is a QAction (PHASE 2).
 MASTHEAD = {"masthead.agent": ("AI 연결 안 됨", "AI 연결 안 됨"), "masthead.quickInput": ("＋  빠른 입력", "＋  빠른 입력")}
-SETTINGS_TEXT = {"general": "일반", "categories": "업무 구분", "habits": "업무 습관", "ai": "AI 연결", "backup": "백업·복원", "troubleshoot": "문제 해결"}
+SETTINGS_TEXT = {"general": "일반", "categories": "업무 구분", "habits": "업무 습관", "academic": "학사 일정", "ai": "AI 연결", "backup": "백업·복원", "troubleshoot": "문제 해결"}
 PLAN_TEXT = {"annual": "연간 업무", "repeat": "반복 업무",
              "records": "검색·기록·보고"}
 

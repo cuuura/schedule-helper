@@ -213,7 +213,7 @@ def reset(layout):
 
 
 NAV_KEYS = {"통합 현황": "dashboard", "달력": "calendar", "업무 진행판": "board", "일자별 업무": "daily",
-            "브리핑": "briefing", "연간 업무": "annual", "업무 기록": "records", "확인함": "review",
+            "브리핑": "briefing", "연간 업무": "annual", "업무 기록": "records", "학사 일정": "academic", "확인함": "review",
             "미처리 자료함": "materials", "설정": "settings"}
 
 
@@ -523,7 +523,12 @@ class Workspace(QMainWindow):
         from .qt_preferences import PreferencesPanel
         self.plan_panel = PlanningPanel(store, self.refresh)
         self.plan_panel.open_review = lambda: self.navigate("확인함")
+        self.plan_panel.open_academic = lambda: self.open_academic_screen()
         layout.addWidget(self.plan_panel, 1)
+        from .qt_academic import AcademicPanel
+        self.academic_panel = AcademicPanel(self)
+        layout.addWidget(self.academic_panel, 1)
+        self._academic_undo_button = None
         self.settings_area = SettingsArea()
         self.settings_area.setObjectName("settingsArea")
         area = QVBoxLayout(self.settings_area)
@@ -591,6 +596,10 @@ class Workspace(QMainWindow):
         self.metadata_settings.log = self.settings_log  # footer messages such as "이미 기본값입니다" (ES-23)
         add_page("categories", scrolled(self.metadata_settings.categories_section), lambda: self.metadata_settings.reset_category_defaults())
         add_page("habits", scrolled(self.metadata_settings.habits_section), lambda: self.metadata_settings.reset_habit_defaults())
+        from .qt_academic import AcademicSettings
+        from .reference_notices import edit_notices
+        self.academic_settings = AcademicSettings(store, self.refresh, self.settings_log, lambda: edit_notices(self))
+        add_page("academic", scrolled(self.academic_settings), lambda: self.academic_settings.reset_defaults())
         self.agent_page = make_agent_page(store, self)
         if hasattr(self.agent_page, "summary_changed"):
             self.agent_page.summary_changed.connect(lambda _summary: self._refresh_settings_status())
@@ -666,6 +675,7 @@ class Workspace(QMainWindow):
             ("general", self.preferences_panel.status_summary()),
             ("categories", f"구분 {len(self.store.categories())}개"),
             ("habits", f"습관 {enabled}개"),
+            ("academic", self.academic_settings.summary()),
             ("ai", self._agent_status()),
             ("backup", self.backup_settings.status_summary()),
             ("troubleshoot", "원본 사본 정리 대기" if cleanup_waiting else ""),
@@ -1248,7 +1258,7 @@ class Workspace(QMainWindow):
         self.summary.setText(summary)
         self.summary.setAccessibleName("  ·  ".join(plain_pieces))
         self._sync_academic_line()
-        self.reference_settings.setVisible(self.section in ("브리핑","달력"))
+        self.reference_settings.setVisible(self.section in ("브리핑","달력","학사 일정"))
         self.refresh_agent_chip()
         self.check_agent_notices()
         if self.runtime and self.tray:
@@ -1290,6 +1300,9 @@ class Workspace(QMainWindow):
         show_plan = self.section in ("연간 업무", "업무 기록")
         self.plan_panel.setVisible(show_plan)
         self.settings_area.setVisible(self.section == "설정")
+        self.academic_panel.setVisible(self.section == "학사 일정")
+        if self.section == "학사 일정":
+            self.academic_panel.refresh(self._academic)
         self.search.setVisible(self.section in ("일자별 업무","업무 진행판","통합 현황","달력","브리핑"))
         self._filters.setVisible(not (self.category.isHidden() and self.search.isHidden()))
         if show_plan:
@@ -1361,9 +1374,16 @@ class Workspace(QMainWindow):
         if self.overlay:
             self.overlay.set_queue_counts(review_count, pending_count)
             self.overlay.today_source = today
+            self.overlay.sync_academic(*self._panel_academic_line())
             self.overlay.update([dict(task, recommended_start=task.get("recommended_start") or starts.get(task["id"]))
                                  for task in panel_tasks])
         self._sync_day_popup()
+
+    def _panel_academic_line(self):
+        """The always-on panel's one 학사 일정 line (설정 › 학사 일정): what is in progress today, per the saved choices."""
+        from .academic_calendar import panel_line, shown
+
+        return panel_line(shown(self._academic, self._academic_display, "panel"), today(), self._academic_display["panel_mode"])
 
     def _sync_academic_line(self):
         """통합 현황: one line under the numbers for the 학사 일정 in progress today and those starting within a week."""
@@ -1375,33 +1395,84 @@ class Workspace(QMainWindow):
         self.academic_line.setText(text)
         self.academic_line.setToolTip("\n".join(lines))
         self.academic_line.setAccessibleName(text)
-        self.academic_line.setAccessibleDescription("\n".join(lines) + ("\n" if lines else "") + "달력에서 보기")
+        self.academic_line.setAccessibleDescription("\n".join(lines) + ("\n" if lines else "") + "학사 일정에서 보기")
         self.academic_line.setVisible(bool(text))
 
     def open_academic_event(self, event_id):
-        """A 학사 일정 row opened (double click / Enter): what the event is, read-only until the 학사 일정 tab has its editor."""
-        from .academic_events import AcademicEvents, period_text
+        """A 학사 일정 row opened (double click / Enter): its edit dialog."""
+        from .qt_academic import edit_event
 
-        event = AcademicEvents(self.store).get(event_id, today())
-        if event is None:
-            self.refresh()
-            return
-        lines = [f"{event['kind']} · {period_text(event['start'], event['end'])}" + (f" · {event['days']}일" if event["end"] else "")]
-        if event.get("source_url"):
-            lines.append("출처 " + event["source_url"])
-        if event.get("memo"):
-            lines.append(event["memo"])
-        box = QMessageBox(QMessageBox.Icon.Information, "학사 일정", event["title"], QMessageBox.StandardButton.Close, self)
-        box.setObjectName("academic.detail")
-        box.setTextFormat(Qt.TextFormat.PlainText)
-        box.setInformativeText("\n".join(lines))
-        box.exec()
+        edit_event(self, event_id)
 
-    def open_academic_screen(self, day=None):
-        """The place a 학사 일정 line or row leads to. Until the 학사 일정 tab exists that is the calendar on the day."""
-        day = day or today()
+    def open_academic_screen(self, day=None, event_id=None):
+        """The place a 학사 일정 line or row leads to: the 학사 일정 tab, showing only what is on ``day`` (today when not given)."""
+        self.navigate("학사 일정")
+        self.academic_panel.focus_day(day or today())
+        self.academic_panel.refresh(self._academic)
+        if event_id is not None:
+            self.academic_panel.select_event(event_id)
+
+    def show_academic_today(self):
+        """The panel's 학사 일정 line: the window with the 학사 일정 tab filtered to today."""
+        self.open_academic_screen()
+        self.open_dashboard()
+
+    def show_calendar_day(self, day):
+        """The 학사 일정 tab's 달력에서 보기: the calendar on that day."""
         self.selected_day, self.view_month, self.week_anchor = day, day.replace(day=1), day
         self.navigate("달력")
+
+    def add_academic_event(self, day=None):
+        from .qt_academic import add_event
+
+        add_event(self, day)
+
+    def show_academic_menu(self, event_id, point):
+        """Right click on a calendar band or one-day chip."""
+        from .qt_academic import event_menu
+        from .qt_task_menu import _run
+
+        menu = event_menu(self, event_id, self)
+        if menu is not None:
+            _run(menu, point)
+
+    def academic_changed(self, text, mark, refresh=True):
+        """An action on 학사 일정 finished: say what happened (tab line, status bar) and offer to take it back."""
+        self.academic_panel.set_result(text, mark)
+        self.statusBar().showMessage(text, 8000)
+        self.statusBar().show()
+        if mark is not None:
+            self._offer_academic_undo(text, mark)
+        if refresh:
+            self.refresh()
+
+    def _offer_academic_undo(self, text, mark):
+        """A 변경 취소 button in the status bar for the last 학사 일정 change (the tab's 되돌리기 keeps it afterwards)."""
+        bar = self.statusBar()
+        previous = self._academic_undo_button
+        if previous is not None:
+            bar.removeWidget(previous)
+            previous.deleteLater()
+        action = QPushButton("학사 일정 변경 취소")
+        action.setObjectName("academic.statusUndo")
+        action.setToolTip(text)
+        self._academic_undo_button = action
+        bar.addPermanentWidget(action)
+
+        def hide():
+            if self._academic_undo_button is action:
+                self._academic_undo_button = None
+                bar.removeWidget(action)
+                action.deleteLater()
+                if getattr(self, "task_undo_button", None) is None:
+                    bar.hide()
+
+        def undo():
+            hide()
+            self.academic_panel.undo()
+
+        action.clicked.connect(undo)
+        QTimer.singleShot(15000, bar, hide)
 
     def _current_review_key(self):
         item = self.entries.currentItem() if self.section == "확인함" else None
@@ -1482,7 +1553,7 @@ class Workspace(QMainWindow):
                               week_anchor=self.week_anchor if self.section == "달력" and self.calendar_period.currentIndex() == 1 else None,
                               closed=closed, request=self.calendar_request, stop=focused_day, categories=categories,
                               open_task=self.open_calendar_task, periods=[event for event in academic if is_period(event)],
-                              academic=chip_kinds, colors=colors,
+                              academic=chip_kinds, colors=colors, academic_menu=self.show_academic_menu,
                               holidays=holiday_labels(read_workday_calendar(self.store), *self._visible_span()))
         if focused_day in cells:
             cell = cells[focused_day]
@@ -2381,7 +2452,8 @@ def main(argv=None):
         window.attach_overlay(OverlayController(window.open_dashboard, window.open_quick_entry, window.complete, settings=store,
             open_review=lambda: window.open_queue("확인함"), open_pending=lambda: window.open_queue("미처리 자료함"),
             open_task=window.detail, wait_task=window.wait_task, undo_task=window.undo_task_change,
-            open_task_day=window.show_task_day, open_overview=window.show_overview, snooze_task=window.snooze_panel_task))
+            open_task_day=window.show_task_day, open_overview=window.show_overview, snooze_task=window.snooze_panel_task,
+            open_academic=window.show_academic_today))
         from .desktop_timing import ReminderRuntime
         window.runtime = ReminderRuntime(store,window.overlay)
         window.overlay.set_resume_callback(window.runtime.resume)

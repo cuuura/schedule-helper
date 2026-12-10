@@ -18,7 +18,7 @@ from schedule_helper.desktop_store import DesktopStore
 from ui_ids import SETTINGS_CATEGORIES, expand_section, nav_action, settings_category, show_settings_category
 
 ROOT = Path(__file__).resolve().parent.parent
-NAMES = {"general": "일반", "categories": "업무 구분", "habits": "업무 습관", "ai": "AI 연결", "backup": "백업·복원",
+NAMES = {"general": "일반", "categories": "업무 구분", "habits": "업무 습관", "academic": "학사 일정", "ai": "AI 연결", "backup": "백업·복원",
          "troubleshoot": "문제 해결"}
 ENGINES = {"none": None, "claude": "claude-code", "codex": "codex"}
 
@@ -122,7 +122,7 @@ class SettingsCategoryTests(unittest.TestCase):
         QTest.keyClick(general, Qt.Key_Down)
         self.assertEqual(settings_category(window), "categories")
         self.assertIs(self.app.focusWidget(), self.find(window, "settingsCat.categories", QAbstractButton))
-        for expected in ("habits", "ai", "backup", "troubleshoot", "troubleshoot"):
+        for expected in ("habits", "academic", "ai", "backup", "troubleshoot", "troubleshoot"):
             QTest.keyClick(self.app.focusWidget(), Qt.Key_Down)
             self.assertEqual(settings_category(window), expected)
         QTest.keyClick(self.app.focusWidget(), Qt.Key_Up)

@@ -72,7 +72,7 @@ class BackupSettingsTests(unittest.TestCase):
     # SN-06 / SN-20 placement -----------------------------------------------------------------------------------
     def test_category_sits_between_ai_and_troubleshoot_with_its_own_page(self):
         window = self.open_window()
-        self.assertEqual(SETTINGS_CATEGORIES, ("general", "categories", "habits", "ai", "backup", "troubleshoot"))
+        self.assertEqual(SETTINGS_CATEGORIES, ("general", "categories", "habits", "academic", "ai", "backup", "troubleshoot"))
         self.assertEqual(window.settings_bar.keys, SETTINGS_CATEGORIES)
         self.assertEqual(self.find(window, "settingsCat.backup", QPushButton).text(), "백업·복원")
         self.assertEqual(settings_category(window), "backup")

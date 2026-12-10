@@ -273,6 +273,29 @@ class PreparationTaskTests(AcademicToolBase):
         self.assertIn(("권장 착수", "개강 안내 발송"), [(kind, caption) for kind, caption, _ in entries["2027-02-26"]])
 
 
+    def test_ac77_an_end_day_basis_task_follows_the_events_last_day_and_the_registration_undo_forgets_it(self):
+        from datetime import date
+
+        from schedule_helper.operations import calendar_entries
+        from schedule_helper.planning import PlanningStore
+
+        self.ok("add_task", title="방학 끝나기 전", academic_event_id=self.winter, offset_days=-7, offset_from="end")
+        task = self.task("방학 끝나기 전")
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertEqual(store.get_setting(f"academic_edge:{task['id']}"), "end")
+            entries = calendar_entries(store, PlanningStore(store), 2027, store.tasks(), date(2026, 12, 10),
+                                       span=(date(2027, 1, 1), date(2027, 3, 31)))
+            starts = [day for day, rows in entries.items() for kind, _, ident in rows if kind == "권장 착수" and ident == task["id"]]
+            self.assertEqual(starts, ["2027-02-19"])  # counted from the last day, not the first
+        self.ok("add_task", title="방학 시작 전 점검", academic_event_id=self.winter, offset_days=-2)
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertIsNone(store.get_setting(f"academic_edge:{self.task('방학 시작 전 점검')['id']}"))  # start basis: no setting
+        self.ok("undo_last")
+        self.ok("undo_last")
+        with DesktopStore(self.path, product_profile=True) as store:
+            self.assertIsNone(store.get_setting(f"academic_edge:{task['id']}"))
+
+
 class BulkGuardTests(AcademicToolBase):
     def titles(self, count, words=("방학", "개강", "종강", "수강신청", "휴업", "공휴일", "고사", "졸업식", "성적입력", "휴학")):
         return [words[i % len(words)] + f" {i}" for i in range(count)]

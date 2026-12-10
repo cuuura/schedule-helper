@@ -43,6 +43,14 @@ def _actions(dialog, layout, save):
     layout.addRow(buttons)
 
 
+def _academic_label(row) -> str:
+    """'2026-12-21~2027-02-28 · 동기방학 · 학기·방학' (a one-day event: '2027-03-02 · 개강 · 학기·방학')."""
+    keys = row.keys() if hasattr(row, "keys") else row
+    end = row["end_day"] if "end_day" in keys else None
+    kind = row["kind"] if "kind" in keys else ""
+    return " · ".join(part for part in (row["day"] + (f"~{end}" if end and end != row["day"] else ""), row["name"], kind) if part)
+
+
 class RepeatRuleDialog(QDialog):
     def __init__(self, parent, academic_events, *, title="", initial=None):
         super().__init__(parent)
@@ -72,8 +80,11 @@ class RepeatRuleDialog(QDialog):
         alert = QTimeEdit(QTime.fromString(rule.reminder_clock or "09:00", "HH:mm"))
         alert.setDisplayFormat("HH:mm")
         academic = _options([(None, "기준일 미정"), *[
-            (row["id"], f"{row['day']} · {row['name']}") for row in academic_events
+            (row["id"], _academic_label(row)) for row in academic_events
         ]], rule.academic_event)
+        anchor = _options((("start", "일정 시작일"), ("end", "일정 종료일")), rule.academic_anchor)
+        anchor.setObjectName("repeat.academicAnchor")
+        anchor.setAccessibleName("학사 일정의 기준 날짜")
         offset = QSpinBox()
         offset.setRange(-366, 366)
         offset.setValue(rule.academic_offset)
@@ -94,6 +105,7 @@ class RepeatRuleDialog(QDialog):
                 selector.addItem(SELECTORS[key], key)
             selector.setCurrentIndex(max(0, selector.findData(former or rule.selector)))
             academic.setEnabled(mode == "academic")
+            anchor.setEnabled(mode == "academic")
             offset.setEnabled(mode == "academic")
             selector.setEnabled(len(supported) > 1)
             update_selector()
@@ -106,7 +118,7 @@ class RepeatRuleDialog(QDialog):
         for label, control in (("업무명", name), ("첫 날짜", starts), ("주기", frequency), ("날짜 선택", selector),
                                ("요일", weekday), ("월 안 순서", ordinal), ("휴일이면", holiday),
                                ("날짜 단위", units), ("준비 일수", lead), ("학사 기준", academic),
-                               ("학사 기준 앞뒤 일수", offset)):
+                               ("학사 기준 날짜", anchor), ("학사 기준 앞뒤 일수", offset)):
             form.addRow(label, control)
         form.addRow("마지막 날짜", _optional(has_end, ends))
         form.addRow("준비 알림 시각 (한국 시각)", _optional(has_reminder, alert))
@@ -135,6 +147,7 @@ class RepeatRuleDialog(QDialog):
                     selector.currentData(), weekday.currentData(), ordinal.currentData(), holiday.currentData(),
                     lead.value(), units.currentData(), alert.time().toString("HH:mm") if has_reminder.isChecked() else None,
                     academic.currentData() if mode == "academic" else None, offset.value() if mode == "academic" else 0,
+                    anchor.currentData() if mode == "academic" else "start",
                 )
             except ValueError as exc:
                 error.setText(str(exc))

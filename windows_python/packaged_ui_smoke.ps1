@@ -149,7 +149,7 @@ function Press-ControlById($Owner, [string]$Id, $Type, [string]$NameRegex = '') 
 # collapse into "보기 ▾" / "계획·기록 ▾" menus in narrow windows, so fall back to the group menu when the tab is hidden.
 function Open-Section($Owner, [string]$Id, [string]$Name, [string]$NameRegex = '') {
     $key = $Id -replace '^nav\.', ''
-    $groups = [ordered]@{ view = @('dashboard', 'calendar', 'board', 'daily', 'briefing'); plan = @('annual', 'records') }
+    $groups = [ordered]@{ view = @('dashboard', 'calendar', 'board', 'daily', 'briefing'); plan = @('annual', 'records', 'academic') }
     if ($NameRegex -eq '') { $NameRegex = '^' + [regex]::Escape($Name) + '$' }
     $tab = $null
     try { $tab = Wait-For "Navigation tab [$Id]" { Find-ControlById $Owner $Id ([System.Windows.Automation.ControlType]::CheckBox) $NameRegex } 3 } catch { }
@@ -167,7 +167,7 @@ function Open-Section($Owner, [string]$Id, [string]$Name, [string]$NameRegex = '
     [Windows.Forms.SendKeys]::SendWait($steps + '{ENTER}')
 }
 
-# Settings categories are real buttons named settingsCat.<key> (general, categories, habits, ai, backup, troubleshoot). Qt may expose
+# Settings categories are real buttons named settingsCat.<key> (general, categories, habits, academic, ai, backup, troubleshoot). Qt may expose
 # a checkable button as Button or CheckBox, so the lookup accepts any control type and checks the visible name instead.
 function Open-SettingsCategory($Owner, [string]$Key, [string]$Name) {
     Press-ControlById $Owner "settingsCat.$Key" $null ('^' + [regex]::Escape($Name))

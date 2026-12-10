@@ -408,7 +408,8 @@ class DesktopStore(WorkspaceMetadata):
         """The optional fields of the manual registration form: a clock needs a day, a category must exist.
         ``habit_start_days`` / ``habit_clock`` are the reminder defaults (work_habit_task_defaults) the form pre-fills
         from the user's habits; like the AI path they only apply to a task that has a deadline.
-        ``academic`` is ``(academic event number, lead work days)``: the task is tied to that 학사 일정 as its 착수 기준."""
+        ``academic`` is ``(academic event number, lead work days[, "end"])``: the task is tied to that 학사 일정 as its 착수 기준;
+        a third item ``"end"`` makes it follow the event's last day instead of its first."""
         from .operations import field_clock
         from .task_semantics import save_importance
 
@@ -447,6 +448,8 @@ class DesktopStore(WorkspaceMetadata):
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_academic_anchors'").fetchone():
             connection.execute("UPDATE task_plan SET lead_days=? WHERE task_id=?", (academic[1], task_id))
             connection.execute("INSERT OR REPLACE INTO task_academic_anchors(task_id,event_id) VALUES (?,?)", (task_id, academic[0]))
+            if len(academic) > 2 and academic[2] == "end":
+                write_setting(connection, f"academic_edge:{task_id}", "end")
 
     @staticmethod
     def _record_registration(connection, task_id: int, actor: str | None) -> None:

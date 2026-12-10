@@ -204,6 +204,7 @@ def ask_wait_settings(parent, default_text, *, clock="", auto_return=False):
 
 class PlanningPanel(QWidget):
     open_review = None  # set by the workspace: shows the 확인함 queue
+    open_academic = None  # set by the workspace: shows the 학사 일정 tab
 
     def __init__(self, store, changed, parent=None):
         super().__init__(parent)
@@ -309,8 +310,11 @@ class PlanningPanel(QWidget):
             transfer_menu.addAction(caption, action).setObjectName("plan.annual." + name)
         transfer.setMenu(transfer_menu)
         self.annual_transfer = transfer
+        academic_link = _button("학사 일정은 학사 일정 탭에서 관리합니다 ›", lambda: self.open_academic and self.open_academic(),
+                                "plan.annual.academicLink")
+        academic_link.setFlat(True)
         layout.addLayout(_row(_button("업무일지 가져오기", lambda: self._import(False)),
-                              _button("저장한 초안…", self._open_drafts), transfer))
+                              _button("저장한 초안…", self._open_drafts), transfer, academic_link))
         self.annual = _table(["예상 업무", "분류", "관측 근거", "착수 후보", "상태"], "연간 업무 후보", "이 연도에 예상되는 업무가 없습니다. 업무일지를 가져오면 후보가 생깁니다.")
         self.annual.setColumnWidth(2, 150)
         self.annual.setColumnWidth(3, 230)  # "11/30(월) · 9일 지남 · …" must not be cut

@@ -270,8 +270,9 @@ class ScreenTests(AcademicViewBase):  # noqa: F405
         window.navigate("달력")
         self.assertFalse(line.isVisible())
         window.navigate("통합 현황")
-        line.click()
-        self.assertEqual((window.section, window.selected_day), ("달력", TODAY))
+        line.click()  # P5: the line leads to the 학사 일정 tab, showing today
+        self.assertEqual((window.section, window.academic_panel.day_filter), ("학사 일정", TODAY))
+        self.assertEqual([event["title"] for event in window.academic_panel.visible_events()], ["겨울 특강"])
 
     def test_ac121_no_line_when_nothing_is_going_on_and_the_open_task_count_ignores_events(self):
         AcademicEvents(self.store).add_many([{"title": "개강", "start": "2027-03-02"}])
@@ -307,8 +308,8 @@ class ScreenTests(AcademicViewBase):  # noqa: F405
         self.assertEqual(popup.heading.text(), "12/23(수) 업무")
         self.assertEqual([popup.rows.item(i).text().splitlines()[0] for i in range(popup.rows.count())], ["보고서 제출"])
 
-    def test_ac124_the_popup_ignores_the_filters_for_events_and_opening_one_shows_its_detail(self):
-        from PySide6.QtWidgets import QMessageBox
+    def test_ac124_the_popup_ignores_the_filters_for_events_and_opening_one_shows_its_editor(self):
+        from schedule_helper.qt_academic import EventDialog
 
         self.seed()
         window, _ = self.calendar()
@@ -320,10 +321,9 @@ class ScreenTests(AcademicViewBase):  # noqa: F405
         self.assertFalse(popup.filter_row.isVisible())  # events are not "hidden by the filter"
         item = popup.rows.item(1)
         shown = []
-        with mock.patch.object(QMessageBox, "exec", lambda box: shown.append((box.text(), box.informativeText())) or 0):
-            popup._open(item)
-        self.assertEqual(len(shown), 1)
-        self.assertIn("겨울 특강", shown[0][0] + shown[0][1])
+        with mock.patch.object(EventDialog, "exec", lambda dialog: shown.append((dialog.title_edit.text(), dialog.kind.currentData())) or 0):
+            popup._open(item)  # P5: the read-only box became the edit dialog
+        self.assertEqual(shown, [("겨울 특강", "행사")])
 
     def test_ac125_daily_list_shows_a_period_on_its_first_day_last_day_and_today_only(self):
         self.seed()
@@ -344,8 +344,8 @@ class ScreenTests(AcademicViewBase):  # noqa: F405
         item = next(i for i in self.rows(window) if i.text().startswith("기말고사"))
         self.assertIn("학사 일정 · 성적·시험 · 12/14~12/18 · 시작일", item.text())
         self.assertEqual(item.data(Qt.UserRole), "academic/2026-12-14")  # noqa: F405
-        window.open_row(item)
-        self.assertEqual((window.section, window.selected_day), ("달력", date(2026, 12, 14)))
+        window.open_row(item)  # P5: the 학사 일정 tab on that day
+        self.assertEqual((window.section, window.academic_panel.day_filter), ("학사 일정", date(2026, 12, 14)))
 
     def test_ac126_briefing_group_lists_running_ending_and_coming_events(self):
         self.seed()

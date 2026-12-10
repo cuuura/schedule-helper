@@ -19,18 +19,16 @@ CREATE TABLE IF NOT EXISTS academic_impact_reviews(
 )
 """
 _LABELS = {"title": "업무명에 학사 일정 이름이 있습니다.", "condition": "마감 조건에 학사 일정 이름이 있습니다."}
-_OPEN = """
+_OPEN_SQL = """
     FROM academic_impact_reviews i
-    JOIN academic_event_ids e ON e.id=i.event_id AND e.day=i.new_day
+    JOIN academic_event_ids e ON e.id=i.event_id
+    JOIN academic_events ev ON ev.name=e.name AND ev.day=e.day AND (e.day=i.new_day OR ev.end_day=i.new_day)
     JOIN tasks t ON t.id=i.task_id
     JOIN task_instances ti ON ti.task_id=t.id AND ti.instance=i.task_instance
     LEFT JOIN task_deadlines d ON d.task_id=t.id
     LEFT JOIN task_plan p ON p.task_id=t.id
     WHERE i.state='pending' AND t.completed_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=t.id)
-      AND NOT EXISTS (
-          SELECT 1 FROM task_academic_anchors ta WHERE ta.task_id=t.id AND ta.event_id=i.event_id
-      )
 """
 _COLUMNS = """
     SELECT i.id,i.task_id,e.name AS event,t.title,i.old_day,i.new_day,
@@ -40,6 +38,30 @@ _COLUMNS = """
 
 def _exists(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='academic_impact_reviews'").fetchone() is not None
+
+
+def _has_end_day(db):
+    return any(row[1] == "end_day" for row in db.execute("PRAGMA table_info(academic_events)"))
+
+
+def _open(db):
+    """The open-review query; a file whose events have no end day (the C# sample's) only matches on the first day."""
+    return _OPEN_SQL if _has_end_day(db) else _OPEN_SQL.replace(" AND (e.day=i.new_day OR ev.end_day=i.new_day)", " AND e.day=i.new_day")
+
+
+def _anchored(db, event_id: int, edge: str, has_end: bool):
+    """Open tasks tied to the event (착수 기준) that follow its ``edge`` day: (task id, instance, due, due time)."""
+    from .academic_events import anchor_edge
+
+    for task_id, instance, due, due_time in db.execute("""
+        SELECT t.id,ti.instance,d.due_date,p.due_time FROM task_academic_anchors a
+        JOIN tasks t ON t.id=a.task_id JOIN task_instances ti ON ti.task_id=t.id
+        LEFT JOIN task_deadlines d ON d.task_id=t.id LEFT JOIN task_plan p ON p.task_id=t.id
+        WHERE a.event_id=? AND t.completed_at IS NULL AND NOT EXISTS(SELECT 1 FROM task_archive x WHERE x.task_id=t.id)
+        """, (event_id,)).fetchall():
+        follows = anchor_edge(db, task_id) if has_end else "start"
+        if follows == edge:
+            yield task_id, instance, due, due_time
 
 
 def _plain(text):
@@ -56,6 +78,8 @@ def queue(db, event_id: int, event_name: str, old_day: date, new_day: date) -> i
     if not needle:
         return 0
     result = []
+    has_end = _has_end_day(db) and db.execute("SELECT end_day FROM academic_events WHERE name=? AND day=?",
+                                              (event_name, new_day.isoformat())).fetchone()[0] is not None
     years = {str(old_day.year).zfill(4), str(new_day.year).zfill(4)}
     # Every event of this name as it was before the move: a task is attributed to the nearest one.
     same_name = [date.fromisoformat(row[0]) for row in db.execute(
@@ -66,6 +90,7 @@ def queue(db, event_id: int, event_name: str, old_day: date, new_day: date) -> i
                EXISTS(
                    SELECT 1 FROM recurrence_occurrences o JOIN recurrence_schedules s ON s.rule_id=o.rule_id
                    WHERE o.task_id=t.id AND json_extract(s.schedule,'$.academic_event')=?
+                     AND (?=0 OR COALESCE(json_extract(s.schedule,'$.academic_anchor'),'start')='start')
                ) AS repeated
         FROM tasks t JOIN task_instances ti ON ti.task_id=t.id
         LEFT JOIN task_plan p ON p.task_id=t.id
@@ -73,7 +98,7 @@ def queue(db, event_id: int, event_name: str, old_day: date, new_day: date) -> i
         WHERE t.completed_at IS NULL
           AND NOT EXISTS(SELECT 1 FROM task_archive a WHERE a.task_id=t.id)
           AND NOT EXISTS(SELECT 1 FROM task_academic_anchors ta WHERE ta.task_id=t.id AND ta.event_id=?)
-        """, (event_id, event_id)):
+        """, (event_id, int(has_end), event_id)):
         task_id, instance, title, condition, due, due_time, legacy, repeated = row
         if repeated:
             # A repeat rule tied to this event created the task: it does not follow the event by itself.
@@ -94,14 +119,42 @@ def queue(db, event_id: int, event_name: str, old_day: date, new_day: date) -> i
             if when is None or abs(old_day - when) > min(abs(day - when) for day in same_name):
                 continue
         result.append((event_id, task_id, instance, old_day.isoformat(), new_day.isoformat(), due, due_time, evidence))
+    # A task tied to the event itself follows its day (the recommended start moves on its own); its deadline is the user's,
+    # so it only gets a review row that proposes the same shift.
+    for edge in (("start",) if has_end else ("start", "end")):
+        result.extend((event_id, task_id, instance, old_day.isoformat(), new_day.isoformat(), due, due_time, "title")
+                      for task_id, instance, due, due_time in _anchored(db, event_id, edge, _has_end_day(db)))
+    return _store(db, event_id, result, supersede_all=True)
+
+
+def queue_end(db, event_id: int, event_name: str, old_end: date, new_end: date) -> int:
+    """The event's last day moved (its first day did not): reviews for the tasks and repeat occurrences that follow the end."""
+    result = [(event_id, task_id, instance, old_end.isoformat(), new_end.isoformat(), due, due_time, "title")
+              for task_id, instance, due, due_time in _anchored(db, event_id, "end", True)]
+    for task_id, instance, due, due_time in db.execute("""
+        SELECT o.task_id,ti.instance,d.due_date,p.due_time FROM recurrence_occurrences o
+        JOIN recurrence_schedules s ON s.rule_id=o.rule_id JOIN tasks t ON t.id=o.task_id
+        JOIN task_instances ti ON ti.task_id=t.id LEFT JOIN task_deadlines d ON d.task_id=t.id LEFT JOIN task_plan p ON p.task_id=t.id
+        WHERE json_extract(s.schedule,'$.academic_event')=? AND json_extract(s.schedule,'$.academic_anchor')='end'
+          AND t.completed_at IS NULL AND NOT EXISTS(SELECT 1 FROM task_archive x WHERE x.task_id=t.id)
+        """, (event_id,)).fetchall():
+        result.append((event_id, task_id, instance, old_end.isoformat(), new_end.isoformat(), due, due_time, "title"))
+    return _store(db, event_id, result, supersede_all=False)
+
+
+def _store(db, event_id, result, *, supersede_all):
     if not result and not _exists(db):
         return 0
     db.execute(_SCHEMA)
-    db.execute("UPDATE academic_impact_reviews SET state='superseded' WHERE event_id=? AND state='pending'", (event_id,))
+    if supersede_all:
+        db.execute("UPDATE academic_impact_reviews SET state='superseded' WHERE event_id=? AND state='pending'", (event_id,))
+    else:
+        db.executemany("UPDATE academic_impact_reviews SET state='superseded' WHERE event_id=? AND task_id=? AND state='pending'",
+                       [(event_id, row[1]) for row in result])
     db.executemany("""
         INSERT INTO academic_impact_reviews(event_id,task_id,task_instance,old_day,new_day,prior_due,prior_time,evidence)
         VALUES(?,?,?,?,?,?,?,?)
-        """, result)
+        """, [row for row in result])
     return len(result)
 
 
@@ -109,7 +162,7 @@ def pending(store):
     db = store._connection
     if not _exists(db):
         return []
-    return [dict(row) for row in db.execute(_COLUMNS + _OPEN + " ORDER BY i.id")]
+    return [dict(row) for row in db.execute(_COLUMNS + _open(db) + " ORDER BY i.id")]
 
 
 def _proposal(store, row):
@@ -131,11 +184,26 @@ def _proposal(store, row):
     return found
 
 
+def _anchored_proposal(store, row):
+    """For a task tied to the moved event: the day its deadline would move to by the same shift ('' when it has no deadline),
+    or None when the task is not tied to the event."""
+    from .desktop_timing import read_workday_calendar
+
+    db = store._connection
+    if not db.execute("SELECT 1 FROM task_academic_anchors WHERE task_id=? AND event_id=?", (row["task_id"], row["event_id"])).fetchone():
+        return None
+    if not row["due"]:
+        return ""
+    shift = date.fromisoformat(row["new_day"]) - date.fromisoformat(row["old_day"])
+    moved = read_workday_calendar(store).preparation_day(date.fromisoformat(row["due"]) + shift)
+    return moved.isoformat() if moved is not None else ""
+
+
 def review(store, identifier: int):
     db = store._connection
     if not _exists(db):
         return None
-    row = db.execute(_COLUMNS + ",i.event_id AS event_id" + _OPEN + " AND i.id=?", (identifier,)).fetchone()
+    row = db.execute(_COLUMNS + ",i.event_id AS event_id" + _open(db) + " AND i.id=?", (identifier,)).fetchone()
     if row is None:
         return None
     result = dict(row)
@@ -146,6 +214,13 @@ def review(store, identifier: int):
         result["reason"] = "학사 일정에 연결된 반복 업무입니다. 이미 만들어진 회차는 일정이 바뀌어도 저절로 옮겨지지 않습니다."
         if occurrence.due.isoformat() != result["due"]:
             result["proposed_due"] = occurrence.due.isoformat()
+        return result
+    anchored = _anchored_proposal(store, result)
+    if anchored is not None:
+        result["reason"] = ("이 일정으로 만든 준비 업무입니다. 권장 착수일은 일정을 따라 옮겨졌고, 마감은 그대로입니다."
+                            + ("" if result["due"] else " 마감이 없어 제안할 날짜가 없습니다."))
+        if anchored and anchored != result["due"]:
+            result["proposed_due"] = anchored
     return result
 
 
@@ -161,6 +236,12 @@ def apply_proposal(store, identifier: int):
         if item is None or item["proposed_due"] is None:
             return None
         occurrence = _proposal(store, item)
+        if occurrence is None:  # a task tied to the event itself: the same shift as the event
+            db.execute("UPDATE task_deadlines SET due_date=? WHERE task_id=?", (item["proposed_due"], item["task_id"]))
+            db.execute("INSERT INTO task_history(task_id,title,event,at_utc) SELECT id,title,?,? FROM tasks WHERE id=?",
+                       (f"학사 일정 변경에 맞춰 마감 이동 · {item['due']} → {item['proposed_due']}", _utc_now(), item["task_id"]))
+            db.execute("UPDATE academic_impact_reviews SET state='reviewed' WHERE id=? AND state='pending'", (identifier,))
+            return item["proposed_due"]
         db.execute("UPDATE task_deadlines SET due_date=? WHERE task_id=?", (occurrence.due.isoformat(), item["task_id"]))
         db.execute("UPDATE recurrence_slots SET preparation_date=? WHERE task_id=?",
                    (occurrence.preparation.isoformat(), item["task_id"]))

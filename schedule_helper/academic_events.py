@@ -516,12 +516,17 @@ class AcademicEvents:
             db.execute("""UPDATE academic_events SET end_day=?,kind=?,source_url=?,memo=?,edited=MAX(edited,?)
                 WHERE name=? AND day=?""", (new_end.isoformat() if new_end else None, new_kind, url or None, note,
                                            1 if mark_edited else 0, name, new_day.isoformat()))
+            end_moved = bool(current["end_day"] and new_end and current["end_day"] != new_end.isoformat())
+            if end_moved and new_kind != HOLIDAY_KIND:
+                from .academic_impact import queue_end  # what follows the event's last day (착수 기준 '종료일', 반복 규칙) is reviewed
+
+                queue_end(db, event_id, name, date.fromisoformat(current["end_day"]), new_end)
             after = self._before(db, event_id)
             changed = before != after
             if changed:
                 self._record(db, event_id, before, actor)
             pending = db.execute("""SELECT COUNT(*) FROM academic_impact_reviews WHERE event_id=? AND state='pending'""",
-                                 (event_id,)).fetchone()[0] if moved and db.execute(
+                                 (event_id,)).fetchone()[0] if (moved or end_moved) and db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='academic_impact_reviews'").fetchone() else 0
         return {"changed": changed, "moved": moved, "event": self.get(event_id), "impact_reviews": pending}
 
@@ -547,6 +552,52 @@ class AcademicEvents:
                 self._record(db, event_id, before, actor)
                 report["deleted"].append(label)
         return report
+
+    # ---------------------------------------------------------------- the screen's undo and kind helpers
+    def mark(self) -> int:
+        """The newest change-transaction number; ``changes_since`` / ``undo_since`` then mean 'everything done after this'."""
+        db = self.store._connection
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='change_transactions'").fetchone():
+            return 0
+        return db.execute("SELECT COALESCE(MAX(id),0) FROM change_transactions").fetchone()[0]
+
+    def changes_since(self, mark: int, actor: str | None = "app") -> int:
+        """How many events the 학사 일정 changes after ``mark`` touched (what 되돌리기 would undo)."""
+        return len({row["entity_id"] for row in _transactions_after(self.store._connection, mark, actor)})
+
+    def undo_since(self, mark: int, actor: str | None = "app") -> int:
+        """Undo every 학사 일정 change made after ``mark`` (one screen action may log several), newest first. Raises
+        ValueError (and changes nothing) when something was changed again meanwhile. Returns the number of events restored."""
+        from .command_store import _reverse_rows
+
+        with self.store._write() as db:
+            rows = _transactions_after(db, mark, actor)
+            if not rows:
+                return 0
+            _reverse_rows(db, rows, None)
+            return len({row["entity_id"] for row in rows})
+
+    def undo_transaction(self, transaction: int) -> int:
+        """Undo one logged change (from the 최근 변경 list)."""
+        from .command_store import CommandService
+
+        return CommandService(self.store).restore_transaction(transaction)
+
+    def reclassify(self, event_ids, *, actor="app", only_other=False) -> dict:
+        """Set each event's kind from the keyword dictionary. Events whose kind already matches (and, with ``only_other``,
+        those that already have a kind other than 기타) are left alone. Returns ``{changed: [..], unchanged: n}``."""
+        changed, same = [], 0
+        for event_id in dict.fromkeys(event_ids):
+            event = self.get(event_id)
+            if event is None:
+                continue
+            wanted = classify(event["title"])
+            if wanted == event["kind"] or (only_other and event["kind"] != DEFAULT_KIND):
+                same += 1
+                continue
+            self.update(event_id, kind=wanted, actor=actor, mark_edited=False)
+            changed.append({"id": event_id, "title": event["title"], "from": event["kind"], "to": wanted})
+        return {"changed": changed, "unchanged": same}
 
     def recent_changes(self, limit=RECENT_LIMIT) -> list[dict]:
         """The latest logged changes of academic events (who, when, what), newest first, for the 학사 일정 screen."""
@@ -629,3 +680,192 @@ def lead_workdays(calendar, base: date, due: date) -> int:
     while lead < 366 and calendar.subtract_workdays(base, lead) > due:
         lead += 1
     return lead
+
+
+# ---------------------------------------------------------------------------------------------------- P5: screen helpers
+APP_ACTOR = "app"  # the change-log actor of an edit made in the 학사 일정 screen
+IMPORT_HEADERS = {("일정명", "날짜"), ("일정명", "시작일", "종료일", "종류", "출처"), ("일정명", "시작일", "종료일", "종류", "출처", "메모")}
+EXPORT_HEADER = ("일정명", "시작일", "종료일", "종류", "출처", "메모")
+IMPORT_LIMIT = 500
+
+
+def parse_import(text: str, delimiter: str = "\t") -> list[dict]:
+    """Rows of a 2-column (일정명, 날짜) or 5/6-column (일정명, 시작일, 종료일, 종류, 출처[, 메모]) file as event items.
+
+    A blank 종류 (or ``자동``) is left to the keyword dictionary. ValueError names the line of the first bad row."""
+    import csv
+    import io
+
+    if len(text.encode("utf-8")) > 4 * 1024 * 1024 or "\0" in text:
+        raise ValueError("표준 CSV·TSV 파일은 최대 4MB입니다.")
+    if delimiter not in ("\t", ","):
+        raise ValueError("CSV 또는 TSV로 가져오세요.")
+    items = []
+    with io.StringIO(text.removeprefix("﻿"), newline="") as source:
+        try:
+            for line, fields in enumerate(csv.reader(source, delimiter=delimiter, strict=True), 1):
+                fields = [field.strip() for field in fields]
+                if not any(fields):
+                    continue
+                if not items and tuple(fields) in IMPORT_HEADERS:
+                    continue
+                if len(fields) not in (2, 5, 6):
+                    raise ValueError(f"{line}번째 줄: 열은 2개(일정명, 날짜) 또는 5개(일정명, 시작일, 종료일, 종류, 출처)여야 합니다. 지금 {len(fields)}개입니다.")
+                item = {"title": fields[0], "start": fields[1], "origin": "file"}
+                if len(fields) > 2:
+                    item.update(end=fields[2] or None, kind=None if fields[3] in ("", "자동") else fields[3],
+                                source_url=fields[4], memo=fields[5] if len(fields) == 6 else "")
+                try:
+                    clean_item(item, default_origin="file")
+                except ValueError as error:
+                    raise ValueError(f"{line}번째 줄: {error}") from None
+                items.append(item)
+        except csv.Error as exc:
+            raise ValueError("표준 파일의 구분 문자, 따옴표와 줄바꿈을 확인하세요.") from exc
+    if len(items) > IMPORT_LIMIT:
+        raise ValueError(f"한 번에 {IMPORT_LIMIT}건까지 가져올 수 있습니다(지금 {len(items)}건). 파일을 나누세요.")
+    return items
+
+
+def export_text(events: list[dict], delimiter: str = "\t") -> str:
+    """The 6-column file the screen's 내보내기 writes (the 5-column import format plus 메모), header first."""
+    import csv
+    import io
+
+    out = io.StringIO(newline="")
+    writer = csv.writer(out, delimiter=delimiter, lineterminator="\r\n")
+    writer.writerow(EXPORT_HEADER)
+    for event in events:
+        writer.writerow((event["title"], event["start"], event["end"] or "", event["kind"], event["source_url"], event["memo"]))
+    return out.getvalue()
+
+
+def _transactions_after(db, mark: int, actor: str | None):
+    from .command_store import _exists
+
+    if not _exists(db, "change_log"):
+        return []
+    return list(db.execute("""SELECT l.*,t.id AS txn FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id
+        WHERE t.id>? AND l.entity_kind='academic_event' AND t.undo_of IS NULL AND t.batch_id IS NULL AND (? IS NULL OR t.actor=?)
+        AND NOT EXISTS(SELECT 1 FROM change_transactions u WHERE u.undo_of=t.id) ORDER BY t.id DESC,l.ordinal DESC""",
+                          (mark, actor, actor)))
+
+
+# ---------------------------------------------------------------------------------------------------- P6: tasks from events
+EDGE_PREFIX = "academic_edge:"  # setting academic_edge:<task id> = "end": the task's date follows the event's last day
+EXCEPTION_PREFIX = "academic_workday:"  # setting academic_workday:<event id> = JSON list of the days made 휴무 for that event
+EXCEPTION_LIMIT = 31
+
+
+def event_base(event: dict, edge: str) -> date:
+    """The day a preparation offset counts from: the event's last day for ``edge='end'`` (its only day when it has none)."""
+    return date.fromisoformat(event["end"] if edge == "end" and event.get("end") else event["start"])
+
+
+def anchor_edge(db, task_id: int) -> str:
+    """``start`` or ``end``: which day of the event a task tied to it follows."""
+    row = db.execute(f"SELECT value FROM {settings_table(db)} WHERE key=?", (f"{EDGE_PREFIX}{task_id}",)).fetchone()
+    return "end" if row and row[0] == "end" else "start"
+
+
+def preparation_plan(store, event: dict, *, days: int = 3, direction: str = "before", units: str = "calendar",
+                     edge: str = "start") -> dict:
+    """What the 업무 만들기 dialog previews: the base day, the plain date the offset gives and the working day it lands on.
+
+    ``days`` is how many days (calendar or work days) from the base, ``direction`` is ``before`` or ``after``."""
+    from .desktop_timing import read_workday_calendar
+
+    if units not in ("calendar", "workday") or edge not in ("start", "end") or direction not in ("before", "after"):
+        raise ValueError("기준과 단위를 확인하세요.")
+    if type(days) is not int or not 0 <= days <= 366:
+        raise ValueError("며칠 전·후는 0~366일 사이여야 합니다.")
+    calendar = read_workday_calendar(store)
+    base = event_base(event, edge)
+    offset = -days if direction == "before" else days
+    plain = base + timedelta(days=offset) if units == "calendar" else None
+    day = preparation_day(calendar, base, offset, units)
+    return {"base": base, "plain": plain, "due": day, "adjusted": plain is not None and plain != day, "offset": offset,
+            "lead": lead_workdays(calendar, base, day) if day <= base else 0}
+
+
+def create_preparation_task(store, event_id: int, *, title: str | None = None, days: int = 3, direction: str = "before",
+                            units: str = "calendar", edge: str = "start", category: str | None = None, importance: int = 0,
+                            memo: str | None = None, actor: str = "manual") -> int:
+    """Register a task for an event the way the app's own form does and tie it to the event (착수 기준). Returns the task id."""
+    service = AcademicEvents(store)
+    event = service.get(event_id)
+    if event is None:
+        raise ValueError("학사 일정을 찾을 수 없습니다. 목록을 새로 고치세요.")
+    plan = preparation_plan(store, event, days=days, direction=direction, units=units, edge=edge)
+    name = " ".join(str(title if title is not None else f"{event['title']} 준비").split())
+    if not name:
+        raise ValueError("업무 이름을 입력하세요.")
+    when = f"{event['title']}({period_text(event['start'], event['end'])})"
+    notes = [f"학사 일정 {when} 준비"]
+    if event.get("source_url"):
+        notes.append(event["source_url"])
+    if memo:
+        notes.append(memo.strip())
+    task_id = store.add_manual(name, plan["due"].isoformat(), category=category or None, importance=importance,
+                               memo="\n".join(notes), actor=actor, academic=(event_id, plan["lead"], edge))
+    return task_id
+
+
+def exception_days(event: dict, calendar) -> list[date]:
+    """The days an event would make 휴무: its ordinary working days (weekends and legal holidays are off already)."""
+    start = date.fromisoformat(event["start"])
+    return [start + timedelta(days=offset) for offset in range(event["days"]) if calendar.working(start + timedelta(days=offset))]
+
+
+def exception_problem(event: dict) -> str:
+    """Why this event cannot be made a 근무일 예외 (empty when it can)."""
+    if event["kind"] != HOLIDAY_KIND:
+        return "근무일 예외는 ‘공휴일·휴업’ 일정에만 적용할 수 있습니다. 방학과 학기는 근무일 계산에 영향을 주지 않습니다."
+    if event["days"] > EXCEPTION_LIMIT:
+        return f"근무일 예외는 최대 {EXCEPTION_LIMIT}일까지 적용할 수 있습니다(이 일정은 {event['days']}일)."
+    return ""
+
+
+def apply_workday_exception(store, event_id: int) -> dict:
+    """User-triggered only: make the working days of a 공휴일·휴업 event 휴무 (``workday_override`` = holiday), at most 31 days.
+
+    Remembers which days it set so :func:`clear_workday_exception` removes exactly those. Returns ``{days: [...]}``."""
+    from .desktop_timing import read_workday_calendar
+
+    event = AcademicEvents(store).get(event_id)
+    if event is None:
+        raise ValueError("학사 일정을 찾을 수 없습니다.")
+    if problem := exception_problem(event):
+        raise ValueError(problem)
+    days = exception_days(event, read_workday_calendar(store))
+    with store._write() as db:
+        table = settings_table(db)
+        done = []
+        for day in days:
+            key = f"workday_override:{day.isoformat()}"
+            if db.execute(f"SELECT 1 FROM {table} WHERE key=?", (key,)).fetchone():
+                continue  # the user already set this day by hand: not ours to change or remove
+            write_setting(db, key, "holiday")
+            done.append(day.isoformat())
+        write_setting(db, f"{EXCEPTION_PREFIX}{event_id}", json.dumps(done) if done else None)
+    return {"days": done, "skipped": len(days) - len(done)}
+
+
+def workday_exception(store, event_id: int) -> list[str]:
+    """The days a past 근무일 예외 적용 of this event still holds (empty when none)."""
+    raw = store.get_setting(f"{EXCEPTION_PREFIX}{event_id}")
+    try:
+        days = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    return [day for day in days if store.get_setting(f"workday_override:{day}") == "holiday"] if isinstance(days, list) else []
+
+
+def clear_workday_exception(store, event_id: int) -> int:
+    """Remove exactly the 휴무 days :func:`apply_workday_exception` set for this event. Returns how many were removed."""
+    days = workday_exception(store, event_id)
+    with store._write() as db:
+        for day in days:
+            write_setting(db, f"workday_override:{day}", None)
+        write_setting(db, f"{EXCEPTION_PREFIX}{event_id}", None)
+    return len(days)

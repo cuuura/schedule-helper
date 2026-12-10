@@ -138,6 +138,7 @@ class CalendarDay(QPushButton):
         self.group = {}  # every cell of the grid: one of them is the Tab stop (roving focus)
         self.request = None  # callback(action, day, amount) for moves that leave the grid
         self.last_hit = None  # the (kind, title, id) chip under the mouse release that is being turned into a click
+        self.academic_menu = None  # callback(event number, global point) for a right click on an academic band or chip
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setObjectName("calendarDay")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
@@ -190,6 +191,24 @@ class CalendarDay(QPushButton):
             if self.chip_rect(index).contains(position):
                 return self.events[index]
         return None
+
+    def academic_at(self, position):
+        """The academic event number under ``position`` (a period band row or a one-day academic chip), or None."""
+        for band in self.bands:
+            if band.visible and band.lane < self.band_lanes and self.band_rect(band.lane).contains(position):
+                return band.id
+        hit = self.event_at(position)
+        if hit is not None and isinstance(hit[2], str) and hit[2].startswith("academic:"):
+            return int(hit[2].split(":")[1])
+        return None
+
+    def contextMenuEvent(self, event):
+        number = self.academic_at(event.pos()) if self.academic_menu is not None else None
+        if number is None:
+            event.ignore()
+            return
+        self.academic_menu(number, event.globalPos())
+        event.accept()
 
     def mouseReleaseEvent(self, event):
         self.last_hit = self.event_at(event.position().toPoint()) if event.button() == Qt.MouseButton.LeftButton else None
@@ -421,7 +440,7 @@ def _cell_clicked(cell, day, activate, open_task):
 
 def fill_calendar(grid, month, current, selected, events, overdue, activate, *, week_anchor=None, closed=frozenset(),
                   holidays=None, request=None, stop=None, categories=None, open_task=None, periods=(), academic=None,
-                  colors=None):
+                  colors=None, academic_menu=None):
     """``activate(day)`` runs for a click on the empty part of a cell (or Enter); ``open_task(day, id)`` for a click on a
     task's chip. ``periods`` are the academic events with an end day (drawn as bands across the week row), ``academic``
     maps a one-day academic chip's id to (kind, colour), ``colors`` is the colour per academic kind."""
@@ -453,6 +472,7 @@ def fill_calendar(grid, month, current, selected, events, overdue, activate, *, 
                                bands=bands.get(day.isoformat(), ()), lanes=lanes, academic=academic)
             cell.group = cells
             cell.request = request
+            cell.academic_menu = academic_menu
             cell.clicked.connect(lambda _checked, value=day, cell=cell: _cell_clicked(cell, value, activate, open_task))
             grid.addWidget(cell, row, column)
             cells[day] = cell

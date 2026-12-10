@@ -129,6 +129,7 @@ class RecurrenceRule:
     reminder_clock: str | None = None
     academic_event: int | None = None
     academic_offset: int = 0
+    academic_anchor: str = "start"  # which day of the event the offset counts from: its first ("start") or last ("end") day
 
     def __post_init__(self):
         if type(self.first) is not date or (self.end is not None and (type(self.end) is not date or self.end < self.first)):
@@ -156,9 +157,13 @@ class RecurrenceRule:
             raise ValueError("학사 일정을 확인하세요.")
         if self.frequency != "academic" and (self.academic_event is not None or self.academic_offset):
             raise ValueError("학사 일정 기준 반복에서만 학사 기준일을 선택하세요.")
+        if self.academic_anchor not in ("start", "end") or (self.academic_anchor == "end" and self.frequency != "academic"):
+            raise ValueError("학사 일정의 시작일과 종료일 중 기준을 고르세요.")
 
     def encode(self) -> str:
         data = asdict(self)
+        if data["academic_anchor"] == "start":
+            del data["academic_anchor"]  # rules written before the choice existed encode the same
         data["first"] = self.first.isoformat()
         data["end"] = self.end.isoformat() if self.end else None
         return json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
@@ -281,7 +286,11 @@ def project(rule_id: int, title: str, rule: RecurrenceRule, work: WorkdayCalenda
 def _academic_day(db, rule: RecurrenceRule) -> date | None:
     if rule.academic_event is None:
         return None
-    row = db.execute("SELECT day FROM academic_event_ids WHERE id=?", (rule.academic_event,)).fetchone()
+    if rule.academic_anchor == "end" and any(row[1] == "end_day" for row in db.execute("PRAGMA table_info(academic_events)")):
+        row = db.execute("""SELECT COALESCE(e.end_day,e.day) FROM academic_event_ids i JOIN academic_events e
+            ON e.name=i.name AND e.day=i.day WHERE i.id=?""", (rule.academic_event,)).fetchone()
+    else:
+        row = db.execute("SELECT day FROM academic_event_ids WHERE id=?", (rule.academic_event,)).fetchone()
     return date.fromisoformat(row[0]) if row is not None else None
 
 

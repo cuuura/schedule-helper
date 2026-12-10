@@ -619,6 +619,9 @@ class PlanningStore:
             return []
         with self.store._write() as db:
             self._prepare_repeat_schema(db)
+            if any(column[1] == "end_day" for column in db.execute("PRAGMA table_info(academic_events)")):
+                return [dict(row) for row in db.execute("""SELECT i.*,e.end_day,e.kind FROM academic_event_ids i
+                    LEFT JOIN academic_events e ON e.name=i.name AND e.day=i.day ORDER BY i.day,i.name""")]
             return [dict(row) for row in db.execute("SELECT * FROM academic_event_ids ORDER BY day,name")]
 
     def move_academic_event(self, event_id: int, expected: date, scheduled: date) -> bool:

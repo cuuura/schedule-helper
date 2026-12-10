@@ -29,8 +29,8 @@ class DayTasksDialog(QDialog):
         self.day = None
         self.setObjectName("dayPopup")
         self.setModal(False)
-        self.setMinimumWidth(380)
-        self.resize(420, 360)
+        self.setMinimumWidth(520)
+        self.resize(540, 380)
         layout = QVBoxLayout(self)
         layout.setSpacing(8)
         self.heading = QLabel()
@@ -68,6 +68,9 @@ class DayTasksDialog(QDialog):
         self.register = QPushButton("이 날짜로 등록…")
         self.register.setObjectName("dayPopup.register")
         self.register.clicked.connect(lambda: self.host.register_on_day(self.day))
+        self.add_academic = QPushButton("학사 일정 추가…")
+        self.add_academic.setObjectName("dayPopup.addAcademic")
+        self.add_academic.clicked.connect(lambda: self.host.add_academic_event(self.day))
         self.daily = QPushButton("일자별 업무에서 보기")
         self.daily.setObjectName("dayPopup.daily")
         self.daily.clicked.connect(self._daily)
@@ -75,13 +78,15 @@ class DayTasksDialog(QDialog):
         close.setObjectName("dayPopup.close")
         close.clicked.connect(self.close)
         buttons.addWidget(self.register)
+        buttons.addWidget(self.add_academic)
         buttons.addWidget(self.daily)
         buttons.addStretch()
         buttons.addWidget(close)
         layout.addLayout(buttons)
+        from .qt_academic import build_row_menu, resolve_row
         from .qt_task_menu import install
 
-        install(self.rows, host)
+        install(self.rows, host, resolve_row, build_row_menu)
 
     def _toggle_all(self):
         self.host.set_day_popup_all(not self.showing_all)

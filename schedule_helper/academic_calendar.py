@@ -228,3 +228,45 @@ def color_of(kind: str, display: dict | None = None) -> str:
 
 def short_kind(kind: str) -> str:
     return KIND_SHORT.get(kind, "")
+
+
+PANEL_MODES = {"off": "끄기", "today": "오늘 진행 중", "soon": "오늘 진행 중 + 7일 안 시작"}
+
+
+def save_display_settings(store, display: dict) -> None:
+    """Store the display choices of :func:`display_settings`; values equal to the defaults are not written."""
+    base = display_settings(None)
+    saved = {}
+    colors = {kind: color for kind, color in display["colors"].items()
+              if kind in KINDS and color.lower() != base["colors"][kind].lower()}
+    if colors:
+        saved["colors"] = colors
+    surfaces = {surface: [kind for kind in KINDS if kind in kinds] for surface, kinds in display["surfaces"].items()
+                if surface in SURFACES}
+    surfaces = {surface: kinds for surface, kinds in surfaces.items() if kinds != base["surfaces"][surface]}
+    if surfaces:
+        saved["surfaces"] = surfaces
+    if display["panel_mode"] != base["panel_mode"]:
+        saved["panel_mode"] = display["panel_mode"]
+    store.set_setting(DISPLAY_KEY, json.dumps(saved, ensure_ascii=False, separators=(",", ":"), sort_keys=True) if saved else None)
+
+
+def panel_line(events, today: date, mode: str = "today"):
+    """The always-on panel's one line and its tooltip lines: ('오늘: 동기방학 (12/21~2/28) 외 1건', [...]).
+
+    Only what is in progress today; mode ``soon`` adds '· 7일 안 시작 N건'. Empty text when ``off`` or nothing applies."""
+    if mode == "off":
+        return "", []
+    now = sorted(running(events, today), key=lambda event: (event["start"], event["id"]))
+    coming = starting_soon(events, today) if mode == "soon" else []
+    if not now and not coming:
+        return "", []
+    pieces = []
+    if now:
+        first = now[0]
+        pieces.append(f"오늘: {first['title']} ({period_text(first['start'], first.get('end'))})"
+                      + (f" 외 {len(now) - 1}건" if len(now) > 1 else ""))
+    if coming:
+        pieces.append(f"7일 안 시작 {len(coming)}건")
+    lines = [f"{event['kind']} · {event['title']} · {day_status(event, today)}" for event in [*now, *coming]]
+    return " · ".join(pieces), lines

@@ -32,7 +32,12 @@ class AcademicImpactTests(TestCase):
                 self.assertTrue(store.set_status(closed, "끝남"))
                 self.assertTrue(planning.move_academic_event(event["id"], old, new))
                 proposed = [item for item in entries(store, current=new) if item["kind"] == "academic_impact"]
-                self.assertEqual([item["task_id"] for item in proposed], [related])
+                # P6: a task tied to the event keeps following its start day, and its deadline is now proposed (never moved) too
+                self.assertEqual(sorted(item["task_id"] for item in proposed), sorted([related, linked]))
+                from schedule_helper.academic_impact import review
+                shifted = review(store, next(item["target"] for item in proposed if item["task_id"] == linked))
+                self.assertEqual((shifted["due"], shifted["proposed_due"]), ("2032-03-18", "2032-03-25"))
+                self.assertIsNone(review(store, next(item["target"] for item in proposed if item["task_id"] == related))["proposed_due"])
                 actuals = {task["id"]: (task["due"], task["status"]) for task in store.tasks()}
                 self.assertEqual(actuals, {linked: ("2032-03-18", "할 일"), related: ("2032-03-18", "할 일"),
                                            independent: ("2032-03-18", "할 일"), closed: ("2032-03-18", "끝남")})

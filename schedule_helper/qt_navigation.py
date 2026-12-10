@@ -1,6 +1,6 @@
 """Top navigation bar: grouped tabs, count badges and compact menus (docs/ux/settings-nav/README.md section 3).
 
-Layout: 보기 (5 pages) | 계획·기록 (2 pages) ---- 확인함 · 미처리 자료함 | 설정.
+Layout: 보기 (5 pages) | 계획·기록 (3 pages) ---- 확인함 · 미처리 자료함 | 설정.
 Below ``NavigationBar.threshold`` logical pixels the two left groups collapse into "보기 ▾" and "계획·기록 ▾" menus
 (the current page stays visible as a selected tab) and the right group shortens its labels without being hidden.
 The threshold is measured from the widgets' own size hints, never hard-coded.
@@ -12,7 +12,7 @@ from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy, QToolButton
 
 VIEW_SECTIONS = ("통합 현황", "달력", "업무 진행판", "일자별 업무", "브리핑")
-PLAN_SECTIONS = ("연간 업무", "업무 기록")
+PLAN_SECTIONS = ("연간 업무", "업무 기록", "학사 일정")
 INBOX_SECTIONS = ("확인함", "미처리 자료함")
 SETTINGS_SECTION = "설정"
 SHORT_TEXT = {"미처리 자료함": "미처리"}

@@ -123,6 +123,7 @@ def remove(db, task, instance, sources, current_batch, now):
         TASK_NOTIFICATION_PREFIX + str(task), ANNUAL_SNOOZE_PREFIX + str(task), f"task_chat_session/{task}/{instance}",
         f"notification_date_only_seen:{task}:",
     ))
+    db.execute(f"DELETE FROM {table} WHERE key=?", (f"academic_edge:{task}",))
     queue = db.execute(f"SELECT value FROM {table} WHERE key=?", (_QUEUE_KEY,)).fetchone()
     if queue:
         remaining = [row for row in json.loads(queue[0]) if row[0] != task]

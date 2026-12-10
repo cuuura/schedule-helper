@@ -7,6 +7,7 @@ from .desktop_store import _utc_now
 from .waiting import auto_return_enabled, close_waiting, recheck_clock, set_auto_return, set_recheck_clock
 from .workspace_metadata import attach_work_group
 from .habit_learning import record_task_habit_corrections
+from .workspace_settings import settings_table
 
 DATE_TOKEN = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?(?!\d)")
 _DOCUMENT_HEADER_LENGTH = 2048
@@ -222,6 +223,9 @@ def save_details(store,original,title,due,details,category,recheck=None,reminder
                     details["priority"],details["lead_days"],details.get("anchor_task"),details.get("anchor_event")))
         if "anchor_event_id" in details and has_repeat_schema(db):
             event_id = details["anchor_event_id"]
+            previous = db.execute("SELECT event_id FROM task_academic_anchors WHERE task_id=?", (task_id,)).fetchone()
+            if previous is not None and previous[0] != event_id:  # another event (or none): the "종료일 기준" choice no longer applies
+                db.execute(f"DELETE FROM {settings_table(db)} WHERE key=?", (f"academic_edge:{task_id}",))
             if event_id is None:
                 db.execute("DELETE FROM task_academic_anchors WHERE task_id=?", (task_id,))
             else:
@@ -461,9 +465,14 @@ def calendar_entries(store, planning, year, tasks, current_day, *, preview_month
         ):
             if task_id in by_id:
                 add(preparation, by_id[task_id]["title"], "권장 착수", task_id)
-        explicit_anchors = {task_id: (event_day, frozen) for task_id, event_day, frozen in store._connection.execute("""
-            SELECT a.task_id,e.day,a.frozen_preparation FROM task_academic_anchors a
-            JOIN academic_event_ids e ON e.id=a.event_id
+        has_end = any(row[1] == "end_day" for row in store._connection.execute("PRAGMA table_info(academic_events)"))
+        follows_end = {int(key.split(":", 1)[1]) for key, value in store._connection.execute(
+            f"SELECT key,value FROM {settings_table(store._connection)} WHERE key GLOB 'academic_edge:[0-9]*'")
+            if value == "end"} if has_end else set()
+        explicit_anchors = {task_id: ((end_day if task_id in follows_end and end_day else event_day), frozen)
+                            for task_id, event_day, frozen, end_day in store._connection.execute(f"""
+            SELECT a.task_id,e.day,a.frozen_preparation,{"v.end_day" if has_end else "NULL"} FROM task_academic_anchors a
+            JOIN academic_event_ids e ON e.id=a.event_id LEFT JOIN academic_events v ON v.name=e.name AND v.day=e.day
             """)}
     for row in store._connection.execute("SELECT * FROM task_plan"):
         ident = row["task_id"]
