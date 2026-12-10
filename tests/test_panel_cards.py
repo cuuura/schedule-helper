@@ -280,7 +280,11 @@ class PanelCardTests(TestCase):
         self.assertIs(self.overlay._cards_by_id.get(task), card)  # still the same widgets
         self.assertTrue(self.overlay._redraw_waiting)
         self.overlay._menu_open = False
-        QTest.qWait(400)
+        # The deferred redraw retries every 300 ms; a slow CI runner needs more than one interval (RC67).
+        for _ in range(30):
+            if 99 in self.overlay._cards_by_id:
+                break
+            QTest.qWait(100)
         self.assertIn(99, self.overlay._cards_by_id)
 
     def test_pc10_snooze_uses_the_reminder_engines_own_snooze(self):
