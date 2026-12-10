@@ -21,7 +21,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Source: "..\dist\ScheduleHelper\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Dirs]
 ; User data lives beside the exe (data = work DB and originals, backups, logs). Inno removes only files it installed and
-; never a folder marked uninsneveruninstall, so an uninstall or an upgrade keeps all three. Do not add [UninstallDelete]
+; never a folder marked uninsneveruninstall, so an uninstall or an upgrade keeps all three. Do not add uninstall-delete
 ; entries for them.
 Name: "{app}\data"; Flags: uninsneveruninstall
 Name: "{app}\backups"; Flags: uninsneveruninstall
