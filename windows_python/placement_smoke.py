@@ -745,8 +745,9 @@ def mode_drag_probe(root: Path, mode: str) -> dict:
 
     A text window made by this phase keeps the foreground. appbar-drag: reserved on the right, dragged to the left
     edge; the work area (SPI_GETWORKAREA) is compared before, during and after; Esc leaves the reservation alone;
-    dragging back and switching to floating restores the baseline. edge-drag: the tab follows the pointer vertically
-    and sticks to the nearer side; fold and unfold still work. Single monitor only: multi-monitor moves are
+    dragging back and switching to floating restores the baseline. edge-drag: the panel is reached through the arrow
+    handle (the panel hides under the pointer), then the header follows the pointer vertically and sticks to the
+    nearer side; hiding and expanding still work. Single monitor only: multi-monitor moves are
     device-checklist items.
     """
     if sys.platform != "win32":
@@ -826,19 +827,38 @@ def mode_drag_probe(root: Path, mode: str) -> dict:
                 return (header[0] + round(local.x() * (header[2] - header[0]) / overlay.header.width()),
                         header[1] + round(local.y() * (header[3] - header[1]) / overlay.header.height()))
 
+            def expand_through_handle(label):
+                """The pointer is (or goes) over the panel: both windows hide and the arrow handle appears at the edge; the
+                pointer rests on the handle until the panel is back (pinned). A panel that is already pinned stays."""
+                x, y = heading_point()
+                native.move_to(x, y)
+                native.pump(0.3)
+                if overlay._edge_hidden or not overlay.header.isVisible():
+                    native.until(lambda: not overlay.header.isVisible() and not overlay.body.isVisible()
+                                 and overlay._edge_handle is not None and overlay._edge_handle.isVisible(),
+                                 f"{label}: header and body did not hide with the arrow handle at the edge")
+                    handle = native.rect(int(overlay._edge_handle.winId()))
+                    native.move_to((handle[0] + handle[2]) // 2, (handle[1] + handle[3]) // 2)
+                    native.until(lambda: overlay.header.isVisible() and overlay.body.isVisible() and overlay._edge_pinned,
+                                 f"{label}: resting on the arrow handle did not expand the panel")
+                    native.pump(0.1)
+                    steady(f"{label} (handle)")
+
             def drag(target, label, *, release=True, esc=False):
                 """Press on the header, move in small steps to ``target`` (physical px), then release or press Esc."""
                 x, y = heading_point()
                 native.move_to(x, y)
                 native.pump(0.1)
                 if not appbar_mode:
-                    # Touching the panel folds it, and a bottom-anchored tab then jumps to the edge: grab the tab where it
-                    # is now, as a user does after hovering.
-                    native.until(lambda: not overlay.body.isVisible(), f"{label}: the panel did not fold under the pointer")
-                    native.pump(0.1)
+                    # Touching the panel hides it; rest the pointer on the arrow handle (it expands, pinned), then
+                    # reach the header, as a user does.
+                    expand_through_handle(label)
                     x, y = heading_point()
                     native.move_to(x, y)
-                    native.pump(0.1)
+                    native.pump(0.2)
+                    if not (overlay.header.isVisible() and overlay.body.isVisible()):
+                        raise AssertionError(f"{label}: the pinned panel hid again under the pointer")
+                start_header = native.rect(header_hwnd)
                 native.send(native.mouse(0x0002))
                 steps =max(8, max(abs(target[0] - x), abs(target[1] - y)) // 25)
                 for step in range(1, steps + 1):
@@ -849,7 +869,7 @@ def mode_drag_probe(root: Path, mode: str) -> dict:
                 steady(f"{label} (dragging)")
                 ghost = overlay._ghost
                 evidence = {"heading": overlay._heading.text(), "work_area_during": native.work_area(),
-                            "ghost_visible": bool(ghost is not None and ghost.isVisible())}
+                            "start_header": start_header, "ghost_visible": bool(ghost is not None and ghost.isVisible())}
                 if ghost is not None and ghost.isVisible():
                     evidence["ghost_geometry"] = list(ghost.geometry().getRect())
                     evidence["ghost_ws_ex_noactivate"] = bool(user.GetWindowLongW(int(ghost.winId()), -20) & 0x08000000)
@@ -920,48 +940,63 @@ def mode_drag_probe(root: Path, mode: str) -> dict:
                 result["drag_left_down"] = drag((screen_left + 120, mid_y + 120), "left-down")
                 header = native.rect(header_hwnd)
                 if abs(header[0] - native.work_area()[0]) > 1:
-                    raise AssertionError(f"the tab is not flush with the left edge: {header}")
+                    raise AssertionError(f"the header is not flush with the left edge: {header}")
                 if header[1] - monitor[1] < 100:
-                    raise AssertionError(f"the tab did not follow the pointer down: {monitor} -> {header}")
+                    raise AssertionError(f"the header did not follow the pointer down: {monitor} -> {header}")
                 if overlay._preferences.side != "left" or overlay._preferences.offset[0] != 0:
                     raise AssertionError(f"stored {overlay._preferences}")
                 result["stored"] = {"anchor": overlay._preferences.anchor, "offset": list(overlay._preferences.offset)}
                 result["header_after_drop"] = list(header)
                 if native.work_area() != baseline:
-                    raise AssertionError("edge-fold dragging changed the work area")
-                # PV-02: the pointer is still over the tab after the drop, so the body stays folded; far away it
-                # unfolds after the delay, flush under the tab; back over the panel it folds again.
+                    raise AssertionError("edge-hide dragging changed the work area")
+                # The pointer is still over the dropped header: the drop pins the panel, so it stays expanded.
                 native.pump(0.6)
-                if overlay.body.isVisible():
-                    raise AssertionError("the body unfolded while the pointer was still over the tab")
+                if not (overlay.header.isVisible() and overlay.body.isVisible() and overlay._edge_pinned):
+                    raise AssertionError("the dropped panel did not stay open under the pointer")
+                # Far away the pin goes and the panel stays expanded, flush under the header.
                 native.move_to(screen_right - 100, native.top + 60)
-                native.until(overlay.body.isVisible, "the body did not unfold away from the tab")
+                native.pump(0.8)
+                if not (overlay.body.isVisible() and overlay.header.isVisible()) or overlay._edge_pinned:
+                    raise AssertionError("the panel did not stay expanded (unpinned) away from the pointer")
                 header = native.rect(header_hwnd)
                 body = native.rect(body_hwnd)
                 if abs(body[0] - header[0]) > 1 or abs(body[1] - header[3]) > 1:
-                    raise AssertionError(f"unfolded body is not under the tab: {header} {body}")
+                    raise AssertionError(f"expanded body is not under the header: {header} {body}")
+                # Back over the panel: both windows hide and the handle shows at the new (left) edge.
                 native.move_to(header[0] + 60, header[1] + 14)
-                native.until(lambda: not overlay.body.isVisible(), "the body did not fold over the panel")
-                result["fold_unfold"] = True
+                native.until(lambda: not overlay.header.isVisible() and not overlay.body.isVisible()
+                             and overlay._edge_handle.isVisible(), "the panel did not hide under the pointer")
+                handle = native.rect(int(overlay._edge_handle.winId()))
+                if abs(handle[0] - native.work_area()[0]) > 1 or overlay._edge_handle.glyph != "›":
+                    raise AssertionError(f"the arrow handle is not at the left edge: {handle}")
+                result["hide_under_pointer"] = {"handle": list(handle)}
                 native.pump(0.3)
-                before = native.rect(header_hwnd)  # Esc restores the tab
+                steady("handle shown")
                 expanded_before = overlay._edge_rect.getRect()
                 result["esc_drag"] = drag((screen_right - 150, mid_y - 150), "esc", release=False, esc=True)
-                # The pointer is far from the panel after the cancel, so the folded tab may already have unfolded;
-                # then the header stands at the top of the expanded panel, which must be where it was before the drag.
-                after = native.rect(header_hwnd)
+                # Esc: the panel is back where it was, expanded (the pointer is far away: the pin is already gone).
+                before, after = result["esc_drag"]["start_header"], native.rect(header_hwnd)
                 if overlay._edge_rect.getRect() != expanded_before:
                     raise AssertionError(f"Esc did not restore the panel: {expanded_before} -> {overlay._edge_rect}")
-                if overlay.body.isVisible():
-                    if abs(native.rect(body_hwnd)[1] - after[3]) > 1 or abs(after[0] - before[0]) > 1:
-                        raise AssertionError(f"Esc did not restore the unfolded panel: {before} -> {after}")
-                elif max(abs(a - b) for a, b in zip(before, after)) > 1:
-                    raise AssertionError(f"Esc did not restore the tab: {before} -> {after}")
+                if not overlay.body.isVisible() or max(abs(a - b) for a, b in zip(before, after)) > 1:
+                    raise AssertionError(f"Esc did not restore the expanded panel: {before} -> {after}")
                 result["drag_right"] = drag((screen_right - 150, mid_y - 150), "right")
                 header = native.rect(header_hwnd)
                 if abs(header[2] - native.work_area()[2]) > 1 or overlay._preferences.side != "right":
-                    raise AssertionError(f"the tab is not flush with the right edge: {header}")
+                    raise AssertionError(f"the header is not flush with the right edge: {header}")
                 result["header_after_right_drop"] = list(header)
+                # Far away it stays expanded; back over it hides again and the handle stands at the new edge.
+                native.move_to(screen_left + 400, native.top + 60)
+                native.pump(0.8)
+                if not overlay.body.isVisible():
+                    raise AssertionError("the dropped panel hid away from the pointer")
+                native.move_to(header[0] + 60, header[1] + 14)
+                native.until(lambda: not overlay.header.isVisible() and overlay._edge_handle.isVisible(),
+                             "the panel did not hide under the pointer at the right edge")
+                handle = native.rect(int(overlay._edge_handle.winId()))
+                if abs(handle[2] - native.work_area()[2]) > 1 or overlay._edge_handle.glyph != "‹":
+                    raise AssertionError(f"the arrow handle is not at the right edge: {handle}")
+                result["handle_after_right_drop"] = list(handle)
                 steady("end")
         finally:
             user.UnhookWinEvent(hook)
@@ -1072,12 +1107,18 @@ def resize_probe(root: Path, mode: str) -> dict:
                 return (header[0] + round(local.x() * (header[2] - header[0]) / overlay.header.width()),
                         header[1] + round(local.y() * (header[3] - header[1]) / overlay.header.height()))
 
-            # Enter 조작 모드 with a real click on the header (in the edge mode the panel folds under the pointer first).
+            # Enter 조작 모드 with a real click on the header (in the edge mode the panel hides under the pointer first:
+            # rest on the arrow handle until it is back, pinned, then reach the header).
             x, y = heading_point()
             native.move_to(x, y)
             native.pump(0.3)
             if mode == "edge":
-                native.until(lambda: not overlay.body.isVisible(), "the edge panel did not fold under the pointer")
+                native.until(lambda: not overlay.header.isVisible() and overlay._edge_handle is not None
+                             and overlay._edge_handle.isVisible(), "the edge panel did not hide under the pointer")
+                handle = native.rect(int(overlay._edge_handle.winId()))
+                native.move_to((handle[0] + handle[2]) // 2, (handle[1] + handle[3]) // 2)
+                native.until(lambda: overlay.body.isVisible() and overlay._edge_pinned,
+                             "resting on the arrow handle did not expand the panel")
                 x, y = heading_point()
                 native.move_to(x, y)
                 native.pump(0.2)

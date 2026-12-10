@@ -290,7 +290,7 @@ class ModeDragTests(unittest.TestCase):
         self.assertEqual(self.origin(), (16 - 16, 16))  # flush with the left edge
         self.assertEqual(overlay.header.x(), 0)
 
-    def test_pp13_the_tab_follows_the_cursor_vertically_and_sticks_to_the_nearer_side(self):
+    def test_pp13_the_header_follows_the_cursor_vertically_and_sticks_to_the_nearer_side(self):
         self.open(1)
         self.drag_to((100, 300), release=False)  # left half
         self.assertEqual(self.origin()[0], 0)
@@ -314,17 +314,29 @@ class ModeDragTests(unittest.TestCase):
         self.assertTrue(offset.startswith("0,"))
         again = self.make({"overlay_placement": "1"})
         again.show()
-        # The dropped tab is still under the pointer, so it stays folded; the expanded panel is what is stored.
+        # What is stored is the expanded panel: a restart puts it at the dropped place.
         self.assertEqual(self.rect(again)[:2], self.overlay._edge_rect.topLeft().toTuple())
 
-    def test_pp13_dropping_on_the_other_screen_moves_the_tab_there(self):
+    def test_pp13_dropping_on_the_other_screen_moves_the_panel_there(self):
         self.open(1)
         self.drag_to((-100, 500))
         self.assertEqual(self.store.get_setting("overlay_monitor"), MonitorRef.of(S2).encode())
         self.assertEqual(self.origin()[0], -352)
         self.assert_inside(self.overlay, S2.available)
 
-    def test_pp13_fold_and_unfold_work_after_the_move(self):
+    def test_pp13_dragging_is_only_possible_while_expanded_and_the_drop_leaves_the_panel_expanded(self):
+        overlay = self.open(1)
+        self.drag_to((100, 300), release=False)
+        self.assertTrue(overlay.body.isVisible())  # the whole panel travels with the pointer
+        self.assertFalse(overlay._edge_hidden)  # ... and that is not the hidden state: no arrow handle
+        self.assertTrue(overlay._edge_handle is None or not overlay._edge_handle.isVisible())
+        with unittest.mock.patch("schedule_helper.qt_overlay.QCursor.pos", lambda: QPoint(100, 300)):
+            self.send(QEvent.Type.MouseButtonRelease, (100, 300))  # the pointer is on the dropped header
+        self.assertTrue(overlay._edge_pinned)  # ... so it stays open
+        self.assertTrue(overlay.header.isVisible() and overlay.body.isVisible())
+        self.assertEqual(overlay.body.geometry().y(), overlay.header.geometry().bottom() + 1)
+
+    def test_pp13_hide_and_expand_work_after_the_move(self):
         overlay = self.open(1)
         self.drag_to((100, 300))
         now = [__import__("time").monotonic()]
@@ -339,13 +351,16 @@ class ModeDragTests(unittest.TestCase):
             top = overlay.header.y()
             self.cursor = overlay.body.frameGeometry().center()
             overlay._poll_pointer()
-            self.assertFalse(overlay.body.isVisible())  # folded: only the tab
+            self.assertFalse(overlay.body.isVisible())  # hidden: header and body both, the arrow handle stands at the edge
+            self.assertFalse(overlay.header.isVisible())
+            self.assertEqual(overlay._edge_handle.x(), 0)  # the dropped side
             self.assertEqual(overlay.header.y(), top)
             self.cursor = QPoint(5000, 5000)
             overlay._poll_pointer()
             now[0] += 1
             overlay._poll_pointer()
             self.assertTrue(overlay.body.isVisible())
+            self.assertFalse(overlay._edge_handle.isVisible())
             self.assertEqual(overlay.body.geometry().x(), overlay.header.x())
             self.assertEqual(overlay.body.geometry().y(), overlay.header.geometry().bottom() + 1)
 

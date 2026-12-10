@@ -14,7 +14,7 @@ from typing import Any
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QCursor, QIcon, QKeySequence, QPainter, QPen, QPixmap,
-                           QPolygonF, QShortcut)
+                           QPainterPath, QPolygonF, QShortcut)
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -47,8 +47,10 @@ _PANEL_HEIGHT = PANEL_BODY_HEIGHT
 _HEADER_HEIGHT = PANEL_HEADER_HEIGHT
 _QT_MAX_WIDGET_SIZE = 16777215
 _DRAG_THRESHOLD = 6  # logical px a header press must move before it is a drag instead of a click
-_EDGE_UNFOLD_MARGIN = 24  # logical px around the expanded panel inside which a folded panel stays folded
-_EDGE_UNFOLD_DELAY = 0.35  # seconds the pointer must stay outside that area before the panel unfolds
+_EDGE_UNFOLD_MARGIN = 24  # logical px around the expanded panel inside which a hidden panel stays hidden (and a pin holds)
+_EDGE_UNFOLD_DELAY = 0.35  # seconds the pointer must stay outside that area before the hidden panel expands again
+_EDGE_HANDLE_HOVER_DELAY = 0.25  # seconds the pointer must rest on the arrow handle before the hidden panel expands (pinned)
+_EDGE_HANDLE_SIZE = (12, 56)  # logical px: width (across the edge), height of the arrow handle
 _ADJUST_HINT = "방향키로 이동 · Enter 확정 · Esc 취소"
 _ADJUST_STEP, _ADJUST_FINE_STEP, _ADJUST_EDGE_MARGIN = 10, 1, DEFAULT_OFFSET[0]
 _SNAP_DISTANCE = 12  # logical px from a work-area edge inside which a dragged panel sticks to it
@@ -296,6 +298,64 @@ def contrast_ratio(foreground: str, background: str) -> float:
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
     high, low = sorted((luminance(foreground), luminance(background)), reverse=True)
     return (high + 0.05) / (low + 0.05)
+
+
+class _EdgeHandle(QWidget):
+    """가장자리로 비키기: the small arrow left at the work-area edge while the panel is hidden. It takes the mouse
+    (hover colour, click) but never the activation or the keyboard focus; the controller marks its HWND passive."""
+
+    clicked = Signal()
+
+    def __init__(self) -> None:
+        super().__init__(None, _TOOL_FLAGS | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setObjectName("panel.edgeHandle")
+        self.setWindowTitle("업무 비서 · 패널 펼치기")
+        self.setAccessibleName("패널 펼치기")
+        self.setToolTip("패널 펼치기")
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)  # the outer half of the corners is not painted
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(*_EDGE_HANDLE_SIZE)
+        self.glyph, self._on_right, self._hot = "‹", True, False
+
+    def set_side(self, right: bool) -> None:
+        """The panel's side: the arrow points inward ("‹" on the right edge, "›" on the left)."""
+        self.glyph, self._on_right = ("‹" if right else "›"), right
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self._hot = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hot = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        width, height, radius = self.width(), self.height(), 6.0
+        # A rounded rectangle that reaches past the outer edge: only the inner corners come out rounded.
+        shape = QPainterPath()
+        shape.addRoundedRect(QRectF(-radius if not self._on_right else 0, 0, width + radius, height), radius, radius)
+        colour = QColor(GRIP_HOVER if self._hot else GRIP_REST)
+        painter.setClipRect(self.rect())
+        painter.setPen(QPen(colour, 1.5))
+        painter.setBrush(QColor(GRIP_BACKING))
+        painter.drawPath(shape)
+        font = painter.font()
+        font.setBold(True)
+        font.setPixelSize(20)
+        painter.setFont(font)
+        painter.setPen(colour)
+        painter.drawText(QRectF(0, 0, width, height - 2), Qt.AlignmentFlag.AlignCenter, self.glyph)
 
 
 class _ResizeHandle(QWidget):
@@ -605,9 +665,14 @@ class OverlayController(QObject):
         self._workspace: QWidget | None = None
         self._workspace_poll_pending = False
         self._hovered = False
-        self._edge_folded = False  # 가장자리로 비키기: only the tab is left while the pointer is over the panel
-        self._edge_rect = QRect()  # the expanded panel, remembered while folded
-        self._edge_left_at: float | None = None
+        self._edge_hidden = False  # 가장자리로 비키기: header and body are both hidden (only the arrow handle stays)
+        self._edge_pinned = False  # expanded on purpose: stays open under the pointer until it leaves _edge_rect + margin
+        self._edge_rect = QRect()  # the expanded panel, remembered while hidden
+        self._edge_left_at: float | None = None  # when the pointer left _edge_rect + margin (auto-expand delay)
+        self._edge_rest_at: float | None = None  # when the pointer came onto the arrow handle (rest-to-expand delay)
+        self._edge_handle: _EdgeHandle | None = None
+        self._edge_handle_rect = QRect()  # where the handle is, in logical px
+        self._handle_hwnd = 0
         self._live_size: tuple[int, int] | None = None  # (width, body height) while a resize is in progress
         self._resize: dict[str, Any] | None = None  # pointer resize in progress
         self._showing_from = 0
@@ -767,6 +832,7 @@ class OverlayController(QObject):
         self._target = None  # a fresh show may pick the screen under the pointer again
         self._track_layout(tuple(self._screens_source()))
         self._place(point=self.cursor_pos())
+        self._set_edge_hidden(False, pinned=self._near_edge_rect(QCursor.pos()))  # shown on purpose under the pointer: stay open
         self._visible = True
         self._timer.start()
         self._poll_pointer()
@@ -832,7 +898,10 @@ class OverlayController(QObject):
         if self._workspace is None or self._actual_placement == 2:
             return False
         active = self._windows.foreground_widget() if self._windows else self._app.activeWindow()
-        frames = (self.header.frameGeometry(), self.body.frameGeometry()) if body_visible else (self.header.frameGeometry(),)
+        # Hidden: the header's frame is stale, so the place the expanded panel would take decides (yield stays the same).
+        frames = ((self._edge_rect,) if self._edge_hidden and not self._edge_rect.isNull()
+                  else (self.header.frameGeometry(), self.body.frameGeometry()) if body_visible
+                  else (self.header.frameGeometry(),))
         return any(window.isVisible() and not window.isMinimized()
                    and any(frame.intersects(window.frameGeometry()) for frame in frames)
                    for window in self._workspace_windows(active))
@@ -846,6 +915,8 @@ class OverlayController(QObject):
         self._timer.stop()
         self.header.hide()
         self.body.hide()
+        self._set_edge_hidden(False)
+        self._hide_edge_handle()
         self._visible = False
 
     def close(self) -> None:
@@ -873,6 +944,10 @@ class OverlayController(QObject):
         self._installed = False
         self.header.close()
         self.body.close()
+        if self._edge_handle is not None:
+            self._edge_handle.close()
+            self._edge_handle.deleteLater()
+            self._edge_handle, self._handle_hwnd = None, 0
         if self._ghost is not None:
             self._ghost.close()
             self._ghost = None
@@ -1055,6 +1130,9 @@ class OverlayController(QObject):
             return self._apply_placement()
         finally:
             self._placing = False
+            if self._actual_placement != 1:  # no arrow handle outside 가장자리로 비키기 (also an AppBar fallback)
+                self._set_edge_hidden(False)
+                self._hide_edge_handle()
             self._layout_handles()
 
     # -- screens ---------------------------------------------------------------------------------------------
@@ -1306,13 +1384,6 @@ class OverlayController(QObject):
         # The clamp inside place_panel keeps header and body in the work area; stored offsets are never changed.
         x, y = place_panel(area, (width, header_height + body_height), anchor, offset)
         self._edge_rect = QRect(x, y, width, header_height + body_height) if mode == 1 else QRect()
-        if mode == 1 and self._edge_folded and not self._editing:
-            # Folded: the tab sits at the panel's own edge, so a bottom anchor drops it by the body height.
-            for part in (self.header, self.body):
-                part.setFixedWidth(width)
-            self.header.setGeometry(x, y + (body_height if anchor.startswith("bottom") else 0), width, header_height)
-            self.body.setGeometry(x, y + header_height, width, body_height)
-            return
         # Both floating windows share one width. Platform fonts and style changes
         # may otherwise make the header layout resize its top-level window.
         for part in (self.header, self.body):
@@ -1324,7 +1395,7 @@ class OverlayController(QObject):
         # winId() can create a window and synchronously dispatch another native
         # event. Only compare cached handles inside the application-wide filter.
         return bool(hwnd) and (hwnd == self._hotkey_window or hwnd == self._alert_hwnd or hwnd == self._wake_hwnd
-                               or (not self._editing and hwnd == self._body_hwnd))
+                               or hwnd == self._handle_hwnd or (not self._editing and hwnd == self._body_hwnd))
 
     def _restore_if_taken(self, prior: int) -> None:
         if self._windows is not None and not self._passive_window(prior) and self._passive_window(self._windows.foreground()):
@@ -1369,22 +1440,31 @@ class OverlayController(QObject):
             self._place()
         self._adopt_substitute(infos)
         cursor = QCursor.pos()
-        self._update_edge_fold(cursor)
-        should_show = not self._edge_folded
-        if self._overlaps_workspace(should_show):
+        self._update_edge_hide(cursor)
+        if self._overlaps_workspace(not self._edge_hidden):
             self._leave_edit(False, refresh=False)
             self._sleep_card()
             self.header.hide()
             self.body.hide()
+            self._hide_edge_handle()
             return
+        if self._edge_hidden:
+            # 가장자리로 비키기: both windows go (the header HWND stays alive: hotkeys and the message window keep working).
+            self._sleep_card()
+            if self._hovered:
+                self._hovered = False
+                self._set_body_opacity(False)
+            self.header.hide()
+            self.body.hide()
+            self._show_edge_handle()
+            return
+        self._hide_edge_handle()
         if not self.header.isVisible():
-            self._show_panel(should_show)
-        if should_show and not self.body.isVisible():
+            self._show_panel(True)
+        if not self.body.isVisible():
             self.body.show()
             if self._windows and not self._editing:
                 self._windows.win.ShowWindow(self._body_hwnd, 4)
-        elif not should_show and self.body.isVisible():
-            self.body.hide()
         hovered = self.body.isVisible() and not self._editing and self.body.frameGeometry().contains(cursor)
         if hovered != self._hovered:
             self._hovered = hovered
@@ -1396,7 +1476,7 @@ class OverlayController(QObject):
     # -- an awake card: the only part of the passive panel that takes the mouse ------------------------------------
     def _wake_allowed(self) -> bool:
         return (self._visible and not self._editing and self._drag is None and self._resize is None
-                and self._adjust is None and self.body.isVisible() and not self._edge_folded
+                and self._adjust is None and self.body.isVisible() and not self._edge_hidden
                 and (self._menu_open or (QApplication.activeModalWidget() is None
                                          and QApplication.activePopupWidget() is None)))
 
@@ -1538,32 +1618,94 @@ class OverlayController(QObject):
         self._save_hidden({})
         self.update(self._last_tasks)
 
-    def _set_edge_fold(self, folded: bool) -> None:
-        if folded == self._edge_folded:
-            return
-        self._edge_folded, self._edge_left_at = folded, None
-        if self._target is not None and self._actual_placement == 1:
-            self._place_floating(1)
+    def _set_edge_hidden(self, hidden: bool, *, pinned: bool = False) -> None:
+        """Hidden or expanded (``pinned``: expanded on purpose, so the pointer on the panel does not hide it again).
+        The windows follow in _poll_pointer."""
+        self._edge_hidden, self._edge_pinned = hidden, pinned and not hidden
+        self._edge_left_at = self._edge_rest_at = None
 
-    def _update_edge_fold(self, cursor: QPoint) -> None:
-        """가장자리로 비키기: fold under the pointer at once; unfold once it has been outside the old panel for a while."""
-        if self._actual_placement != 1 or self._editing or self._target is None:
-            self._set_edge_fold(False)
-            return
-        if not self._edge_folded:
-            if (self.header.frameGeometry().contains(cursor)
-                    or (self.body.isVisible() and self.body.frameGeometry().contains(cursor))):
-                self._set_edge_fold(True)
-            return
+    def _near_edge_rect(self, point: QPoint) -> bool:
         margin = _EDGE_UNFOLD_MARGIN
-        if self._edge_rect.adjusted(-margin, -margin, margin, margin).contains(cursor):
-            self._edge_left_at = None  # the fold itself moves the panel from under the pointer: stay folded near it
+        return self._actual_placement == 1 and self._edge_rect.adjusted(-margin, -margin, margin, margin).contains(point)
+
+    def _update_edge_hide(self, cursor: QPoint) -> None:
+        """가장자리로 비키기 states: expanded, pinned-expanded, hidden.
+        Expanded: the pointer on the header or body hides both. Pinned: stays until the pointer is outside the expanded
+        rectangle plus margin (measured on _edge_rect, not on the windows). Hidden: the arrow handle expands (pinned) on a
+        click or after the pointer rested on it; outside the rectangle plus margin for a while expands (not pinned)."""
+        if self._actual_placement != 1 or self._target is None:
+            self._set_edge_hidden(False)
+            return
+        near = self._near_edge_rect(cursor)
+        if self._editing or self._resize is not None or self._adjust is not None:
+            self._set_edge_hidden(False, pinned=self._edge_pinned and near)  # never hidden while operating
+            return
+        if not self._edge_hidden:
+            if self._edge_pinned:
+                self._edge_pinned = near
+            elif ((self.header.isVisible() and self.header.frameGeometry().contains(cursor))
+                  or (self.body.isVisible() and self.body.frameGeometry().contains(cursor))):
+                self._set_edge_hidden(True)
             return
         now = self.clock()
+        if self._edge_handle_rect.contains(cursor):  # on the handle: never an auto-expand, only dwell or click
+            self._edge_left_at = None
+            if self._edge_rest_at is None:
+                self._edge_rest_at = now
+            elif now - self._edge_rest_at >= _EDGE_HANDLE_HOVER_DELAY:
+                self._set_edge_hidden(False, pinned=True)
+            return
+        self._edge_rest_at = None
+        if near:
+            self._edge_left_at = None  # hiding moved the panel from under the pointer: stay hidden near it
+            return
         if self._edge_left_at is None:
             self._edge_left_at = now
         if now - self._edge_left_at >= _EDGE_UNFOLD_DELAY:
-            self._set_edge_fold(False)
+            self._set_edge_hidden(False)
+
+    def _edge_handle_geometry(self) -> QRect:
+        """Flush with the panel's work-area edge, vertically centred on the expanded panel, inside the work area."""
+        left, top, width, height = self._target.available
+        handle_width, handle_height = _EDGE_HANDLE_SIZE
+        handle_height = min(handle_height, height)
+        x = left + width - handle_width if self._preferences.side == "right" else left
+        rect = self._edge_rect
+        y = max(top, min(rect.y() + (rect.height() - handle_height) // 2, top + height - handle_height))
+        return QRect(x, y, handle_width, handle_height)
+
+    def _show_edge_handle(self) -> None:
+        if self._target is None:
+            return
+        handle = self._edge_handle
+        if handle is None:
+            handle = self._edge_handle = _EdgeHandle()
+            handle.clicked.connect(self._edge_handle_clicked)
+        rect = self._edge_handle_rect = self._edge_handle_geometry()
+        handle.set_side(self._preferences.side == "right")
+        if handle.geometry() != rect:
+            handle.setGeometry(rect)  # Qt maps logical px to the monitor's scale, as for the header and body
+        if handle.isVisible():
+            return
+        if self._windows:
+            self._handle_hwnd = int(handle.winId())
+            self._windows.style(self._handle_hwnd, passive=True)  # WS_EX_NOACTIVATE: a click never takes the foreground
+        showing_from = self._windows.foreground() if self._windows else 0
+        handle.show()
+        if self._windows:
+            self._windows.style(self._handle_hwnd, passive=True)
+            self._windows.win.ShowWindow(self._handle_hwnd, 4)
+            self._restore_if_taken(showing_from)
+
+    def _hide_edge_handle(self) -> None:
+        self._edge_handle_rect = QRect()
+        if self._edge_handle is not None and self._edge_handle.isVisible():
+            self._edge_handle.hide()
+
+    def _edge_handle_clicked(self) -> None:
+        if self._edge_hidden and self._visible:
+            self._set_edge_hidden(False, pinned=True)
+            self._poll_pointer()
 
     # -- resizing by dragging an edge (조작 모드 only) --------------------------------------------------------
     def _layout_handles(self) -> None:
@@ -1636,7 +1778,8 @@ class OverlayController(QObject):
     def _drag_allowed(self) -> bool:
         # Every mode drags; AppBar only while it really holds its strip (a fallback to floating is not dragged).
         return (self._visible and not self._editing and self._drag is None and self._target is not None
-                and self._actual_placement == self._preferences.placement and self.header.isVisible())
+                and self._actual_placement == self._preferences.placement and self.header.isVisible()
+                and not self._edge_hidden)
 
     def _header_mouse(self, watched: QWidget, event) -> bool:
         """Press, move and release on the header. True when the event was used up by a drag."""
@@ -1691,9 +1834,6 @@ class OverlayController(QObject):
         self._sleep_card()
         target = self._target
         self._capture_lost_at = None
-        if self._actual_placement == 1:
-            self._set_edge_fold(True)  # the tab alone is dragged; the body is shown again where it lands
-            self.body.hide()
         self._drag = {"start": start, "origin": self.header.pos(), "screen": target,
                       "mode": self._preferences.placement, "text": self._heading.text(), "rect": None, "drop": None}
         if self._native_drag:
@@ -1749,8 +1889,6 @@ class OverlayController(QObject):
         screen = self._screen_for(infos, point)
         sizes = self._panel_size(screen.available, screen)
         width, header_height, body_height = sizes
-        if drag["mode"] == 1:
-            sizes, body_height = (width, header_height, 0), 0  # the tab alone: what is seen is what is placed
         size = (width, header_height + body_height)
         x = drag["origin"].x() + point.x() - drag["start"].x()
         y = drag["origin"].y() + point.y() - drag["start"].y()
@@ -1887,6 +2025,8 @@ class OverlayController(QObject):
             self._windows.win.ReleaseCapture()
         self._heading.setText(drag["text"])
         self._hide_ghost()
+        if drag["mode"] == 1:
+            self._set_edge_hidden(False, pinned=True)  # dropped or cancelled: open, even with the pointer on the panel
         if commit and drag["drop"] is not None:
             values = self._mode_drop_values(drag["mode"], *drag["drop"])
             if values:  # a refusal leaves the settings alone; the place below restores
@@ -1898,12 +2038,15 @@ class OverlayController(QObject):
         if self._editing:
             self._leave_edit(True)
             return
+        if self._edge_hidden:  # the panel comes back first (the hotkey or the tray asked for 조작 모드)
+            self._set_edge_hidden(False, pinned=True)
+            self._poll_pointer()
         if self._windows:
             prior = self._windows.foreground()
             if prior and not self._passive_window(prior):
                 self._previous = prior, self._windows.identity(prior)
         self._editing = True
-        self._set_edge_fold(False)
+        self._set_edge_hidden(False, pinned=True)
         self._heading.setText("조작 중 · Esc 종료")
         self._set_input(True)
         if not self.body.isVisible():
@@ -2618,6 +2761,8 @@ class OverlayController(QObject):
 
     def _show_reminder_card(self, title, detail, mode, task_id, snooze, delivered=None, related=()) -> bool:
         self._close_reminder_card()
+        if not self._edge_hidden and self._actual_placement == 1:
+            self._edge_pinned = True  # the card is meant to be seen with the panel: it does not hide under the pointer
         alert = self._alert = self._window("업무 알림", "overlayAlert")
         self._alert_subject = (task_id, mode) if task_id is not None else None
         alert.setProperty("annualPreparation", detail.split("\n", 1)[0] == "권장 착수일 도래")

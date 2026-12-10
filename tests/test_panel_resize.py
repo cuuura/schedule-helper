@@ -303,7 +303,7 @@ class PanelResizeTests(unittest.TestCase):
         self.assertFalse(overlay._appbar.registered)  # leaving gives the work area back
 
     # RS-07 ------------------------------------------------------------------------------------------------
-    def test_rs07_edge_mode_never_folds_while_resizing_and_folds_again_afterwards(self):
+    def test_rs07_edge_mode_never_hides_while_resizing_and_hides_again_afterwards(self):
         now = [100.0]
         overlay = self.make({"overlay_placement": "1"})
         overlay.clock = lambda: now[0]
@@ -321,11 +321,19 @@ class PanelResizeTests(unittest.TestCase):
         self.assertEqual(self.rect(overlay)[2], 452)
         self.assertEqual(self.rect(overlay)[0], 1920 - 452)  # flush with the edge
         overlay._toggle_edit()
+        self.assertTrue(overlay._edge_pinned)  # the pointer has not left the panel meanwhile: it stays open
         self.pointer = overlay.body.frameGeometry().center()
         overlay._poll_pointer()
-        self.assertFalse(overlay.body.isVisible())  # PV-02 again
+        self.assertTrue(overlay.body.isVisible())
+        self.pointer = FAR  # leaves for good: the pin goes, the next visit hides both windows (EH-01 again)
+        overlay._poll_pointer()
+        self.assertFalse(overlay._edge_pinned)
+        self.pointer = overlay.body.frameGeometry().center()
+        overlay._poll_pointer()
+        self.assertEqual((overlay.header.isVisible(), overlay.body.isVisible()), (False, False))
+        self.assertTrue(overlay._edge_handle.isVisible())
 
-    def test_rs07_a_bottom_anchored_edge_panel_keeps_its_tab_at_the_edge_after_a_resize(self):
+    def test_rs07_a_bottom_anchored_edge_panel_keeps_its_bottom_gap_after_a_resize(self):
         overlay = self.edit({"overlay_placement": "1", "overlay_anchor": "bottom-right", "overlay_offset": "0,16"})
         self.drag(overlay._handles["hh"], 0, -60)
         self.assertEqual(self.rect(overlay)[3], 528)

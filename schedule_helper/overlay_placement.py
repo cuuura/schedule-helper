@@ -14,7 +14,7 @@ DEFAULT_HOTKEY = 0x00060048  # Windows Forms Ctrl+Alt+H.
 DEFAULT_QUICK_HOTKEY = 0x00020020  # Windows Forms Ctrl+Space.
 PLACEMENTS = ("화면 위에 띄우기", "가장자리로 비키기", "자리 확보")
 PLACEMENT_EFFECTS = ("항상 펼쳐 두고, 마우스를 올리면 반투명해집니다.",
-                     "평소에는 펼쳐 두고, 마우스를 올리면 가장자리로 접힙니다.",
+                     "평소에는 펼쳐 두고, 마우스를 올리면 화면 밖으로 숨습니다. 가장자리의 화살표를 누르거나 가리키면 다시 펼쳐집니다.",
                      "Windows 작업 영역을 줄여 패널 자리를 확보합니다.")
 FILTERS = ("마감만", "전체", "우선순위", "혼합")
 FILTER_EFFECTS = ("마감일이 있는 업무를 모두 보입니다. 임박·초과 업무가 먼저, 그다음 마감 순입니다.",
