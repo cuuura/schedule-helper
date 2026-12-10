@@ -20,11 +20,12 @@ CATEGORIES = (("general", "일반"), ("categories", "업무 구분"), ("habits",
 
 SETTINGS_NAV_STYLE = """
 QWidget#settingsCategoryBar {background:#ffffff;border:1px solid #d0dbe7;border-radius:6px;}
-QPushButton[settingsCategory="true"] {background:transparent;color:#263f5b;border:1px solid transparent;border-radius:5px;
+QPushButton[settingsCategory="true"] {background:transparent;color:#263f5b;border:1px solid transparent;border-radius:6px;
     padding:9px 10px;text-align:left;font-weight:600;}
-QPushButton[settingsCategory="true"]:hover {background:#eff4fa;}
+QPushButton[settingsCategory="true"]:hover {background:#f2f6fb;}
+QPushButton[settingsCategory="true"]:pressed {background:#e4ecf5;}
 QPushButton[settingsCategory="true"]:checked {background:#e1edfa;color:#173e69;border-color:#b6cde6;}
-QPushButton[settingsCategory="true"]:focus {border:2px solid #316ba7;padding:8px 9px;}
+QPushButton[settingsCategory="true"]:focus {border:2px solid #3d78b6;padding:8px 9px;}
 QLabel#settingsCategoryStatus {background:transparent;border:0;color:#54667b;font-size:8pt;}
 QPushButton[settingsCategory="true"]:checked QLabel#settingsCategoryStatus {color:#2d4f77;}
 QFrame#settingsCard,QGroupBox#settingsCard {background:#ffffff;border:1px solid #d0dbe7;border-radius:6px;}
@@ -186,7 +187,9 @@ class SettingsFooter(QWidget):
         self.undo_button.setObjectName("settings.undo")
         self.undo_button.setAccessibleName("마지막 설정 변경 되돌리기")
         self.undo_button.setFlat(True)
-        self.undo_button.setStyleSheet("QPushButton {border:0;color:#1f5a99;text-decoration:underline;padding:2px 4px;}")
+        self.undo_button.setStyleSheet("QPushButton {border:0;background:transparent;color:#1f5a99;text-decoration:underline;padding:2px 4px;}"
+                                       "QPushButton:hover {background:transparent;color:#1a4878;}"
+                                       "QPushButton:pressed {background:transparent;color:#153a60;}")
         self.undo_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.undo_button.clicked.connect(lambda *_: self.log.undo(self.category))
         row.addWidget(self.line, 1)

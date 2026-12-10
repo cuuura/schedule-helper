@@ -25,8 +25,8 @@ QFrame#navigation QToolButton {background:white;color:#44596f;border:0;border-bo
 QFrame#navigation QToolButton[badge="true"] {padding-right:34px;}
 QFrame#navigation QToolButton::menu-indicator {image:none;width:0;}
 QFrame#navigation QToolButton:checked {color:#174e87;border-bottom:3px solid #245c97;font-weight:bold;}
-QFrame#navigation QToolButton:hover,QFrame#navigation QToolButton:focus {background:#eff4fa;}
-QFrame#navigation QToolButton:pressed {background:#e1edfa;}
+QFrame#navigation QToolButton:hover,QFrame#navigation QToolButton:focus {background:#f2f6fb;}
+QFrame#navigation QToolButton:pressed {background:#e4ecf5;}
 QFrame#navSeparator {background:#d2dce8;min-width:1px;max-width:1px;}
 QLabel#navBadge {background:#c8362e;color:#ffffff;border-radius:9px;font-size:8pt;font-weight:700;padding:0 5px;}
 """

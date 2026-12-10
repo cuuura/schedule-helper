@@ -181,8 +181,9 @@ QFrame#task\\.detail\\.header QLabel[chip="true"][tone="important"] {background:
 QTabWidget#task\\.detail\\.tabs::pane {background:#f3f6fa;}
 QWidget#task\\.detail\\.body {background:transparent;}
 QLineEdit[titleEdit="true"] {font-size:15pt;font-weight:700;padding:4px 8px;border:1px solid transparent;background:transparent;}
-QLineEdit[titleEdit="true"]:hover {border-color:#d3dde8;}
-QLineEdit[titleEdit="true"]:focus {border:1px solid #386da4;background:#ffffff;}
+QLineEdit[titleEdit="true"] {border-radius:7px;}
+QLineEdit[titleEdit="true"]:hover {border-color:#d0dae5;}
+QLineEdit[titleEdit="true"]:focus {border:1px solid #3d78b6;background:#ffffff;}
 QLabel[chip="true"] {border-radius:10px;padding:2px 10px;font-size:9pt;font-weight:600;background:#e8eff7;color:#254769;}
 QLabel[chip="true"][tone="doing"] {background:#dbe9fb;color:#174a86;}
 QLabel[chip="true"][tone="waiting"] {background:#fdefd2;color:#7a4a05;}
@@ -195,11 +196,14 @@ QFrame[linkRow="true"] {background:#f6f9fc;border:1px solid #e1e8f0;border-radiu
 QFrame[linkRow="true"] QLabel {background:transparent;}
 QFrame[hintBar="true"] {background:#fff7e0;border:1px solid #f0d78a;border-radius:6px;}
 QFrame[hintBar="true"] QLabel {background:transparent;color:#5c4308;}
-QPushButton[small="true"] {padding:3px 10px;font-size:9pt;}
-QPushButton[danger="true"] {color:#B42318;border-color:#E3B5AF;}
+QPushButton[small="true"] {padding:3px 10px;font-size:9pt;border-radius:6px;}
+QPushButton[danger="true"] {color:#B42318;border-color:#E3B5AF;border-radius:6px;}
 QPushButton[danger="true"]:hover {background:#FDF1EF;border-color:#B42318;}
+QPushButton[danger="true"]:pressed {background:#F9E1DD;border-color:#B42318;}
+QPushButton[danger="true"]:focus {background:#ffffff;border:1px solid #B42318;}
 QToolButton#task\\.detail\\.more {border:0;background:transparent;color:#284967;font-weight:700;padding:4px 2px;}
 QToolButton#task\\.detail\\.more:hover {color:#184a80;}
+QToolButton#task\\.detail\\.more:pressed {color:#1a4878;}
 """
 
 

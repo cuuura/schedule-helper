@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from sqlite3 import DatabaseError
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
@@ -24,7 +24,7 @@ from .desktop_store import DesktopStore
 from .display_text import day_label, schedule_date, schedule_with_relative
 from .desktop_timing import decorate_tasks, holiday_labels, read_workday_calendar
 from .agent_notice import ResultNotice
-from .qt_common import button, fit_window_to_screen, heading
+from .qt_common import button, chevron_icon, fit_window_to_screen, heading, magnifier_icon
 from .qt_input import QuickInput
 from .qt_navigation import NAVIGATION_STYLE, NavigationBar
 from .qt_settings_nav import SETTINGS_NAV_STYLE, SettingsArea, SettingsCategoryBar, SettingsFooter
@@ -42,14 +42,24 @@ QMainWindow,QDialog,QWidget#page {background:#f3f6fa;}
 QFrame#rail {background:#172c47;}
 QLabel#brand {color:#ffffff;font-size:15pt;font-weight:700;}
 QLabel#dateStamp {color:#d8e4f1;font-size:9pt;}
-QPushButton {background:#ffffff;border:1px solid #bdcbd9;border-radius:6px;padding:6px 12px;}
-QPushButton:hover {background:#edf3fa;border-color:#7897b7;}
-QPushButton:focus {border-color:#316ba7;background:#eaf2fe;}
+QPushButton {min-height:18px;padding:5px 14px;background:#ffffff;color:#23405f;font-weight:600;border:1px solid #d0dae5;border-radius:7px;}
+QPushButton:hover {background:#f2f6fb;border-color:#aebfd2;}
+QPushButton:pressed {background:#e4ecf5;}
+QPushButton:focus {background:#ffffff;border:1px solid #3d78b6;}
 QPushButton:disabled {color:#69798a;background:#edf1f5;border-color:#d8e0e8;}
-QPushButton[primary="true"] {background:#245c97;color:white;border:1px solid #245c97;font-weight:700;}
-QPushButton[primary="true"]:hover {background:#184a80;}
-QPushButton[primary="true"]:focus {border:2px solid #122f52;}
+QPushButton[primary="true"] {background:#2563a6;color:white;border:1px solid #2563a6;font-weight:700;}
+QPushButton[primary="true"]:hover {background:#1f5490;border-color:#1f5490;}
+QPushButton[primary="true"]:pressed {background:#1a4878;border-color:#1a4878;}
+QPushButton[primary="true"]:focus {background:#2563a6;border:2px solid #1a4878;}
 QPushButton[primary="true"]:disabled {background:#dde5ef;color:#647488;border-color:#d4deea;}
+QPushButton[ghost="true"] {background:transparent;border:1px solid transparent;color:#2b4d70;}
+QPushButton[ghost="true"]:hover {background:#e9f0f8;border-color:transparent;}
+QPushButton[ghost="true"]:pressed {background:#dde7f2;}
+QPushButton[ghost="true"]:focus {background:transparent;border:1px solid #3d78b6;}
+QPushButton[notice="true"] {background:#fff6e5;border:1px solid #f0d29a;color:#8a5a00;border-radius:15px;}
+QPushButton[notice="true"]:hover {background:#ffefcf;border-color:#e6bf78;}
+QPushButton[notice="true"]:pressed {background:#fde5b8;}
+QPushButton[notice="true"]:focus {background:#fff6e5;border:1px solid #3d78b6;}
 QLabel#heading {font-size:20pt;font-weight:700;color:#172b43;}
 QLabel#subhead {font-size:12pt;font-weight:700;color:#263f5b;}
 QLabel#muted {color:#54667b;font-size:9pt;}
@@ -58,28 +68,37 @@ QFrame#surface,QListWidget,QTextBrowser,QTextEdit,QPlainTextEdit,QLineEdit,QComb
 QListWidget {padding:4px;}
 QListWidget::item {padding:8px;border-bottom:1px solid #e3e9f0;}
 QListWidget::item:selected {background:#e1edfa;color:#173e69;}
-QLineEdit,QComboBox,QAbstractSpinBox {padding:6px 9px;selection-background-color:#275f9c;selection-color:#ffffff;}
-QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus,QTextEdit:focus,QPlainTextEdit:focus {border:1px solid #386da4;}
+QLineEdit,QComboBox,QAbstractSpinBox {min-height:28px;padding:0 10px;border:1px solid #d0dae5;border-radius:7px;selection-background-color:#275f9c;selection-color:#ffffff;}
+QTextEdit,QPlainTextEdit {border-color:#d0dae5;border-radius:7px;}
+QLineEdit:hover,QComboBox:hover,QAbstractSpinBox:hover,QTextEdit:hover,QPlainTextEdit:hover {border-color:#aebfd2;}
+QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus,QTextEdit:focus,QPlainTextEdit:focus {border:1px solid #3d78b6;}
 QLineEdit:disabled,QComboBox:disabled,QAbstractSpinBox:disabled,QTextEdit:disabled,QPlainTextEdit:disabled {background:#edf2f7;color:#566881;border-color:#d3dce6;}
 QCheckBox:disabled,QRadioButton:disabled {color:#566881;}
 QComboBox {padding-right:26px;}
-QComboBox::drop-down {subcontrol-origin:padding;subcontrol-position:center right;width:24px;border:0;border-left:1px solid #e3e9f0;}
+QComboBox::drop-down {subcontrol-origin:padding;subcontrol-position:center right;width:24px;border:0;}
 QComboBox::down-arrow,QDateEdit::down-arrow,QAbstractSpinBox::down-arrow {image:url(@ARROW_DOWN@);width:10px;height:6px;}
 QComboBox::down-arrow:disabled,QDateEdit::down-arrow:disabled,QAbstractSpinBox::down-arrow:disabled,QAbstractSpinBox::down-arrow:off {image:url(@ARROW_DOWN_OFF@);}
 QAbstractSpinBox::up-arrow {image:url(@ARROW_UP@);width:10px;height:6px;}
 QAbstractSpinBox::up-arrow:disabled,QAbstractSpinBox::up-arrow:off {image:url(@ARROW_UP_OFF@);}
 QAbstractSpinBox {padding-right:24px;}
-QAbstractSpinBox::up-button,QAbstractSpinBox::down-button {subcontrol-origin:border;width:22px;border:0;border-left:1px solid #e3e9f0;background:transparent;}
-QAbstractSpinBox::up-button {subcontrol-position:top right;border-top-right-radius:5px;}
-QAbstractSpinBox::down-button {subcontrol-position:bottom right;border-bottom-right-radius:5px;}
+QAbstractSpinBox::up-button,QAbstractSpinBox::down-button {subcontrol-origin:border;width:22px;border:0;background:transparent;}
+QAbstractSpinBox::up-button {subcontrol-position:top right;border-top-right-radius:6px;}
+QAbstractSpinBox::down-button {subcontrol-position:bottom right;border-bottom-right-radius:6px;}
 QAbstractSpinBox::up-button:hover,QAbstractSpinBox::down-button:hover {background:#eff4fa;}
-QDateEdit::drop-down {subcontrol-origin:padding;subcontrol-position:center right;width:24px;border-left:1px solid #e3e9f0;}
+QDateEdit::drop-down {subcontrol-origin:padding;subcontrol-position:center right;width:24px;border:0;}
 QComboBox QAbstractItemView,QMenu {background:#ffffff;color:#20334c;selection-background-color:#245c97;selection-color:#ffffff;border:1px solid #bccddd;}
 QMenu::item:selected {background:#245c97;color:white;}
 QMenu::item:disabled {color:#566881;}
 QToolTip {background:#fffaf0;color:#20334c;border:1px solid #bccddd;}
 QLabel#material {background:#e8eff7;color:#254769;padding:10px 12px;border-radius:5px;}
-QPushButton#monthArrow {font-size:12pt;font-weight:700;padding:2px 4px;}
+QFrame#segmented {background:#ffffff;border:1px solid #d0dae5;border-radius:7px;}
+QFrame#segmented QPushButton {border:0;border-radius:0;background:transparent;padding:0 12px;min-height:28px;}
+QFrame#segmented QPushButton:hover {background:#eef3f9;}
+QFrame#segmented QPushButton:pressed {background:#e4ecf5;}
+QFrame#segmented QPushButton:focus {background:#eef3f9;border:0;}
+QFrame#segmented QPushButton[seg="first"] {border-top-left-radius:6px;border-bottom-left-radius:6px;}
+QFrame#segmented QPushButton[seg="last"] {border-top-right-radius:6px;border-bottom-right-radius:6px;}
+QFrame#segmented QFrame#segDivider {background:#e3e9f0;border:0;}
 QTabWidget::pane,QGroupBox {border:1px solid #d0dbe7;border-radius:6px;background:#fff;}
 QGroupBox {margin-top:15px;padding:15px 10px 8px;}
 QGroupBox::title {subcontrol-origin:margin;left:10px;padding:0 6px;font-weight:bold;color:#284967;}
@@ -89,32 +108,33 @@ QTableWidget {background:white;alternate-background-color:#f7f9fc;border:1px sol
 QTableWidget::item {padding:3px 6px;border-bottom:1px solid #e6ecf2;}
 QHeaderView::section {background:#eef3f8;color:#405872;border:0;border-bottom:1px solid #ccd8e5;padding:6px;font-weight:bold;}
 QFrame#quickSplit {background:#245c97;border:1px solid #245c97;border-radius:6px;}
-QFrame#quickSplit QPushButton {background:transparent;color:#ffffff;border:1px solid transparent;border-radius:4px;font-weight:700;padding:5px 4px 5px 11px;text-align:left;}
+QFrame#quickSplit QPushButton {background:transparent;color:#ffffff;border:1px solid transparent;border-radius:5px;font-weight:700;padding:5px 4px 5px 11px;text-align:left;min-height:0;}
 QFrame#quickSplit QPushButton:hover {background:#2c689f;}
 QFrame#quickSplit QPushButton:pressed,QFrame#quickSplit QToolButton:pressed {background:#184a80;}
 QFrame#quickSplit QPushButton:focus {border:1px solid #ffffff;}
 QFrame#quickSplit QLabel#quickHint {background:transparent;border:0;color:#cfe0f3;font-size:8pt;padding:0 8px 0 2px;}
 QFrame#quickSplit QLabel#quickHint[failed="true"] {color:#8fa9c6;font-style:italic;}
-QFrame#quickSplit QToolButton {background:transparent;color:#ffffff;border:1px solid transparent;border-radius:4px;padding:5px 7px;}
+QFrame#quickSplit QToolButton {background:transparent;color:#ffffff;border:1px solid transparent;border-radius:5px;padding:5px 7px;}
 QFrame#quickSplit QFrame#quickDivider {background:#5a86b6;border:0;}
 QFrame#quickSplit QToolButton:hover {background:#2c689f;}
 QFrame#quickSplit QToolButton:focus {background:#2c689f;border:1px solid #ffffff;}
 QFrame#quickSplit QToolButton::menu-indicator {image:none;width:0;}
-QFrame#rail QPushButton[agentChip="true"] {background:transparent;color:#d8e4f1;border:1px solid #7f97b3;border-radius:11px;padding:4px 12px;font-weight:600;}
+QFrame#rail QPushButton[agentChip="true"] {background:transparent;color:#d8e4f1;border:1px solid #7f97b3;border-radius:11px;padding:4px 12px;font-weight:600;min-height:0;}
 QFrame#rail QPushButton[agentChip="true"][connected="true"] {color:#ffffff;border-color:#8fd0a6;}
 QFrame#rail QPushButton[agentChip="true"]:hover,QFrame#rail QPushButton[agentChip="true"]:focus {background:#223d5d;border-color:#c9d8e8;}
+QFrame#rail QPushButton[agentChip="true"]:pressed {background:#1b3350;border-color:#c9d8e8;}
 """ + NAVIGATION_STYLE + SETTINGS_NAV_STYLE
 
 
 def _arrow_style(style):
-    """Fill the @ARROW_*@ tokens: small triangle PNGs written once to the temp folder (Qt style sheets cannot draw them)."""
+    """Fill the @ARROW_*@ tokens: thin stroked chevron PNGs (20x12 for a 10x6 display size) written once to the temp folder (Qt style sheets cannot draw them)."""
     import tempfile
     from pathlib import Path
 
-    from PySide6.QtGui import QImage, QPainter, QPolygonF
+    from PySide6.QtGui import QImage, QPainter, QPen
     from PySide6.QtCore import QPointF
 
-    folder = Path(tempfile.gettempdir()) / "ScheduleHelperUI-arrows-1"
+    folder = Path(tempfile.gettempdir()) / "ScheduleHelperUI-arrows-2"
     names = {}
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -122,14 +142,13 @@ def _arrow_style(style):
                                  ("ARROW_UP", True, "#44596f"), ("ARROW_UP_OFF", True, "#9aa8b8")):
             target = folder / (token.lower() + ".png")
             if not target.exists():
-                image = QImage(10, 6, QImage.Format.Format_ARGB32)
+                image = QImage(20, 12, QImage.Format.Format_ARGB32)
                 image.fill(Qt.GlobalColor.transparent)
                 painter = QPainter(image)
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(color))
-                points = [(0.5, 5.5), (9.5, 5.5), (5, 0.5)] if up else [(0.5, 0.5), (9.5, 0.5), (5, 5.5)]
-                painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in points]))
+                painter.setPen(QPen(QColor(color), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                points = [(2, 10), (10, 2), (18, 10)] if up else [(2, 2), (10, 10), (18, 2)]
+                painter.drawPolyline([QPointF(x, y) for x, y in points])
                 painter.end()
                 image.save(str(target))
             names[token] = target.as_posix()
@@ -426,6 +445,7 @@ class Workspace(QMainWindow):
         self.reference_queue = []
         bar.addWidget(self.reference_button)
         self.recovery_button = button("복구 요약…", self.open_reminder_recovery)
+        self.recovery_button.setProperty("notice", True)
         self.recovery_button.hide()
         bar.addWidget(self.recovery_button)
         layout.addLayout(bar)
@@ -438,17 +458,36 @@ class Workspace(QMainWindow):
         layout.addWidget(self.academic_line)
 
         tools = QHBoxLayout()
-        self.prev = button("‹", lambda: self.navigate_period(-1))
+        self.prev = button("", lambda: self.navigate_period(-1))
         self.month_title = label("", "subhead")
-        self.nxt = button("›", lambda: self.navigate_period(1))
+        self.month_title.setStyleSheet("font-size:13pt;font-weight:700;")
+        self.nxt = button("", lambda: self.navigate_period(1))
         self.current = button("오늘", self.go_today)
-        for control, accessible_name in ((self.prev, "이전 달"), (self.nxt, "다음 달")):
-            control.setObjectName("monthArrow")
-            control.setFixedWidth(30)
+        for control, accessible_name, direction in ((self.prev, "이전 달", "left"), (self.nxt, "다음 달", "right")):
+            control.setIcon(chevron_icon(direction))
+            control.setIconSize(QSize(14, 14))
+            control.setFixedSize(30, 30)
             control.setAccessibleName(accessible_name)
             control.setToolTip(accessible_name)
-        for control in (self.month_title,self.prev,self.nxt,self.current):
-            tools.addWidget(control)
+        self.prev.setProperty("seg", "first")
+        self.nxt.setProperty("seg", "last")
+        self.current.setFixedHeight(30)
+        self._period_group = QFrame()  # prev / 오늘 / next read as one segmented control
+        self._period_group.setObjectName("segmented")
+        group = QHBoxLayout(self._period_group)
+        group.setContentsMargins(0, 0, 0, 0)
+        group.setSpacing(0)
+        for position, control in enumerate((self.prev, self.current, self.nxt)):
+            if position:
+                divider = QFrame()
+                divider.setObjectName("segDivider")
+                divider.setFixedWidth(1)
+                group.addWidget(divider)
+            group.addWidget(control)
+        tools.setSpacing(8)
+        tools.addWidget(self.month_title)
+        tools.addSpacing(2)
+        tools.addWidget(self._period_group)
         self.calendar_period = QComboBox()
         self.calendar_period.setAccessibleName("달력 보기")
         self.calendar_period.addItems(["월간", "주간"])
@@ -459,6 +498,7 @@ class Workspace(QMainWindow):
         self.search.setPlaceholderText("업무 검색")
         self.search.setMaximumWidth(200)
         self.search.setClearButtonEnabled(True)
+        self.search.addAction(magnifier_icon(), QLineEdit.ActionPosition.LeadingPosition)
         self.search.textChanged.connect(self.refresh)
         self.category = QComboBox()
         self.category.setAccessibleName("업무 구분")
@@ -1313,7 +1353,7 @@ class Workspace(QMainWindow):
         self.inbox.setVisible(show_inbox)
         if show_inbox:
             self.refresh_inbox(sources)
-        for w in (self.prev,self.nxt,self.current):
+        for w in (self.prev,self.nxt,self.current,self._period_group):
             w.setVisible(show_cal or daily)
         self.month_title.setVisible(show_cal)
         self._day_escape.setEnabled(daily)

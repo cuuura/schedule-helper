@@ -672,7 +672,10 @@ class AcademicPanel(QWidget):
         self.day_chip = QPushButton("")
         self.day_chip.setObjectName("academic.dayFilter")
         self.day_chip.setFlat(True)
-        self.day_chip.setStyleSheet("text-align:left;border:1px solid #b6cde6;border-radius:10px;padding:2px 10px;color:#245c97;")
+        self.day_chip.setStyleSheet("QPushButton {text-align:left;background:#ffffff;border:1px solid #b6cde6;border-radius:10px;padding:2px 10px;color:#245c97;}"
+                                    "QPushButton:hover {background:#f2f6fb;border-color:#aebfd2;}"
+                                    "QPushButton:pressed {background:#e4ecf5;}"
+                                    "QPushButton:focus {background:#ffffff;border:1px solid #3d78b6;}")
         self.day_chip.clicked.connect(lambda: self.focus_day(None))
         self.day_chip.hide()
         self.count = QLabel("")

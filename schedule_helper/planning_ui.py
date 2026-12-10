@@ -297,8 +297,10 @@ class PlanningPanel(QWidget):
         transfer.setObjectName("plan.annual.transfer")
         transfer.setText("가져오기/내보내기 ▾")
         transfer.setAccessibleName("가져오기/내보내기")
-        transfer.setStyleSheet("QToolButton {background:#ffffff;border:1px solid #bdcbd9;border-radius:6px;padding:6px 12px;}"
-                               "QToolButton:hover {background:#edf3fa;border-color:#7897b7;}"
+        transfer.setStyleSheet("QToolButton {background:#ffffff;color:#23405f;font-weight:600;border:1px solid #d0dae5;border-radius:7px;padding:5px 14px;}"
+                               "QToolButton:hover {background:#f2f6fb;border-color:#aebfd2;}"
+                               "QToolButton:pressed {background:#e4ecf5;}"
+                               "QToolButton:focus {background:#ffffff;border:1px solid #3d78b6;}"
                                "QToolButton::menu-indicator {image:none;width:0;}")
         transfer.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         transfer.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
