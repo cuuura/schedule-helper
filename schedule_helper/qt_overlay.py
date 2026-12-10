@@ -72,9 +72,10 @@ QWidget#overlayBody[editing="true"] { border: 2px solid #245c97; }
 QWidget#overlayHeader[urgent="true"], QWidget#overlayBody[urgent="true"] { border: 2px solid #c57a23; }
 QLabel#countChip { background: #314b67; color: #ffffff; border-radius: 9px; padding: 4px 8px; font-size: 11px; font-weight: 700; }
 QLabel#countChip[urgent="true"] { background: #ffdfab; color: #59320b; }
+QPushButton { min-height: 0; }
 QPushButton#headerAction { background: transparent; color: #ffffff; border: 1px solid transparent; border-radius: 6px;
     padding: 3px 5px; text-align: left; font-size: 14px; font-weight: 700; }
-QPushButton#dashboard { background: #314b67; color: #ffffff; border: 1px solid #486382; border-radius: 6px; font-size: 15px; }
+QPushButton#dashboard { background: #314b67; color: #ffffff; border: 1px solid #486382; border-radius: 6px; font-size: 15px; padding: 0; }
 QPushButton#dashboard:hover, QPushButton#headerAction:hover { background: #3c5c7e; }
 QPushButton#dashboard:pressed, QPushButton#headerAction:pressed { background: #284662; }
 QPushButton#dashboard:focus, QPushButton#headerAction:focus { border: 1px solid #9cc2ea; }

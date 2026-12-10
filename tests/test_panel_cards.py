@@ -355,6 +355,14 @@ class PanelCardTests(TestCase):
         self.assertEqual(self.window.section, "통합 현황")
 
 
+    def test_pc13_the_app_wide_button_size_does_not_reach_the_panel_buttons(self):
+        # the main window's QPushButton min-height and padding once grew the ≡ button past its fixed size and hid the glyph
+        menu = self.overlay.header.findChild(QPushButton, "dashboard")
+        self.overlay.header.ensurePolished()
+        menu.ensurePolished()
+        self.assertEqual((menu.width(), menu.height()), (29, 27))
+        self.assertLessEqual(self.overlay._quick_button.sizeHint().height(), 26)
+
 class UiAuditDecisionTests(TestCase):
     @classmethod
     def setUpClass(cls):
