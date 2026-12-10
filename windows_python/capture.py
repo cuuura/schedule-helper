@@ -21,7 +21,8 @@ def main(executable: Path, database: Path, destination: Path) -> None:
                 "--snapshot", screen, "--output", str(png.resolve())]
         diagnostic = ""
         try:
-            run = subprocess.run(args, env={**os.environ, "SCHEDULEHELPER_SNAPSHOT_LOG": str(log.resolve())},
+            run = subprocess.run(args, env={**os.environ, "SCHEDULEHELPER_SNAPSHOT_LOG": str(log.resolve()),
+                                      "SCHEDULEHELPER_HOME": str((database.parent / "app-home").resolve())},
                                  timeout=45, check=False)
         finally:
             if log.is_file():

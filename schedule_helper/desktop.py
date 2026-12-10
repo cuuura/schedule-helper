@@ -1092,6 +1092,7 @@ class Workspace(QMainWindow):
     def diagnose(self):
         from PySide6 import __version__ as qt_version
         from . import __version__
+        from . import app_paths
         from .qt_diagnosis import DiagnosisDialog, UPDATE_NOTE
         from .working_database import SCHEMA_VERSION
 
@@ -1106,6 +1107,7 @@ class Workspace(QMainWindow):
             f"ScheduleHelper {__version__} · PySide6 {qt_version}",
             f"업무 저장소  {self.store.path}" + ("" if default else "  (기본 저장소가 아닙니다)"),
             f"저장 형식  {stored or '기록 없음'} (이 앱 {SCHEMA_VERSION})",
+            *app_paths.describe(),
             f"자동 백업  {self.planning.backup_directory}\n최근 자동 백업  {latest}\n추가 백업 폴더  {extra_text}\n백업 상태  {failures}",
             UPDATE_NOTE,
         ]
@@ -2330,7 +2332,10 @@ def _open_workspace_database(explicit, snapshot):
     attempted = None
     with ExitStack() as opened:
         try:
-            selected = opened.enter_context(working_database(default, explicit, legacy=legacy))
+            from . import app_paths
+
+            selected = opened.enter_context(working_database(default, explicit, legacy=legacy,
+                                                              previous_root=app_paths.layout().previous_root))
             attempted = selected.path
             if not selected.create:
                 validate_existing_workspace(selected.path)

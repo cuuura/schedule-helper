@@ -47,6 +47,57 @@ def wait_for_window(process, expected_title):
     raise RuntimeError(f"Window {expected_title!r} missing. Exit={process.poll()}, windows={list(seen)!r}")
 
 
+def app_database(executable):
+    """The packaged app keeps its data beside the exe: <exe folder>\\data\\schedule.db (logs\\ and backups\\ next to it)."""
+    return Path(executable).resolve().parent / "data" / "schedule.db"
+
+
+def mcp_task_titles(executable, profile):
+    """Ask ``<exe> --mcp`` (same exe, same data root as the GUI) for every task; returns the titles."""
+    env = dict(os.environ, LOCALAPPDATA=str(profile))
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "schedule-helper-smoke", "version": "1"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_tasks", "arguments": {"status": "전체"}}},
+    ]
+    stdin = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in requests).encode("utf-8")
+    result = subprocess.run([str(executable), "--mcp"], input=stdin, capture_output=True, env=env, cwd=profile,
+                            check=True, timeout=60)
+    replies = [json.loads(line) for line in result.stdout.decode("utf-8").splitlines() if line.strip()]
+    return json.dumps(replies[-1], ensure_ascii=False)
+
+
+def verify_old_layout_move(executable, profile, title="기존 위치 업무"):
+    """Old %LOCALAPPDATA%\\ScheduleHelper layout -> data moved beside the exe once, old copy kept, MCP sees the same DB."""
+    from schedule_helper.desktop_store import DesktopStore
+
+    old = profile / "ScheduleHelper" / "data" / "schedule.db"
+    old.parent.mkdir(parents=True)
+    with DesktopStore(old, product_profile=True) as store:
+        store.add_manual(title)
+    new = app_database(executable)
+    assert not new.exists(), "The extracted app must start without data"
+    env = dict(os.environ, LOCALAPPDATA=str(profile))
+    child = subprocess.Popen([str(executable)], env=env, cwd=profile)
+    try:
+        wait_for_window(child, FIRST_RUN_TITLE)
+        assert new.is_file(), "The old data was not moved beside the exe"
+        with closing(sqlite3.connect(new.as_uri() + "?mode=ro", uri=True)) as connection:
+            assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
+            assert [row[0] for row in connection.execute("SELECT title FROM tasks")] == [title]
+        assert (new.parent.parent / "logs" / "session.json").is_file(), "logs\\ must sit beside the exe"
+        assert (profile / "ScheduleHelper" / "moved-to-new-location.txt").is_file(), "No marker in the old folder"
+        assert old.is_file(), "The old copy must be kept"
+        assert not (profile / "ScheduleHelper" / "logs").exists(), "The app must not log under %LOCALAPPDATA% any more"
+    finally:
+        if child.poll() is None:
+            child.terminate()
+        child.wait(timeout=15)
+    assert title in mcp_task_titles(executable, profile), "--mcp did not read the same database as the GUI"
+    print(f"Old layout moved beside the exe, logs\\ present, --mcp reads the same DB: {executable}", flush=True)
+
+
 def verify(executable, profile, pdf, expected_tasks=(), *, legacy=False):
     profile.mkdir(exist_ok=True)
     log = profile / "startup.log"
@@ -62,13 +113,13 @@ def verify(executable, profile, pdf, expected_tasks=(), *, legacy=False):
     child = subprocess.Popen([executable], env=env, cwd=profile)
     try:
         wait_for_window(child, LEGACY_FIRST_RUN_TITLE if legacy else FIRST_RUN_TITLE)
-        db = (profile / "ScheduleHelperSample" / "tasks.sqlite3" if legacy
-              else profile / "ScheduleHelper" / "data" / "schedule.db")
+        db = (profile / "ScheduleHelperSample" / "tasks.sqlite3" if legacy else app_database(executable))
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
             assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
             assert connection.execute("SELECT id,title FROM tasks ORDER BY id").fetchall() == list(expected_tasks)
             if not legacy:
                 assert connection.execute("SELECT COUNT(*) FROM workspace_settings").fetchone() is not None
+                assert not (profile / "ScheduleHelper" / "data").exists(), "Data must live beside the exe, not under %LOCALAPPDATA%"
             if expected_tasks and not legacy:
                 ident = expected_tasks[0][0]
                 assert connection.execute("SELECT due_date FROM task_deadlines WHERE task_id=?",(ident,)).fetchone() == ("2029-03-02",)
@@ -85,7 +136,7 @@ def verify(executable, profile, pdf, expected_tasks=(), *, legacy=False):
 
 def verify_update_failure_and_recovery(current, previous, profile, legacy_db, expected):
     env = dict(os.environ, LOCALAPPDATA=str(profile))
-    current_db = profile / "ScheduleHelper" / "data" / "schedule.db"
+    current_db = app_database(current)
     withheld = current_db.with_name("업데이트 후 DB 보존.sqlite3")
     original = legacy_db.read_bytes()
     current_db.rename(withheld)
@@ -126,13 +177,12 @@ def verify_update_failure_and_recovery(current, previous, profile, legacy_db, ex
             withheld.rename(current_db)
 
 
-def verify_reset_after_upgrade(profile, legacy_db, expected):
+def verify_reset_after_upgrade(profile, legacy_db, expected, active):
     """Exercise a disposable copy migrated by the packaged app from a real 0.8.5 DB."""
     from schedule_helper.command_store import CommandService
     from schedule_helper.desktop_store import DesktopStore
     from schedule_helper.planning import PlanningStore
 
-    active = profile / "ScheduleHelper" / "data" / "schedule.db"
     previous = legacy_db.read_bytes()
     isolated = profile / "초기화 검증 사본"
     isolated.mkdir()
@@ -184,7 +234,7 @@ def check_installed_upgrade(previous, current, install, profile, expected, pdf, 
         verify(install / "ScheduleHelper.exe", profile, pdf, expected_tasks=expected)
         verify_update_failure_and_recovery(install / "ScheduleHelper.exe", prior_app / "ScheduleHelper.exe",
                                            profile, legacy_db, expected)
-        verify_reset_after_upgrade(profile, legacy_db, expected)
+        verify_reset_after_upgrade(profile, legacy_db, expected, app_database(install / "ScheduleHelper.exe"))
         print("Existing installation upgraded in place and legacy task preserved", flush=True)
     finally:
         subprocess.run([install / "unins000.exe", *silent], check=True, timeout=120)
@@ -214,6 +264,10 @@ def main(release, previous):
     with zipfile.ZipFile(release / "ScheduleHelper-Python-Portable.zip") as archive:
         archive.extractall(portable)
     verify(portable / "ScheduleHelper" / "ScheduleHelper.exe", root / "포터블 사용자", pdf)
+    moved = root / "압축 해제 2"
+    with zipfile.ZipFile(release / "ScheduleHelper-Python-Portable.zip") as archive:
+        archive.extractall(moved)
+    verify_old_layout_move(moved / "ScheduleHelper" / "ScheduleHelper.exe", root / "기존 위치 사용자")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # 강제 종료 진단 기록 (CRASH-LOG)
 
-앱이 갑자기 닫힐 때 원인을 찾기 위해 항상 켜져 있는 가벼운 기록이다. 모두 이 PC의 `%LOCALAPPDATA%\ScheduleHelper\logs\`에만 남고 외부로 보내지 않는다. 구현은 `schedule_helper/crash_log.py`, 진입은 `schedule_helper_app.py`, 안내 띠와 설정 카드는 `schedule_helper/desktop.py`.
+앱이 갑자기 닫힐 때 원인을 찾기 위해 항상 켜져 있는 가벼운 기록이다. 모두 이 PC의 앱 폴더 `logs\`(개발 실행은 `%LOCALAPPDATA%\ScheduleHelper\logs\`)에만 남고 외부로 보내지 않는다. 구현은 `schedule_helper/crash_log.py`, 진입은 `schedule_helper_app.py`, 안내 띠와 설정 카드는 `schedule_helper/desktop.py`.
 
 ## 기록 파일
 

@@ -65,6 +65,7 @@ $captureMemo = '두 페이지를 한 공문으로 등록'
 $captureText = '교육자료 배부 대상은 2학년입니다'
 $local = Join-Path $IsolatedProfile 'Local'
 $roaming = Join-Path $IsolatedProfile 'Roaming'
+$appHome = Join-Path $local 'ScheduleHelper'
 if (Test-Path -LiteralPath $IsolatedProfile) { throw "Smoke profile already exists: $IsolatedProfile" }
 New-Item -ItemType Directory -Path $IsolatedProfile, $local, $roaming | Out-Null
 $script:child = $null
@@ -386,6 +387,8 @@ function Start-Application([string]$Database) {
         $options.EnvironmentVariables['USERPROFILE'] = $IsolatedProfile
         $options.EnvironmentVariables['PATH'] = Join-Path $env:SystemRoot 'System32'
     }
+    # The packaged app keeps data\, backups\ and logs\ beside its exe; keep the isolated profile out of dist\.
+    $options.EnvironmentVariables['SCHEDULEHELPER_HOME'] = $appHome
     $script:child = [Diagnostics.Process]::Start($options)
     Write-Host "Started packaged EXE (PID $($script:child.Id))"
 }
@@ -455,7 +458,7 @@ function Request-WorkspaceReset($Window) {
 
 function Confirm-WorkspaceResetPaths($Dialog) {
     $database = Join-Path $local 'ScheduleHelper\data\schedule.db'
-    $backupDirectory = Join-Path (Split-Path -Parent $database) 'schedule-automatic-backups'
+    $backupDirectory = Join-Path $appHome 'backups'
     $details = Wait-Control $Dialog '경로 자세히 보기' $null
     if ($details.Current.ControlType -notin @($button, $navigation)) {
         throw 'The reset path disclosure is not an accessible button or checkbox'

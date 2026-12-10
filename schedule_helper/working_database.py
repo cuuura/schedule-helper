@@ -18,7 +18,7 @@ from .display_text import korean_error
 from .desktop_lock import database_lock
 from .waiting import recheck_clock
 from .workspace_settings import settings_table
-from . import attachments
+from . import app_paths, attachments
 
 _PROFILE_FILE = "working-database.json"
 _PROFILE_LOCK = "working-database-profile"
@@ -35,7 +35,7 @@ def check_schema_version(database: sqlite3.Connection) -> None:
 
 
 def default_database_path() -> Path:
-    return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ScheduleHelper" / "data" / "schedule.db"
+    return app_paths.default_database_path()
 
 
 def selected_database_path(default: Path) -> Path:
@@ -74,7 +74,7 @@ def _selected_path(default: Path, pointer: Path) -> Path:
 
 
 def _backup_history(default: Path) -> bool:
-    directory = default.parent / (default.stem + "-automatic-backups")
+    directory = app_paths.backup_directory(default)
     return (any(directory.glob("automatic-*.sqlite3"))
             or any(default.parent.glob(f"{default.stem}.pre-python-migration-*.sqlite3"))
             or any(default.with_name(default.name + suffix).exists() for suffix in ("-wal", "-journal", "-shm")))
@@ -347,8 +347,8 @@ def _apply_pending_restore(default: Path, pointer: Path) -> str:
         with database_lock(default):
             recovery = ""
             if default.is_file():
-                folder = default.parent / (default.stem + "-automatic-backups")
-                folder.mkdir(exist_ok=True)
+                folder = app_paths.backup_directory(default)
+                folder.mkdir(parents=True, exist_ok=True)
                 stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
                 recovery_path = folder / f"before-restore-{stamp}-{os.urandom(4).hex()}.sqlite3"
                 PlanningStore.copy_database(default, recovery_path)
@@ -381,7 +381,8 @@ def reset_selection(default: Path) -> None:
 
 
 @contextmanager
-def working_database(default: Path, explicit: Path | None = None, *, legacy: Path | None = None) -> Iterator[WorkingDatabase]:
+def working_database(default: Path, explicit: Path | None = None, *, legacy: Path | None = None,
+                     previous_root: Path | None = None) -> Iterator[WorkingDatabase]:
     """Hold the native application lock across the full use of the selected DB.
 
     Ordinary launches also take a profile lock, preventing concurrent selection
@@ -400,6 +401,12 @@ def working_database(default: Path, explicit: Path | None = None, *, legacy: Pat
     default.parent.mkdir(parents=True, exist_ok=True)
     pointer = default.parent / _PROFILE_FILE
     with database_lock(default.parent / _PROFILE_LOCK):
+        moved_notice = ""
+        if previous_root is not None:
+            from . import profile_move
+
+            if profile_move.needs_move(default, previous_root):
+                moved_notice = profile_move.move_previous_profile(default, previous_root)
         unselected = not pointer.exists() and not pointer.is_symlink()
         if unselected and not default.exists() and _backup_history(default):
             raise FileNotFoundError(f"기존 백업은 있지만 업무 DB를 찾을 수 없습니다. {default}")
@@ -411,7 +418,7 @@ def working_database(default: Path, explicit: Path | None = None, *, legacy: Pat
                 raise FileNotFoundError(f"이전 중이던 업무 DB의 폴더를 찾을 수 없습니다. {legacy.parent}")
         if legacy is not None and unselected and default.exists():
             _finish_interrupted_migration(default)
-        notice = _apply_pending_restore(default, pointer)
+        notice = "\n".join(filter(None, (moved_notice, _apply_pending_restore(default, pointer))))
         path = _selected_path(default, pointer)
         with database_lock(path):
             def remember_opened() -> None:

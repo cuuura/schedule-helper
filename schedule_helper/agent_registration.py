@@ -199,6 +199,10 @@ def codex_auth_path() -> Path:
 
 
 def log_path() -> Path:
+    from . import app_paths
+
+    if os.environ.get(app_paths.ENV_HOME) or getattr(sys, "frozen", False):
+        return app_paths.logs_dir() / LOG_NAME
     return _local_appdata() / "ScheduleHelper" / "logs" / LOG_NAME
 
 

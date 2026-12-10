@@ -503,7 +503,7 @@ class InstallerTests(TestCase):
         self.assertTrue(setup.startswith(b"\xef\xbb\xbf"), "Korean text needs a UTF-8 byte-order mark for Inno Setup")
         text = setup.decode("utf-8-sig")
         self.assertIn('MessagesFile: "Korean.isl"', text)
-        self.assertIn("업무 데이터(업무·원본·백업)는 이 PC에 그대로 남아 있습니다", text)
+        self.assertIn("업무 데이터(업무·원본·백업·기록)는 이 PC에 그대로 남아 있습니다", text)
         isl = (root / "windows_python" / "Korean.isl").read_bytes()
         self.assertTrue(isl.startswith(b"\xef\xbb\xbf"))
         self.assertIn("LanguageID=$0412", isl.decode("utf-8-sig"))
