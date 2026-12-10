@@ -1442,8 +1442,9 @@ class PreferencesPanel(QWidget):
 
     @staticmethod
     def _is_default_database(store: Any) -> bool:
-        root = Path(os.environ.get("LOCALAPPDATA", Path.home()))
-        target = root / "ScheduleHelper" / "data" / "schedule.db"
+        from .app_paths import default_database_path
+
+        target = default_database_path()
         return Path(store.path).resolve() == target.resolve()
 
     def _report(self, text: str) -> None:

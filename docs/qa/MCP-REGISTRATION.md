@@ -23,7 +23,7 @@
 - **Codex 등록 ②**: `mcp add`는 승인 옵션이 없고 `-c`는 한 번의 실행에만 적용되므로, add 성공 뒤 ①과 같은 안전한 텍스트 편집으로 승인 키만 덧붙인다. 이 둘째 단계가 실패하면 등록은 성공으로 두되 `extra.approval_applied=False`와 안내 문구를 돌려준다.
 - **Claude Desktop 차단 판정**: `isLocalDevMcpEnabled=0`(설정 파일 경로)과 `isDesktopExtensionEnabled=0`(.mcpb 경로)이 둘 다 0일 때만 카드 전체를 `blocked`로 보고, 하나만 0이면 `json_blocked`/`mcpb_blocked`로 알려 남은 경로를 쓰게 한다.
 - **.mcpb**: MCPB 매니페스트 명세(MANIFEST.md 0.3)는 `${__dirname}` 치환과 번들 상대 경로 바이너리를 예로 들 뿐 `mcp_config.command`의 번들 밖 절대 경로를 금지하지도 허용한다고 쓰지도 않는다. 가장 가까운 유효한 형태로 `server.type="binary"`, `entry_point`는 번들 안의 자리표시 파일(`server/schedule-helper.txt`), `mcp_config.command`는 설치된 exe의 절대 경로로 만든다. Claude Desktop이 이를 실제로 받아들이는지는 미검증이다.
-- **기록 위치**: 앱에 파일 기록 폴더가 없어 `%LOCALAPPDATA%\ScheduleHelper\logs\agent_setup.log`(데이터 폴더 `data`와 같은 위치의 형제 폴더)를 새로 쓴다. 512KB를 넘으면 `.log.1`로 넘긴다.
+- **기록 위치**: 앱에 파일 기록 폴더가 없어 앱 폴더의 `logs\agent_setup.log`(`data`·`backups`와 같은 위치의 형제 폴더, 개발 실행은 `%LOCALAPPDATA%\ScheduleHelper\logs`)를 새로 쓴다. 512KB를 넘으면 `.log.1`로 넘긴다.
 - Claude Desktop이 Appx 판이고 `%LOCALAPPDATA%\Packages\<패키지>\LocalCache\Roaming\Claude`가 있으며 `%APPDATA%\Claude`가 없으면 앞쪽을 설정 위치로 쓴다(미검증).
 
 ## 실행 기록

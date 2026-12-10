@@ -5,12 +5,16 @@ import sqlite3
 from contextlib import closing
 from threading import Thread
 
-from PySide6.QtCore import Qt, Signal
+from . import app_paths
+
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
 
 CHECKING = "확인 중…"
-UPDATE_NOTE = ("업데이트는 Windows 설치 EXE를 다시 실행하면 적용되며 업무 데이터는 그대로 유지됩니다(저장소는 설치 폴더 밖에 있습니다). "
-               "포터블은 새 ZIP을 다른 폴더에 풀어도 같은 업무 데이터를 씁니다. 새 폴더에서는 ‘PC 켤 때 자동 실행’을 다시 켜세요.")
+UPDATE_NOTE = ("업데이트는 Windows 설치 EXE를 다시 실행하면 적용되며 업무 데이터(data·backups·logs 폴더)는 앱 폴더에 그대로 유지됩니다. "
+               "포터블은 폴더째 옮기면 업무 데이터도 함께 옮겨지고, 새 ZIP을 다른 폴더에 풀면 그 폴더에서 새로 시작합니다"
+               "(이전 폴더의 data 폴더를 새 폴더로 복사하면 이어 쓸 수 있습니다). 새 폴더에서는 ‘PC 켤 때 자동 실행’을 다시 켜세요.")
 
 
 def ocr_line(languages) -> str:
@@ -57,6 +61,14 @@ class DiagnosisDialog(QDialog):
         self.copy_button.setObjectName("diagnosis.copy")
         self.copy_button.clicked.connect(self.copy)
         buttons.addButton(self.copy_button, QDialogButtonBox.ButtonRole.ActionRole)
+        self.open_data_button = QPushButton("데이터 폴더 열기")
+        self.open_data_button.setObjectName("diagnosis.openData")
+        self.open_data_button.clicked.connect(lambda: self.open_folder(app_paths.layout().data))
+        buttons.addButton(self.open_data_button, QDialogButtonBox.ButtonRole.ActionRole)
+        self.open_logs_button = QPushButton("기록 폴더 열기")
+        self.open_logs_button.setObjectName("diagnosis.openLogs")
+        self.open_logs_button.clicked.connect(lambda: self.open_folder(app_paths.layout().logs))
+        buttons.addButton(self.open_logs_button, QDialogButtonBox.ButtonRole.ActionRole)
         close = buttons.addButton("닫기", QDialogButtonBox.ButtonRole.RejectRole)
         close.clicked.connect(self.reject)
         layout.addWidget(buttons)
@@ -80,6 +92,14 @@ class DiagnosisDialog(QDialog):
 
     def _render(self):
         self.report.setPlainText(self.text())
+
+    def open_folder(self, folder):
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            self.feedback.setText(f"폴더를 열지 못했습니다. {folder}")
 
     def copy(self):
         QApplication.clipboard().setText(self.text())

@@ -5,6 +5,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sqlite3
 
@@ -187,6 +188,8 @@ def main():
     parser.add_argument("profile", type=Path)
     parser.add_argument("phase", choices=("seed", "requested", "cancelled", "approved", "restarted"))
     args = parser.parse_args()
+    # The packaged app is started with the same SCHEDULEHELPER_HOME, so data, backups\ and logs\ resolve identically here.
+    os.environ["SCHEDULEHELPER_HOME"] = str(args.profile.resolve() / "Local" / "ScheduleHelper")
     if args.phase == "seed":
         _seed(args.profile.resolve())
     else:

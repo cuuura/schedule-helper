@@ -1,6 +1,6 @@
 """Always-on crash diagnostics: native fault dump, Python/Qt error logs and an abnormal-exit marker.
 
-Everything lives in ``%LOCALAPPDATA%\\ScheduleHelper\\logs`` and stays on this PC.  Nothing here may raise, print to
+Everything lives in the ``logs`` folder next to the exe (``%LOCALAPPDATA%\\ScheduleHelper\\logs`` in development) and stays on this PC.  Nothing here may raise, print to
 stdout or take focus: the GUI process and the ``--mcp`` server process each write their own files.
 
 GUI:  crash-native.log  errors.log  qt.log  session.json  abnormal.json
@@ -36,8 +36,9 @@ _LITERAL = re.compile(r"""(?P<q>'|")(?P<body>(?:\\.|(?!(?P=q))[^\\\r\n]){%d,})(?
 
 
 def logs_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path(os.environ.get("USERPROFILE") or Path.home()) / "AppData" / "Local")
-    return Path(base) / "ScheduleHelper" / "logs"
+    from . import app_paths
+
+    return app_paths.logs_dir()
 
 
 def _path(name: str) -> Path:

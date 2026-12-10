@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from . import app_paths
 from .working_database import _MIGRATION_FILE, _PROFILE_FILE, _migration_state, recorded_database_path
 
 RELEASES = "https://github.com/cuuura/schedule-helper/releases"
@@ -22,7 +23,7 @@ def _existing_backups(path):
     try:
         migration = sorted(path.parent.glob(f"{path.stem}.pre-python-migration-*.sqlite3"),
                            key=lambda entry: entry.stat().st_mtime, reverse=True)
-        daily = sorted((path.parent / (path.stem + "-automatic-backups")).glob("automatic-*.sqlite3"),
+        daily = sorted(app_paths.backup_directory(path).glob("automatic-*.sqlite3"),
                        reverse=True)
     except OSError:
         return []

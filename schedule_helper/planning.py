@@ -1081,7 +1081,9 @@ class PlanningStore:
 
     @property
     def backup_directory(self) -> Path:
-        return self.store.path.parent / (self.store.path.stem + "-automatic-backups")
+        from . import app_paths
+
+        return app_paths.backup_directory(self.store.path)
 
     def latest_backup_at(self) -> datetime | None:
         """Modification time (KST) of the newest automatic backup file in the backup directory; read-only."""

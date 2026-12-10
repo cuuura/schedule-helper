@@ -177,7 +177,10 @@ class KoreanIslTests(unittest.TestCase):
 
     def test_uninstall_keeps_work_data_notice(self):
         iss = (ROOT / "windows_python" / "setup.iss").read_text(encoding="utf-8-sig")
-        self.assertIn("{localappdata}\\ScheduleHelper\\data", iss)
+        self.assertIn("ExpandConstant('{app}')", iss)
+        for folder in ("data", "backups", "logs"):
+            self.assertRegex(iss, r'Name: "\{app\}\\%s"; Flags: uninsneveruninstall' % folder)
+        self.assertNotIn("[UninstallDelete]", iss)
         self.assertIn("그대로 남아 있습니다", iss)
         self.assertIn("Korean.isl", iss)
 
