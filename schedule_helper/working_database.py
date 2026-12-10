@@ -382,12 +382,15 @@ def reset_selection(default: Path) -> None:
 
 @contextmanager
 def working_database(default: Path, explicit: Path | None = None, *, legacy: Path | None = None,
-                     previous_root: Path | None = None) -> Iterator[WorkingDatabase]:
+                     previous_root: Path | None = None, import_previous: bool | None = None) -> Iterator[WorkingDatabase]:
     """Hold the native application lock across the full use of the selected DB.
 
     Ordinary launches also take a profile lock, preventing concurrent selection
     and updates to the canonical startup path. Explicit launches never read or
     change that profile and continue to lock the supplied database independently.
+
+    ``import_previous`` carries the answer to the start-up question "bring the old location's tasks into the empty new
+    database?" (None: not asked, as for MCP and tests).
     """
     if explicit is not None:
         path = explicit.expanduser().resolve()
@@ -407,6 +410,21 @@ def working_database(default: Path, explicit: Path | None = None, *, legacy: Pat
 
             if profile_move.needs_move(default, previous_root):
                 moved_notice = profile_move.move_previous_profile(default, previous_root)
+            elif not default.exists():
+                if profile_move.needs_repair(default, previous_root):
+                    profile_move.log("repair", "ok", f"pointer targets the old database {previous_root}")
+                    try:
+                        moved_notice = profile_move.move_previous_profile(default, previous_root, repair=True)
+                    except OSError as error:  # the old app still holds its database: keep opening what the pointer says
+                        profile_move.log("repair", "fail", f"{type(error).__name__} {error}")
+                else:
+                    profile_move.log_skip(default, previous_root)
+            if previous_root is not None and import_previous is not None:
+                if import_previous:
+                    moved_notice = "\n".join(filter(None, (moved_notice,
+                                                           profile_move.import_previous_data(default, previous_root))))
+                elif profile_move.previous_data_offer(default, previous_root) is not None:
+                    profile_move.decline_previous_data(default)
         unselected = not pointer.exists() and not pointer.is_symlink()
         if unselected and not default.exists() and _backup_history(default):
             raise FileNotFoundError(f"기존 백업은 있지만 업무 DB를 찾을 수 없습니다. {default}")

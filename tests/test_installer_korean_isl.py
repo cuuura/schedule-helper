@@ -185,5 +185,16 @@ class KoreanIslTests(unittest.TestCase):
         self.assertIn("Korean.isl", iss)
 
 
+    def test_installer_closes_running_app_without_mutex(self):
+        iss = (ROOT / "windows_python" / "setup.iss").read_text(encoding="utf-8-sig")
+        self.assertRegex(iss, r"(?m)^CloseApplications=force$")
+        self.assertRegex(iss, r"(?m)^RestartApplications=no$")
+        self.assertNotRegex(iss, r"(?m)^AppMutex=")
+        messages = parse()["Messages"]
+        for name in ("ApplicationsFound", "ApplicationsFound2", "CloseApplications", "DontCloseApplications",
+                     "ErrorCloseApplications", "StatusClosingApplications", "StatusRestartingApplications"):
+            self.assertIn(name, messages)
+
+
 if __name__ == "__main__":
     unittest.main()

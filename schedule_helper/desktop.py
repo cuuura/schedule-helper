@@ -2323,6 +2323,23 @@ def legacy_default_path():
     return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ScheduleHelperSample" / "tasks.sqlite3"
 
 
+def _ask_import_previous(offer):
+    """The new workspace database is empty while the old location still holds tasks: True to import them."""
+    from . import profile_move
+
+    ask = QMessageBox(QMessageBox.Question, "이전 업무 가져오기",
+                      f"이전 위치({offer['old']})에 업무 {offer['tasks']}건이 있습니다. 지금 쓰는 업무 DB는 비어 있습니다.\n"
+                      "이전 업무를 가져올까요? 지금 DB는 백업해 둡니다.")
+    ask.setTextFormat(Qt.PlainText)
+    accept = ask.addButton("가져오기", QMessageBox.AcceptRole)
+    ask.addButton("이대로 쓰기", QMessageBox.RejectRole)
+    ask.setDefaultButton(accept)
+    ask.exec()
+    answer = ask.clickedButton() == accept
+    profile_move.log("import-offer", "ok", "accepted" if answer else "declined")
+    return answer
+
+
 @contextmanager
 def _open_workspace_database(explicit, snapshot):
     from .operations import resume_startup
@@ -2332,10 +2349,16 @@ def _open_workspace_database(explicit, snapshot):
     attempted = None
     with ExitStack() as opened:
         try:
-            from . import app_paths
+            from . import app_paths, profile_move
 
+            previous_root = app_paths.layout().previous_root
+            answer = None
+            if explicit is None and not snapshot:
+                offer = profile_move.previous_data_offer(default, previous_root)
+                if offer is not None:
+                    answer = _ask_import_previous(offer)
             selected = opened.enter_context(working_database(default, explicit, legacy=legacy,
-                                                              previous_root=app_paths.layout().previous_root))
+                                                              previous_root=previous_root, import_previous=answer))
             attempted = selected.path
             if not selected.create:
                 validate_existing_workspace(selected.path)

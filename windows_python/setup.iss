@@ -14,6 +14,10 @@ OutputDir=..\release
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+; Close a running (old or current) ScheduleHelper, including the --mcp process, so the files can be replaced. No AppMutex:
+; the --mcp process started by an AI app would block every install.
+CloseApplications=force
+RestartApplications=no
 [Languages]
 Name: "korean"; MessagesFile: "Korean.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"

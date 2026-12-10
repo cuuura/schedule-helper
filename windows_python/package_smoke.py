@@ -68,34 +68,92 @@ def mcp_task_titles(executable, profile):
     return json.dumps(replies[-1], ensure_ascii=False)
 
 
+def make_alias(profile):
+    """A directory junction naming the same folder with a different spelling (like an 8.3 name or a redirected profile)."""
+    import _winapi
+
+    alias = profile.parent / (profile.name + "_alias")
+    _winapi.CreateJunction(str(profile), str(alias))
+    return alias
+
+
+def remove_alias(alias):
+    try:
+        os.rmdir(alias)  # removes only the junction, never its target
+    except OSError:
+        pass
+
+
 def verify_old_layout_move(executable, profile, title="기존 위치 업무"):
-    """Old %LOCALAPPDATA%\\ScheduleHelper layout -> data moved beside the exe once, old copy kept, MCP sees the same DB."""
+    """Old %LOCALAPPDATA%\\ScheduleHelper layout -> data moved beside the exe once, old copy kept, MCP sees the same DB.
+
+    The old app's pointer working-database.json names the old DB through a junction (another spelling of the same
+    folder), which is what made RC67/RC68 write only a pointer and mark the old folder as moved.
+    """
     from schedule_helper.desktop_store import DesktopStore
 
     old = profile / "ScheduleHelper" / "data" / "schedule.db"
     old.parent.mkdir(parents=True)
     with DesktopStore(old, product_profile=True) as store:
         store.add_manual(title)
+    alias = make_alias(profile)
+    try:
+        aliased_old = alias / "ScheduleHelper" / "data" / "schedule.db"
+        assert aliased_old.is_file() and aliased_old != old
+        pointer = old.parent / "working-database.json"
+        pointer.write_text(json.dumps({"database": str(aliased_old)}), encoding="utf-8")
+        new = app_database(executable)
+        assert not new.exists(), "The extracted app must start without data"
+        env = dict(os.environ, LOCALAPPDATA=str(profile))
+        child = subprocess.Popen([str(executable)], env=env, cwd=profile)
+        try:
+            wait_for_window(child, FIRST_RUN_TITLE)
+            assert new.is_file(), "The old data was not moved beside the exe"
+            with closing(sqlite3.connect(new.as_uri() + "?mode=ro", uri=True)) as connection:
+                assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
+                assert [row[0] for row in connection.execute("SELECT title FROM tasks")] == [title]
+            assert (new.parent.parent / "logs" / "session.json").is_file(), "logs\\ must sit beside the exe"
+            assert (new.parent.parent / "logs" / "data-move.log").is_file(), "No logs\\data-move.log"
+            assert (profile / "ScheduleHelper" / "moved-to-new-location.txt").is_file(), "No marker in the old folder"
+            assert old.is_file(), "The old copy must be kept"
+            assert not (profile / "ScheduleHelper" / "logs").exists(), "The app must not log under %LOCALAPPDATA% any more"
+            new_pointer = new.parent / "working-database.json"
+            if new_pointer.is_file():
+                target = json.loads(new_pointer.read_text(encoding="utf-8"))["database"]
+                assert Path(target).resolve() == new.resolve(), f"The new pointer still names the old DB: {target}"
+        finally:
+            if child.poll() is None:
+                child.terminate()
+            child.wait(timeout=15)
+        assert title in mcp_task_titles(executable, profile), "--mcp did not read the same database as the GUI"
+        print(f"Old layout (pointer through a junction) moved beside the exe, logs\\ present, --mcp reads the same DB: {executable}", flush=True)
+        verify_pointer_only_repair(executable, profile, title, aliased_old)
+    finally:
+        remove_alias(alias)
+
+
+def verify_pointer_only_repair(executable, profile, title, aliased_old):
+    """RC67/RC68 state: new data\\ holds only a pointer to the old DB and the old folder is marked moved -> repaired at start."""
     new = app_database(executable)
-    assert not new.exists(), "The extracted app must start without data"
+    for name in ("schedule.db", "schedule.db-wal", "schedule.db-shm"):
+        (new.parent / name).unlink(missing_ok=True)
+    (new.parent / "working-database.json").write_text(json.dumps({"database": str(aliased_old)}), encoding="utf-8")
+    assert (profile / "ScheduleHelper" / "moved-to-new-location.txt").is_file()
     env = dict(os.environ, LOCALAPPDATA=str(profile))
     child = subprocess.Popen([str(executable)], env=env, cwd=profile)
     try:
+        deadline = time.monotonic() + 60
+        while not new.is_file() and time.monotonic() < deadline and child.poll() is None:
+            time.sleep(0.5)
         wait_for_window(child, FIRST_RUN_TITLE)
-        assert new.is_file(), "The old data was not moved beside the exe"
+        assert new.is_file(), "The pointer-only state was not repaired"
         with closing(sqlite3.connect(new.as_uri() + "?mode=ro", uri=True)) as connection:
-            assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
             assert [row[0] for row in connection.execute("SELECT title FROM tasks")] == [title]
-        assert (new.parent.parent / "logs" / "session.json").is_file(), "logs\\ must sit beside the exe"
-        assert (profile / "ScheduleHelper" / "moved-to-new-location.txt").is_file(), "No marker in the old folder"
-        assert old.is_file(), "The old copy must be kept"
-        assert not (profile / "ScheduleHelper" / "logs").exists(), "The app must not log under %LOCALAPPDATA% any more"
     finally:
         if child.poll() is None:
             child.terminate()
         child.wait(timeout=15)
-    assert title in mcp_task_titles(executable, profile), "--mcp did not read the same database as the GUI"
-    print(f"Old layout moved beside the exe, logs\\ present, --mcp reads the same DB: {executable}", flush=True)
+    print(f"Pointer-only broken state repaired at start: {executable}", flush=True)
 
 
 def verify(executable, profile, pdf, expected_tasks=(), *, legacy=False):
