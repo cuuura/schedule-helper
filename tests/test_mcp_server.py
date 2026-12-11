@@ -160,6 +160,9 @@ class ProtocolTests(Base):
                                       "read_inbox_item", "file_inbox_item", "list_academic_events", "add_academic_events",
                                       "update_academic_event", "delete_academic_events"})
         self.assertEqual(len(TOOLS), 19)
+        # The connection self-check and the .mcpb manifest count agent_registration.MCP_TOOLS: keep both lists equal.
+        from schedule_helper.agent_registration import MCP_TOOLS
+        self.assertEqual(sorted(name for name, _ in MCP_TOOLS), sorted(tool["name"] for tool in TOOLS))
         self.assertNotIn("delete_task", tools)
         self.assertNotIn("delete_category", tools)
 

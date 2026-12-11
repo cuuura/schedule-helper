@@ -65,6 +65,10 @@ MCP_TOOLS = (
     ("list_inbox", "입력함에 쌓인 원문 목록을 봅니다."),
     ("read_inbox_item", "입력함 원문을 읽습니다."),
     ("file_inbox_item", "입력함 원문을 업무로 정리합니다."),
+    ("list_academic_events", "학사 일정(방학·개강·수강신청·시험 등)을 봅니다."),
+    ("add_academic_events", "학사 일정을 한 번에 등록합니다."),
+    ("update_academic_event", "학사 일정 한 건을 고칩니다."),
+    ("delete_academic_events", "학사 일정을 삭제합니다."),
 )
 
 
