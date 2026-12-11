@@ -296,6 +296,20 @@ class ReadToolTests(Base):
         self.assertEqual(info["linked_sources"][0]["text"], "붙임 공문 원문입니다.")
         self.fails("get_task", "찾을 수 없습니다", task_id=9999)
 
+    def test_finished_tasks_carry_their_seoul_completion_minute(self):
+        with DesktopStore(self.path, product_profile=True) as store:
+            done = next(t for t in store.tasks() if t["title"] == "끝난 업무")
+            store._connection.execute("UPDATE tasks SET completed_at=? WHERE id=?", ("2026-12-07T23:30:00+00:00", done["id"]))
+            store._connection.commit()
+        self.assertEqual(self.data("get_task", task_id=done["id"])["completed_at"], "2026-12-08 08:30")
+        self.assertEqual(self.data("list_tasks", status="완료")["tasks"][0]["completed_at"], "2026-12-08 08:30")
+        self.assertNotIn("completed_at", self.data("list_tasks")["tasks"][0])
+        self.assertNotIn("earlier_completions", self.data("get_task", task_id=done["id"]))
+        self.ok("set_status", task_id=done["id"], status="할 일")  # reopened: the old minute stays visible to the AI
+        info = self.data("get_task", task_id=done["id"])
+        self.assertNotIn("completed_at", info)
+        self.assertEqual(info["earlier_completions"], ["2026-12-08 08:30"])
+
 
 class WriteToolTests(Base):
     def test_add_task_stores_every_field_and_logs_actor_agent(self):

@@ -142,10 +142,11 @@ TOOLS = [
     _tool("today_briefing", "오늘 날짜(한국 시간)와 요일, 기한이 지난 미완료 업무, 오늘 마감, 이번 주(내일~일요일) 마감 업무, 선택 가능한 분류 목록을 돌려줍니다(업무 습관은 list_habits). "
           "학사 일정은 academic_today(오늘 진행 중·시작·종료)와 academic_this_week(7일 안에 시작)로 함께 나옵니다. "
           "날짜를 계산해야 할 때 가장 먼저 부르세요.", _schema(), readOnlyHint=True),
-    _tool("list_tasks", "업무 목록을 돌려줍니다. status를 생략하면 완료되지 않은 업무만 나옵니다. status는 할 일, 하는 중, 기다리는 중, 완료, 전체 중 하나입니다. "
+    _tool("list_tasks", "업무 목록을 돌려줍니다. status를 생략하면 완료되지 않은 업무만 나옵니다. status는 할 일, 하는 중, 기다리는 중, 완료, 전체 중 하나입니다. 완료된 업무에는 completed_at(한국 시간)이 붙습니다. "
           "due_from, due_to(YYYY-MM-DD)로 마감 범위를, query로 제목·분류·메모 검색어를 좁힐 수 있습니다.",
           _schema({"status": {"type": "string", "enum": [*STATUSES, "전체"]}, "due_from": _DUE, "due_to": _DUE, "query": _STR}), readOnlyHint=True),
-    _tool("get_task", "업무 한 건의 상세(제목, 마감, 시각, 상태, 분류, 메모, 링크)와 연결된 원문을 돌려줍니다.",
+    _tool("get_task", "업무 한 건의 상세(제목, 마감, 시각, 상태, 분류, 메모, 링크)와 연결된 원문을 돌려줍니다. "
+          "완료된 업무는 completed_at(한국 시간 YYYY-MM-DD HH:MM)이, 완료했다가 다시 연 업무는 earlier_completions(이전 완료 시각, 최근순)가 함께 나옵니다.",
           _schema({"task_id": {"type": "integer"}}, ["task_id"]), readOnlyHint=True),
     _tool("add_task", "업무를 한 건 등록합니다. 날짜는 직접 계산해 YYYY-MM-DD로 넘기세요(모르면 due 생략, 지어내지 마세요). "
           "공문이면 제출기한을 due로, 시각은 due_time에 넣으세요. 원문이 있으면 source_text에 넣어 업무와 연결합니다. "
@@ -326,7 +327,14 @@ def _view(task):
         view["links"] = [{key: value for key, value in link.items() if value} for link in task["links"]]
     if status == "기다리는 중" and task.get("recheck_date"):
         view["recheck_date"] = task["recheck_date"]
+    if task.get("completed_utc"):
+        view["completed_at"] = _kst_minute(task["completed_utc"])
     return view
+
+
+def _kst_minute(stamp):
+    """A stored UTC stamp as the Seoul wall-clock minute users see in the app (YYYY-MM-DD HH:MM)."""
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(KST).strftime("%Y-%m-%d %H:%M")
 
 
 def _text(text):
@@ -631,7 +639,11 @@ class McpServer:
         with self._open() as store:
             task = self._task(store, args["task_id"])
             sources = store.linked_sources(task["id"])
+            earlier = [row[0] for row in store._connection.execute(
+                "SELECT at_utc FROM task_history WHERE task_id=? AND event='이전 완료' ORDER BY id DESC LIMIT 5", (task["id"],))]
         view = _view(task)
+        if earlier:  # finished before, then reopened: the user may ask when it was last done
+            view["earlier_completions"] = [_kst_minute(stamp) for stamp in earlier]
         view["linked_sources"] = [{key: value for key, value in {
             "source_id": s["id"], "text": (s["input"] or "")[:3000], "memo": s["memo"] or None, "number": s["number"],
             "sender": s["sender"], "issued": s["issued"]}.items() if value} for s in sources[:3]]

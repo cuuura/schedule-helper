@@ -349,7 +349,15 @@ def build_task_dialog(parent,store,task,focus=None):
     due_summary.setProperty("dueSummary",True)
     due_summary.setTextFormat(Qt.TextFormat.PlainText)
     due_summary.setObjectName("task.detail.dueSummary")
-    for widget in (status_chip,category_chip,importance_chip,due_summary):
+    completed=QLabel()  # when it was finished (the board card shows only the day; here the minute)
+    completed.setObjectName("task.detail.completed")
+    completed.setProperty("muted",True)
+    completed.setTextFormat(Qt.TextFormat.PlainText)
+    completed.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    if task.get("completed_utc"):
+        completed.setText(datetime.fromisoformat(task["completed_utc"]).astimezone(kst).strftime("%Y-%m-%d %H:%M 완료"))
+        completed.setAccessibleName("완료 시각 "+completed.text())
+    for widget in (status_chip,category_chip,importance_chip,due_summary,completed):
         chips.addWidget(widget)
     number=QLabel(f"#{task['id']}")  # the task number AI apps use ("#3"), selectable so it can be copied
     number.setObjectName("task.detail.number")
@@ -766,6 +774,7 @@ def build_task_dialog(parent,store,task,focus=None):
         except ValueError:
             summary="마감 날짜 확인 필요"
         due_summary.setText(summary)
+        completed.setVisible(bool(completed.text()) and state=="끝남")  # picking another state reopens it on save
         waiting = state == "기다리는 중"
         for widget in waiting_rows:
             when.setRowVisible(widget,waiting)

@@ -11,7 +11,7 @@ from unittest import TestCase, mock, skipIf
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMenu, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton
+    from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QMenu, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton
     from schedule_helper import qt_details
 except ImportError:  # pragma: no cover
     QApplication = None
@@ -302,6 +302,19 @@ class LinkDialogTests(TestCase):
         number = self.find(dialog, QLabel, "task.detail.number")
         self.assertEqual(number.text(), f"#{self.ident}")
         self.assertTrue(number.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse)
+
+    def test_header_shows_when_a_finished_task_was_completed(self):
+        self.assertFalse(self.find(self.dialog(), QLabel, "task.detail.completed").isVisible())
+        self.store.set_status(self.ident, "완료")
+        self.store._connection.execute("UPDATE tasks SET completed_at=? WHERE id=?", ("2026-12-10T05:07:00+00:00", self.ident))
+        self.store._connection.commit()
+        dialog = self.dialog()
+        completed = self.find(dialog, QLabel, "task.detail.completed")
+        self.assertTrue(completed.isVisible())
+        self.assertEqual(completed.text(), "2026-12-10 14:07 완료")
+        status = next(c for c in dialog.findChildren(QComboBox) if c.accessibleName() == "상태")
+        status.setCurrentText("할 일")  # about to reopen it
+        self.assertFalse(completed.isVisible())
 
     def test_columns_follow_the_width(self):
         dialog = self.dialog()
