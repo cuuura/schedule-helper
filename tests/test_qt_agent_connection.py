@@ -490,10 +490,11 @@ class SelfCheckTests(Base):
         self.assertEqual([m.get("method") for m in proc.written], ["initialize", "notifications/initialized", "tools/list"])
         self.assertEqual(proc.written[0]["params"]["clientInfo"]["name"], self.m.SELF_CHECK_CLIENT)
 
-    def test_wrong_tool_count_error_reply_and_garbage_fail(self):
-        result, _ = self.run_check(FakeProc(10))
+    def test_empty_tool_list_error_reply_and_garbage_fail(self):
+        result, _ = self.run_check(FakeProc(0))
         self.assertEqual((result.ok, result.reason), (False, "tools"))
-        self.assertIn("10개", result.message_ko)
+        result, _ = self.run_check(FakeProc(10))
+        self.assertTrue(result.ok, result)  # no exact count: a different number of tools is not a connection failure
         result, _ = self.run_check(FakeProc(error=True))
         self.assertEqual((result.ok, result.reason), (False, "protocol"))
         self.assertFalse(self.m.parse_tools_reply(None).ok)

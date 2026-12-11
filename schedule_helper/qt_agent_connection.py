@@ -309,12 +309,16 @@ SELF_CHECK_ADVICE = {
     "timeout": "응답이 없습니다. 보안 프로그램에서 ScheduleHelper를 허용했는지 확인하세요.",
     "exited": "업무 비서가 바로 종료됐습니다. 보안 프로그램에서 ScheduleHelper를 허용했는지 확인하세요.",
     "protocol": "업무 비서의 응답이 올바르지 않습니다. 앱을 최신 버전으로 업데이트하세요.",
-    "tools": "업무 비서 기능 목록이 예상과 다릅니다. 앱을 최신 버전으로 업데이트하세요.",
+    "tools": "업무 비서가 기능 목록을 보내지 않았습니다. 앱을 최신 버전으로 업데이트하세요.",
 }
 
 
 def parse_tools_reply(reply: dict | None) -> SelfCheck:
-    """Judge a ``tools/list`` reply: needs ``len(reg.MCP_TOOLS)`` tools."""
+    """Judge a ``tools/list`` reply: a non-empty tool list is enough.
+
+    No exact count: the server and this check ship in the same exe, so a count mismatch only ever meant our two lists
+    disagreed (RC73: 19 vs 15 failed every PC while the connection worked). The tests keep the lists equal; the real proof
+    of a connection is the AI's own tool call in step 2."""
     if not isinstance(reply, dict):
         return SelfCheck(False, "protocol", SELF_CHECK_ADVICE["protocol"])
     if "error" in reply:
@@ -323,8 +327,8 @@ def parse_tools_reply(reply: dict | None) -> SelfCheck:
     tools = ((reply.get("result") or {}).get("tools")) if isinstance(reply.get("result"), dict) else None
     if not isinstance(tools, list):
         return SelfCheck(False, "protocol", SELF_CHECK_ADVICE["protocol"])
-    if len(tools) != EXPECTED_TOOLS:
-        return SelfCheck(False, "tools", f"도구 {len(tools)}개 (필요 {EXPECTED_TOOLS}개). {SELF_CHECK_ADVICE['tools']}", len(tools))
+    if not tools:
+        return SelfCheck(False, "tools", SELF_CHECK_ADVICE["tools"], 0)
     return SelfCheck(True, "", f"정상 (도구 {len(tools)}개)", len(tools))
 
 
