@@ -746,6 +746,19 @@ class CodexAppProcessTests(Isolated):
              mock.patch.object(ar, "_run", return_value=ar.RunResult(0)), mock.patch.object(ar.time, "sleep"):
             self.assertFalse(ar.quit_codex_app(timeout=0, force=False))
 
+    def test_detect_tells_chatgpt_classic_apart_from_the_codex_app(self):
+        classic = {"Name": "OpenAI.ChatGPT-Desktop", "PackageFamilyName": "OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0", "InstallLocation": ""}
+        codex = {"Name": "OpenAI.Codex", "PackageFamilyName": ar.CODEX_FAMILY, "InstallLocation": str(self.root / "pkg")}
+        with mock.patch.object(ar, "_run", return_value=ar.RunResult(1)), mock.patch.object(ar, "find_claude_cli", return_value=None), \
+             mock.patch.object(ar, "codex_app_running", return_value=False):
+            only_classic = ar.detect(registry_reader=lambda *a: None, appx=([classic], ""), command_args=ENTRY)
+            both = ar.detect(registry_reader=lambda *a: None, appx=([classic, codex], ""), command_args=ENTRY)
+        self.assertFalse(only_classic.codex.installed)
+        self.assertTrue(only_classic.codex.classic)
+        self.assertIn("classic=True", only_classic.summary())
+        self.assertTrue(both.codex.installed)
+        self.assertFalse(both.codex.classic)
+
     def test_detect_marks_a_running_codex_app(self):
         package = {"Name": "OpenAI.Codex", "PackageFamilyName": ar.CODEX_FAMILY, "InstallLocation": str(self.root / "pkg")}
         with mock.patch.object(ar, "_run", return_value=ar.RunResult(1)), mock.patch.object(ar, "find_claude_cli", return_value=None), \

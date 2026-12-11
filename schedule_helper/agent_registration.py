@@ -34,6 +34,8 @@ SERVER_NAME = "schedule-helper"
 DISPLAY_NAME = "업무 비서"
 CODEX_PACKAGE_NAME = "OpenAI.Codex"
 CODEX_FAMILY = "OpenAI.Codex_2p2nqsd0c76g0"
+# The older ChatGPT desktop app ("ChatGPT Classic", package OpenAI.ChatGPT-Desktop) has no Codex and reads no config.toml.
+CHATGPT_CLASSIC_PREFIX = "OpenAI.ChatGPT"
 CODEX_APP_ID = CODEX_FAMILY + "!App"
 CODEX_NEW_THREAD_URL = "codex://new"  # + ?prompt=<urlencoded text>: a new Codex thread (the app's URL handler: host "new", search only "prompt")
 CODEX_SETTINGS_URL = "codex://settings/connections"  # a known settings section of the app; whether it shows MCP servers is not verified
@@ -131,6 +133,7 @@ class TargetStatus:
     missing: bool = False  # registered, and the exe it points at no longer exists (e.g. a deleted portable folder)
     blocked: bool = False
     logged_in: bool | None = None  # a hint only
+    classic: bool = False  # Codex only: just the older ChatGPT app (ChatGPT Classic) is installed, which cannot connect
     exe_path: str = ""
     detail: str = ""
 
@@ -148,6 +151,8 @@ class Detection:
         def row(status: TargetStatus) -> str:
             bits = [f"installed={status.installed}", f"running={status.running}", f"registered={status.registered}",
                     f"stale={status.stale}", f"blocked={status.blocked}", f"logged_in={status.logged_in}"]
+            if status.classic:
+                bits.append("classic=True")
             return f"{status.key}: " + " ".join(bits) + (f" ({status.detail})" if status.detail else "")
         lines = [row(self.claude_desktop), row(self.codex), row(self.claude_code),
                  f"policy: local_dev_mcp={self.policy.local_dev_mcp_enabled} desktop_extension={self.policy.desktop_extension_enabled}",
@@ -380,7 +385,7 @@ def _json_list(text: str) -> list[dict]:
 def query_appx(timeout: float = 25) -> tuple[list[dict], str]:
     """Claude and Codex Appx packages (one PowerShell call).  Returns (packages, error text)."""
     result = _powershell(
-        "Get-AppxPackage | Where-Object { $_.Name -like '*Claude*' -or $_.Name -eq '" + CODEX_PACKAGE_NAME + "' } | "
+        "Get-AppxPackage | Where-Object { $_.Name -like '*Claude*' -or $_.Name -eq '" + CODEX_PACKAGE_NAME + "' -or $_.Name -like '" + CHATGPT_CLASSIC_PREFIX + "*' } | "
         "Select-Object Name,PackageFamilyName,InstallLocation,Version | ConvertTo-Json -Compress", timeout)
     if not result.ok:
         return [], result.error or result.stderr.strip()[:200] or f"exit {result.returncode}"
@@ -771,6 +776,7 @@ def detect(*, registry_reader: Callable[[str, str, str], Any] | None = None, app
     # Codex (ChatGPT app)
     codex_pkg = next((p for p in packages if p.get("Name") == CODEX_PACKAGE_NAME), None)
     codex = TargetStatus("codex", installed=codex_pkg is not None, config_path=str(codex_config_path()))
+    codex.classic = codex_pkg is None and any(str(p.get("Name", "")).startswith(CHATGPT_CLASSIC_PREFIX) for p in packages)
     bundled = codex_exe_from_package(codex_pkg)
     codex.exe_path = str(bundled) if bundled else ""
     codex.logged_in = codex_auth_path().exists()

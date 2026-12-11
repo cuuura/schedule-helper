@@ -59,6 +59,8 @@ CLAUDE, CODEX, CLAUDE_CODE = "claude_desktop", "codex", "claude_code"
 TITLES = {CLAUDE: "Claude", CODEX: "ChatGPT (Codex)", CLAUDE_CODE: "Claude Code"}
 SHORT_TITLES = {CLAUDE: "Claude", CODEX: "ChatGPT(Codex)", CLAUDE_CODE: "Claude Code"}
 POLICY_MESSAGE = "회사 관리 PC라 Claude 연결이 막혀 있습니다. ChatGPT를 쓰거나 IT 담당자에게 문의하세요."
+CLASSIC_DETAIL = ("설치된 ChatGPT는 이전 앱(ChatGPT Classic)이라 업무 비서와 연결할 수 없습니다. "
+                  "Codex가 들어 있는 새 ChatGPT 앱을 설치하세요(이전 앱은 지우지 않아도 됩니다).")
 DOWNLOAD_PAGE = {CLAUDE: "https://claude.com/download", CODEX: "https://chatgpt.com/download"}
 # (text shown, text copied)
 EXAMPLES = (
@@ -234,6 +236,8 @@ def card_state(target: str, status: reg.TargetStatus, last: LastClient | None = 
         return CardState(chip="회사 정책으로 사용할 수 없음", kind="bad", detail=POLICY_MESSAGE, primary=None, **base)
     if not status.installed:
         detail = "Claude 앱이 필요합니다." if target == CLAUDE else "ChatGPT 앱의 Codex 화면에서 사용합니다."
+        if target == CODEX and status.classic:
+            detail = CLASSIC_DETAIL
         return CardState(chip="설치 안 됨", kind="no", detail=detail, primary=("install", "설치하고 연결"), **base)
     bits = ["설치됨"]
     if target == CODEX and status.logged_in is False:
@@ -1691,6 +1695,8 @@ class AgentSetupWizard(QDialog):
             self._refresh_install_rows()
             self.install_hint.setText(f"{SHORT_TITLES[self.target]} 앱이 아직 설치되어 있지 않습니다. 자동으로 설치합니다."
                                       if self._install_cursor == 0 else "자동 설치를 쓸 수 없어 다음 방법으로 이어서 설치합니다.")
+            if self.target == CODEX and det is not None and det.codex.classic:
+                self.install_hint.setText(CLASSIC_DETAIL + " " + self.install_hint.text())
             if self._install_cursor == 0:
                 self._run_install(0)
         self.poll_timer.start()
@@ -1839,7 +1845,8 @@ class AgentSetupWizard(QDialog):
                 self._say("")
                 self._advance_after_install()
             else:
-                self._say("아직 설치된 앱을 찾지 못했습니다. 설치가 끝난 뒤 다시 눌러 보세요.")
+                classic = det is not None and self.target == CODEX and self._status().classic
+                self._say(CLASSIC_DETAIL if classic else "아직 설치된 앱을 찾지 못했습니다. 설치가 끝난 뒤 다시 눌러 보세요.")
         self._run(self.backend.detect, done)
 
     def _advance_after_install(self) -> None:

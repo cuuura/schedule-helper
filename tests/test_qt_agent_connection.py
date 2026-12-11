@@ -110,6 +110,12 @@ class StatusMappingTests(Base):
             state = m.card_state(target, self.status(**kw))
             self.assertEqual((state.chip, state.primary), (chip, primary), kw)
 
+    def test_only_chatgpt_classic_installed_says_so_and_offers_the_install(self):
+        # First field PC: ChatGPT was installed but Codex showed "설치 안 됨" with no reason.
+        state = self.m.card_state(self.m.CODEX, self.status(classic=True))
+        self.assertEqual((state.chip, state.primary), ("설치 안 됨", ("install", "설치하고 연결")))
+        self.assertIn("ChatGPT Classic", state.detail)
+
     def test_blocked_beats_everything_and_offers_no_action(self):
         state = self.m.card_state(self.m.CLAUDE, self.status(installed=True, registered=True, blocked=True))
         self.assertIsNone(state.primary)
