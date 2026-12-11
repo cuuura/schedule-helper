@@ -273,6 +273,12 @@ def qt_screen_infos(app: QApplication | None = None) -> list[ScreenInfo]:
     return result
 
 
+# A scale or resolution change reaches Qt in steps (QScreen first, each window's own native DPI later), so the panel is
+# placed once now and again after short settle delays; a placement that still drifts is corrected a few times.
+_SETTLE_MS = (0, 150, 600)
+_FIX_BUDGET = 4
+
+
 class _AdjustKeys(QWidget):
     """Takes the keyboard while 직접 조정 runs; the controller decides what each key does."""
 
@@ -647,6 +653,12 @@ class OverlayController(QObject):
         self._actual_placement = 0
         self._queued_placement = False
         self._placing = False
+        self._replace_pending = False  # a DPI / resolution change still has to be applied to the panel
+        self._settle_serial = 0
+        self._fix_budget = _FIX_BUDGET
+        self._expected_rects: tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None = None
+        self._watched_screens: list[Any] = []
+        self._watched_windows: list[Any] = []
         self._screens_source = screens or self._qt_screens
         self.cursor_pos: Callable[[], QPoint] = QCursor.pos
         self._target: ScreenInfo | None = None
@@ -820,6 +832,9 @@ class OverlayController(QObject):
         self._app.screenRemoved.connect(lambda *_: self._queue_placement())
         self._app.screenAdded.connect(lambda *_: self._queue_placement())
         self._app.primaryScreenChanged.connect(lambda *_: self._queue_placement())
+        self._app.screenAdded.connect(self._watch_screen)
+        for screen in self._app.screens():
+            self._watch_screen(screen)
         self._draw_tasks()
 
     @staticmethod
@@ -844,6 +859,7 @@ class OverlayController(QObject):
         self._visible = True
         self._timer.start()
         self._poll_pointer()
+        self._watch_windows()
 
     def _show_panel(self, body_visible: bool) -> None:
         self._showing_from = self._windows.foreground() if self._windows else 0
@@ -880,6 +896,9 @@ class OverlayController(QObject):
         return ()
 
     def eventFilter(self, watched, event):
+        if (not self._placing and self._visible and (watched is self.header or watched is self.body)
+                and event.type() in (QEvent.Type.DevicePixelRatioChange, QEvent.Type.ScreenChangeInternal)):
+            self.request_replace()
         if event.type() == QEvent.Type.Resize and self._editing and (watched is self.header or watched is self.body):
             self._layout_handles()
         if (watched is self.header or watched is self._heading) and self._header_mouse(watched, event):
@@ -921,6 +940,8 @@ class OverlayController(QObject):
         if self._appbar:
             self._appbar.remove()
         self._timer.stop()
+        self._settle_serial += 1
+        self._replace_pending = False
         self.header.hide()
         self.body.hide()
         self._set_edge_hidden(False)
@@ -1125,6 +1146,71 @@ class OverlayController(QObject):
                 if self._preferences.placement == 2:  # TaskbarCreated / AppBar notifications: reserve again
                     self._place()
         QTimer.singleShot(0, apply)
+
+    # -- live scale / resolution changes -----------------------------------------------------------------------------
+    def _watch_screen(self, screen: Any) -> None:
+        """Every screen (also one added later) reports DPI, size and work-area changes to a settled re-placement."""
+        if screen is None or any(screen is known for known in self._watched_screens):
+            return
+        self._watched_screens.append(screen)
+        for signal in (screen.logicalDotsPerInchChanged, screen.physicalDotsPerInchChanged, screen.geometryChanged):
+            signal.connect(lambda *_: self.request_replace())
+        # An AppBar changes the work area itself; reacting to that would re-reserve in a loop.
+        screen.availableGeometryChanged.connect(lambda *_: self._actual_placement != 2 and self.request_replace())
+        screen.destroyed.connect(lambda *_, known=screen: self._forget_screen(known))
+
+    def _forget_screen(self, screen: Any) -> None:
+        self._watched_screens = [known for known in self._watched_screens if known is not screen]
+
+    def _watch_windows(self) -> None:
+        for part in (self.header, self.body):
+            handle = part.windowHandle()
+            if handle is not None and not any(handle is known for known in self._watched_windows):
+                self._watched_windows.append(handle)
+                handle.screenChanged.connect(lambda *_: self.request_replace())
+
+    def request_replace(self) -> None:
+        """Place the panel again for the new scale: now, and after Qt has updated each window's device pixel ratio."""
+        if not self._visible:
+            return  # show() places from scratch
+        self._replace_pending = True
+        self._fix_budget = _FIX_BUDGET
+        self._settle_serial += 1
+        serial = self._settle_serial
+        for delay in _SETTLE_MS:
+            QTimer.singleShot(delay, self, lambda serial=serial: self._settled_replace(serial))
+
+    def _replace_busy(self) -> bool:
+        # A drag, a direct adjustment or a menu owns the panel: the placement waits, the poll tick runs it afterwards.
+        return (self._drag is not None or self._adjust is not None or self._resize is not None or self._menu_open
+                or QApplication.activePopupWidget() is not None)
+
+    def _settled_replace(self, serial: int) -> None:
+        if serial == self._settle_serial:
+            self._run_pending_replace()
+
+    def _run_pending_replace(self) -> None:
+        if not self._visible:
+            self._replace_pending = False
+            return
+        if self._replace_busy():
+            self._replace_pending = True
+            return
+        self._replace_pending = False
+        self._place()
+        self._poll_pointer()
+
+    def _placement_drifted(self) -> bool:
+        """The windows are not where the last placement put them (a stale device pixel ratio scaled them)."""
+        expected = self._expected_rects
+        if (expected is None or self._actual_placement == 2 or self._edge_hidden or self._live_size is not None
+                or not self.header.isVisible() or not self.body.isVisible()):
+            return False
+        for part, rect in zip((self.header, self.body), expected):
+            geometry = part.geometry()
+            if any(abs(a - b) > 1 for a, b in zip((geometry.x(), geometry.y(), geometry.width(), geometry.height()), rect)):
+                return True
+        return False
 
     def _place(self, *, point: QPoint | None = None) -> bool:
         if self._placing or self._drag is not None or self._adjust is not None:
@@ -1354,6 +1440,7 @@ class OverlayController(QObject):
                 if self._appbar.place(self._hotkey_window, x, y, width, head) and self._appbar.place(
                         self._body_hwnd, x, y + head, width, max(1, height - head)):
                     self._actual_placement = 2
+                    self._expected_rects = None
                     self._heading.setAccessibleDescription("Windows 작업 영역을 확보한 패널")
                     return True
             self._appbar.remove()
@@ -1398,6 +1485,7 @@ class OverlayController(QObject):
             part.setFixedWidth(width)
         self.header.setGeometry(x, y, width, header_height)
         self.body.setGeometry(x, y + header_height, width, body_height)
+        self._expected_rects = ((x, y, width, header_height), (x, y + header_height, width, body_height))
 
     def _passive_window(self, hwnd: int) -> bool:
         # winId() can create a window and synchronously dispatch another native
@@ -1445,6 +1533,13 @@ class OverlayController(QObject):
         if infos and self._layout_changed(infos):
             if self._appbar and self._screen is not None and self._screen not in self._app.screens():
                 self._appbar.remove()
+            self._place()
+        if self._replace_pending and not self._replace_busy():
+            self._run_pending_replace()
+        elif self._fix_budget <= 0 and not self._placement_drifted():
+            self._fix_budget = _FIX_BUDGET
+        elif self._fix_budget > 0 and self._placement_drifted() and self._adjust is None and self._resize is None:
+            self._fix_budget -= 1  # bounded: an OS minimum size that cannot be met must not re-place for ever
             self._place()
         self._adopt_substitute(infos)
         cursor = QCursor.pos()
@@ -1965,12 +2060,14 @@ class OverlayController(QObject):
                 parts.append((self._body_hwnd, native_x, native_y + native_head, native_width,
                               round(body_height * ratio)))
             if self._windows.move_together(parts):
+                self._expected_rects = None  # native pixels: the next placement records the Qt geometry again
                 return
         for part in (self.header, self.body):
             if part.width() != width or part.minimumWidth() != width:
                 part.setFixedWidth(width)
         self.header.setGeometry(x, y, width, header_height)
         self.body.setGeometry(x, y + header_height, width, body_height)
+        self._expected_rects = ((x, y, width, header_height), (x, y + header_height, width, body_height))
 
     def _native_drag_signal(self) -> str | None:
         if not self._native_drag:
