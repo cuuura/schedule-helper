@@ -24,6 +24,7 @@ from .display_text import (
 _TEXT = "#24374C"
 _MUTED = "#526478"
 _ACCENT = "#14685D"
+TODAY_BORDER = 3  # px of the frame around today's calendar cell
 _WEEKDAYS = "월화수목금토일"
 _EVENT_STYLES = {
     "마감": ("#E5EDFB", "#244D82", "마감"),
@@ -398,11 +399,20 @@ class CalendarDay(QPushButton):
                 font = _font(self.font(), 11)
                 font.setStrikeOut(kind == "마감" and ident in self.closed)
                 _draw_text(painter, text, caption, ink, font)
-        if self.selected or self.hasFocus():
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if self.current:  # today's cell is framed edge to edge so it stands out in the month at a glance
+            frame, width, height = QColor(_ACCENT), self.width(), self.height()
+            for edge in (QRect(0, 0, width, TODAY_BORDER), QRect(0, height - TODAY_BORDER, width, TODAY_BORDER),
+                         QRect(0, 0, TODAY_BORDER, height), QRect(width - TODAY_BORDER, 0, TODAY_BORDER, height)):
+                painter.fillRect(edge, frame)
+        if self.current:  # the frame already marks today when it is selected; keyboard focus is a dotted line on it
+            if self.hasFocus():
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+                painter.setPen(QPen(QColor("#FFFFFF"), 1, Qt.PenStyle.DotLine))
+                painter.drawRect(self.rect().adjusted(1, 1, -2, -2))
+        elif self.selected or self.hasFocus():
             painter.setPen(QPen(QColor(_ACCENT), 2, Qt.PenStyle.DotLine if self.hasFocus() else Qt.PenStyle.SolidLine))
             painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 4, 4)
-
 
 def _band_path(rect, band, radius=4):
     """The band's outline: rounded where the event begins or ends in this cell, square (running into the next cell) elsewhere.
