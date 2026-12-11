@@ -472,10 +472,15 @@ class SelfCheckTests(Base):
             kw.setdefault("db_path", db)
             return self.m.run_self_check(str(exe), ["--mcp"], popen=lambda *a, **k: proc, **kw), proc
 
-    def test_ok_needs_all_fifteen_tools_and_sends_the_handshake(self):
-        result, proc = self.run_check(FakeProc(15))
+    def test_real_server_tool_list_passes_the_check(self):
+        # First field PC (RC73): the server answered 19 tools while the check wanted 15, so every self-check failed.
+        from schedule_helper.mcp_server import TOOLS
+        self.assertTrue(self.m.parse_tools_reply({"result": {"tools": TOOLS}}).ok)
+
+    def test_ok_needs_all_tools_and_sends_the_handshake(self):
+        result, proc = self.run_check(FakeProc(self.m.EXPECTED_TOOLS))
         self.assertTrue(result.ok, result)
-        self.assertEqual(result.tools, 15)
+        self.assertEqual(result.tools, self.m.EXPECTED_TOOLS)
         self.assertEqual([m.get("method") for m in proc.written], ["initialize", "notifications/initialized", "tools/list"])
         self.assertEqual(proc.written[0]["params"]["clientInfo"]["name"], self.m.SELF_CHECK_CLIENT)
 
@@ -487,7 +492,7 @@ class SelfCheckTests(Base):
         self.assertEqual((result.ok, result.reason), (False, "protocol"))
         self.assertFalse(self.m.parse_tools_reply(None).ok)
         self.assertFalse(self.m.parse_tools_reply({"result": {}}).ok)
-        self.assertTrue(self.m.parse_tools_reply({"result": {"tools": [1] * 15}}).ok)
+        self.assertTrue(self.m.parse_tools_reply({"result": {"tools": [1] * self.m.EXPECTED_TOOLS}}).ok)
 
     def test_timeout(self):
         started = time.monotonic()
