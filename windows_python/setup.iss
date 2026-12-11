@@ -59,6 +59,22 @@ begin
       '(data · backups · logs 폴더) 다시 같은 폴더에 설치하면 이어서 쓸 수 있고, 필요 없으면 이 폴더를 직접 지우세요.', mbInformation, MB_OK);
 end;
 
+function GetLongPathName(lpszShortPath: String; lpszLongPath: String; cchBuffer: Cardinal): Cardinal;
+  external 'GetLongPathNameW@kernel32.dll stdcall';
+
+// 8.3 short components (C:\Users\RUNNER~1) expanded, so {app} and ExecutablePath compare in the same form.
+function LongPath(const S: String): String;
+var
+  Buf: String;
+  Len: Cardinal;
+begin
+  Result := S;
+  Buf := StringOfChar(' ', 1024);
+  Len := GetLongPathName(S, Buf, 1024);
+  if (Len > 0) and (Len < 1024) then
+    Result := Copy(Buf, 1, Len);
+end;
+
 // Uninstall does not use Restart Manager, so end every ScheduleHelper.exe that runs from {app} (GUI and --mcp server,
 // like CloseApplications=force does for setup). Processes are matched by full path, never by name alone, so a portable
 // copy elsewhere is untouched. Returns the number of matching processes found by the scan.
@@ -69,7 +85,7 @@ var
   I, Count: Integer;
 begin
   Result := 0;
-  Prefix := Lowercase(ExpandConstant('{app}')) + '\';
+  Prefix := Lowercase(LongPath(ExpandConstant('{app}'))) + '\';
   try
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Service := Locator.ConnectServer('.', 'root\cimv2');
@@ -82,7 +98,7 @@ begin
       if VarIsNull(PathValue) or VarIsEmpty(PathValue) then
         Continue;
       ExePath := PathValue;
-      ExePath := Lowercase(ExePath);
+      ExePath := Lowercase(LongPath(ExePath));
       if Copy(ExePath, 1, Length(Prefix)) = Prefix then
       begin
         Result := Result + 1;

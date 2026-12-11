@@ -298,19 +298,50 @@ def check_installed_upgrade(previous, current, install, profile, expected, pdf, 
         subprocess.run([install / "unins000.exe", *silent], check=True, timeout=120)
 
 
-def running_from(folder):
-    """PIDs of ScheduleHelper.exe processes whose executable lives under *folder* (matched by full path)."""
-    script = ("Get-CimInstance Win32_Process -Filter \"Name='ScheduleHelper.exe'\" | "
-              "ForEach-Object { \"$($_.ProcessId)|$($_.ExecutablePath)\" }")
-    out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", script], capture_output=True, text=True,
-                         check=True, timeout=60).stdout
-    prefix = str(Path(folder).resolve()).lower().rstrip("\\") + "\\"
+def long_path(path):
+    """*path* with 8.3 short components (C:\\Users\\RUNNER~1) expanded; the input unchanged when that fails."""
+    text = str(path)
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetLongPathNameW.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+        kernel.GetLongPathNameW.restype = wintypes.DWORD
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = kernel.GetLongPathNameW(text, buffer, len(buffer))
+        if 0 < length < len(buffer):
+            return buffer.value
+    except (OSError, AttributeError):
+        pass
+    return text
+
+
+def folder_prefix(folder):
+    """Lower-case long-form path of *folder* with a trailing backslash, for prefix comparison."""
+    return long_path(Path(folder).resolve()).lower().rstrip("\\") + "\\"
+
+
+def matching_pids(process_lines, folder):
+    """PIDs from ``pid|executable path`` lines whose path lies under *folder*; both sides use the long path form."""
+    prefix = folder_prefix(folder)
     pids = []
-    for line in out.splitlines():
+    for line in process_lines.splitlines():
         pid, _, path = line.partition("|")
-        if pid.strip().isdigit() and path.strip().lower().startswith(prefix):
+        if pid.strip().isdigit() and long_path(path.strip()).lower().startswith(prefix):
             pids.append(int(pid))
     return pids
+
+
+def process_lines():
+    """Raw ``pid|ExecutablePath`` lines of every running ScheduleHelper.exe (UTF-8, so Korean folder names survive)."""
+    script = ("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+              "Get-CimInstance Win32_Process -Filter \"Name='ScheduleHelper.exe'\" | "
+              "ForEach-Object { \"$($_.ProcessId)|$($_.ExecutablePath)\" }")
+    return subprocess.run(["powershell.exe", "-NoProfile", "-Command", script], capture_output=True,
+                          check=True, timeout=60).stdout.decode("utf-8", errors="replace")
+
+
+def running_from(folder):
+    """PIDs of ScheduleHelper.exe processes whose executable lives under *folder* (matched by full path)."""
+    return matching_pids(process_lines(), folder)
 
 
 def check_uninstall_closes_running_app(setup, root, silent):
@@ -334,7 +365,10 @@ def check_uninstall_closes_running_app(setup, root, silent):
         deadline = time.monotonic() + 30
         while len(running_from(install)) < 2 and time.monotonic() < deadline:
             time.sleep(0.5)
-        assert len(running_from(install)) >= 2, "GUI and --mcp must both be running before the uninstall"
+        assert len(running_from(install)) >= 2, (
+            "GUI and --mcp must both be running before the uninstall; "
+            f"expected prefix={folder_prefix(install)!r}, gui exit={gui.poll()}, mcp exit={mcp.poll()}, "
+            f"processes={process_lines()!r}")
         for folder in ("data", "backups", "logs"):
             (install / folder).mkdir(exist_ok=True)
         (install / "data" / "keep.txt").write_text("user data", encoding="utf-8")

@@ -205,7 +205,10 @@ class KoreanIslTests(unittest.TestCase):
         self.assertIn("ExpandConstant('{app}')", code)
         self.assertIn("Proc.Terminate()", code)
         self.assertIn("Copy(ExePath, 1, Length(Prefix)) = Prefix", code)
-        self.assertIn("Prefix := Lowercase(ExpandConstant('{app}')) + '\\';", code)
+        self.assertIn("Prefix := Lowercase(LongPath(ExpandConstant('{app}'))) + '\\';", code)
+        # Both sides are compared in long-path form: an 8.3 {app} (/DIR=C:\\Users\\RUNNER~1...) must still match.
+        self.assertIn("external 'GetLongPathNameW@kernel32.dll stdcall';", code)
+        self.assertIn("ExePath := Lowercase(LongPath(ExePath));", code)
         # Called at the start of the uninstall step, before files are deleted, and not only when not silent.
         step = code[code.index("procedure CurUninstallStepChanged("):]
         self.assertRegex(step, r"if CurUninstallStep = usUninstall then\s+begin\s+CloseRunningApp;")
