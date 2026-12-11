@@ -50,7 +50,7 @@ _DRAG_THRESHOLD = 6  # logical px a header press must move before it is a drag i
 _EDGE_UNFOLD_MARGIN = 24  # logical px around the expanded panel inside which a hidden panel stays hidden (and a pin holds)
 _EDGE_UNFOLD_DELAY = 0.35  # seconds the pointer must stay outside that area before the hidden panel expands again
 _EDGE_HANDLE_HOVER_DELAY = 0.25  # seconds the pointer must rest on the arrow handle before the hidden panel expands (pinned)
-_EDGE_HANDLE_SIZE = (12, 56)  # logical px: width (across the edge), height of the arrow handle
+_EDGE_HANDLE_SIZE = (20, 72)  # logical px: width (across the edge), height of the arrow handle
 _ADJUST_HINT = "방향키로 이동 · Enter 확정 · Esc 취소"
 _ADJUST_STEP, _ADJUST_FINE_STEP, _ADJUST_EDGE_MARGIN = 10, 1, DEFAULT_OFFSET[0]
 _SNAP_DISTANCE = 12  # logical px from a work-area edge inside which a dragged panel sticks to it
@@ -349,7 +349,7 @@ class _EdgeHandle(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        width, height, radius = self.width(), self.height(), 6.0
+        width, height, radius = self.width(), self.height(), 8.0
         # A rounded rectangle that reaches past the outer edge: only the inner corners come out rounded.
         shape = QPainterPath()
         shape.addRoundedRect(QRectF(-radius if not self._on_right else 0, 0, width + radius, height), radius, radius)
@@ -360,7 +360,7 @@ class _EdgeHandle(QWidget):
         painter.drawPath(shape)
         font = painter.font()
         font.setBold(True)
-        font.setPixelSize(20)
+        font.setPixelSize(24)
         painter.setFont(font)
         painter.setPen(colour)
         painter.drawText(QRectF(0, 0, width, height - 2), Qt.AlignmentFlag.AlignCenter, self.glyph)

@@ -95,9 +95,9 @@ class AlwaysVisiblePanelTests(unittest.TestCase):
 
     # EH-01 / EH-02: hide under the pointer, the handle -----------------------------------------------------
     def test_eh01_the_pointer_on_header_or_body_hides_both_and_shows_the_handle_at_the_edge(self):
-        cases = (({}, "right", 1908, "‹"),
+        cases = (({}, "right", 1900, "‹"),
                  ({"overlay_anchor": "top-left"}, "left", 0, "›"),
-                 ({"overlay_anchor": "bottom-right", "overlay_offset": "0,24"}, "right", 1908, "‹"),
+                 ({"overlay_anchor": "bottom-right", "overlay_offset": "0,24"}, "right", 1900, "‹"),
                  ({"overlay_anchor": "bottom-left", "overlay_offset": "0,300"}, "left", 0, "›"))
         for settings, side, handle_x, glyph in cases:
             for where in ("header", "body"):
@@ -109,9 +109,9 @@ class AlwaysVisiblePanelTests(unittest.TestCase):
                 self.poll(overlay, part.geometry().center())
                 self.assertEqual(self.state(overlay), HIDDEN, (settings, where))
                 handle = overlay._edge_handle
-                height = 56
+                height = 72
                 self.assertEqual(handle.geometry().getRect(),
-                                 (handle_x, expanded.y() + (expanded.height() - height) // 2, 12, height), settings)
+                                 (handle_x, expanded.y() + (expanded.height() - height) // 2, 20, height), settings)
                 self.assertEqual(overlay._edge_rect, expanded)
                 self.assertEqual(handle.glyph, glyph)
                 self.assertEqual(handle.objectName(), "panel.edgeHandle")
@@ -124,7 +124,7 @@ class AlwaysVisiblePanelTests(unittest.TestCase):
         overlay = self.open(1)
         self.hide_under_pointer(overlay)
         overlay._edge_rect = QRect(1568, 1030, 352, 48)  # a panel pushed against the bottom: the centre would leave the area
-        self.assertEqual(overlay._edge_handle_geometry().getRect(), (1908, 1040 - 56, 12, 56))
+        self.assertEqual(overlay._edge_handle_geometry().getRect(), (1900, 1040 - 72, 20, 72))
         overlay._edge_rect = QRect(1568, -20, 352, 48)
         self.assertEqual(overlay._edge_handle_geometry().y(), 0)
         overlay.close()
@@ -132,7 +132,7 @@ class AlwaysVisiblePanelTests(unittest.TestCase):
         other = self.open(1)
         self.hide_under_pointer(other)
         handle = other._edge_handle.geometry()
-        self.assertEqual((handle.x(), handle.right() + 1), (-12, 0))  # flush with that monitor's right edge, not the primary's
+        self.assertEqual((handle.x(), handle.right() + 1), (-20, 0))  # flush with that monitor's right edge, not the primary's
         self.assertTrue(QRect(*S2.available).contains(handle))
 
     def test_eh01_the_handle_takes_the_mouse_but_never_the_activation_or_focus(self):
