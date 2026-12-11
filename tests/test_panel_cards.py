@@ -302,14 +302,14 @@ class PanelCardTests(TestCase):
 
     def test_pc11_hiding_for_today_persists_expires_and_can_be_undone(self):
         keep, gone = self.add("남길 업무"), self.add("숨길 업무")
-        today = date(2026, 12, 10)
+        today = datetime.now(KST).date()  # the workspace refresh hands the panel the real day, so use it
         self.overlay.today_source = lambda: today
         self.window.refresh()
         self.open_menu(gone, "panel.menu.hideToday")
         QTest.qWait(400)  # the redraw waited for the menu
         self.flush()
         self.assertEqual(set(self.overlay._cards_by_id), {keep})
-        self.assertEqual(json.loads(self.store.get_setting("panel.hiddenTasks")), {str(gone): "2026-12-11"})
+        self.assertEqual(json.loads(self.store.get_setting("panel.hiddenTasks")), {str(gone): (today + timedelta(days=1)).isoformat()})
         self.assertEqual(self.overlay._hidden_button.text(), "숨긴 업무 1건 · 다시 보기")
         self.assertFalse(self.overlay._hidden_button.isHidden())
         self.assertTrue(self.overlay._count.text().startswith("미완료 1"))
