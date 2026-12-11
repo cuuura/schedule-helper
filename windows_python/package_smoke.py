@@ -298,6 +298,64 @@ def check_installed_upgrade(previous, current, install, profile, expected, pdf, 
         subprocess.run([install / "unins000.exe", *silent], check=True, timeout=120)
 
 
+def running_from(folder):
+    """PIDs of ScheduleHelper.exe processes whose executable lives under *folder* (matched by full path)."""
+    script = ("Get-CimInstance Win32_Process -Filter \"Name='ScheduleHelper.exe'\" | "
+              "ForEach-Object { \"$($_.ProcessId)|$($_.ExecutablePath)\" }")
+    out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", script], capture_output=True, text=True,
+                         check=True, timeout=60).stdout
+    prefix = str(Path(folder).resolve()).lower().rstrip("\\") + "\\"
+    pids = []
+    for line in out.splitlines():
+        pid, _, path = line.partition("|")
+        if pid.strip().isdigit() and path.strip().lower().startswith(prefix):
+            pids.append(int(pid))
+    return pids
+
+
+def check_uninstall_closes_running_app(setup, root, silent):
+    """A silent uninstall must end the running GUI and --mcp processes of {app} (but not a copy elsewhere), remove
+    every program file and keep data, backups and logs (docs/qa/UNINSTALL-RUNNING-APP.md)."""
+    install = root / "실행 중 제거 폴더"
+    profile = root / "실행 중 제거 사용자"
+    profile.mkdir()
+    subprocess.run([setup, *silent, "/SP-", f"/DIR={install}"], check=True, timeout=180)
+    other = root / "다른 위치 복사본"
+    shutil.copytree(install, other, ignore=shutil.ignore_patterns("unins*"))
+    env = dict(os.environ, LOCALAPPDATA=str(profile))
+    gui = mcp = bystander = None
+    try:
+        gui = subprocess.Popen([install / "ScheduleHelper.exe"], env=env, cwd=profile)
+        wait_for_window(gui, FIRST_RUN_TITLE)
+        mcp = subprocess.Popen([install / "ScheduleHelper.exe", "--mcp"], env=env, cwd=profile,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        bystander = subprocess.Popen([other / "ScheduleHelper.exe", "--mcp"], env=env, cwd=profile,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        deadline = time.monotonic() + 30
+        while len(running_from(install)) < 2 and time.monotonic() < deadline:
+            time.sleep(0.5)
+        assert len(running_from(install)) >= 2, "GUI and --mcp must both be running before the uninstall"
+        for folder in ("data", "backups", "logs"):
+            (install / folder).mkdir(exist_ok=True)
+        (install / "data" / "keep.txt").write_text("user data", encoding="utf-8")
+        subprocess.run([install / "unins000.exe", *silent], check=True, timeout=180)
+        assert running_from(install) == [], "uninstall left ScheduleHelper.exe running from the install folder"
+        assert bystander.poll() is None, "uninstall must not touch a ScheduleHelper.exe outside the install folder"
+        assert running_from(other), "the copy outside the install folder must still be running"
+        assert not (install / "ScheduleHelper.exe").exists(), "ScheduleHelper.exe was not removed"
+        assert not (install / "_internal").exists(), "_internal was not removed"
+        for folder in ("data", "backups", "logs"):
+            assert (install / folder).is_dir(), f"{folder} must survive the uninstall"
+        assert (install / "data" / "keep.txt").read_text(encoding="utf-8") == "user data"
+        print("Uninstall closed the running GUI and --mcp processes, removed program files and kept user data", flush=True)
+    finally:
+        for process in (gui, mcp, bystander):
+            if process is not None and process.poll() is None:
+                process.kill()
+            if process is not None:
+                process.wait(timeout=15)
+
+
 def main(release, previous):
     root = Path(tempfile.mkdtemp(prefix="ScheduleHelper 패키지 "))
     builder = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/test_documents.py"))["pdf"]
@@ -310,6 +368,7 @@ def main(release, previous):
         verify(install / "ScheduleHelper.exe", root / "설치 사용자", pdf)
     finally:
         subprocess.run([install / "unins000.exe", *silent], check=True, timeout=120)
+    check_uninstall_closes_running_app(release / "ScheduleHelper-Python-Setup.exe", root, silent)
     profile = root / "이전 사용자"
     legacy = profile / "ScheduleHelperSample" / "tasks.sqlite3"
     legacy.parent.mkdir(parents=True)

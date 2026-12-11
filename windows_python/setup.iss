@@ -59,10 +59,60 @@ begin
       '(data · backups · logs 폴더) 다시 같은 폴더에 설치하면 이어서 쓸 수 있고, 필요 없으면 이 폴더를 직접 지우세요.', mbInformation, MB_OK);
 end;
 
+// Uninstall does not use Restart Manager, so end every ScheduleHelper.exe that runs from {app} (GUI and --mcp server,
+// like CloseApplications=force does for setup). Processes are matched by full path, never by name alone, so a portable
+// copy elsewhere is untouched. Returns the number of matching processes found by the scan.
+function EndAppProcesses(KillThem: Boolean): Integer;
+var
+  Locator, Service, Items, Proc, PathValue: Variant;
+  Prefix, ExePath: String;
+  I, Count: Integer;
+begin
+  Result := 0;
+  Prefix := Lowercase(ExpandConstant('{app}')) + '\';
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Locator.ConnectServer('.', 'root\cimv2');
+    Items := Service.ExecQuery('SELECT * FROM Win32_Process WHERE Name = ''ScheduleHelper.exe''');
+    Count := Items.Count;
+    for I := 0 to Count - 1 do
+    begin
+      Proc := Items.ItemIndex(I);
+      PathValue := Proc.ExecutablePath;
+      if VarIsNull(PathValue) or VarIsEmpty(PathValue) then
+        Continue;
+      ExePath := PathValue;
+      ExePath := Lowercase(ExePath);
+      if Copy(ExePath, 1, Length(Prefix)) = Prefix then
+      begin
+        Result := Result + 1;
+        if KillThem then
+          Proc.Terminate();
+      end;
+    end;
+  except
+    Log('EndAppProcesses failed: ' + GetExceptionMessage);
+  end;
+end;
+
+procedure CloseRunningApp;
+var
+  Attempt: Integer;
+begin
+  for Attempt := 1 to 10 do
+  begin
+    if EndAppProcesses(True) = 0 then
+      Break;
+    Sleep(300);
+  end;
+  Sleep(300);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
+    CloseRunningApp;
     ClearOwnStartupValue('ScheduleHelper');
     ClearOwnStartupValue('ScheduleHelperSample');
   end;

@@ -195,6 +195,26 @@ class KoreanIslTests(unittest.TestCase):
                      "ErrorCloseApplications", "StatusClosingApplications", "StatusRestartingApplications"):
             self.assertIn(name, messages)
 
+    def test_uninstall_ends_running_app_from_install_folder(self):
+        iss = (ROOT / "windows_python" / "setup.iss").read_text(encoding="utf-8-sig")
+        code = iss[iss.index("[Code]"):]
+        # WMI scan of Win32_Process, matched by full path under {app} (never by name alone), then Terminate.
+        self.assertIn("WbemScripting.SWbemLocator", code)
+        self.assertIn("Win32_Process", code)
+        self.assertIn("ExecutablePath", code)
+        self.assertIn("ExpandConstant('{app}')", code)
+        self.assertIn("Proc.Terminate()", code)
+        self.assertIn("Copy(ExePath, 1, Length(Prefix)) = Prefix", code)
+        self.assertIn("Prefix := Lowercase(ExpandConstant('{app}')) + '\\';", code)
+        # Called at the start of the uninstall step, before files are deleted, and not only when not silent.
+        step = code[code.index("procedure CurUninstallStepChanged("):]
+        self.assertRegex(step, r"if CurUninstallStep = usUninstall then\s+begin\s+CloseRunningApp;")
+        self.assertIn("Sleep(", code)
+        # --mcp-unregister still runs from {app}; the mutex stays out and user data folders stay.
+        self.assertIn('Parameters: "--mcp-unregister"', iss)
+        self.assertNotRegex(iss, r"(?m)^AppMutex=")
+        self.assertNotIn("[UninstallDelete]", iss)
+
 
 if __name__ == "__main__":
     unittest.main()
