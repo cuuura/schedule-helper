@@ -2,3 +2,6 @@ __pycache__/
 *.py[cod]
 *.sqlite3
 *.sqlite3-*
+
+# Local edition marker (written only by the Chorong build)
+schedule_helper/assets/edition.txt

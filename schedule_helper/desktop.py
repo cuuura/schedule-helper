@@ -24,6 +24,7 @@ from .desktop_store import DesktopStore
 from .display_text import day_label, schedule_date, schedule_with_relative
 from .desktop_timing import decorate_tasks, holiday_labels, read_workday_calendar
 from .agent_notice import ResultNotice
+from . import qt_splash
 from .qt_common import button, chevron_icon, fit_window_to_screen, heading, magnifier_icon
 from .qt_input import QuickInput
 from .qt_navigation import NAVIGATION_STYLE, NavigationBar
@@ -2374,7 +2375,8 @@ def _ask_import_previous(offer):
     accept = ask.addButton("가져오기", QMessageBox.AcceptRole)
     ask.addButton("이대로 쓰기", QMessageBox.RejectRole)
     ask.setDefaultButton(accept)
-    ask.exec()
+    with qt_splash.suspended():
+        ask.exec()
     answer = ask.clickedButton() == accept
     profile_move.log("import-offer", "ok", "accepted" if answer else "declined")
     return answer
@@ -2425,7 +2427,8 @@ def _open_workspace_database(explicit, snapshot):
             versions = notice.addButton("이전 버전 목록 열기", QMessageBox.ActionRole)
             notice.addButton(QMessageBox.Close)
             notice.setDefaultButton(use_default or QMessageBox.Close)
-            notice.exec()
+            with qt_splash.suspended():
+                notice.exec()
             if notice.clickedButton() == versions:
                 QDesktopServices.openUrl(QUrl(RELEASES))
             elif use_default is not None and notice.clickedButton() == use_default:
@@ -2477,6 +2480,13 @@ def install_tray(window, app):
 
 
 def main(argv=None):
+    try:
+        return _run(argv)
+    finally:
+        qt_splash.dispose()  # an early return or an exception must not leave the loading window behind
+
+
+def _run(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path)
     parser.add_argument("--dashboard",action="store_true")
@@ -2497,6 +2507,7 @@ def main(argv=None):
         instance = instance_name(args.db, default_path())
         if notify_existing(instance):
             return 0  # this profile is already running (maybe only in the tray): its window comes to the front
+        qt_splash.start()
     abnormal_exit = None
     if not args.snapshot and crash_log.is_installed():
         abnormal_exit = crash_log.begin_session()  # session.json "running"; the previous one still "running" with a dead pid = crash
@@ -2509,12 +2520,14 @@ def main(argv=None):
         seed_dark_host(app)
     apply_theme(app)
     from .qt_overlay import OverlayController
+    qt_splash.step("업무 목록을 불러오는 중…")
     with _open_workspace_database(args.db, args.snapshot) as opened:
         if opened is None:
             return 2
         selected, store = opened
         window = Workspace(store, adopt_restored=selected.adopt)
         window.workspace_reset_completed.connect(app.quit)
+        qt_splash.step("패널과 알림을 켜는 중…")
         from .qt_voice import VoiceInputController
         window.voice = VoiceInputController(window.open_input,window)
         window.attach_overlay(OverlayController(window.open_dashboard, window.open_quick_entry, window.complete, settings=store,
@@ -2537,14 +2550,15 @@ def main(argv=None):
                              name="mcp-repair", daemon=True).start()  # keeps AI app entries pointing at this exe; never delays startup
         tray = install_tray(window, app)
         app.setQuitOnLastWindowClosed(False)
+        qt_splash.finish()
         if instance is not None:
             from .single_instance import InstanceServer
 
             window.instance_server = InstanceServer(instance, window.open_dashboard, window, refresh=window.refresh)
             app.aboutToQuit.connect(window.instance_server.close)  # a quitting app must not accept (and swallow) a new launch
             if selected.notice:
-                QTimer.singleShot(0, lambda: QMessageBox.information(window if window.isVisible() else None,
-                                                                    "복원 결과", selected.notice))
+                qt_splash.when_closed(lambda: QMessageBox.information(window if window.isVisible() else None,
+                                                                      "복원 결과", selected.notice))
         if args.dashboard or not tray.isSystemTrayAvailable():
             window.show()
         if args.snapshot:
@@ -2628,7 +2642,7 @@ def main(argv=None):
         if not args.snapshot and args.db is None:
             from .onboarding import setup_needed
             if setup_needed(store):
-                QTimer.singleShot(0, window.open_setup)
+                qt_splash.when_closed(window.open_setup)
         result = app.exec()
         if getattr(window,"voice",None):
             window.voice.close()

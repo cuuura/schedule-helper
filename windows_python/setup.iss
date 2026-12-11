@@ -1,4 +1,16 @@
-﻿[Setup]
+﻿; Edition is chosen at build time: ISCC /DEdition=Chorong builds the Chorong Edition from dist-chorong. Same AppId,
+; install folder and data folders, so installing one edition over the other only switches the startup window look.
+#ifndef Edition
+#define Edition ""
+#endif
+#if Edition == ""
+#define SetupName "ScheduleHelper-Python-Setup"
+#define DistDir "dist"
+#else
+#define SetupName "ScheduleHelper-Python-Setup-" + Edition
+#define DistDir "dist-" + LowerCase(Edition)
+#endif
+[Setup]
 AppId={{65966A63-A51F-479C-80A3-FE004E6D025F}
 AppName=ScheduleHelper Python
 SetupIconFile=..\schedule_helper\assets\calendar.ico
@@ -9,7 +21,7 @@ DefaultGroupName=ScheduleHelper Python
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputBaseFilename=ScheduleHelper-Python-Setup
+OutputBaseFilename={#SetupName}
 OutputDir=..\release
 Compression=lzma2
 SolidCompression=yes
@@ -22,7 +34,7 @@ RestartApplications=no
 Name: "korean"; MessagesFile: "Korean.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 [Files]
-Source: "..\dist\ScheduleHelper\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\{#DistDir}\ScheduleHelper\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Dirs]
 ; User data lives beside the exe (data = work DB and originals, backups, logs). Inno removes only files it installed and
 ; never a folder marked uninsneveruninstall, so an uninstall or an upgrade keeps all three. Do not add uninstall-delete

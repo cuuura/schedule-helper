@@ -89,6 +89,43 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Compress-Archive -Path dist/ScheduleHelper -DestinationPath release/ScheduleHelper-Python-Portable.zip
           Compress-Archive -Path examples/field-quality/*,FIELD_QUALITY.md -DestinationPath release/ScheduleHelper-Quality-Notices.zip
+      - name: Build the Chorong Edition (same code, different startup window)
+        run: |
+          $marker = 'schedule_helper/assets/edition.txt'
+          try {
+            Set-Content -Path $marker -Value 'chorong' -Encoding ascii -NoNewline
+            $qtTranslations = python -c "from PySide6.QtCore import QLibraryInfo; print(QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath))"
+            python -m PyInstaller --noconfirm --clean --onedir --windowed --name ScheduleHelper --distpath dist-chorong --workpath build-chorong --icon schedule_helper/assets/calendar.ico --add-data "schedule_helper/assets/calendar.ico:schedule_helper/assets" --add-data "schedule_helper/assets/edition.txt:schedule_helper/assets" --add-data "${qtTranslations}/qtbase_ko.qm:PySide6/translations" --collect-data pypdf --copy-metadata PySide6-Essentials --copy-metadata shiboken6 schedule_helper_app.py
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -Force $marker -ErrorAction SilentlyContinue
+          }
+          $licenses = 'dist-chorong/ScheduleHelper/licenses'
+          New-Item -ItemType Directory -Force $licenses | Out-Null
+          python -m windows_python.licenses $licenses
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc /DEdition=Chorong windows_python/setup.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -Path dist-chorong/ScheduleHelper -DestinationPath release/ScheduleHelper-Python-Portable-Chorong.zip
+          if (Test-Path $marker) { throw 'edition.txt leaked into the source tree' }
+      - name: Verify the edition marker is only in the Chorong bundle
+        run: |
+          $standard = 'dist/ScheduleHelper/_internal/schedule_helper/assets/edition.txt'
+          $chorong = 'dist-chorong/ScheduleHelper/_internal/schedule_helper/assets/edition.txt'
+          if (Test-Path $standard) { throw 'Standard bundle contains edition.txt' }
+          if (-not (Test-Path $chorong)) { throw 'Chorong bundle is missing edition.txt' }
+          if ((Get-Content -Raw $chorong).Trim() -ne 'chorong') { throw 'Chorong edition.txt has the wrong content' }
+          foreach ($name in 'ScheduleHelper-Python-Setup-Chorong.exe', 'ScheduleHelper-Python-Portable-Chorong.zip') {
+            if (-not (Test-Path "release/$name")) { throw "Missing release/$name" }
+          }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          foreach ($case in @(@('ScheduleHelper-Python-Portable.zip', $false), @('ScheduleHelper-Python-Portable-Chorong.zip', $true))) {
+            $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "release/$($case[0])"))
+            $found = @($zip.Entries | Where-Object { $_.FullName -like '*schedule_helper/assets/edition.txt' }).Count -gt 0
+            $zip.Dispose()
+            if ($found -ne $case[1]) { throw "Unexpected edition.txt state in $($case[0])" }
+          }
       - name: Exercise the packaged desktop with Windows UI Automation
         id: packaged_ui
         continue-on-error: true
@@ -157,6 +194,8 @@ jobs:
           $assets = @(
             'release/ScheduleHelper-Python-Setup.exe'
             'release/ScheduleHelper-Python-Portable.zip'
+            'release/ScheduleHelper-Python-Setup-Chorong.exe'
+            'release/ScheduleHelper-Python-Portable-Chorong.zip'
             'release/ScheduleHelper-Voice-Signed.zip'
           )
           gh release upload $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --clobber

@@ -389,6 +389,7 @@ function Start-Application([string]$Database) {
     }
     # The packaged app keeps data\, backups\ and logs\ beside its exe; keep the isolated profile out of dist\.
     $options.EnvironmentVariables['SCHEDULEHELPER_HOME'] = $appHome
+    $options.EnvironmentVariables['SCHEDULEHELPER_NO_SPLASH'] = '1'  # the loading window is not what this smoke drives
     $script:child = [Diagnostics.Process]::Start($options)
     Write-Host "Started packaged EXE (PID $($script:child.Id))"
 }
