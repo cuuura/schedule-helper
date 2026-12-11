@@ -183,7 +183,7 @@ class SettingsCategoryTests(unittest.TestCase):
                          ["prefs.hotkey", "prefs.quickHotkey"])
         # Three presets with their effect text are the first card of 일반 (no "AI가 바꿀 때" any more).
         presets = {radio.property("presetKey") for radio in window.findChildren(QAbstractButton, "preferenceOption")}
-        self.assertEqual(presets, {"notificationMode", "panelPlacement", "panelContent"})
+        self.assertEqual(presets, {"notificationMode", "panelPlacement", "panelEdgeRest", "panelContent"})
         for removed in ("ai.claudeCheck", "ai.codexCheck", "ai.useClaude", "ai.useCodex", "ai.diagnosticTools",
                         "ai.autoUndo", "ai.ocrGuide"):
             self.assertEqual(window.findChildren(QWidget, removed), [], removed)

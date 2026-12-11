@@ -29,7 +29,11 @@ class GeneralPreferencesTests(unittest.TestCase):
             panel.resize(650, 600)
             panel.show()
             app.processEvents()
-            radios = panel.findChildren(QRadioButton, "preferenceOption")  # the 표시할 화면 radios sit in a folded section
+            everything = panel.findChildren(QRadioButton, "preferenceOption")  # the 표시할 화면 radios sit in a folded section
+            rest = [option for option in everything if option.property("presetKey") == "panelEdgeRest"]
+            self.assertEqual(len(rest), 2)  # 평소 상태 exists, but shows only for 가장자리로 비키기 (default: 화면 위에 띄우기)
+            self.assertFalse(any(option.isVisible() for option in rest))
+            radios = [option for option in everything if option not in rest]
             self.assertEqual(len(radios), 11)
             self.assertTrue(all(option.isVisible() for option in radios))
             self.assertEqual(sum(option.isChecked() for option in radios), 3)

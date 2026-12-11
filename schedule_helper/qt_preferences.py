@@ -31,7 +31,7 @@ from .desktop_timing import (
     reminder_stages, stored_setting_problems,
 )
 from .korean_holidays import KOREAN_HOLIDAYS
-from .overlay_placement import (ANCHOR_LABELS, PLACEMENT_EFFECTS, DEFAULT_HOTKEY, DEFAULT_QUICK_HOTKEY, FILTERS, FILTER_EFFECTS,
+from .overlay_placement import (ANCHOR_LABELS, EDGE_REST_EFFECTS, EDGE_REST_LABELS, EDGE_RESTS, PLACEMENT_EFFECTS, DEFAULT_HOTKEY, DEFAULT_QUICK_HOTKEY, FILTERS, FILTER_EFFECTS,
                                 HEIGHT_LABELS, hotkey_rule_problem, HEIGHT_STEPS, PLACEMENTS,
                                 POSITION_KEYS, SCREEN_RULE_LABELS, SCREEN_RULES, SIZE_KEYS, WIDTH_LABELS, WIDTH_STEPS,
                                 MonitorRef, OverlaySettings, ScreenInfo, anchor_values, find_monitor, hotkey_text,
@@ -58,7 +58,8 @@ _WORK_END_HINT = ("비워 두면 ‘설정 안 함’입니다. 날짜만 있는
 _LOGIN = "startup.login"
 _OVERLAY_FIELDS = {"placement": "overlay_placement", "content": "overlay_content",
                    "hotkey": "overlay_hotkey", "quick_hotkey": "overlay_quick_hotkey", "hover_transparency": "overlay_hover_transparency",
-                   "preparation_limit": "overlay_preparation_limit"}
+                   "preparation_limit": "overlay_preparation_limit",
+                   "edge_rest": "overlay_edge_rest"}
 _SIZE_STORAGE = {"heightStep": "overlay_height", "widthStep": "overlay_width"}
 _STYLE = """
 QLabel#presetTitle {color:#263f5b;font-weight:700;}
@@ -566,6 +567,8 @@ class PreferencesPanel(QWidget):
             ("notification_mode", "알림 강도", None, notification_mode(store), MODE_LABELS[1]),
             ("overlay_placement", "패널 표시 방식", None, PLACEMENTS[current_overlay.placement],
              PLACEMENTS[default_overlay.placement]),
+            ("overlay_edge_rest", "가장자리로 비키기 평소 상태", None, EDGE_REST_LABELS[EDGE_RESTS.index(current_overlay.edge_rest)],
+             EDGE_REST_LABELS[EDGE_RESTS.index(default_overlay.edge_rest)]),
             ("overlay_content", "패널에 표시할 업무", None, FILTERS[current_overlay.content], FILTERS[default_overlay.content]),
             ("notification_grouping", "여러 업무 알림 방식", None,
              grouping.get(store.get_setting("notification_grouping", "mixed"), "혼합"), "혼합"),
@@ -1061,11 +1064,13 @@ class PreferencesPanel(QWidget):
         form.setContentsMargins(9, 7, 9, 5)
         form.setSpacing(5)
 
-        def option(key, label, labels, read, write, effects=()):
+        def option(key, label, labels, read, write, effects=(), gate=None):
+            """``gate``: the option is shown and enabled only while it returns True (re-checked on every load)."""
             caption = QLabel(label)
             caption.setObjectName("presetTitle")
             form.addWidget(caption)
             row = QWidget()
+            row.setObjectName(key)
             row.setAccessibleName(label)
             choices = QHBoxLayout(row)
             choices.setContentsMargins(0, 0, 0, 0)
@@ -1091,13 +1096,23 @@ class PreferencesPanel(QWidget):
                 hint.setObjectName("presetHint")
                 hint.setWordWrap(True)
                 form.addWidget(hint)
-            form.addWidget(self._error_line(key))
+            error_line = self._error_line(key)
+            form.addWidget(error_line)
 
             def load(force=False):
                 index = read()
                 buttons.button(index).setChecked(True)
                 if hint is not None:
                     hint.setText(effects[index])
+                if gate is not None:
+                    on = bool(gate())
+                    for part in (caption, row, hint):
+                        if part is not None:
+                            part.setVisible(on)
+                    for field in buttons.buttons():
+                        field.setEnabled(on)
+                    if not on:
+                        error_line.hide()
 
             def set_index(index):
                 if index != read():
@@ -1122,6 +1137,10 @@ class PreferencesPanel(QWidget):
                lambda index: self._commit("notificationMode", "알림 강도", {"notification_mode": str(index)}),
                _ALERT_EFFECTS)
         overlay_option("placement", "패널 표시 방식", "panelPlacement", PLACEMENTS, PLACEMENT_EFFECTS)
+        option("panelEdgeRest", "평소 상태", EDGE_REST_LABELS,
+               lambda: EDGE_RESTS.index(OverlaySettings.read(self.store).edge_rest),
+               lambda index: self._commit("panelEdgeRest", "평소 상태", {_OVERLAY_FIELDS["edge_rest"]: EDGE_RESTS[index]}),
+               EDGE_REST_EFFECTS, gate=lambda: OverlaySettings.read(self.store).placement == 1)
         overlay_option("content", "패널에 표시할 업무", "panelContent", FILTERS, FILTER_EFFECTS)
         layout.addWidget(group)
 

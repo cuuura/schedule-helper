@@ -1214,6 +1214,146 @@ def resize_probe(root: Path, mode: str) -> dict:
             print(f"WARNING work area not restored: {baseline} -> {native.work_area()}", flush=True)
 
 
+def edge_rest_probe(root: Path) -> dict:
+    """Phase "edge-rest": 가장자리로 비키기 with 평소 상태 · 숨겨 두기, driven by the real mouse (SendInput).
+
+    A text window made by this phase keeps the foreground throughout. The panel starts hidden (arrow handle only);
+    the pointer resting on the handle for 1 s changes nothing; a real click on the handle opens the panel without
+    activating it; moving onto the panel and then far away closes it after the delay; a real click on the test window
+    (far from the panel) closes it; the header's 패널 숨기기 button closes it. Single monitor only."""
+    if sys.platform != "win32":
+        raise RuntimeError("The edge-rest phase needs Windows.")
+    root.mkdir(parents=True, exist_ok=True)
+    app = QApplication([sys.argv[0]])
+    app.setQuitOnLastWindowClosed(False)
+    if app.platformName() != "windows":
+        raise RuntimeError("The edge-rest phase needs the Qt Windows platform.")
+    native = _Native(app)
+    user = native.user
+    losses, escapes = [], []
+    editor = QWidget(None, Qt.WindowType.Window)
+    editor.setWindowTitle("ScheduleHelper edge rest test text window")
+    line = QLineEdit()
+    line.setText("한글 입력 중")
+    QVBoxLayout(editor).addWidget(line)
+    recorder = _Recorder(losses, escapes)
+    editor.installEventFilter(recorder)
+    line.installEventFilter(recorder)
+    from schedule_helper.desktop_store import DesktopStore
+    store = DesktopStore(Path(tempfile.mkdtemp(prefix="schedule-edge-rest-")) / "edge-rest.db")  # throwaway settings
+    store.set_setting("overlay_placement", "1")
+    store.set_setting("overlay_edge_rest", "hidden")
+    store.set_setting("overlay_anchor", "top-right")
+    overlay = OverlayController(lambda: None, lambda: None, lambda _: None, settings=store)
+    original_foreground = int(user.GetForegroundWindow() or 0)
+    original_identity = overlay._windows.identity(original_foreground) if original_foreground else None
+    original_pointer = wintypes.POINT()
+    user.GetCursorPos(ctypes.byref(original_pointer))
+    result: dict = {}
+    try:
+        work = app.primaryScreen().availableGeometry()
+        editor.setGeometry(work.x() + 60, work.y() + 300, 420, 120)
+        editor.show()
+        native.pump(0.3)
+        box = native.rect(int(editor.winId()))
+        editor_centre = ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+        native.move_to(*editor_centre)
+        native.pump(0.1)
+        native.send(native.mouse(0x0002), native.mouse(0x0004))
+        editor_hwnd = int(editor.winId())
+        native.until(lambda: native.foreground() == editor_hwnd and line.hasFocus(), "text window did not get focus")
+        losses.clear()
+        overlay.update([{"id": 1, "title": "평소 숨김 테스트", "due": "2030-01-01", "status": "할 일"}])
+        overlay.show()
+        native.pump(0.5)
+
+        def hidden_state():
+            return (not overlay.header.isVisible() and not overlay.body.isVisible()
+                    and overlay._edge_handle is not None and overlay._edge_handle.isVisible())
+
+        def open_state():
+            return overlay.header.isVisible() and overlay.body.isVisible()
+
+        def steady(label):
+            if native.foreground() != editor_hwnd or losses:
+                raise AssertionError(f"{label}: focus left the text window (foreground {native.foreground()}, losses {losses})")
+            if not line.hasFocus() or app.activeWindow() is not editor:
+                raise AssertionError(f"{label}: the text field lost keyboard focus")
+
+        def centre_of(hwnd):
+            rect = native.rect(hwnd)
+            return (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+
+        def point_in_header(widget):
+            """Physical screen point of ``widget`` (a child of the header), scaled like the header window."""
+            header = native.rect(overlay._hotkey_window)
+            local = widget.mapTo(overlay.header, widget.rect().center())
+            return (header[0] + round(local.x() * (header[2] - header[0]) / overlay.header.width()),
+                    header[1] + round(local.y() * (header[3] - header[1]) / overlay.header.height()))
+
+        def click_handle_open(label):
+            native.move_to(*centre_of(int(overlay._edge_handle.winId())))
+            native.pump(0.2)
+            native.send(native.mouse(0x0002), native.mouse(0x0004))
+            native.until(open_state, f"{label}: a click on the arrow handle did not open the panel")
+            native.pump(0.2)
+            steady(label)
+
+        native.until(hidden_state, "the panel did not start hidden with only the arrow handle")
+        steady("start")
+        # 1. Resting on the handle for a second: it only highlights.
+        native.move_to(*centre_of(int(overlay._edge_handle.winId())))
+        native.pump(1.0)
+        if not hidden_state():
+            raise AssertionError("resting the pointer on the arrow handle opened the panel")
+        steady("rest on handle")
+        result["rest_on_handle_stays_hidden"] = True
+        # 2. A real click opens; the foreground and the text field's focus stay.
+        click_handle_open("click handle")
+        result["click_opens"] = True
+        # 3. Onto the panel, then far away: closed after the delay.
+        native.move_to(*point_in_header(overlay._heading))
+        native.pump(0.6)
+        if not open_state():
+            raise AssertionError("the opened panel closed under the pointer")
+        native.move_to(editor_centre[0], editor_centre[1] + 200)
+        native.until(hidden_state, "the pointer far from the opened panel did not close it", seconds=3)
+        steady("far away closes")
+        result["leave_closes"] = True
+        # 4. A real left click on the test window, far from the panel, closes it.
+        click_handle_open("reopen for outside click")
+        native.move_to(*editor_centre)
+        native.pump(0.1)
+        native.send(native.mouse(0x0002), native.mouse(0x0004))
+        native.until(hidden_state, "a click on the test window did not close the opened panel", seconds=3)
+        steady("outside click closes")
+        result["outside_click_closes"] = True
+        # 5. The header's 패널 숨기기 button.
+        click_handle_open("reopen for the collapse button")
+        collapse = overlay._collapse
+        if not collapse.isVisibleTo(overlay.header) or collapse.accessibleName() != "패널 숨기기":
+            raise AssertionError("the header has no 패널 숨기기 button")
+        native.move_to(*point_in_header(collapse))
+        native.pump(0.2)
+        native.send(native.mouse(0x0002), native.mouse(0x0004))
+        native.until(hidden_state, "the 패널 숨기기 button did not close the panel", seconds=3)
+        steady("collapse button closes")
+        result["collapse_button_closes"] = True
+        if losses:
+            raise AssertionError(f"the text window lost focus {len(losses)} times")
+        result.update({"foreground_unchanged": True, "focus_losses_in_text_window": len(losses),
+                       "not_run": ["multi-monitor", "mixed DPI", "RDP"]})
+        print("PASS Windows 숨겨 두기 opens by click only, closes by leaving, outside click and the collapse button, "
+              "and never takes the foreground", flush=True)
+        return result
+    finally:
+        overlay.close()
+        editor.close()
+        store.close()
+        user.SetCursorPos(original_pointer.x, original_pointer.y)
+        overlay._windows.restore(original_foreground, original_identity)
+
+
 def main(root: Path) -> None:
     evidence = _probe(root)
     # A dashboard owns additional top-level Qt windows. Its destruction must
@@ -1239,6 +1379,11 @@ def main(root: Path) -> None:
             evidence[phase] = json.loads((path / f"{phase}-result.json").read_text(encoding="utf-8"))
             for image in path.glob("*-drag-*.png"):
                 (root / image.name).write_bytes(image.read_bytes())
+    with tempfile.TemporaryDirectory(prefix="schedule-placement-edge-rest-") as isolated:
+        path = Path(isolated).resolve()
+        subprocess.run([sys.executable, "-m", "windows_python.placement_smoke", "--edge-rest", str(path)],
+                       check=True, timeout=120)
+        evidence["edge-rest"] = json.loads((path / "edge-rest-result.json").read_text(encoding="utf-8"))
     for phase in ("resize-floating", "resize-appbar", "resize-edge"):
         with tempfile.TemporaryDirectory(prefix=f"schedule-placement-{phase}-") as isolated:
             path = Path(isolated).resolve()
@@ -1268,6 +1413,11 @@ if __name__ == "__main__":
         phase = sys.argv[1][2:]
         result = mode_drag_probe(root, phase.split("-")[0])
         (root / f"{phase}-result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        sys.exit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--edge-rest":
+        root = Path(sys.argv[2]).resolve()
+        result = edge_rest_probe(root)
+        (root / "edge-rest-result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         sys.exit(0)
     if len(sys.argv) == 3 and sys.argv[1] in ("--resize-floating", "--resize-appbar", "--resize-edge"):
         root = Path(sys.argv[2]).resolve()

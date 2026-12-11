@@ -14,8 +14,12 @@ DEFAULT_HOTKEY = 0x00060048  # Windows Forms Ctrl+Alt+H.
 DEFAULT_QUICK_HOTKEY = 0x00020020  # Windows Forms Ctrl+Space.
 PLACEMENTS = ("화면 위에 띄우기", "가장자리로 비키기", "자리 확보")
 PLACEMENT_EFFECTS = ("항상 펼쳐 두고, 마우스를 올리면 반투명해집니다.",
-                     "평소에는 펼쳐 두고, 마우스를 올리면 화면 밖으로 숨습니다. 가장자리의 화살표를 누르거나 가리키면 다시 펼쳐집니다.",
+                     "화면 가장자리에 붙여 둡니다. 마우스를 올리거나 평소 상태에 따라 화면 밖으로 숨고, 가장자리의 화살표로 다시 펼칩니다.",
                      "Windows 작업 영역을 줄여 패널 자리를 확보합니다.")
+EDGE_RESTS = ("open", "hidden")  # 가장자리로 비키기: 평소 상태 (펼쳐 두기 / 숨겨 두기)
+EDGE_REST_LABELS = ("펼쳐 두기", "숨겨 두기")
+EDGE_REST_EFFECTS = ("평소에는 펼쳐 두고, 마우스를 올리면 화면 밖으로 숨습니다.",
+                     "평소에는 화면 밖에 숨겨 두고, 가장자리의 화살표를 눌러야 펼쳐집니다.")
 FILTERS = ("마감만", "전체", "우선순위", "혼합")
 FILTER_EFFECTS = ("마감일이 있는 업무를 모두 보입니다. 임박·초과 업무가 먼저, 그다음 마감 순입니다.",
                   "미완료 업무를 모두 보입니다.",
@@ -225,6 +229,7 @@ class OverlaySettings:
     height_step: str = "auto"
     width_step: str = "default"
     custom_sizes: tuple[tuple[str, int, int], ...] = ()  # (monitor name, width, body height) set by dragging an edge
+    edge_rest: str = "open"  # 가장자리로 비키기: "open" (펼쳐 두기) or "hidden" (숨겨 두기); not part of position_key
 
     def custom_size(self, name: str | None) -> tuple[int, int] | None:
         return next(((width, height) for item, width, height in self.custom_sizes if item == name), None)
@@ -234,6 +239,8 @@ class OverlaySettings:
         anchor = self.anchor if self.anchor in ANCHORS else f"top-{side}"
         object.__setattr__(self, "anchor", anchor)
         object.__setattr__(self, "side", anchor.rsplit("-", 1)[1])
+        if self.edge_rest not in EDGE_RESTS:
+            object.__setattr__(self, "edge_rest", "open")
         if self.height_step not in HEIGHT_STEPS:
             object.__setattr__(self, "height_step", "auto")
         if self.width_step not in WIDTH_STEPS:
@@ -273,7 +280,8 @@ class OverlaySettings:
                    return_original=store.get_setting("overlay_return_original", "1") != "0",
                    height_step=store.get_setting("overlay_height", "auto"),
                    width_step=store.get_setting("overlay_width", "default"),
-                   custom_sizes=decode_custom_sizes(store.get_setting(CUSTOM_SIZE_KEY)))
+                   custom_sizes=decode_custom_sizes(store.get_setting(CUSTOM_SIZE_KEY)),
+                   edge_rest=store.get_setting("overlay_edge_rest", "open"))
 
     @property
     def position_key(self) -> tuple:

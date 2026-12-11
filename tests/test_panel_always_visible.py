@@ -516,8 +516,8 @@ class AlwaysVisiblePanelTests(unittest.TestCase):
 
     def test_eh10_the_description_and_the_names(self):
         self.assertEqual(PLACEMENTS, ("화면 위에 띄우기", "가장자리로 비키기", "자리 확보"))
-        self.assertEqual(PLACEMENT_EFFECTS[1], "평소에는 펼쳐 두고, 마우스를 올리면 화면 밖으로 숨습니다. "
-                                               "가장자리의 화살표를 누르거나 가리키면 다시 펼쳐집니다.")
+        self.assertEqual(PLACEMENT_EFFECTS[1], "화면 가장자리에 붙여 둡니다. 마우스를 올리거나 평소 상태에 따라 화면 밖으로 숨고, "
+                                               "가장자리의 화살표로 다시 펼칩니다.")
 
     def test_pv07_mode_names(self):
         self.assertEqual(PLACEMENTS, ("화면 위에 띄우기", "가장자리로 비키기", "자리 확보"))
