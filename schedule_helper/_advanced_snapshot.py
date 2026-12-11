@@ -102,7 +102,8 @@ def check_advanced(general, panel):
 
 
 def check_general(panel):
-    options = panel.findChildren(QRadioButton, "preferenceOption")
+    # 평소 상태 appears only with 가장자리로 비키기; the default (화면 위에 띄우기) shows the other three groups.
+    options = [option for option in panel.findChildren(QRadioButton, "preferenceOption") if option.isVisibleTo(panel)]
     selected = [option for option in options if option.isChecked()]
     if len(options) != 11 or len(selected) != 3 or len({option.property("preset") for option in selected}) != 3:
         raise RuntimeError("General settings did not render three selected presets in distinct groups")
