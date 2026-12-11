@@ -1,5 +1,6 @@
 """VW-03/04/05/06/13/14/17: calendar (docs/qa/VIEWS-FIXES.md)."""
 from views_support import *  # noqa: F401,F403
+from PySide6.QtGui import QColor
 
 
 
@@ -152,6 +153,53 @@ class CalendarTests(QtBase):
             self.assertIn("기간 중", [k for k, _, _ in cells[day].events], day)
         window.day(date(2026, 12, 31))
         self.assertTrue(any("기간 업무" in self.row_text(i) for i in self.rows(window)))
+
+
+class TodayFrameTests(QtBase):
+    """User ask 2026-12-11: today's calendar cell gets a border so it stands out; selection stays visible inside it."""
+
+    def _image(self, cell):
+        cell.resize(120, 80)
+        return cell.grab().toImage()
+
+    def test_today_cell_has_an_accent_frame(self):
+        from schedule_helper.qt_board import _ACCENT, TODAY_BORDER
+        today = date(2026, 12, 7)
+        current = CalendarDay(today, [], current=True, selected=False, outside=False, overdue={})
+        other = CalendarDay(date(2026, 12, 8), [], current=False, selected=False, outside=False, overdue={}, today=today)
+        accent = QColor(_ACCENT).rgb()
+        image = self._image(current)
+        for x, y in ((0, 40), (TODAY_BORDER - 1, 40), (60, 0), (60, 79), (119, 40)):
+            self.assertEqual(image.pixel(x, y), accent, (x, y))
+        self.assertNotEqual(image.pixel(TODAY_BORDER + 1, 60), accent)
+        image = self._image(other)
+        for x, y in ((0, 40), (60, 0)):
+            self.assertNotEqual(image.pixel(x, y), accent, (x, y))
+
+    def test_selected_today_keeps_the_frame_clear_of_its_text(self):
+        from schedule_helper.qt_board import _ACCENT, TODAY_BORDER
+        plain = self._image(CalendarDay(date(2026, 12, 7), [], current=True, selected=False, outside=False, overdue={}))
+        chosen = self._image(CalendarDay(date(2026, 12, 7), [], current=True, selected=True, outside=False, overdue={}))
+        self.assertEqual(plain, chosen)  # no second ring over the date number and the 오늘 label
+        self.assertEqual(chosen.pixel(0, 40), QColor(_ACCENT).rgb())
+
+    def test_focused_today_shows_a_dotted_line_on_the_frame(self):
+        from schedule_helper.qt_board import TODAY_BORDER
+        cell = CalendarDay(date(2026, 12, 7), [], current=True, selected=True, outside=False, overdue={})
+        cell.resize(120, 80)
+        cell.show()
+        cell.setFocus()
+        self.app.processEvents()
+        if not cell.hasFocus():
+            self.skipTest("offscreen platform did not give focus")
+        image = cell.grab().toImage()
+        self.assertIn(QColor("#FFFFFF").rgb(), {image.pixel(x, 1) for x in range(10, 110)})
+
+    def test_workspace_frames_only_today(self):
+        window = self.workspace()
+        window.navigate("달력")
+        framed = [day for day, cell in self.cells(window).items() if cell.current]
+        self.assertEqual(framed, [date(2026, 12, 7)])
 
 
 class WeekTitleTests(QtBase):
