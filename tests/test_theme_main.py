@@ -163,7 +163,7 @@ class ThemeMainTests(unittest.TestCase):
         self.theme.select("forest", sparkle=True)
         self.assertFalse(layer._timer.isActive())
         self.theme.select("chorong")
-        self.assertTrue(layer._timer.isActive())
+        self.assertEqual(layer._timer.isActive(), animations_enabled())
         rail.hide()
         self.app.processEvents()
         self.assertFalse(layer._timer.isActive())
