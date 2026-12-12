@@ -195,9 +195,14 @@ class _RoleCard(QPushButton):
         self.setObjectName("setup.role." + role.id)
         self.setAccessibleName(f"{role.name}. {role.summary}")
         self.setMinimumHeight(86)
-        self.setStyleSheet("QPushButton{border:1.5px solid #d6dee8;border-radius:7px;background:#fff;text-align:left}"
-                           "QPushButton:hover{border-color:#8fa9c8}"
-                           "QPushButton:checked{border-color:#245a96;background:#e8f0fa}")
+        # The card's own sheet carries the height: the app sheet's QPushButton{min-height:18px} would otherwise squash
+        # the two lines inside (a widget's own sheet wins over the application sheet).
+        self.setStyleSheet("QPushButton{min-height:72px;padding:0;border:1.5px solid #d6dee8;border-radius:7px;"
+                           "background:#fff;text-align:left}"
+                           "QPushButton:hover{border-color:#8fa9c8;background:#fff}"
+                           "QPushButton:focus{border-color:#8fa9c8;background:#fff}"
+                           "QPushButton:checked,QPushButton:checked:focus,QPushButton:checked:hover"
+                           "{border-color:#245a96;background:#e8f0fa}")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(11, 8, 11, 8)
         layout.setSpacing(2)
@@ -405,6 +410,7 @@ class SetupWizard(QWizard):
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         area.setWidget(body)
         outer.addWidget(area)
+        page.area = area
         self.setPage(page_id, page)
         return page, layout
 
@@ -586,6 +592,8 @@ class SetupWizard(QWizard):
             return
         self.agent_slot.addWidget(self._agent_page)
         self.agent_button.setVisible(False)
+        # The connection screen scrolls by itself: a second scroll bar around it would only nest two bars.
+        self.page(PAGE_AGENT).area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
     def _build_import(self):
         page, layout = self._new_page(PAGE_IMPORT, "더 해 둘 수 있는 것 (선택)",

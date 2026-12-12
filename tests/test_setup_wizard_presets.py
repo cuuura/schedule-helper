@@ -360,5 +360,23 @@ class SetupWizardPresetTests(unittest.TestCase):
             write.assert_called_once_with(True)
 
 
+    def test_role_cards_keep_their_height_under_the_app_style_sheet(self):
+        # tpl-win11 field check: the app sheet's QPushButton{min-height:18px} squashed the cards to 32px tall.
+        from schedule_helper.desktop import STYLE, _arrow_style
+        previous = self.app.styleSheet()
+        self.addCleanup(self.app.setStyleSheet, previous)
+        self.app.setStyleSheet(_arrow_style(STYLE))
+        wizard = self.wizard(show=True)
+        wizard.next()
+        self.app.processEvents()
+        self.assertEqual(wizard.currentId(), PAGE_ROLE)
+        cards = [card for card in wizard.findChildren(onboarding._RoleCard)]
+        self.assertEqual(len(cards), 7)
+        for card in cards:
+            self.assertGreaterEqual(card.height(), 70, card.role.id)
+            for label in card.findChildren(__import__("PySide6.QtWidgets", fromlist=["QLabel"]).QLabel):
+                self.assertGreaterEqual(label.height(), label.fontMetrics().height(), (card.role.id, label.text()))
+
+
 if __name__ == "__main__":
     unittest.main()

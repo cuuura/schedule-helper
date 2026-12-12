@@ -96,7 +96,7 @@ PRESETS: tuple[RolePreset, ...] = (
                    _monthly_last("attendance_close", "출결 마감 확인", 2),
                    _academic("exam_prep", "지필평가 출제 준비", ("지필", "고사"), 21),
                    _academic("record_check", "학생부 점검", ("방학식", "종업"), 14))),
-    RolePreset("school_admin", "학교 행정실·교육공무직", "회계·지출, 시설·물품, 인사·복무를 다루는 학교 행정 담당",
+    RolePreset("school_admin", "학교 행정실·교육공무직", "회계·시설·복무를 맡는 학교 행정 담당",
                (("회계·지출", _GREEN), ("시설·물품", _AMBER), ("인사·복무·서무", _BLUE)), "18:00", 1, 0, True, (
                    _monthly_last("monthly_close", "월 회계 마감", 3),
                    _quarterly("supply_check", "물품 점검", 5),
