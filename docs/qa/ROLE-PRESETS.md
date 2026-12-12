@@ -104,4 +104,6 @@
 - `windows_python/packaged_ui_smoke.ps1`: 설치판 첫 실행을 새 7단계(대학 행정 선택)로 통과하도록 바꿈. Windows 실행 미검증.
 - 반복 규칙은 적용 순간 업무를 만들지 않는다(`add_repeat`의 `through`를 과거로 둠). 이후 회차는 앱의 정기 반복 처리에서 생긴다.
 - 학사 기준 반복은 일정일 + `academic_offset`(-N일, 달력일, 휴일이면 직전 근무일)로 저장한다.
-- 미검증: RP-12(tpl-win11 설치판 실기), 실제 Windows 자동 실행 등록, AI 연결 화면을 창 안에 넣었을 때의 실제 연결 흐름.
+- tpl-win11 실기(2026-12-13, 1378×763·100%, 포터블 빌드를 빈 폴더에서 첫 실행): RP-12 통과. 교사 → 출결 마감 확인 체크 → 시작하기 후 구분 3개·`show_academic=1`·`work_end=16:40`·`overlay_placement=1`·`setup_preset=teacher`·반복 규칙 1개·업무 0건, 대시보드 12/31에 반복 회차 표시, 재실행 시 설정 창 미표시. Windows 시험 6종 77건 통과, `packaged_ui_smoke.ps1` Capture·Reset 통과.
+- 실기 결함 D1(885318c): 앱 전역 스타일 `QPushButton{min-height:18px}`가 직군 카드 높이를 덮어 32px로 눌림. 11b7dff에서 카드 자체 스타일로 높이를 지정하고 앱 스타일을 적용한 회귀 시험 추가, AI 단계 이중 스크롤 제거. 재빌드 실기에서 카드 182×76px·글자 잘림 없음, 스크롤바 1개 확인.
+- 미검증: 실제 Windows 자동 실행 등록, AI 연결을 창 안에서 끝까지 진행하는 흐름, FHD 화면 캡처.
