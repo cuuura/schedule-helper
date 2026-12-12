@@ -267,3 +267,20 @@ class HabitMarkTests(QtCase):
                                                  ("default_clock", "학습 안내", "08:30", True),
                                                  ("reminder_start", "학습 안내", "2", True)]))
         self.assertEqual(seen["after_undo"], [False, False, False])
+
+
+class AlarmModeStyleTests(QtCase):
+    def test_the_chosen_mode_is_painted_filled(self):
+        from schedule_helper.qt_details import DETAIL_STYLE
+
+        self.assertIn('QPushButton[alarmMode="true"]:checked', DETAIL_STYLE)
+        ident = self.store.add_manual("표시", (self.day + timedelta(days=3)).isoformat())
+        seen = {}
+
+        def act(dialog):
+            seen["flags"] = [dialog.findChild(QPushButton, "task.detail.alarm." + key).property("alarmMode")
+                             for key in ("none", "due", "fixed")]
+            return False
+
+        self.detail(ident, act)
+        self.assertEqual(seen["flags"], [True, True, True])

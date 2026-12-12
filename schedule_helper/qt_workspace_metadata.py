@@ -361,6 +361,9 @@ class WorkspaceMetadataPanel(QWidget):
         super().__init__()
         self.store = store
         self.changed = changed
+        from .metadata_bus import follow
+
+        follow(self, self.refresh_if_changed)  # e.g. 업무 상세 › 이 업무로 습관 만들기 while this page is open
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.notice = _label()

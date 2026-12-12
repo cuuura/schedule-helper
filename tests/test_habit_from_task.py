@@ -202,3 +202,35 @@ class HabitFromTaskTests(unittest.TestCase):
         self.assertEqual(state[ids[0]], 1)  # edited since: left alone
         self.assertEqual([state[i] for i in ids[1:]], [0, 0])
         undo_created_habits(self.store, ids)  # twice is harmless
+
+
+class SettingsListFollowsTests(unittest.TestCase):
+    """실기 RC 지적: 업무 상세에서 만든 습관이 열려 있는 설정 › 업무 습관 목록에 바로 나타나야 한다."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication(["habit-follow", "-platform", "offscreen"])
+
+    def test_open_settings_list_follows_habits_made_elsewhere(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from schedule_helper.desktop_store import DesktopStore
+        from schedule_helper.metadata_bus import notify
+        from schedule_helper.qt_workspace_metadata import WorkspaceMetadataPanel
+
+        with TemporaryDirectory() as directory, DesktopStore(Path(directory) / "follow.sqlite") as store:
+            panel = WorkspaceMetadataPanel(store, lambda: None)
+            try:
+                panel.show()
+                self.app.processEvents()
+                self.assertEqual(panel.habit_rows.count(), 0)
+                store.apply_habit_changes(add=[{"kind": "default_clock", "match_text": "연말 정산", "effect": "08:30",
+                                                "priority": 0}], actor="manual")
+                notify()
+                self.app.processEvents()
+                self.assertEqual(panel.habit_rows.count(), 1)
+                self.assertIn("연말 정산", panel.habit_rows.item(0).text())
+            finally:
+                panel.close()
+                panel.deleteLater()

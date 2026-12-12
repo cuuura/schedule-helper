@@ -477,7 +477,7 @@ class NextSignalPreviewTests(TestCase):
         # Jan 11 is a Sunday: the alert moves to the last workday before it.
         self.assertEqual(found[0].date().isoformat(), "2026-01-09")
         self.assertEqual(found[1], "업무 습관 · 권장 착수")
-        self.assertEqual(describe_next_signal(task, self.store, self.now), "다음 알림: 1/9(금) 08:30 · 마감 3일 전")
+        self.assertEqual(describe_next_signal(task, self.store, self.now), "다음 알림: 1/9(금) 08:30 · 마감 기준 알림(마감 3일 전)")
         self.store.set_setting("work_end", "18:00")
         bare = next_signal(self.task(due="2026-01-14", habit_start_days=2), self.store, self.now)
         self.assertEqual(bare, (datetime(2026, 1, 12, 18, 0, tzinfo=KST), "업무 습관 · 권장 착수"))
@@ -490,6 +490,18 @@ class NextSignalPreviewTests(TestCase):
         text = describe_next_signal(task, self.store, self.now)
         self.assertEqual(text.splitlines()[0], "다음 알림: 1/7(수) 09:00 · 권장 착수일")
         self.assertEqual(text.splitlines()[1], "권장 착수일이 있어 그 알림이 마감 기준 알림 대신 울립니다.")
+
+    def test_due_based_day_already_past_is_explained(self):
+        from schedule_helper.desktop_timing import describe_next_signal
+        # Due Tue Jan 6, 1 day before = Mon Jan 5 08:30, already past at 10:00 Monday.
+        text = describe_next_signal(self.task(due="2026-01-06", habit_start_days=1, habit_clock="08:30"), self.store, self.now)
+        self.assertEqual(text.splitlines()[1], "마감 기준 알림일(1/5(월))이 이미 지나 울리지 않습니다.")
+        # Due Mon Jan 5 + 1 day before = Sunday Jan 4: moved to Friday Jan 2, also past.
+        text = describe_next_signal(self.task(due="2026-01-05", habit_start_days=1, habit_clock="08:30"), self.store, self.now)
+        self.assertEqual(text.splitlines()[1], "마감 기준 알림일(1/2(금), 근무일이 아니어서 앞당겨짐)이 이미 지나 울리지 않습니다.")
+        # Upcoming due-based alert: no extra line.
+        text = describe_next_signal(self.task(due="2026-01-14", habit_start_days=3, habit_clock="08:30"), self.store, self.now)
+        self.assertEqual(len(text.splitlines()), 1)
 
     def test_habit_without_due_explains_missing_alert(self):
         from schedule_helper.desktop_timing import describe_next_signal

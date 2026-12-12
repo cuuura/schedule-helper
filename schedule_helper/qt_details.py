@@ -203,6 +203,11 @@ QPushButton[danger="true"] {color:#B42318;border-color:#E3B5AF;border-radius:6px
 QPushButton[danger="true"]:hover {background:#FDF1EF;border-color:#B42318;}
 QPushButton[danger="true"]:pressed {background:#F9E1DD;border-color:#B42318;}
 QPushButton[danger="true"]:focus {background:#ffffff;border:1px solid #B42318;}
+QPushButton[alarmMode="true"] {padding:4px 12px;border:1px solid #b9c5d4;border-radius:6px;background:#ffffff;color:#2b3544;}
+QPushButton[alarmMode="true"]:hover {border-color:#3d78b6;}
+QPushButton[alarmMode="true"]:checked {background:#1f5fa8;border-color:#1f5fa8;color:#ffffff;font-weight:600;}
+QPushButton[alarmMode="true"]:focus {border:2px solid #3d78b6;}
+QPushButton[alarmMode="true"]:checked:focus {border:2px solid #0f3c70;}
 QToolButton#task\\.detail\\.more {border:0;background:transparent;color:#284967;font-weight:700;padding:4px 2px;}
 QToolButton#task\\.detail\\.more:hover {color:#184a80;}
 QToolButton#task\\.detail\\.more:pressed {color:#1a4878;}
@@ -456,6 +461,7 @@ def build_task_dialog(parent,store,task,focus=None):
     for mode_key,mode_label in (("none","없음"),("due","마감 기준"),("fixed","날짜·시각 지정")):
         mode_button=QPushButton(mode_label)
         mode_button.setCheckable(True)
+        mode_button.setProperty("alarmMode",True)  # DETAIL_STYLE paints the chosen mode filled
         mode_button.setAutoDefault(False)
         mode_button.setObjectName("task.detail.alarm."+mode_key)
         mode_button.setAccessibleName("알림 "+mode_label)
