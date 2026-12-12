@@ -280,8 +280,9 @@ class PanelCardTests(TestCase):
         self.assertIs(self.overlay._cards_by_id.get(task), card)  # still the same widgets
         self.assertTrue(self.overlay._redraw_waiting)
         self.overlay._menu_open = False
-        # The deferred redraw retries every 300 ms; a slow CI runner needs more than one interval (RC67).
-        for _ in range(30):
+        # The deferred redraw retries every 300 ms; a slow CI runner needs more than one interval (RC67), and
+        # a busy Windows runner has been seen to need more than 3 s.
+        for _ in range(100):
             if 99 in self.overlay._cards_by_id:
                 break
             QTest.qWait(100)
