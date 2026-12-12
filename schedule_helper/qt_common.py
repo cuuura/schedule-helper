@@ -936,4 +936,11 @@ def select_theme(theme_key=None, mode=None, sparkle=None, app=None):
     app = app or QApplication.instance()
     if mode == "system" and app is not None:
         app.styleHints().setColorScheme(Qt.ColorScheme.Unknown)
-    return theme.select(theme_key, mode, sparkle, app=app)
+    if app is None:
+        return theme.select(theme_key, mode, sparkle, app=app)
+    # Repolishing every open window takes a moment on a full workspace: show a busy cursor instead of a frozen one.
+    app.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        return theme.select(theme_key, mode, sparkle, app=app)
+    finally:
+        app.restoreOverrideCursor()
