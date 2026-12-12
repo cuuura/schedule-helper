@@ -869,6 +869,10 @@ class SparkleLayer(QWidget):
         return self.isVisible() and window.isVisible() and not window.isMinimized()
 
     def _sync(self):
+        from shiboken6 import isValid
+
+        if not isValid(self):  # a queued call can arrive after the rail (and this layer) was deleted
+            return
         on = theme.sparkle_enabled()
         self.setVisible(on)
         self.raise_()

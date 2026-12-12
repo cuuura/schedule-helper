@@ -199,8 +199,13 @@ def _paint_theme(app):
     follow = theme.preferred_mode() == "system"  # Unknown lets Qt keep reporting the real Windows scheme
     app.styleHints().setColorScheme(Qt.ColorScheme.Unknown if follow else
                                     Qt.ColorScheme.Dark if theme.current_mode() == "dark" else Qt.ColorScheme.Light)
+    signature = (theme.current_key(), theme.current_mode(), id(app.style()))
+    if getattr(app, "_theme_signature", None) == signature and app.styleSheet() == getattr(app, "_theme_css", None):
+        return  # same look already applied; re-setting the app style sheet repolishes every widget
+    app._theme_signature = signature
     app.setPalette(_palette(app.style()))
-    app.setStyleSheet(_arrow_style(theme.css(STYLE)))
+    app._theme_css = _arrow_style(theme.css(STYLE))
+    app.setStyleSheet(app._theme_css)
 
 
 class _TitleBars(QObject):
@@ -226,7 +231,9 @@ def apply_theme(app):
     from .qt_gc import install as install_safe_gc
 
     install_safe_gc(app)  # CH-03: the cyclic collector runs from the event loop only
-    app.setStyle("Fusion")
+    if not getattr(app, "_fusion_style", False):  # setStyle repolishes every live widget; once per app is enough
+        app._fusion_style = True
+        app.setStyle("Fusion")
     theme.select(app=app)
     _paint_theme(app)
     if not getattr(app, "_theme_wired", False):

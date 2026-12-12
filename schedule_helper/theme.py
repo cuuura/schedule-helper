@@ -321,9 +321,10 @@ def select(theme_key=None, mode=None, sparkle=None, app=None):
         _state["sparkle"] = bool(sparkle)
     _state["mode"] = _resolve_mode(_state["pref_mode"], app)
     changed = before != (current_key(), _state["mode"], _state["sparkle"])
-    _restyle()
-    if changed and _bus is not None:
-        _bus.changed.emit()
+    if changed:  # restyling every live widget is slow; an unchanged look needs none of it
+        _restyle()
+        if _bus is not None:
+            _bus.changed.emit()
     return changed
 
 

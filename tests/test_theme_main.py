@@ -155,7 +155,8 @@ class ThemeMainTests(unittest.TestCase):
         rail.show()
         self.app.processEvents()
         self.assertTrue(layer.isVisible())
-        self.assertTrue(layer._timer.isActive())
+        from schedule_helper.qt_common import animations_enabled
+        self.assertEqual(layer._timer.isActive(), animations_enabled())  # Windows "animations off" draws the stars still
         self.theme.select(sparkle=False)
         self.assertFalse(layer.isVisible())
         self.assertFalse(layer._timer.isActive())

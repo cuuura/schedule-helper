@@ -255,7 +255,7 @@ class SettingsCategoryTests(unittest.TestCase):
         from schedule_helper.qt_preferences import _STYLE
         rules = {key.strip(): value for key, value in re.findall(r"(QRadioButton#preferenceOption[^{]*)\{([^}]*)\}", _STYLE)}
         for selector in ("QRadioButton#preferenceOption:hover", "QRadioButton#preferenceOption:focus"):
-            self.assertIn("background:#fff;", rules[selector], selector)
+            self.assertIn("background:@surface@;", rules[selector], selector)  # plain card surface, never a fill
 
 
     # SN-18 ----------------------------------------------------------------------------------------------------
