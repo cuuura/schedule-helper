@@ -432,6 +432,87 @@ def decorate_tasks(tasks: Iterable[Mapping[str, Any]], calendar: WorkdayCalendar
     return result
 
 
+def next_signal(task: Mapping[str, Any], store: Any, now: datetime | None = None) -> tuple[datetime, str] | None:
+    """The next alert that would fire for `task` (a draft row is fine): `(KST moment, detail)` or None.
+
+    Uses the scheduler's own `_signals`; an alert that falls into quiet hours is shown when they end, as in `_enqueue`.
+    Snoozes and alerts already delivered are not known here."""
+    moment = (now or datetime.now(UTC)).astimezone(UTC)
+    calendar = read_workday_calendar(store)
+    options = NotificationPreferences(store)
+    raw = dict(task)
+    raw.setdefault("id", 0)
+    raw.setdefault("title", "")
+    derived = decorate_tasks([raw], calendar, moment, options)[0]
+    # decorate_tasks rewrites `due` for display; the scheduler reads the stored row plus the derived start day.
+    raw["recommended_start"] = derived.get("recommended_start")
+    created = _utc(raw.get("created_utc"))
+    best = None
+    for item in _signals(raw, options.mode(raw), calendar, options.aggressive_minutes, options.date_only_alert):
+        at = item.at
+        if created is not None and created > at:
+            continue
+        if options.quiet is not None and options.quiet_at(at):
+            at = options.quiet_end_after(at)
+        if at > moment and (best is None or at < best[0]):
+            best = at, item.detail
+    return (best[0].astimezone(KST), best[1]) if best else None
+
+
+_SIGNAL_LABELS = {"알림 시각 도달": "지정한 알림", "권장 착수일 도래": "권장 착수일"}
+HABIT_SIGNAL = "업무 습관 · 권장 착수"  # stored in the queue: keep the key, show DUE_BASED_LABEL
+DUE_BASED_LABEL = "마감 기준 알림"
+
+
+def _due_based_gap(task: Mapping[str, Any], calendar: WorkdayCalendar, moment: datetime) -> str:
+    """Why a due-based alert is not the next one: its day has passed, has no workday before it, or has no time."""
+    day = habit_preparation_day(task, calendar)
+    if day is None:
+        return "\n마감 기준 날짜 앞에 근무일이 없어 마감 기준 알림은 울리지 않습니다."
+    clock = _time(task.get("habit_clock")) or calendar.end_on(day)
+    if clock is None:
+        return "\n근무 종료 시각이 없어 마감 기준 알림은 시각을 입력해야 울립니다."
+    if datetime.combine(day, clock, KST) <= moment:
+        nominal = date.fromisoformat(task["due"][:10]) - timedelta(days=task["habit_start_days"])
+        moved = ", 근무일이 아니어서 앞당겨짐" if day != nominal else ""
+        return f"\n마감 기준 알림일({schedule_date(day, moment.astimezone(KST).date())}{moved})이 이미 지나 울리지 않습니다."
+    return ""
+
+
+def describe_next_signal(task: Mapping[str, Any], store: Any, now: datetime | None = None) -> str:
+    """One or two Korean lines previewing the next alert of `task`."""
+    try:
+        if task.get("status") in _CLOSED:
+            return "끝난 업무라 알림이 없습니다."
+        options = NotificationPreferences(store)
+        if options.mode({"id": task.get("id", 0), "category": task.get("category")}) == "quiet":
+            return "이 업무는 알림이 꺼져 있습니다."
+        moment = (now or datetime.now(UTC)).astimezone(UTC)
+        found = next_signal(task, store, moment)
+        if found is None:
+            text = "예정된 알림이 없습니다."
+        else:
+            at, detail = found
+            lead = task.get("habit_start_days")
+            label = f"{DUE_BASED_LABEL}(마감 {lead}일 전)" if detail == HABIT_SIGNAL and lead is not None else \
+                _SIGNAL_LABELS.get(detail, detail)
+            text = f"다음 알림: {schedule_date(at, moment.astimezone(KST).date(), at.time())} · {label}"
+        if task.get("habit_start_days") is not None and not task.get("reminder_utc"):
+            if not task.get("due"):
+                text += "\n실제 마감이 없어 마감 기준 알림은 울리지 않습니다."
+            else:
+                from .task_recommendations import preparation_day
+                calendar = read_workday_calendar(store)
+                derived = decorate_tasks([{"id": 0, "title": "", **task}], calendar, moment, options)[0]
+                if preparation_day(derived, calendar) is not None:
+                    text += "\n권장 착수일이 있어 그 알림이 마감 기준 알림 대신 울립니다."
+                elif found is None or found[1] != HABIT_SIGNAL:
+                    text += _due_based_gap(task, calendar, moment)
+        return text
+    except (ValueError, OverflowError):
+        return ""
+
+
 class ReminderRuntime:
     """Claim each alert durably before asking Qt to display it."""
 
@@ -714,7 +795,8 @@ class ReminderRuntime:
             single = len(batch) == 1 and not after_quiet
             title = first.title if single else f"{QUIET_BATCH_TITLE} {len(batch)}건" if after_quiet else f"챙길 업무 {len(batch)}건"
             if single:
-                detail = "\n".join(filter(None, (first.detail, first.due_label, first.completion_check)))
+                shown = DUE_BASED_LABEL if first.detail == HABIT_SIGNAL else first.detail
+                detail = "\n".join(filter(None, (shown, first.due_label, first.completion_check)))
             else:
                 names = [signal.title for signal, _ in batch]
                 detail = "\n".join(names[:5] + ([f"외 {len(names) - 5}건"] if len(names) > 5 else []))
