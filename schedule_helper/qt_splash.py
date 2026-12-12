@@ -1,6 +1,7 @@
 """Startup loading window (splash): a rounded card with a spinner ring and one line naming the current task.
 
-The look follows the approved mockup (Standard: plain white card; Chorong: sparkly gradient card with twinkling stars).
+The look follows the theme, not the edition (the Chorong theme: sparkly gradient card with twinkling stars; every
+other theme: a clean card painted in that theme's colors, light or dark). The pill still names the edition.
 Everything is painted by hand and driven by one ~60 fps timer. The window never takes focus and is hidden around
 modal dialogs (``suspended``) so it can neither cover nor block them. ``SCHEDULEHELPER_NO_SPLASH=1`` turns it off.
 """
@@ -16,6 +17,7 @@ from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QFontMetrics
 from PySide6.QtWidgets import QApplication, QWidget
 
 from . import edition as editions
+from . import theme
 
 TITLE = "업무 비서 시작 중"
 OBJECT_NAME = "StartupSplash"
@@ -24,8 +26,9 @@ CARD_W, CARD_H, RADIUS, MARGIN = 340, 212, 16, 48
 RING_CENTER = QPointF(CARD_W / 2, 110)
 FONTS = ["Malgun Gothic", "맑은 고딕", "Segoe UI"]
 # star: x, y (top-left in the 76px ring box), size, colour; dust: x, y in percent of the card
-STARS = [(-16, -6, 16, "#ffc44d"), (70, -12, 13, "#ff8fb7"), (90, 30, 18, "#8fc8ff"), (74, 74, 12, "#b98bff"),
-         (-12, 70, 14, "#ff8fb7"), (-30, 30, 11, "#ffc44d"), (30, -30, 10, "#8fc8ff")]
+# (the colour is an index into theme.SPARKLE: pink, amber, blue, violet)
+STARS = [(-16, -6, 16, 1), (70, -12, 13, 0), (90, 30, 18, 2), (74, 74, 12, 3),
+         (-12, 70, 14, 0), (-30, 30, 11, 1), (30, -30, 10, 2)]
 DUST = [(6, 20), (92, 30), (8, 78), (94, 70), (50, 4), (80, 94), (20, 96)]
 ICON = Path(__file__).parent / "assets" / "calendar.ico"
 
@@ -43,8 +46,12 @@ def _wave(t, period, delay=0.0):
     return (1 - math.cos(2 * math.pi * ((t + delay) / period))) / 2
 
 
+def _spark(index):
+    return theme.SPARKLE[index]
+
+
 def _color(value, alpha=1.0):
-    color = QColor(value)
+    color = QColor(theme.hex_(value) if value in theme.TOKENS else value)
     color.setAlphaF(_clamp(alpha))
     return color
 
@@ -70,7 +77,7 @@ class StartupSplash(QWidget):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
                          | Qt.NoDropShadowWindowHint)
         self.edition = edition or editions.current()
-        self.chorong = self.edition == editions.CHORONG
+        self.chorong = theme.current_key() == "chorong"  # the look follows the theme; the edition only names the pill
         self.setObjectName(OBJECT_NAME)
         self.setWindowTitle(TITLE)
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -91,6 +98,7 @@ class StartupSplash(QWidget):
         self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._tick)
+        theme.bus().changed.connect(self._theme_changed)
         self._center()
 
     # -- public API -------------------------------------------------------------------------------------------------
@@ -172,6 +180,10 @@ class StartupSplash(QWidget):
         if screen is not None:
             self.move(screen.availableGeometry().center() - self.rect().center())
 
+    def _theme_changed(self):
+        self._shadow = None
+        self.update()
+
     def closeEvent(self, event):
         self._timer.stop()
         super().closeEvent(event)
@@ -184,7 +196,11 @@ class StartupSplash(QWidget):
         image = QImage(int(self.width() * ratio), int(self.height() * ratio), QImage.Format_ARGB32_Premultiplied)
         image.setDevicePixelRatio(ratio)
         image.fill(0)
-        layers = [(14, 44, "#78469f", .32), (0, 34, "#ffbee6", .45)] if self.chorong else [(14, 40, "#102038", .28)]
+        if self.chorong:
+            layers = [(14, 44, theme.mix("accent", "shadow", .45), .32 + (.2 if self._dark() else 0)),
+                      (0, 34, _spark(0), .3 if self._dark() else .45)]
+        else:
+            layers = [(14, 40, theme.hex_("shadow") if self._dark() else theme.mix("shadow", "ink_strong", .85), .28 + (.3 if self._dark() else 0))]
         painter = QPainter(image)
         painter.setRenderHint(QPainter.Antialiasing)
         for dy, blur, color, alpha in layers:
@@ -207,6 +223,14 @@ class StartupSplash(QWidget):
         painter.end()
         self._shadow = QPixmap.fromImage(image)
         return self._shadow
+
+    @staticmethod
+    def _dark():
+        return theme.current_mode() == "dark"
+
+    def _tint(self, color, amount):
+        """The card surface with a faint wash of a sparkle colour (stronger on the dark surface)."""
+        return theme.mix("surface", color, amount * (2.2 if self._dark() else 1))
 
     def _font(self, size, bold=False):
         font = QFont()
@@ -232,13 +256,13 @@ class StartupSplash(QWidget):
             half = (CARD_W * abs(direction.x()) + CARD_H * abs(direction.y())) / 2
             middle = card.center()
             fill = QLinearGradient(middle - direction * half, middle + direction * half)
-            for stop, color in ((0, "#fffafd"), (.55, "#fbf4ff"), (1, "#f1f6ff")):
+            for stop, color in ((0, self._tint(_spark(0), .04)), (.55, self._tint(_spark(3), .06)), (1, self._tint(_spark(2), .09))):
                 fill.setColorAt(stop, QColor(color))
             p.setBrush(QBrush(fill))
-            p.setPen(QPen(_color("#d6aaf0", .55), 1))
+            p.setPen(QPen(_color(theme.mix("line", _spark(3), .3), .8), 1))
         else:
-            p.setBrush(QColor("#ffffff"))
-            p.setPen(QPen(_color("#102038", .08), 1))
+            p.setBrush(theme.color("surface"))
+            p.setPen(QPen(_color("line") if self._dark() else _color("ink_strong", .08), 1))
         p.drawRoundedRect(card.adjusted(.5, .5, -.5, -.5), RADIUS, RADIUS)
         if self.chorong:
             self._paint_dust(p, t)
@@ -261,14 +285,16 @@ class StartupSplash(QWidget):
         if self.chorong:
             width = metrics.horizontalAdvance("업무 비서")
             gradient = QLinearGradient(x, 0, x + width, 0)
-            for stop, color in ((0, "#d0569a"), (.6, "#8a5ad8"), (1, "#4a7fe0")):
+            stops = ((0, theme.mix("primary", "primary_ink", .3)), (.6, theme.hex_("focus")), (1, theme.hex_("info_line"))) \
+                if self._dark() else ((0, theme.hex_("primary")), (.6, theme.hex_("accent")), (1, theme.hex_("info_line")))
+            for stop, color in stops:
                 gradient.setColorAt(stop, QColor(color))
             path = QPainterPath()
             path.addText(x, baseline, font, "업무 비서")
             p.fillPath(path, QBrush(gradient))
         else:
             p.setFont(font)
-            p.setPen(QColor("#172b43"))
+            p.setPen(theme.color("ink_strong"))
             p.drawText(QPointF(x, baseline), "업무 비서")
         label = ("✦ " if self.chorong else "") + editions.label(self.edition)
         pill_font = self._font(11, True)
@@ -277,17 +303,17 @@ class StartupSplash(QWidget):
         p.setPen(Qt.NoPen)
         if self.chorong:
             for grow, alpha in ((3, .08), (2, .12), (1, .18)):
-                p.setBrush(_color("#ff96c8", alpha))
+                p.setBrush(_color(_spark(0), alpha))
                 p.drawRoundedRect(pill.adjusted(-grow, -grow, grow, grow), 10.5 + grow, 10.5 + grow)
             gradient = QLinearGradient(pill.topLeft(), pill.topRight())
-            gradient.setColorAt(0, QColor("#ff8fb7"))
-            gradient.setColorAt(1, QColor("#b48cff"))
+            gradient.setColorAt(0, QColor(_spark(0)))
+            gradient.setColorAt(1, QColor(_spark(3)))
             p.setBrush(QBrush(gradient))
         else:
-            p.setBrush(QColor("#e8eef6"))
+            p.setBrush(theme.color("chip_bg"))
         p.drawRoundedRect(pill, 10.5, 10.5)
         p.setFont(pill_font)
-        p.setPen(QColor("#ffffff" if self.chorong else "#44596f"))
+        p.setPen(theme.color("primary_ink" if self.chorong else "chip_ink"))
         p.drawText(pill, Qt.AlignCenter, label)
 
     def _paint_chorong_icon(self, p, rect):
@@ -295,19 +321,19 @@ class StartupSplash(QWidget):
         p.translate(rect.topLeft())
         p.scale(rect.width() / 40, rect.height() / 40)
         gradient = QLinearGradient(0, 0, 40, 40)
-        for stop, color in ((0, "#ff9cc2"), (.55, "#c08cff"), (1, "#7fb4ff")):
+        for stop, color in ((0, _spark(0)), (.55, _spark(3)), (1, _spark(2))):
             gradient.setColorAt(stop, QColor(color))
         p.setPen(Qt.NoPen)
         p.setBrush(QBrush(gradient))
         p.drawRoundedRect(QRectF(0, 0, 40, 40), 11, 11)
-        p.setBrush(QColor("#ffffff"))
+        p.setBrush(theme.color("primary_ink"))
         p.drawRoundedRect(QRectF(9, 11, 22, 20), 3, 3)
-        p.setBrush(QColor("#ffe3f0"))
+        p.setBrush(QColor(theme.mix(_spark(0), "primary_ink", .75)))
         p.drawRoundedRect(QRectF(9, 11, 22, 5), 2, 2)
-        p.setBrush(QColor("#ffffff"))
+        p.setBrush(theme.color("primary_ink"))
         p.drawRoundedRect(QRectF(13, 8, 2.5, 6), 1.2, 1.2)
         p.drawRoundedRect(QRectF(24.5, 8, 2.5, 6), 1.2, 1.2)
-        pen = QPen(QColor("#c060b0"), 2.6)
+        pen = QPen(QColor(theme.mix(_spark(0), "primary", .6)), 2.6)
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(pen)
@@ -325,13 +351,14 @@ class StartupSplash(QWidget):
             glow = .5 + .5 * _wave(t, 1.8)
             scale = .9 + .16 * _wave(t, 1.8)
             gradient = QRadialGradient(c, 30 * scale / .7)
-            gradient.setColorAt(0, _color("#ffd6ef", .95 * glow))
-            gradient.setColorAt(.7, _color("#ffd6ef", 0))
-            gradient.setColorAt(1, _color("#ffd6ef", 0))
+            glow_color = theme.mix(_spark(0), "primary_ink", .55)
+            gradient.setColorAt(0, _color(glow_color, .95 * glow if not self._dark() else .6 * glow))
+            gradient.setColorAt(.7, _color(glow_color, 0))
+            gradient.setColorAt(1, _color(glow_color, 0))
             p.setPen(Qt.NoPen)
             p.setBrush(QBrush(gradient))
             p.drawEllipse(c, 30 * scale / .7, 30 * scale / .7)
-        track = QPen(QColor("#f3e6f6" if self.chorong else "#e3e9f0"), 5)
+        track = QPen(QColor(theme.mix("line_soft", _spark(3), .12) if self.chorong else theme.hex_("line_soft")), 5)
         p.setPen(track)
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(box)
@@ -340,7 +367,7 @@ class StartupSplash(QWidget):
             if self.chorong:
                 self._paint_comet(p, box, c, radius, angle)
             else:
-                pen = QPen(QColor("#1f5fa8"), 5)
+                pen = QPen(theme.color("primary"), 5)
                 pen.setCapStyle(Qt.FlatCap)
                 p.setPen(pen)
                 p.drawArc(box, int((135 - angle) * 16), -180 * 16)
@@ -351,8 +378,8 @@ class StartupSplash(QWidget):
     def _paint_comet(self, p, box, c, radius, angle):
         def gradient(alpha):
             g = QConicalGradient(c, 90 - angle)  # Qt runs counter-clockwise; the opaque end sits at the seam
-            for stop, color, a in ((0, "#b48cff", 1), (1 - 300 / 360, "#8fd0ff", 1), (1 - 200 / 360, "#ffcf6b", 1),
-                                   (1 - 90 / 360, "#ff8fb7", 1), (1, "#ff8fb7", 0)):
+            for stop, color, a in ((0, _spark(3), 1), (1 - 300 / 360, _spark(2), 1), (1 - 200 / 360, _spark(1), 1),
+                                   (1 - 90 / 360, _spark(0), 1), (1, _spark(0), 0)):
                 g.setColorAt(stop, _color(color, a * alpha))
             return g
 
@@ -363,10 +390,10 @@ class StartupSplash(QWidget):
             p.drawEllipse(box)
         head = c + QPointF(math.sin(math.radians(angle)), -math.cos(math.radians(angle))) * 33.5
         p.setPen(Qt.NoPen)
-        for r, color, alpha in ((16, "#b48cff", .12), (11, "#b48cff", .2), (8, "#ffd6ef", .45)):
+        for r, color, alpha in ((16, _spark(3), .12), (11, _spark(3), .2), (8, theme.mix(_spark(0), "primary_ink", .55), .45)):
             p.setBrush(_color(color, alpha))
             p.drawEllipse(head, r * .75, r * .75)
-        p.setBrush(QColor("#ffffff"))
+        p.setBrush(theme.color("primary_ink"))
         p.drawEllipse(head, 5.5, 5.5)
 
     def _paint_check(self, p, c, progress):
@@ -377,20 +404,20 @@ class StartupSplash(QWidget):
         p.scale(k, k)
         if self.chorong:
             halo = QRadialGradient(QPointF(0, 0), 56)
-            halo.setColorAt(38 / 56, _color("#ff96d2", .55))
-            halo.setColorAt(1, _color("#ff96d2", 0))
+            halo.setColorAt(38 / 56, _color(_spark(0), .55))
+            halo.setColorAt(1, _color(_spark(0), 0))
             p.setPen(Qt.NoPen)
             p.setBrush(QBrush(halo))
             p.drawEllipse(QPointF(0, 0), 56, 56)
             fill = QLinearGradient(-38, -38, 38, 38)
-            fill.setColorAt(0, QColor("#ff8fb7"))
-            fill.setColorAt(1, QColor("#9c7bff"))
+            fill.setColorAt(0, QColor(_spark(0)))
+            fill.setColorAt(1, QColor(_spark(3)))
             p.setBrush(QBrush(fill))
         else:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#2e8b57"))
+            p.setBrush(theme.color("success_line"))
         p.drawEllipse(QPointF(0, 0), 38, 38)
-        pen = QPen(QColor("#ffffff"), 2.8 * 40 / 24)
+        pen = QPen(theme.color("primary_ink"), 2.8 * 40 / 24)
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(pen)
@@ -403,7 +430,8 @@ class StartupSplash(QWidget):
     def _paint_stars(self, p, t, done):
         origin = QPointF(RING_CENTER.x() - 38, RING_CENTER.y() - 38)
         p.setPen(Qt.NoPen)
-        for i, (x, y, size, color) in enumerate(STARS):
+        for i, (x, y, size, index) in enumerate(STARS):
+            color = _spark(index)
             period = 1.5 + (i % 3) * .45
             u = _wave(t, period, i * .37)
             opacity, scale, rotation = .3 + .7 * u, .5 + .5 * u, 45 * u
@@ -438,11 +466,11 @@ class StartupSplash(QWidget):
             u = _wave(t, 2.2 + (i % 3) * .5, i * .6)
             centre = QPointF(CARD_W * x / 100 + 2, CARD_H * y / 100 + 2 + 6 - 16 * u)
             halo = QRadialGradient(centre, 9)
-            halo.setColorAt(0, _color("#ffb8de", .75 * u))
-            halo.setColorAt(1, _color("#ffb8de", 0))
+            halo.setColorAt(0, _color(_spark(0), .75 * u))
+            halo.setColorAt(1, _color(_spark(0), 0))
             p.setBrush(QBrush(halo))
             p.drawEllipse(centre, 9, 9)
-            p.setBrush(_color("#ffffff", u))
+            p.setBrush(_color("primary_ink", u))
             p.drawEllipse(centre, 2, 2)
 
     def _paint_message(self, p, t):
@@ -450,14 +478,15 @@ class StartupSplash(QWidget):
         p.setFont(font)
         rect = QRectF(0, 166, CARD_W, 22)
         if not self.chorong:
-            p.setPen(QColor("#33475e"))
+            p.setPen(theme.color("chip_ink"))
             p.drawText(rect, Qt.AlignCenter, self.text)
             return
         width = QFontMetricsF(font).horizontalAdvance(self.text)
         offset = -1.5 * width + 3.75 * width * ((t / 2.2) % 1)  # background-position 100% -> -150% of a 250% gradient
         gradient = QLinearGradient(rect.center().x() - width / 2 + offset, 0, rect.center().x() - width / 2 + offset + 2.5 * width, 0)
-        base = QColor("#6a4a86")
-        for stop, color in ((0, base), (.4, base), (.5, QColor("#e070b0")), (.6, base), (1, base)):
+        base = theme.color("ink_muted")
+        shine = QColor(_spark(0) if self._dark() else theme.hex_("primary"))
+        for stop, color in ((0, base), (.4, base), (.5, shine), (.6, base), (1, base)):
             gradient.setColorAt(stop, color)
         p.setPen(QPen(QBrush(gradient), 1))
         p.drawText(rect, Qt.AlignCenter, self.text)

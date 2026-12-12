@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QF
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QTextEdit,
     QToolButton, QVBoxLayout, QWidget)
 from .attachments import FILE_TODO, export_for_open, file_label
+from . import theme
 from .operations import FieldError, TaskChangedError, check_details, reminder_value, save_details, task_plan
 from .qt_common import button, fit_window_to_screen, heading
 from .waiting import WAIT_MODES, auto_return_enabled
@@ -170,40 +171,40 @@ def _scrolling_tab(page):
 TWO_COLUMN_WIDTH = 820  # the body is laid out in two columns from this width (px of the scrolling body), else in one
 
 DETAIL_STYLE = """
-QFrame#task\\.detail\\.header {background:#ffffff;border:1px solid #d0dbe7;border-radius:8px;}
+QFrame#task\\.detail\\.header {background:@surface@;border:1px solid @line@;border-radius:8px;}
 QFrame#task\\.detail\\.header QLabel {background:transparent;}
-QFrame#task\\.detail\\.header QLabel[chip="true"] {background:#e8eff7;color:#254769;}
-QFrame#task\\.detail\\.header QLabel[chip="true"][tone="doing"] {background:#dbe9fb;color:#174a86;}
-QFrame#task\\.detail\\.header QLabel[chip="true"][tone="waiting"] {background:#fdefd2;color:#7a4a05;}
-QFrame#task\\.detail\\.header QLabel[chip="true"][tone="done"] {background:#dcf3e3;color:#17603a;}
-QFrame#task\\.detail\\.header QLabel[chip="true"][tone="muted"] {background:#eef2f6;color:#4b5d72;}
-QFrame#task\\.detail\\.header QLabel[chip="true"][tone="important"] {background:#fde4e0;color:#8f2418;}
-QTabWidget#task\\.detail\\.tabs::pane {background:#f3f6fa;}
+QFrame#task\\.detail\\.header QLabel[chip="true"] {background:@info_bg@;color:@info_ink@;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="doing"] {background:@selection_bg@;color:@selection_ink@;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="waiting"] {background:@warning_bg~warning_line~12@;color:@warning_ink@;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="done"] {background:@success_bg@;color:@success_ink@;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="muted"] {background:@surface_header@;color:@ink_muted@;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="important"] {background:@danger_bg@;color:@danger_ink@;}
+QTabWidget#task\\.detail\\.tabs::pane {background:@bg@;}
 QWidget#task\\.detail\\.body {background:transparent;}
 QLineEdit[titleEdit="true"] {font-size:15pt;font-weight:700;padding:4px 8px;border:1px solid transparent;background:transparent;}
 QLineEdit[titleEdit="true"] {border-radius:7px;}
-QLineEdit[titleEdit="true"]:hover {border-color:#d0dae5;}
-QLineEdit[titleEdit="true"]:focus {border:1px solid #3d78b6;background:#ffffff;}
-QLabel[chip="true"] {border-radius:10px;padding:2px 10px;font-size:9pt;font-weight:600;background:#e8eff7;color:#254769;}
-QLabel[chip="true"][tone="doing"] {background:#dbe9fb;color:#174a86;}
-QLabel[chip="true"][tone="waiting"] {background:#fdefd2;color:#7a4a05;}
-QLabel[chip="true"][tone="done"] {background:#dcf3e3;color:#17603a;}
-QLabel[chip="true"][tone="muted"] {background:#eef2f6;color:#4b5d72;}
-QLabel[chip="true"][tone="important"] {background:#fde4e0;color:#8f2418;}
-QLabel[dueSummary="true"] {color:#254769;font-weight:600;}
-QLabel[muted="true"] {color:#54667b;font-size:9pt;}
-QFrame[linkRow="true"] {background:#f6f9fc;border:1px solid #e1e8f0;border-radius:6px;}
+QLineEdit[titleEdit="true"]:hover {border-color:@line@;}
+QLineEdit[titleEdit="true"]:focus {border:1px solid @focus@;background:@surface@;}
+QLabel[chip="true"] {border-radius:10px;padding:2px 10px;font-size:9pt;font-weight:600;background:@info_bg@;color:@info_ink@;}
+QLabel[chip="true"][tone="doing"] {background:@selection_bg@;color:@selection_ink@;}
+QLabel[chip="true"][tone="waiting"] {background:@warning_bg~warning_line~12@;color:@warning_ink@;}
+QLabel[chip="true"][tone="done"] {background:@success_bg@;color:@success_ink@;}
+QLabel[chip="true"][tone="muted"] {background:@surface_header@;color:@ink_muted@;}
+QLabel[chip="true"][tone="important"] {background:@danger_bg@;color:@danger_ink@;}
+QLabel[dueSummary="true"] {color:@info_ink@;font-weight:600;}
+QLabel[muted="true"] {color:@ink_muted@;font-size:9pt;}
+QFrame[linkRow="true"] {background:@surface_alt@;border:1px solid @line_soft@;border-radius:6px;}
 QFrame[linkRow="true"] QLabel {background:transparent;}
-QFrame[hintBar="true"] {background:#fff7e0;border:1px solid #f0d78a;border-radius:6px;}
-QFrame[hintBar="true"] QLabel {background:transparent;color:#5c4308;}
+QFrame[hintBar="true"] {background:@warning_bg@;border:1px solid @warning_border@;border-radius:6px;}
+QFrame[hintBar="true"] QLabel {background:transparent;color:@warning_ink@;}
 QPushButton[small="true"] {padding:3px 10px;font-size:9pt;border-radius:6px;}
-QPushButton[danger="true"] {color:#B42318;border-color:#E3B5AF;border-radius:6px;}
-QPushButton[danger="true"]:hover {background:#FDF1EF;border-color:#B42318;}
-QPushButton[danger="true"]:pressed {background:#F9E1DD;border-color:#B42318;}
-QPushButton[danger="true"]:focus {background:#ffffff;border:1px solid #B42318;}
-QToolButton#task\\.detail\\.more {border:0;background:transparent;color:#284967;font-weight:700;padding:4px 2px;}
-QToolButton#task\\.detail\\.more:hover {color:#184a80;}
-QToolButton#task\\.detail\\.more:pressed {color:#1a4878;}
+QPushButton[danger="true"] {color:@danger_ink@;border-color:@surface~danger_line~30@;border-radius:6px;}
+QPushButton[danger="true"]:hover {background:@surface~danger_line~8@;border-color:@danger_line@;}
+QPushButton[danger="true"]:pressed {background:@danger_bg@;border-color:@danger_line@;}
+QPushButton[danger="true"]:focus {background:@surface@;border:1px solid @danger_line@;}
+QToolButton#task\\.detail\\.more {border:0;background:transparent;color:@ink_soft@;font-weight:700;padding:4px 2px;}
+QToolButton#task\\.detail\\.more:hover {color:@link@;}
+QToolButton#task\\.detail\\.more:pressed {color:@nav_active@;}
 """
 
 
@@ -308,7 +309,7 @@ def build_task_dialog(parent,store,task,focus=None):
 
     dialog=QDialog(parent)
     dialog.setWindowTitle("업무 상세")
-    dialog.setStyleSheet(DETAIL_STYLE)
+    theme.styled(dialog, DETAIL_STYLE)
     dialog.resize(1000,700)
     root=QVBoxLayout(dialog)
     root.setContentsMargins(16,12,16,12)
@@ -389,7 +390,7 @@ def build_task_dialog(parent,store,task,focus=None):
             note=QLabel()
             note.setObjectName("task.detail.error."+key)
             note.setAccessibleName(label+" 오류")
-            note.setStyleSheet("color:#B42318")
+            theme.styled(note, "color:@danger_ink@")
             note.setWordWrap(True)
             note.setTextFormat(Qt.TextFormat.PlainText)
             note.hide()
@@ -401,7 +402,7 @@ def build_task_dialog(parent,store,task,focus=None):
         note=QLabel()
         note.setObjectName("task.detail.error."+key)
         note.setAccessibleName(label+" 오류")
-        note.setStyleSheet("color:#B42318")
+        theme.styled(note, "color:@danger_ink@")
         note.setWordWrap(True)
         note.setTextFormat(Qt.TextFormat.PlainText)
         note.hide()

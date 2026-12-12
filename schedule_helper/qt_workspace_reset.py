@@ -3,6 +3,8 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
 
+from . import theme
+
 
 class WorkspaceResetDialog(QDialog):
     COUNT_LABELS = (("tasks", "업무"), ("sources", "원본 자료"), ("attachments", "보관 첨부"), ("history_imports", "업무일지"),
@@ -20,7 +22,7 @@ class WorkspaceResetDialog(QDialog):
 
         self.warning = QLabel("되돌릴 수 없는 작업입니다")
         self.warning.setObjectName("reset.warning")
-        self.warning.setStyleSheet("color:#9b1f19;font-size:13pt;font-weight:700;")
+        theme.styled(self.warning, "color:@danger_ink@;font-size:13pt;font-weight:700;")
         layout.addWidget(self.warning)
         self.count_table = QLabel()
         self.count_table.setObjectName("reset.counts")

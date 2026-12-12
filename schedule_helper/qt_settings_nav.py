@@ -12,6 +12,7 @@ from datetime import datetime
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
+from . import theme
 from .settings_changes import SettingsChangeLog
 
 # key, visible name. The order is the contract of README section 4.
@@ -19,19 +20,19 @@ CATEGORIES = (("general", "일반"), ("categories", "업무 구분"), ("habits",
               ("ai", "AI 연결"), ("backup", "백업·복원"), ("troubleshoot", "문제 해결"))
 
 SETTINGS_NAV_STYLE = """
-QWidget#settingsCategoryBar {background:#ffffff;border:1px solid #d0dbe7;border-radius:6px;}
-QPushButton[settingsCategory="true"] {background:transparent;color:#263f5b;border:1px solid transparent;border-radius:6px;
+QWidget#settingsCategoryBar {background:@surface@;border:1px solid @line@;border-radius:6px;}
+QPushButton[settingsCategory="true"] {background:transparent;color:@ink_soft@;border:1px solid transparent;border-radius:6px;
     padding:9px 10px;text-align:left;font-weight:600;}
-QPushButton[settingsCategory="true"]:hover {background:#f2f6fb;}
-QPushButton[settingsCategory="true"]:pressed {background:#e4ecf5;}
-QPushButton[settingsCategory="true"]:checked {background:#e1edfa;color:#173e69;border-color:#b6cde6;}
-QPushButton[settingsCategory="true"]:focus {border:2px solid #3d78b6;padding:8px 9px;}
-QLabel#settingsCategoryStatus {background:transparent;border:0;color:#54667b;font-size:8pt;}
-QPushButton[settingsCategory="true"]:checked QLabel#settingsCategoryStatus {color:#2d4f77;}
-QFrame#settingsCard,QGroupBox#settingsCard {background:#ffffff;border:1px solid #d0dbe7;border-radius:6px;}
-QGroupBox#settingsDanger {background:#fff;border:2px solid #c8362e;border-radius:6px;}
-QGroupBox#settingsDanger::title {color:#9b1f19;}
-QWidget#settingsFooter {background:#f6f9fc;border-top:1px solid #d0dbe7;}
+QPushButton[settingsCategory="true"]:hover {background:@surface_hover@;}
+QPushButton[settingsCategory="true"]:pressed {background:@surface_pressed@;}
+QPushButton[settingsCategory="true"]:checked {background:@selection_bg@;color:@selection_ink@;border-color:@selection_line@;}
+QPushButton[settingsCategory="true"]:focus {border:2px solid @focus@;padding:8px 9px;}
+QLabel#settingsCategoryStatus {background:transparent;border:0;color:@ink_muted@;font-size:8pt;}
+QPushButton[settingsCategory="true"]:checked QLabel#settingsCategoryStatus {color:@selection_ink@;}
+QFrame#settingsCard,QGroupBox#settingsCard {background:@surface@;border:1px solid @line@;border-radius:6px;}
+QGroupBox#settingsDanger {background:@surface@;border:2px solid @danger_line@;border-radius:6px;}
+QGroupBox#settingsDanger::title {color:@danger_ink@;}
+QWidget#settingsFooter {background:@surface_alt@;border-top:1px solid @line@;}
 """
 
 
@@ -108,7 +109,7 @@ class SettingsCategoryBar(QWidget):
             layout.addWidget(button)
             self.buttons[key] = button
         layout.addStretch()
-        self.setStyleSheet(SETTINGS_NAV_STYLE)
+        theme.styled(self, SETTINGS_NAV_STYLE)
         self.current = CATEGORIES[0][0]
         self._mark(self.current)
 
@@ -171,7 +172,7 @@ class SettingsFooter(QWidget):
         self.category, self.log = category, log
         self.setObjectName("settingsFooter")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(SETTINGS_NAV_STYLE)
+        theme.styled(self, SETTINGS_NAV_STYLE)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 4, 8, 4)
         layout.setSpacing(2)
@@ -182,14 +183,14 @@ class SettingsFooter(QWidget):
         self.line.setAccessibleName("설정 저장 결과")
         self.line.setTextFormat(Qt.TextFormat.PlainText)
         self.line.setWordWrap(True)
-        self.line.setStyleSheet("color:#243951;")
+        theme.styled(self.line, "color:@ink_soft~ink_strong~30@;")
         self.undo_button = QPushButton("되돌리기")
         self.undo_button.setObjectName("settings.undo")
         self.undo_button.setAccessibleName("마지막 설정 변경 되돌리기")
         self.undo_button.setFlat(True)
-        self.undo_button.setStyleSheet("QPushButton {border:0;background:transparent;color:#1f5a99;text-decoration:underline;padding:2px 4px;}"
-                                       "QPushButton:hover {background:transparent;color:#1a4878;}"
-                                       "QPushButton:pressed {background:transparent;color:#153a60;}")
+        theme.styled(self.undo_button, "QPushButton {border:0;background:transparent;color:@link@;text-decoration:underline;padding:2px 4px;}"
+                                       "QPushButton:hover {background:transparent;color:@link~ink_strong~35@;}"
+                                       "QPushButton:pressed {background:transparent;color:@link~ink_strong~60@;}")
         self.undo_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.undo_button.clicked.connect(lambda *_: self.log.undo(self.category))
         row.addWidget(self.line, 1)
@@ -204,7 +205,7 @@ class SettingsFooter(QWidget):
         self.scope = QLabel(UNDO_SCOPE)
         self.scope.setObjectName("settings.undoScope")
         self.scope.setWordWrap(True)
-        self.scope.setStyleSheet("color:#54667b;font-size:8pt;")
+        theme.styled(self.scope, "color:@ink_muted@;font-size:8pt;")
         layout.addWidget(self.scope)
         log.subscribe(self.refresh)
         self.refresh()

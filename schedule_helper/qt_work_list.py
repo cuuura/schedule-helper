@@ -1,7 +1,9 @@
 """Native list rows for dated work, review requests, and saved sources."""
 from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics
+from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate
+
+from .theme import color
 
 
 HEADING_ROLE = Qt.ItemDataRole.UserRole + 7  # a group heading row (not a task)
@@ -17,20 +19,20 @@ class WorkListDelegate(QStyledItemDelegate):
         painter.save()
         rect = option.rect
         if index.data(HEADING_ROLE):
-            painter.fillRect(rect, QColor("#EEF2F7"))
+            painter.fillRect(rect, color("surface_header"))
             heading = QFont(option.font)
             heading.setBold(True)
             painter.setFont(heading)
-            painter.setPen(QColor("#334A63"))
+            painter.setPen(color("ink_soft"))
             painter.drawText(rect.adjusted(14, 0, -14, 0), Qt.AlignLeft | Qt.AlignVCenter, index.data())
             painter.restore()
             return
         selected = bool(option.state & QStyle.State_Selected)
         focused = bool(option.state & QStyle.State_HasFocus)
-        painter.fillRect(rect, QColor("#e6effa" if selected else "#ffffff"))
-        painter.fillRect(QRect(rect.left(), rect.bottom(), rect.width(), 1), QColor("#e2e8ef"))
+        painter.fillRect(rect, color("selection_bg" if selected else "surface"))
+        painter.fillRect(QRect(rect.left(), rect.bottom(), rect.width(), 1), color("line_soft"))
         if selected or focused:
-            painter.fillRect(QRect(rect.left(), rect.top(), 3, rect.height()), QColor("#245c97"))
+            painter.fillRect(QRect(rect.left(), rect.top(), 3, rect.height()), color("accent"))
 
         title, _, detail = index.data().partition("\n")
         area = rect.adjusted(14, 5, -36, -5)
@@ -39,12 +41,12 @@ class WorkListDelegate(QStyledItemDelegate):
         painter.setFont(heading)
         metrics = QFontMetrics(heading)
         upper = QRect(area.x(), area.y(), area.width(), area.height() // 2)
-        painter.setPen(QColor("#1e344e"))
+        painter.setPen(color("ink_strong"))
         painter.drawText(upper, Qt.AlignLeft | Qt.AlignVCenter, metrics.elidedText(title, Qt.ElideRight, area.width()))
         painter.setFont(option.font)
-        painter.setPen(QColor("#52677d"))
+        painter.setPen(color("ink_muted"))
         lower = upper.translated(0, upper.height())
         painter.drawText(lower, Qt.AlignLeft | Qt.AlignVCenter, option.fontMetrics.elidedText(detail, Qt.ElideRight, area.width()))
-        painter.setPen(QColor("#70849a"))
+        painter.setPen(color("ink_muted"))
         painter.drawText(rect.adjusted(0, 0, -14, 0), Qt.AlignRight | Qt.AlignVCenter, "›")
         painter.restore()

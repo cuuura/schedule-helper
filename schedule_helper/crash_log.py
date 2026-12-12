@@ -400,7 +400,9 @@ def make_notice(parent, on_copy=None):
     frame = QFrame(parent)
     frame.setObjectName("crashNotice")
     frame.setAccessibleName("비정상 종료 안내")
-    frame.setStyleSheet("#crashNotice{background:#fff4d6;border-bottom:1px solid #e0c36a;} #crashNotice QLabel{color:#4a3b00;}")
+    from . import theme
+
+    theme.styled(frame, "#crashNotice{background:@warning_bg@;border-bottom:1px solid @warning_border@;} #crashNotice QLabel{color:@warning_ink@;}")
     row = QHBoxLayout(frame)
     row.setContentsMargins(16, 6, 16, 6)
     text = QLabel("지난번 업무 비서가 비정상 종료됐습니다.")

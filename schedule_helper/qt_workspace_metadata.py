@@ -10,6 +10,9 @@ from sqlite3 import Error as DatabaseError
 from .desktop_timing import MODE_LABELS
 from .workspace_metadata import HABIT_LABELS, LEGACY_HABIT_LABEL, OFFERED_HABIT_KINDS
 
+# The color a new 업무 구분 starts with is user data (stored with the category), so it does not follow the theme.
+DEFAULT_CATEGORY_COLOR = QColor(100, 116, 139).name().upper()
+
 
 def _button(text, action, name=""):
     button = QPushButton(text)
@@ -82,7 +85,7 @@ def _category_editor(parent, store, row):
     root.addLayout(form)
     name = QLineEdit(row.get("name", ""))
     name.setMinimumWidth(200)
-    color = QLineEdit(row.get("color", "#64748B"))
+    color = QLineEdit(row.get("color", DEFAULT_CATEGORY_COLOR))
     color.setMaxLength(7)
 
     def choose_color():

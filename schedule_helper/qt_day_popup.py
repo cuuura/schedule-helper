@@ -10,12 +10,12 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from . import theme
 from .qt_board import _CARD_DATA_ROLE, BoardCards, BoardRows
 from .qt_common import EmptyState
 from .qt_work_list import HEADING_ROLE
 
 _WEEKDAYS = "월화수목금토일"
-_NEUTRAL = "#8092A6"
 
 
 def day_title(day, academic=False):
@@ -35,7 +35,7 @@ class DayTasksDialog(QDialog):
         layout.setSpacing(8)
         self.heading = QLabel()
         self.heading.setObjectName("dayPopup.title")
-        self.heading.setStyleSheet("font-size:15px;font-weight:700;color:#24374C;")
+        theme.styled(self.heading, "font-size:15px;font-weight:700;color:@ink_strong@;")
         layout.addWidget(self.heading)
         self.filter_row = QWidget()
         self.filter_row.setObjectName("dayPopup.filter")
@@ -44,7 +44,7 @@ class DayTasksDialog(QDialog):
         self.filter_note = QLabel()
         self.filter_note.setObjectName("dayPopup.filterNote")
         self.filter_note.setWordWrap(True)
-        self.filter_note.setStyleSheet("color:#8A5A00;")
+        theme.styled(self.filter_note, "color:@warning_ink@;")
         filter_layout.addWidget(self.filter_note, 1)
         self.filter_toggle = QPushButton("모두 보기")
         self.filter_toggle.setObjectName("dayPopup.showAll")
@@ -128,7 +128,7 @@ class DayTasksDialog(QDialog):
             if entry.get("academic") is not None:
                 entry = {**entry, "id": f"academic:{entry['academic']}"}
             item.setData(Qt.ItemDataRole.UserRole, entry["id"])
-            item.setData(_CARD_DATA_ROLE, (entry["title"], entry["subtitle"], entry["color"] or _NEUTRAL, entry["status"],
+            item.setData(_CARD_DATA_ROLE, (entry["title"], entry["subtitle"], entry["color"] or theme.mix("ink_muted", "line_strong", 0.5), entry["status"],
                                            None, entry["category"], entry["color"]))
             item.setData(Qt.ItemDataRole.AccessibleTextRole, entry["title"])
             item.setData(Qt.ItemDataRole.UserRole + 2, bool(entry.get("links")))  # qt_board.LINK_ROLE: 🔗 after the title

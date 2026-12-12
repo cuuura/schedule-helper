@@ -100,7 +100,8 @@ class ColourTests(TestCase):
         for ink, fill in (("#962E28", "#FFF6F4"), ("#794710", "#FFFBF1")):
             self.assertGreaterEqual(contrast(ink, fill), 4.5, (ink, fill))
         self.assertEqual((dt.OVERDUE_INK, dt.SOON_INK), ("#962E28", "#794710"))
-        style = (Path(__file__).resolve().parents[1] / "schedule_helper" / "qt_overlay.py").read_text(encoding="utf-8")
+        from schedule_helper import qt_overlay, theme
+        style = theme.css(qt_overlay._STYLE)  # Standard light, the look before themes existed
         self.assertIn('QLabel#taskMeta[tone="late"] { color: #962e28; }', style)
         self.assertIn('QLabel#taskMeta[tone="soon"] { color: #794710; }', style)
 

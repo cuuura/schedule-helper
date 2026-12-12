@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
+from . import theme
 from .desktop_timing import KST
 from .display_text import korean_error
 from .planning import PlanningStore, parse_annual_tsv, today
@@ -177,7 +178,7 @@ def ask_wait_settings(parent, default_text, *, clock="", auto_return=False):
     problem = QLabel()
     problem.setObjectName("wait.error")
     problem.setAccessibleName("대기 재확인 오류")
-    problem.setStyleSheet("color:#B42318")
+    theme.styled(problem, "color:@danger_line@")
     problem.setWordWrap(True)
     problem.hide()
     layout.addRow("대기 방식", kind)
@@ -297,10 +298,10 @@ class PlanningPanel(QWidget):
         transfer.setObjectName("plan.annual.transfer")
         transfer.setText("가져오기/내보내기 ▾")
         transfer.setAccessibleName("가져오기/내보내기")
-        transfer.setStyleSheet("QToolButton {background:#ffffff;color:#23405f;font-weight:600;border:1px solid #d0dae5;border-radius:7px;padding:5px 14px;}"
-                               "QToolButton:hover {background:#f2f6fb;border-color:#aebfd2;}"
-                               "QToolButton:pressed {background:#e4ecf5;}"
-                               "QToolButton:focus {background:#ffffff;border:1px solid #3d78b6;}"
+        theme.styled(transfer, "QToolButton {background:@surface@;color:@ink_soft@;font-weight:600;border:1px solid @line@;border-radius:7px;padding:5px 14px;}"
+                               "QToolButton:hover {background:@surface_hover@;border-color:@line_strong@;}"
+                               "QToolButton:pressed {background:@surface_pressed@;}"
+                               "QToolButton:focus {background:@surface@;border:1px solid @focus@;}"
                                "QToolButton::menu-indicator {image:none;width:0;}")
         transfer.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         transfer.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)

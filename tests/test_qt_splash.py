@@ -15,7 +15,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
-from schedule_helper import edition, qt_splash
+from schedule_helper import edition, qt_splash, theme
 from schedule_helper.qt_splash import StartupSplash
 
 APP = QApplication.instance() or QApplication([])
@@ -31,9 +31,19 @@ def _pump(until, seconds=5.0):
 
 
 class StartupSplashTests(unittest.TestCase):
+    def setUp(self):
+        self._edition = os.environ.get("SCHEDULEHELPER_EDITION")
+        os.environ["SCHEDULEHELPER_EDITION"] = edition.CHORONG  # so the Chorong theme can be selected
+        theme.select("standard", "light")
+
     def tearDown(self):
         qt_splash.dispose()
         os.environ.pop("SCHEDULEHELPER_NO_SPLASH", None)
+        if self._edition is None:
+            os.environ.pop("SCHEDULEHELPER_EDITION", None)
+        else:
+            os.environ["SCHEDULEHELPER_EDITION"] = self._edition
+        theme.select("standard", "light")
 
     def test_both_editions_construct_with_identity(self):
         for name in EDITIONS:
@@ -41,7 +51,31 @@ class StartupSplashTests(unittest.TestCase):
             self.addCleanup(splash.dispose)
             self.assertEqual(splash.objectName(), "StartupSplash")
             self.assertEqual(splash.windowTitle(), "업무 비서 시작 중")
-            self.assertEqual(splash.chorong, name == edition.CHORONG)
+            self.assertFalse(splash.chorong, "the look follows the theme, not the edition")
+
+    def test_the_sparkly_look_belongs_to_the_chorong_theme_only(self):
+        for key in theme.available(edition.CHORONG):
+            for mode in ("light", "dark"):
+                theme.select(key, mode)
+                for name in EDITIONS:
+                    splash = StartupSplash(name)
+                    self.addCleanup(splash.dispose)
+                    self.assertEqual(splash.chorong, key == "chorong", (key, mode, name))
+
+    def test_clean_look_uses_the_theme_colours(self):
+        def centre(key, mode):
+            theme.select(key, mode)
+            splash = StartupSplash(edition.STANDARD)
+            self.addCleanup(splash.dispose)
+            splash.freeze(0.0)
+            image = QImage(splash.size(), QImage.Format_ARGB32_Premultiplied)
+            image.fill(0)
+            splash.render(image)
+            return image.pixelColor(30 + qt_splash.MARGIN, 150 + qt_splash.MARGIN).name()  # card surface, off the text
+
+        self.assertEqual(centre("standard", "light"), theme.TABLES["standard"]["light"]["surface"])
+        self.assertEqual(centre("forest", "dark"), theme.TABLES["forest"]["dark"]["surface"])
+        self.assertEqual(centre("sunset", "dark"), theme.TABLES["sunset"]["dark"]["surface"])
 
     def test_show_step_updates_text(self):
         splash = StartupSplash(edition.STANDARD)
@@ -84,7 +118,9 @@ class StartupSplashTests(unittest.TestCase):
         self.assertFalse(splash.isVisible())
 
     def test_paint_every_edition_at_several_times(self):
-        for name in EDITIONS:
+        for name, key, mode in ((edition.STANDARD, "standard", "light"), (edition.CHORONG, "chorong", "light"),
+                                (edition.STANDARD, "forest", "dark"), (edition.CHORONG, "chorong", "dark")):
+            theme.select(key, mode)
             splash = StartupSplash(name)
             self.addCleanup(splash.dispose)
             splash.show_step("패널과 알림을 켜는 중…")

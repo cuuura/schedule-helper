@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import agent_registration as reg
+from . import theme
 from . import window_fit
 from .korean_text import josa
 from .window_fit import fit_to_available
@@ -80,34 +81,34 @@ CODEX_SETTINGS_PATH_NOTE = "ChatGPT 앱 > 설정 > MCP 서버 > 서버 추가 �
 CODEX_LOST_NOTE = "ChatGPT 앱이 설정 파일을 다시 써서 연결 항목이 사라졌습니다"
 
 STYLE = """
-QLabel#acTitle {font-size:12pt;font-weight:700;color:#172b43;}
-QLabel#acMuted {color:#54667b;font-size:9pt;}
-QLabel#acNote {color:#245c97;font-size:9pt;}
-QLabel#acHint {background:#eef4fc;border:1px solid #c9d9ef;border-radius:6px;padding:8px 10px;color:#1d4a7e;}
-QLabel#acWarn {background:#fff4dc;border:1px solid #e6cf9b;border-radius:6px;padding:8px 10px;color:#6b4700;}
-QFrame#agentCard {background:#fbfcfe;border:1px solid #d0dbe7;border-radius:8px;}
-QFrame#agentCard[recommended="true"] {border:2px solid #7f9cc9;background:#f6f9fd;}
-QFrame#agentCard[blocked="true"] {background:#f1f3f6;}
-QFrame#acPanel {background:#ffffff;border:1px solid #d0dbe7;border-radius:8px;}
-QFrame#acRow {background:#ffffff;border:1px solid #e1e6ee;border-radius:6px;}
-QFrame#acRow[state="current"] {border:1px solid #7f9cc9;background:#f5f8fd;}
-QFrame#acRow[state="failed"] {background:#fdf6f5;}
-QFrame#exRow {background:#f3f6fa;border:1px solid #e1e6ee;border-radius:6px;}
-QLabel#acChip {border-radius:10px;padding:1px 9px;font-size:9pt;font-weight:700;background:#eef0f3;color:#4a5668;}
-QLabel#acChip[kind="ok"] {background:#e1f2e6;color:#175a30;}
-QLabel#acChip[kind="warn"] {background:#fff1d6;color:#7a5000;}
-QLabel#acChip[kind="bad"] {background:#fbe3e1;color:#9a231b;}
-QLabel#acNum {border-radius:11px;background:#eef0f3;color:#4a5668;font-weight:700;font-size:9pt;}
-QFrame#acRow[state="failed"] QLabel#acNum {background:#fbe3e1;color:#9a231b;}
-QFrame#acRow[state="current"] QLabel#acNum {background:#245c97;color:#ffffff;}
-QFrame#acRow[state="done"] QLabel#acNum {background:#e1f2e6;color:#175a30;}
-QLabel#wizStep {color:#54667b;font-size:9pt;border-bottom:3px solid #d9dee6;padding:2px 0 5px;}
-QLabel#wizStep[state="done"] {color:#175a30;border-bottom:3px solid #4c9a66;}
-QLabel#wizStep[state="cur"] {color:#245c97;font-weight:700;border-bottom:3px solid #245c97;}
-QPushButton#acLink {border:0;background:transparent;color:#205889;padding:3px 4px;}
+QLabel#acTitle {font-size:12pt;font-weight:700;color:@ink_strong@;}
+QLabel#acMuted {color:@ink_muted@;font-size:9pt;}
+QLabel#acNote {color:@nav_active@;font-size:9pt;}
+QLabel#acHint {background:@info_bg@;border:1px solid @selection_line@;border-radius:6px;padding:8px 10px;color:@info_ink@;}
+QLabel#acWarn {background:@warning_bg@;border:1px solid @warning_border@;border-radius:6px;padding:8px 10px;color:@warning_ink@;}
+QFrame#agentCard {background:@surface_alt@;border:1px solid @line@;border-radius:8px;}
+QFrame#agentCard[recommended="true"] {border:2px solid @surface~focus~60@;background:@surface_alt@;}
+QFrame#agentCard[blocked="true"] {background:@disabled_bg@;}
+QFrame#acPanel {background:@surface@;border:1px solid @line@;border-radius:8px;}
+QFrame#acRow {background:@surface@;border:1px solid @line_soft@;border-radius:6px;}
+QFrame#acRow[state="current"] {border:1px solid @surface~focus~60@;background:@surface_alt@;}
+QFrame#acRow[state="failed"] {background:@surface~danger_bg~40@;}
+QFrame#exRow {background:@bg@;border:1px solid @line_soft@;border-radius:6px;}
+QLabel#acChip {border-radius:10px;padding:1px 9px;font-size:9pt;font-weight:700;background:@chip_bg@;color:@chip_ink@;}
+QLabel#acChip[kind="ok"] {background:@success_bg@;color:@success_ink@;}
+QLabel#acChip[kind="warn"] {background:@warning_bg@;color:@warning_ink@;}
+QLabel#acChip[kind="bad"] {background:@danger_bg@;color:@danger_ink@;}
+QLabel#acNum {border-radius:11px;background:@chip_bg@;color:@chip_ink@;font-weight:700;font-size:9pt;}
+QFrame#acRow[state="failed"] QLabel#acNum {background:@danger_bg@;color:@danger_ink@;}
+QFrame#acRow[state="current"] QLabel#acNum {background:@primary@;color:@primary_ink@;}
+QFrame#acRow[state="done"] QLabel#acNum {background:@success_bg@;color:@success_ink@;}
+QLabel#wizStep {color:@ink_muted@;font-size:9pt;border-bottom:3px solid @line@;padding:2px 0 5px;}
+QLabel#wizStep[state="done"] {color:@success_ink@;border-bottom:3px solid @success_line@;}
+QLabel#wizStep[state="cur"] {color:@nav_active@;font-weight:700;border-bottom:3px solid @nav_active@;}
+QPushButton#acLink {border:0;background:transparent;color:@link@;padding:3px 4px;}
 QPushButton#acLink:hover {text-decoration:underline;}
-QPushButton#acLink:pressed {color:#1a4878;}
-QPlainTextEdit#acCode {background:#f7f9fc;border:1px solid #d3dde8;border-radius:6px;font-family:Consolas,'Malgun Gothic',monospace;font-size:9pt;}
+QPushButton#acLink:pressed {color:@nav_active@;}
+QPlainTextEdit#acCode {background:@surface_alt@;border:1px solid @line@;border-radius:6px;font-family:Consolas,'Malgun Gothic',monospace;font-size:9pt;}
 """
 
 
@@ -1056,7 +1057,7 @@ class AgentConnectionPage(QWidget):
         self._busy = False
         self._alive = True
         self.wizard: QDialog | None = None
-        self.setStyleSheet(STYLE)
+        theme.styled(self, STYLE)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         content = QWidget()
@@ -1544,7 +1545,7 @@ class AgentSetupWizard(QDialog):
         self.setObjectName("agentSetupWizard")
         self.setWindowTitle(f"{SHORT_TITLES[target]} 연결")
         self.setModal(False)
-        self.setStyleSheet(STYLE)
+        theme.styled(self, STYLE)
         fit_to_available(self, 680, 640)
 
         outer = QVBoxLayout(self)
@@ -1552,7 +1553,7 @@ class AgentSetupWizard(QDialog):
         outer.setSpacing(10)
         self.title = heading(f"{SHORT_TITLES[target]} 연결")
         self.title.setObjectName("wizardTitle")
-        self.title.setStyleSheet("font-size:16pt;font-weight:700;color:#172b43;")
+        theme.styled(self.title, "font-size:16pt;font-weight:700;color:@ink_strong@;")
         outer.addWidget(self.title)
         self.stepbar = QWidget()
         sb = QHBoxLayout(self.stepbar)

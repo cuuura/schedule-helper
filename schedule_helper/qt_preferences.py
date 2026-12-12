@@ -17,8 +17,8 @@ from pathlib import Path
 from sqlite3 import Error as DatabaseError
 from typing import Any
 
-from PySide6.QtCore import QDate, QTime, QTimer, Qt
-from PySide6.QtGui import QKeySequence
+from PySide6.QtCore import QDate, QRectF, QSize, QTime, QTimer, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout, QKeySequenceEdit, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QTimeEdit, QToolButton, QVBoxLayout,
@@ -37,8 +37,10 @@ from .overlay_placement import (ANCHOR_LABELS, EDGE_REST_EFFECTS, EDGE_REST_LABE
                                 MonitorRef, OverlaySettings, ScreenInfo, anchor_values, find_monitor, hotkey_text,
                                 panel_size, parse_hotkey, place_panel, position_text, resolve_screen, screen_label,
                                 screen_values, size_text, custom_size_values)
+from .qt_common import select_theme
 from .qt_monitor_map import MonitorMap
 from .qt_settings_nav import confirm_reset
+from . import theme
 from .settings_changes import SettingsChangeLog
 
 
@@ -62,25 +64,32 @@ _OVERLAY_FIELDS = {"placement": "overlay_placement", "content": "overlay_content
                    "edge_rest": "overlay_edge_rest"}
 _SIZE_STORAGE = {"heightStep": "overlay_height", "widthStep": "overlay_width"}
 _STYLE = """
-QLabel#presetTitle {color:#263f5b;font-weight:700;}
-QLabel#presetHint {color:#54667b;font-size:9pt;}
-QLabel[fieldError="true"] {color:#a1261f;font-size:9pt;}
+QLabel#presetTitle {color:@ink_soft@;font-weight:700;}
+QLabel#presetHint {color:@ink_muted@;font-size:9pt;}
+QLabel[fieldError="true"] {color:@danger_ink@;font-size:9pt;}
 QGroupBox#preferencesOverview {padding:9px 10px 4px;}
 QRadioButton#preferenceOption {
-    background:#fff;color:#243951;border:1px solid #d0dae5;border-radius:6px;padding:4px 8px;spacing:0;
+    background:@surface@;color:@ink_soft~ink_strong~30@;border:1px solid @line@;border-radius:6px;padding:4px 8px;spacing:0;
 }
 QRadioButton#preferenceOption::indicator {width:0;height:0;border:none;background:transparent;image:none;}
 /* Hover and focus are outline-only: a fill belongs to the checked option alone. */
-QRadioButton#preferenceOption:hover {background:#fff;border-color:#aebfd2;}
-QRadioButton#preferenceOption:checked, QRadioButton#preferenceOption:checked:hover {background:#245c97;color:#fff;border-color:#245c97;}
-QRadioButton#preferenceOption:focus {background:#fff;border:2px solid #3d78b6;padding:3px 7px;}
-QRadioButton#preferenceOption:checked:focus {background:#245c97;border-color:#122f52;}
-QRadioButton#preferenceOption:disabled {background:#edf2f7;color:#566881;border-color:#d3dce6;}
-QToolButton[sectionToggle="true"] {background:transparent;border:1px solid transparent;border-radius:6px;color:#263f5b;
+QRadioButton#preferenceOption:hover {background:@surface@;border-color:@line_strong@;}
+QRadioButton#preferenceOption:checked, QRadioButton#preferenceOption:checked:hover {background:@accent@;color:@primary_ink@;border-color:@accent@;}
+QRadioButton#preferenceOption:focus {background:@surface@;border:2px solid @focus@;padding:3px 7px;}
+QRadioButton#preferenceOption:checked:focus {background:@accent@;border-color:@primary_pressed@;}
+QRadioButton#preferenceOption:disabled {background:@disabled_bg@;color:@ink_disabled@;border-color:@line@;}
+QToolButton[sectionToggle="true"] {background:transparent;border:1px solid transparent;border-radius:6px;color:@ink_soft@;
     font-weight:700;padding:3px 6px;}
-QToolButton[sectionToggle="true"]:hover {background:#f2f6fb;}
-QToolButton[sectionToggle="true"]:pressed {background:#e4ecf5;}
-QToolButton[sectionToggle="true"]:focus {border:2px solid #3d78b6;padding:2px 5px;}
+QToolButton[sectionToggle="true"]:hover {background:@surface_hover@;}
+QToolButton[sectionToggle="true"]:pressed {background:@surface_pressed@;}
+QToolButton[sectionToggle="true"]:focus {border:2px solid @focus@;padding:2px 5px;}
+QPushButton[themeMode="true"] {min-height:18px;padding:5px 14px;background:@surface@;color:@ink_soft@;font-weight:600;border:1px solid @line@;border-radius:0;}
+QPushButton[themeMode="true"][seg="first"] {border-top-left-radius:7px;border-bottom-left-radius:7px;}
+QPushButton[themeMode="true"][seg="last"] {border-top-right-radius:7px;border-bottom-right-radius:7px;}
+QPushButton[themeMode="true"]:hover {border-color:@line_strong@;}
+QPushButton[themeMode="true"]:checked {background:@accent@;color:@primary_ink@;border-color:@accent@;}
+QPushButton[themeMode="true"]:focus {border:2px solid @focus@;padding:4px 13px;}
+QPushButton[themeMode="true"]:checked:focus {border-color:@primary_pressed@;}
 
 
 """
@@ -167,7 +176,7 @@ def _hint(text: str) -> QLabel:
     label = QLabel(text)
     label.setWordWrap(True)
     label.setTextFormat(Qt.TextFormat.PlainText)
-    label.setStyleSheet("color:#54667b;font-size:9pt;")
+    theme.styled(label, "color:@ink_muted@;font-size:9pt;")
     return label
 
 
@@ -207,6 +216,68 @@ class _Overlaid:
         return self.store.get_setting(key, default)
 
 
+_UI_KEYS = (theme.SETTING_THEME, theme.SETTING_MODE, theme.SETTING_SPARKLE)
+
+
+class _ThemeCard(QPushButton):
+    """One selectable look: four color chips (rail, rail end, accent, background) in the current mode, the name and a hint."""
+
+    def __init__(self, key: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.key = key
+        self.setObjectName(f"settings.theme.card.{key}")
+        self.setCheckable(True)
+        self.setAutoExclusive(False)
+        self.setFlat(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setAccessibleName(f"색 테마 · {theme.LABELS[key]}")
+        self.setAccessibleDescription(theme.DESCRIPTIONS[key])
+        self.setToolTip(theme.DESCRIPTIONS[key])
+        self.setStyleSheet("min-height:76px;max-height:76px;padding:0;")  # the panel's QPushButton rule would force 30px
+        theme.bus().changed.connect(self.update)
+
+    def sizeHint(self):
+        return QSize(150, 76)
+
+    def minimumSizeHint(self):
+        return QSize(112, 76)
+
+    def paintEvent(self, event):
+        table = theme.TABLES[self.key][theme.current_mode()]
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        checked = self.isChecked()
+        painter.setBrush(theme.color("selection_bg") if checked else theme.color("surface"))
+        painter.setPen(QPen(theme.color("accent") if checked else theme.color("line_strong" if self.underMouse() else "line"),
+                            2 if checked or self.hasFocus() else 1))
+        if self.hasFocus() and not checked:
+            painter.setPen(QPen(theme.color("focus"), 2))
+        painter.drawRoundedRect(rect, 7, 7)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for index, token in enumerate(("rail", "rail_end", "accent", "bg")):
+            chip = QRectF(rect.left() + 10 + index * 22, rect.top() + 9, 18, 18)
+            painter.setBrush(QColor(table[token]))
+            painter.setPen(QPen(theme.color("line_strong"), 1))
+            painter.drawEllipse(chip)
+        painter.setPen(theme.color("ink_strong"))
+        font = QFont(self.font())
+        font.setBold(True)
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+        text = QRectF(rect.left() + 10, rect.top() + 32, rect.width() - 20, metrics.height())
+        painter.drawText(text, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                         metrics.elidedText(theme.LABELS[self.key], Qt.TextElideMode.ElideRight, int(text.width())))
+        small = QFont(self.font())
+        small.setPointSizeF(max(7.0, small.pointSizeF() - 1.5))
+        painter.setFont(small)
+        painter.setPen(theme.color("ink_muted"))
+        hint = QRectF(rect.left() + 10, text.bottom() + 1, rect.width() - 20, QFontMetrics(small).height())
+        painter.drawText(hint, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                         QFontMetrics(small).elidedText(theme.DESCRIPTIONS[self.key], Qt.TextElideMode.ElideRight, int(hint.width())))
+
+
 class PreferencesPanel(QWidget):
     """Settings apply when committed; ``log`` receives every applied change for the footer's undo."""
 
@@ -226,7 +297,7 @@ class PreferencesPanel(QWidget):
         self._bindings: dict[str, Callable[..., None]] = {}
         self._errors: dict[str, tuple[QLabel, QWidget | None, str]] = {}
         self._syncing = 0
-        self.setStyleSheet(_STYLE)
+        theme.styled(self, _STYLE)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(6)
@@ -435,7 +506,18 @@ class PreferencesPanel(QWidget):
     def _read_value(self, key: str) -> Any:
         if key == _LOGIN:
             return self._login_enabled()
+        if key in _UI_KEYS:
+            return self._look_value(key)
         return self.store.get_setting(key)
+
+    def _look_value(self, key: str) -> str:
+        """The stored look as a concrete value (an unset choice reads as its default, so undo never has to delete)."""
+        value = self.store.get_setting(key)
+        if key == theme.SETTING_THEME:
+            return theme.usable(value if value in theme.TABLES else theme.default_theme())
+        if key == theme.SETTING_MODE:
+            return value if value in theme.MODES else "light"
+        return "0" if value == "0" else "1"
 
     def _apply_values(self, values: dict[str, Any], *, rollback: bool = True) -> None:
         """Write every value through its own path (registry, live panel, database); undo what was done on failure."""
@@ -475,6 +557,14 @@ class PreferencesPanel(QWidget):
         with self.store._write():
             for key, value in values.items():
                 self.store.set_setting(key, value)
+        if any(key in _UI_KEYS for key in values):
+            self._apply_look()
+
+    def _apply_look(self) -> None:
+        """Make the stored look the live one (every open window follows) and mirror it for the loading window."""
+        look = tuple(self._look_value(key) for key in _UI_KEYS)
+        theme.save_preferences(None, look[0], look[1], look[2] == "1")
+        select_theme(look[0], look[1], look[2] == "1")
 
     def _apply_overlay(self, raw: dict[str, str | None]) -> None:
         live = self._overlay() if self._overlay else None
@@ -588,6 +678,12 @@ class PreferencesPanel(QWidget):
             ("overlay_quick_hotkey", "빠른 입력 단축키", None, hotkey_text(current_overlay.quick_hotkey),
              hotkey_text(DEFAULT_QUICK_HOTKEY)),
         ]
+        rows.append((theme.SETTING_THEME, "색 테마", theme.default_theme(), theme.LABELS[self._look_value(theme.SETTING_THEME)],
+                     theme.LABELS[theme.default_theme()]))
+        rows.append((theme.SETTING_MODE, "화면 모드", "light", theme.MODE_LABELS[self._look_value(theme.SETTING_MODE)],
+                     theme.MODE_LABELS["light"]))
+        if "chorong" in theme.available():
+            rows.append((theme.SETTING_SPARKLE, "반짝임 효과", "1", "켜짐" if self._look_value(theme.SETTING_SPARKLE) == "1" else "꺼짐", "켜짐"))
         prefix = "notification_category:"
         connection = store._connection
         for (key,) in connection.execute(f"SELECT key FROM {settings_table(connection)} WHERE key GLOB ? ORDER BY key",
@@ -652,7 +748,7 @@ class PreferencesPanel(QWidget):
         special_end.setAccessibleName("단축 근무 종료 시각")
         holiday_label = QLabel()
         holiday_label.setObjectName("prefs.workdayStatus")
-        holiday_label.setStyleSheet("color:#54667b;font-size:9pt;")
+        theme.styled(holiday_label, "color:@ink_muted@;font-size:9pt;")
         holiday_label.setWordWrap(True)
 
         def resolve_day() -> str:
@@ -853,7 +949,7 @@ class PreferencesPanel(QWidget):
         alert_form.addRow("시각 미명시 마감 알림", self._with_error("dateOnly", date_only, date_only))
         date_only_hint = QLabel()
         date_only_hint.setObjectName("prefs.dateOnlyHint")
-        date_only_hint.setStyleSheet("color:#54667b;font-size:9pt;")
+        theme.styled(date_only_hint, "color:@ink_muted@;font-size:9pt;")
         date_only_hint.setWordWrap(True)
         date_only_hint.hide()
         self._bind("dateOnlyHint", lambda: quiet_overlap_hint(store),
@@ -899,7 +995,7 @@ class PreferencesPanel(QWidget):
         end_hint = QLabel(_WORK_END_HINT)
         end_hint.setObjectName("prefs.workEndHint")
         end_hint.setProperty("presetHint", True)
-        end_hint.setStyleSheet("color:#54667b;font-size:9pt;")
+        theme.styled(end_hint, "color:@ink_muted@;font-size:9pt;")
         end_hint.setWordWrap(True)
         self._bind("workEnd", lambda: store.get_setting("work_end") or "", end.setText)
 
@@ -1057,7 +1153,83 @@ class PreferencesPanel(QWidget):
         self.refresh_saved_settings()
         super().showEvent(event)
 
+    def _appearance_settings(self, layout: QVBoxLayout) -> None:
+        """화면 모양: color theme cards, light/dark/system mode and (Chorong only) the sparkle switch. Changes apply at once."""
+        group = QGroupBox("화면 모양")
+        group.setObjectName("settings.appearance")
+        form = QVBoxLayout(group)
+        form.setContentsMargins(9, 7, 9, 5)
+        form.setSpacing(5)
+        caption = QLabel("색 테마")
+        caption.setObjectName("presetTitle")
+        form.addWidget(caption)
+        cards_row = QWidget()
+        cards_row.setObjectName("settings.theme.cards")
+        cards_row.setAccessibleName("색 테마")
+        cards_layout = QHBoxLayout(cards_row)
+        cards_layout.setContentsMargins(0, 0, 0, 0)
+        cards_layout.setSpacing(6)
+        cards, chosen_card = {}, QButtonGroup(cards_row)  # exclusive: clicking the chosen card cannot uncheck it
+        for key in theme.available():
+            card = cards[key] = _ThemeCard(key)
+            chosen_card.addButton(card)
+            card.clicked.connect(lambda _checked=False, key=key: self._commit("uiTheme", "색 테마", {theme.SETTING_THEME: key}))
+            cards_layout.addWidget(card)
+        form.addWidget(cards_row)
+        form.addWidget(self._error_line("uiTheme"))
+        mode_caption = QLabel("화면 모드")
+        mode_caption.setObjectName("presetTitle")
+        form.addWidget(mode_caption)
+        mode_row = QWidget()
+        mode_row.setObjectName("settings.theme.mode")
+        mode_row.setAccessibleName("화면 모드")
+        mode_layout = QHBoxLayout(mode_row)
+        mode_layout.setContentsMargins(0, 0, 0, 0)
+        mode_layout.setSpacing(0)
+        modes = QButtonGroup(mode_row)
+        modes.setExclusive(True)
+        buttons = {}
+        for index, mode in enumerate(theme.MODES):
+            item = buttons[mode] = QPushButton(theme.MODE_LABELS[mode])
+            item.setObjectName(f"settings.theme.mode.{mode}")
+            item.setAccessibleName(f"화면 모드 · {theme.MODE_LABELS[mode]}")
+            item.setCheckable(True)
+            item.setProperty("themeMode", True)
+            item.setProperty("seg", "first" if index == 0 else "last" if index == len(theme.MODES) - 1 else "middle")
+            item.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            modes.addButton(item)
+            item.clicked.connect(lambda _checked=False, mode=mode: self._commit("uiMode", "화면 모드", {theme.SETTING_MODE: mode}))
+            mode_layout.addWidget(item, 1)
+        form.addWidget(mode_row)
+        form.addWidget(self._error_line("uiMode"))
+        sparkle = QCheckBox("반짝임 효과")
+        sparkle.setObjectName("settings.theme.sparkle")
+        sparkle.setAccessibleName("반짝임 효과")
+        sparkle.setToolTip("초롱 테마에서 위쪽 띠에 작은 별이 반짝입니다.")
+        sparkle.clicked.connect(lambda checked: self._commit("uiSparkle", "반짝임 효과", {theme.SETTING_SPARKLE: "1" if checked else "0"}))
+        form.addWidget(sparkle)
+        form.addWidget(self._error_line("uiSparkle"))
+        has_sparkle = "chorong" in theme.available()
+        sparkle.setVisible(has_sparkle)
+
+        def load(force=False):
+            chosen = self._look_value(theme.SETTING_THEME)
+            for key, card in cards.items():
+                card.setChecked(key == chosen)
+            chosen_mode = self._look_value(theme.SETTING_MODE)
+            for mode, item in buttons.items():
+                item.setChecked(mode == chosen_mode)
+            sparkle.setChecked(self._look_value(theme.SETTING_SPARKLE) == "1")
+            sparkle.setEnabled(has_sparkle and chosen == "chorong")
+
+        load()
+        self._loaders.append(load)
+        for field in ("uiTheme", "uiMode", "uiSparkle"):
+            self._bindings[field] = load
+        layout.addWidget(group)
+
     def _general_settings(self, layout: QVBoxLayout) -> None:
+        self._appearance_settings(layout)
         group = QGroupBox("기본 설정")
         group.setObjectName("preferencesOverview")
         form = QVBoxLayout(group)
@@ -1365,7 +1537,7 @@ class PreferencesPanel(QWidget):
         form.addRow("패널 너비", self._with_error("widthStep", width, width))
         limit_reason = QLabel()
         limit_reason.setObjectName("prefs.limitReason")
-        limit_reason.setStyleSheet("color:#54667b;font-size:9pt;")
+        theme.styled(limit_reason, "color:@ink_muted@;font-size:9pt;")
         limit_reason.setWordWrap(True)
         limit_reason.hide()
 

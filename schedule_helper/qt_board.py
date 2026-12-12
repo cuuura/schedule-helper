@@ -12,37 +12,85 @@ from PySide6.QtWidgets import (
     QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
+from . import theme
 from .academic_calendar import BAND_LANES, short_kind, week_bands
 from .qt_common import EmptyState
 from .qt_task_menu import can_move
 from .qt_work_list import HEADING_ROLE
 from .display_text import (
-    OVERDUE_FILL, OVERDUE_INK, SOON_FILL, SOON_INK, deadline_tone, is_far, relative_day, schedule_date,
+    overdue_colors, soon_colors, readable_ink, deadline_tone, is_far, relative_day, schedule_date,
     schedule_from_iso, schedule_with_relative, split_overdue,
 )
 
-_TEXT = "#24374C"
-_MUTED = "#526478"
-_ACCENT = "#14685D"
+# Colors here are token names (or (token, token, amount) blends) resolved when painting, so a theme switch only needs a
+# repaint. Category and academic colors chosen by the user are data and stay literal (see _chip_colors).
+_TEXT = "ink"
+_MUTED = "ink_muted"
+_VIOLET = theme.SPARKLE[3]  # the schedule / period / repeat chips are violet in every theme (no token for that hue)
+
+
+def _c(spec):
+    """Hex of a color spec: a QColor, a #hex (user data), a token name or a (token, token, amount) blend."""
+    if isinstance(spec, QColor):
+        return spec.name()
+    if isinstance(spec, tuple):
+        return theme.mix(*spec)
+    return spec if spec.startswith("#") else theme.hex_(spec)
+
+
+class _Specs(dict):
+    """A dict of color specs whose lookups hand out resolved (fill, ink, ...) hex values for the current theme."""
+
+    def __getitem__(self, key):
+        return self._resolve(super().__getitem__(key))
+
+    def get(self, key, default=None):
+        return self[key] if key in self else default
+
+    @staticmethod
+    def _resolve(value):
+        return tuple(_c(item) if index < 2 else item for index, item in enumerate(value))
+
+
 TODAY_BORDER = 3  # px of the frame around today's calendar cell
 _WEEKDAYS = "월화수목금토일"
-_EVENT_STYLES = {
-    "마감": ("#E5EDFB", "#244D82", "마감"),
-    "내부 취합": ("#E5F1F7", "#205972", "취합"),
-    "재확인": ("#DCE6F1", "#2F4A66", "◎ 재확인"),  # blue-grey: orange stays for imminent, red for overdue
-    "권장 착수": ("#E3F3EA", "#1B6248", "착수"),
-    "권장 완료": ("#E3F3EA", "#1B6248", "처리"),
-    "습관 착수": ("#E3F3EA", "#1B6248", "습관"),
-    "학사": ("#EDEFF3", "#475668", ""),
-    "예상": ("#FFFFFF", "#495D73", "예상"),
-    "추정 기한": ("#F2EFFB", "#544273", "추정"),
-    "일정": ("#F2EFFB", "#544273", "일정"),
-    "기간 시작": ("#F2EFFB", "#544273", "기간 시작"),
-    "기간 끝": ("#F2EFFB", "#544273", "기간 끝"),
-    "기간 중": ("#F7F5FC", "#6B5D86", "기간"),
-    "반복 예정": ("#F1EBFC", "#543376", "반복"),
-}
-_LANE_COLORS = ("#91623A", "#237861", "#486C8F", "#677B72")
+_EVENT_STYLES = _Specs({
+    "마감": ("info_bg", "info_ink", "마감"),
+    "내부 취합": (("info_bg", "success_bg", 0.35), ("info_ink", "success_ink", 0.4), "취합"),
+    "재확인": (("chip_bg", "info_line", 0.1), "chip_ink", "◎ 재확인"),  # blue-grey: orange stays for imminent, red for overdue
+    "권장 착수": ("success_bg", "success_ink", "착수"),
+    "권장 완료": ("success_bg", "success_ink", "처리"),
+    "습관 착수": ("success_bg", "success_ink", "습관"),
+    "학사": ("surface_header", "ink_muted", ""),
+    "예상": ("surface", "ink_muted", "예상"),
+    "추정 기한": (("surface", _VIOLET, 0.12), ("ink_strong", _VIOLET, 0.3), "추정"),
+    "일정": (("surface", _VIOLET, 0.12), ("ink_strong", _VIOLET, 0.3), "일정"),
+    "기간 시작": (("surface", _VIOLET, 0.12), ("ink_strong", _VIOLET, 0.3), "기간 시작"),
+    "기간 끝": (("surface", _VIOLET, 0.12), ("ink_strong", _VIOLET, 0.3), "기간 끝"),
+    "기간 중": (("surface", _VIOLET, 0.07), ("ink_muted", _VIOLET, 0.3), "기간"),
+    "반복 예정": (("surface", _VIOLET, 0.16), ("ink_strong", _VIOLET, 0.35), "반복"),
+})
+
+
+class _Lanes(tuple):
+    def __getitem__(self, index):
+        return _c(super().__getitem__(index))
+
+
+_LANE_COLORS = _Lanes((("warning_line", "warning_ink", 0.4), "success_line", "info_line", ("ink_muted", "success_line", 0.3)))
+
+
+def _ring() -> str:
+    """Selection / focus outline of a calendar cell and a board card (the today green, lifted in dark mode)."""
+    return theme.hex_("today_pill") if theme.current_mode() == "light" else theme.mix("today_pill", "success_ink", 0.6)
+
+
+def __getattr__(name):  # _ACCENT: the today green, read at use time (tests and callers compare pixels with it)
+    if name == "_ACCENT":
+        return theme.hex_("today_pill")
+    raise AttributeError(name)
+
+
 _LANE_EMPTY = {"할 일": "할 일이 없습니다", "하는 중": "하는 중인 업무가 없습니다", "기다리는 중": "기다리는 업무가 없습니다",
                "끝남": "최근 7일간 완료한 업무가 없습니다"}
 _CARD_DATA_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -60,9 +108,15 @@ def _font(basis, size, bold=False):
 
 def _chip_colors(color):
     """Pale fill and dark ink derived from a category colour (neutral grey when the category has none)."""
-    base = QColor(color) if color and QColor(color).isValid() else QColor("#6B7C8F")
-    white = QColor("#FFFFFF")
-    fill = QColor(*(round(c * 0.16 + w * 0.84) for c, w in zip(base.getRgb()[:3], white.getRgb()[:3])))
+    base = QColor(color) if color and QColor(color).isValid() else QColor(theme.hex_("ink_muted"))
+    if theme.current_mode() == "dark":  # a deep tint of the colour on the dark surface, the colour lifted until it reads
+        fill = QColor(theme.mix("surface", base.name(), 0.22))
+        ink = QColor(base)
+        while ink.lightness() < 170 and ink.lightness() < 255:
+            ink = ink.lighter(115)
+        return fill, ink
+    surface = theme.color("surface")
+    fill = QColor(*(round(c * 0.16 + w * 0.84) for c, w in zip(base.getRgb()[:3], surface.getRgb()[:3])))
     ink = QColor(base)
     while ink.lightness() > 70 and ink.lightness() > 0:
         ink = ink.darker(115)
@@ -73,14 +127,14 @@ def _draw_text(painter, rect, text, color, font, align=Qt.AlignmentFlag.AlignLef
     if rect.width() <= 0:
         return
     painter.setFont(font)
-    painter.setPen(QColor(color))
+    painter.setPen(QColor(_c(color)))
     painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | align,
                      QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, rect.width()))
 
 
 def _rounded(painter, rect, color, border=None, *, dashed=False, radius=5):
-    painter.setBrush(QColor(color))
-    pen = QPen(QColor(border)) if border else QPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(_c(color)))
+    pen = QPen(QColor(_c(border))) if border else QPen(Qt.PenStyle.NoPen)
     if dashed:
         pen.setStyle(Qt.PenStyle.DashLine)
     painter.setPen(pen)
@@ -146,6 +200,7 @@ class CalendarDay(QPushButton):
         self.setMinimumHeight(43)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        theme.bus().changed.connect(self.update)
         weekday = _WEEKDAYS[day.weekday()]
         self.setAccessibleName(f"{day.year}년 {day.month}월 {day.day}일 {weekday}요일")
         states = [name for shown, name in ((current, "오늘"), (selected, "선택됨"), (outside, "다른 달"), (bool(holiday), holiday)) if shown]
@@ -243,7 +298,7 @@ class CalendarDay(QPushButton):
 
     def chip(self, kind, title, ident, width):
         """(fill, ink, caption, icon) of one chip. Narrow chips keep the title and mark the state by colour and a dot."""
-        fill, ink, prefix = _EVENT_STYLES.get(kind, ("#EDF0F3", _MUTED, kind))
+        fill, ink, prefix = _EVENT_STYLES.get(kind) or (_c("surface_header"), _c(_MUTED), kind)
         if kind == "학사" and ident in self.academic:  # a one-day academic event: its kind's colour and short name
             academic_kind, color = self.academic[ident]
             fill, ink = (value.name() for value in _chip_colors(color))
@@ -251,11 +306,11 @@ class CalendarDay(QPushButton):
         deadline = kind == "마감"
         marked = kind == "재확인"  # states that keep a colour dot when the prefix is dropped
         if deadline and ident in self.closed:
-            fill, ink, prefix, marked = "#EEF1F4", "#66737F", "끝남", True
+            fill, ink, prefix, marked = _c("disabled_bg"), _c(("ink_muted", "surface", 0.15)), "끝남", True
         elif deadline and ident in self.overdue:
-            fill, ink, prefix, marked = OVERDUE_FILL, OVERDUE_INK, "초과", True
+            (ink, fill), prefix, marked = overdue_colors(), "초과", True
         elif deadline and self.today is not None and deadline_tone(self.day, self.today) == "soon":
-            fill, ink, prefix, marked = SOON_FILL, SOON_INK, relative_day(self.day, self.today), True
+            (ink, fill), prefix, marked = soon_colors(), relative_day(self.day, self.today), True
         wide = width >= 112
         caption = f"{prefix} · {title}" if prefix and wide else title
         return fill, ink, caption, marked and not wide
@@ -322,7 +377,7 @@ class CalendarDay(QPushButton):
             painter.drawPath(path)
             if thick:
                 if band.left_open or band.right_open:  # the arrowhead says the period goes on beyond this week row
-                    painter.setBrush(QColor("#FFFFFF"))
+                    painter.setBrush(QColor(readable_ink(color.name())))
                     middle = body.center().y()
                     if band.left_open:
                         painter.drawPolygon([QPoint(body.x() + 2, middle), QPoint(body.x() + 6, middle - 3), QPoint(body.x() + 6, middle + 3)])
@@ -333,33 +388,35 @@ class CalendarDay(QPushButton):
                     inset = 10 if band.left_open else 6 if band.first else 3
                     text = QRect(body.x() + inset, body.y(), max(0, body.width() - inset - (10 if band.right_open else 4)), body.height())
                     caption = band.title if self.width() < 150 or not band.first else f"{band.title} {band.period}"
-                    _draw_text(painter, text, caption, "#FFFFFF", _font(self.font(), 10, True))
+                    _draw_text(painter, text, caption, readable_ink(color.name()), _font(self.font(), 10, True))
             painter.restore()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         weekend = self.day.weekday() >= 5
-        base = "#F0F3F6" if self.outside else "#FCF1F0" if self.holiday else "#F7F9FC" if weekend else "#FFFFFF"
+        base = "surface_header" if self.outside else "holiday_bg" if self.holiday else "weekend_bg" if weekend else "surface"
         if self.current:
-            base = "#EAF5F0"
+            base = "today_bg"
         if self.underMouse() or self.isDown():
-            base = "#DEF0E7"
-        painter.fillRect(self.rect(), QColor(base))
-        painter.fillRect(QRect(self.width() - 1, 0, 1, self.height()), QColor("#DBE3EB"))
-        painter.fillRect(QRect(0, self.height() - 1, self.width(), 1), QColor("#DBE3EB"))
+            base = ("today_bg", "today_pill", 0.06)
+        painter.fillRect(self.rect(), QColor(_c(base)))
+        grid_line = QColor(_c(("line", "line_soft", 0.5)))
+        painter.fillRect(QRect(self.width() - 1, 0, 1, self.height()), grid_line)
+        painter.fillRect(QRect(0, self.height() - 1, self.width(), 1), grid_line)
         content = self.rect().adjusted(5, 3, -5, -3)
-        number_color = "#60716A" if self.outside else "#A63A32" if self.holiday else "#8A4A4A" if self.day.weekday() == 6 else _TEXT
+        number_color = ("ink_disabled" if self.outside else "holiday_ink" if self.holiday
+                        else ("holiday_ink", "ink_muted", 0.4) if self.day.weekday() == 6 else _TEXT)
         date_font = _font(self.font(), 13, True)
         date_line = QRect(content.x(), content.y(), content.width(), 17)
         _draw_text(painter, date_line, str(self.day.day), number_color, date_font)
         if self.current and content.width() >= 52:
             label = QRect(content.x() + 21, content.y() + 1, 30, 15)
-            _rounded(painter, label, _ACCENT, radius=7)
-            _draw_text(painter, label, "오늘", "#FFFFFF", _font(self.font(), 10, True), Qt.AlignmentFlag.AlignHCenter)
+            _rounded(painter, label, "today_pill", radius=7)
+            _draw_text(painter, label, "오늘", "primary_ink", _font(self.font(), 10, True), Qt.AlignmentFlag.AlignHCenter)
         elif self.current:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(_ACCENT))
+            painter.setBrush(theme.color("today_pill"))
             painter.drawEllipse(content.x() + 20, content.y() + 7, 5, 5)
         step, chip_height, visible = self._layout()
         self._paint_bands(painter)
@@ -370,17 +427,17 @@ class CalendarDay(QPushButton):
             count_font = _font(self.font(), 10, True)
             count_width = QFontMetrics(count_font).horizontalAdvance(count) + 8
             overflow = QRect(content.right() - count_width + 1, date_line.y() + 1, count_width, 15)
-            _rounded(painter, overflow, "#E7EDF2", radius=5)
+            _rounded(painter, overflow, "chip_bg", radius=5)
             _draw_text(painter, overflow, count, _MUTED, count_font, Qt.AlignmentFlag.AlignHCenter)
         if self.holiday and content.width() >= 60:
             left = content.x() + (54 if self.current and content.width() >= 52 else 24)
             name = QRect(left, date_line.y() + 1, content.right() - left - count_width, 15)
-            _draw_text(painter, name, self.holiday, "#A63A32", _font(self.font(), 10, True))
+            _draw_text(painter, name, self.holiday, "holiday_ink", _font(self.font(), 10, True))
         for index, (kind, title, ident) in enumerate(self.events[:visible]):
             fill, ink, caption, icon = self.chip(kind, title, ident, content.width())
             chip = self.chip_rect(index)
             if chip.width() > 10:
-                _rounded(painter, chip, fill, "#8092A6" if kind == "예상" else None, dashed=kind == "예상", radius=3)
+                _rounded(painter, chip, fill, ("line_strong", "ink_muted", 0.5) if kind == "예상" else None, dashed=kind == "예상", radius=3)
                 text = chip.adjusted(4, 0, -4, 0)
                 stripe = self._category(kind, ident)[1]
                 if stripe:
@@ -401,17 +458,17 @@ class CalendarDay(QPushButton):
                 _draw_text(painter, text, caption, ink, font)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         if self.current:  # today's cell is framed edge to edge so it stands out in the month at a glance
-            frame, width, height = QColor(_ACCENT), self.width(), self.height()
+            frame, width, height = theme.color("today_pill"), self.width(), self.height()
             for edge in (QRect(0, 0, width, TODAY_BORDER), QRect(0, height - TODAY_BORDER, width, TODAY_BORDER),
                          QRect(0, 0, TODAY_BORDER, height), QRect(width - TODAY_BORDER, 0, TODAY_BORDER, height)):
                 painter.fillRect(edge, frame)
         if self.current:  # the frame already marks today when it is selected; keyboard focus is a dotted line on it
             if self.hasFocus():
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-                painter.setPen(QPen(QColor("#FFFFFF"), 1, Qt.PenStyle.DotLine))
+                painter.setPen(QPen(theme.color("primary_ink"), 1, Qt.PenStyle.DotLine))
                 painter.drawRect(self.rect().adjusted(1, 1, -2, -2))
         elif self.selected or self.hasFocus():
-            painter.setPen(QPen(QColor(_ACCENT), 2, Qt.PenStyle.DotLine if self.hasFocus() else Qt.PenStyle.SolidLine))
+            painter.setPen(QPen(QColor(_ring()), 2, Qt.PenStyle.DotLine if self.hasFocus() else Qt.PenStyle.SolidLine))
             painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 4, 4)
 
 def _band_path(rect, band, radius=4):
@@ -460,8 +517,8 @@ def fill_calendar(grid, month, current, selected, events, overdue, activate, *, 
         head.setObjectName("calendarWeekday")
         head.setAlignment(Qt.AlignmentFlag.AlignCenter)
         head.setFixedHeight(24)
-        color = "#8A4A4A" if column == 6 else _MUTED
-        head.setStyleSheet(f"background:#EFF3F7;color:{color};font-weight:600;")
+        color = "@holiday_ink~ink_muted~40@" if column == 6 else "@ink_muted@"
+        theme.styled(head, f"QLabel#calendarWeekday {{ background:@surface_header@;color:{color};font-weight:600; }}")
         grid.addWidget(head, 0, column)
         grid.setColumnStretch(column, 1)
     priority = {kind: index for index, kind in enumerate(_EVENT_STYLES)}
@@ -514,8 +571,8 @@ class BoardCards(QStyledItemDelegate):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = option.rect.adjusted(1, 1, -1, -4)
-        fill = "#E7F0F9" if selected else "#F1F6FD" if mouseover else "#FFFFFF"
-        _rounded(painter, rect, fill, _ACCENT if selected or focus else "#D3DDE8")
+        fill = "selection_bg" if selected else "surface_hover" if mouseover else "surface"
+        _rounded(painter, rect, fill, _ring() if selected or focus else ("line", "line_strong", 0.2))
         _rounded(painter, QRect(rect.x() + 2, rect.y() + 6, 3, rect.height() - 12), accent, radius=1)
         text = rect.adjusted(11, 4, -7, -5)
         title_color = _MUTED if status == "끝남" else _TEXT
@@ -534,7 +591,7 @@ class BoardCards(QStyledItemDelegate):
             title += " " + LINK_MARK
         _draw_text(painter, QRect(text.x(), text.y(), title_width, 19), title, title_color, _font(option.font, 13, True))
         _draw_text(painter, QRect(text.x(), text.y() + 19, text.width(), 15), subtitle,
-                   ink or _MUTED, _font(option.font, 11))
+                   ink or _c(_MUTED), _font(option.font, 11))
         painter.restore()
 
 
@@ -610,7 +667,12 @@ class BoardLane(QFrame):
         self.allow = can_move
         self.moved = None
         self.drop_target = False
+        self.recolor = None  # set by make_lane: redo the cards' resolved colors after a theme switch
         self.setAcceptDrops(True)
+
+    def _theme_changed(self):
+        if self.recolor is not None:
+            self.recolor()
 
     @staticmethod
     def payload(event):
@@ -688,11 +750,11 @@ def _task_caption(task, state, current, zone, overdue):
             head, reason = split_overdue(overdue)
             deadline = " · ".join(filter(None, (
                 head, schedule_date(due, current, explicit_time), "" if is_far(due, current) else relative_day(due, current), reason)))
-            accent, ink = OVERDUE_INK, OVERDUE_INK
+            accent = ink = overdue_colors()[0]
         else:
             deadline = "마감 " + schedule_with_relative(due, current, explicit_time)
             if deadline_tone(due, current) == "soon":
-                accent, ink = "#B87122", SOON_INK
+                accent, ink = _c(("warning_line", "warning_ink", 0.25)), soon_colors()[0]
         details.append(deadline)
         from .task_semantics import inferred_label
 
@@ -725,8 +787,8 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
     lane.moved = move
     lane.setObjectName("boardLane")
     lane.setAccessibleName(state)
-    lane.setStyleSheet("QFrame#boardLane{background:#F1F4F8;border:1px solid #E0E6EF;border-radius:9px;}"
-                       "QFrame#boardLane[dropTarget=\"true\"]{background:#DCEFE7;border:1px solid #14685D;}")
+    theme.styled(lane, "QFrame#boardLane{background:@surface_header@;border:1px solid @line_soft@;border-radius:9px;}"
+                       "QFrame#boardLane[dropTarget=\"true\"]{background:@today_bg~today_pill~10@;border:1px solid @today_pill@;}")
     lane.setMinimumWidth(LANE_MIN_WIDTH)  # narrower windows scroll sideways instead of cutting titles to a letter
     layout = QVBoxLayout(lane)
     layout.setContentsMargins(7, 5, 7, 5)
@@ -736,14 +798,14 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
     bar = QHBoxLayout(header)
     bar.setContentsMargins(3, 0, 3, 0)
     title = QLabel(state)
-    title.setStyleSheet("font-weight:700;color:#334A63;")
+    theme.styled(title, "font-weight:700;color:@ink_soft@;")
     if state == "끝남":
         header.setToolTip("최근 7일간 완료한 업무")
     count = QLabel(str(len(tasks)))
     count.setAccessibleName(f"{state} 업무 {len(tasks)}건")
     count.setAlignment(Qt.AlignmentFlag.AlignCenter)
     count.setMinimumWidth(23)
-    count.setStyleSheet("background:#E3EBF4;color:#334A63;border-radius:8px;padding:1px 5px;font-weight:600;")
+    theme.styled(count, "background:@chip_bg@;color:@chip_ink@;border-radius:8px;padding:1px 5px;font-weight:600;")
     bar.addWidget(title)
     bar.addStretch()
     bar.addWidget(count)
@@ -753,11 +815,11 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
     rows.state = state
     rows.setObjectName("boardRows")
     rows.setAccessibleName(f"{state} 업무" + (" · 최근 7일" if state == "끝남" else ""))
-    rows.setStyleSheet("""
+    theme.styled(rows, """
         QListWidget#boardRows {background:transparent;border:0;padding:0;outline:0;}
-        QScrollBar:vertical {background:#E3EBF4;width:7px;margin:0;border:0;border-radius:3px;}
-        QScrollBar::handle:vertical {background:#8DA3BA;min-height:22px;border-radius:3px;}
-        QScrollBar::handle:vertical:hover {background:#587795;}
+        QScrollBar:vertical {background:@chip_bg@;width:7px;margin:0;border:0;border-radius:3px;}
+        QScrollBar::handle:vertical {background:@line_strong~ink_muted~35@;min-height:22px;border-radius:3px;}
+        QScrollBar::handle:vertical:hover {background:@ink_muted@;}
         QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
         QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent;}
     """)
@@ -771,12 +833,24 @@ def make_lane(state, tasks, current, zone, selected_task, select, activate, *, o
     empty = EmptyState(rows, FIRST_TASK_HINT if first_task and state == "할 일" else _LANE_EMPTY.get(state, "업무가 없습니다"),
                        "boardLane.empty")
     empty.sync(not tasks)
+    items = []
+
+    def recolor():  # a theme switch: the stored accent and ink are resolved colors, so ask again
+        for item, task in items:
+            subtitle, accent, ink = _task_caption(task, state, current, zone, overdue.get(task["id"]))
+            item.setData(_CARD_DATA_ROLE, (task["title"], subtitle, accent, state, ink, task.get("category") or "",
+                                           task.get("category_color")))
+        rows.viewport().update()
+
+    lane.recolor = recolor
+    theme.bus().changed.connect(lane._theme_changed)
     for task in tasks:
         subtitle, accent, ink = _task_caption(task, state, current, zone, overdue.get(task["id"]))
         item = QListWidgetItem(f"{task['title']}\n{subtitle}")
         item.setData(Qt.ItemDataRole.UserRole, task["id"])
         category = task.get("category") or ""
         item.setData(_CARD_DATA_ROLE, (task["title"], subtitle, accent, state, ink, category, task.get("category_color")))
+        items.append((item, task))
         item.setData(Qt.ItemDataRole.AccessibleTextRole, task["title"])
         item.setData(LINK_ROLE, bool(task.get("links")))
         item.setData(Qt.ItemDataRole.AccessibleDescriptionRole,
