@@ -560,16 +560,22 @@ try {
     Start-Application
     $setup = Wait-Window $script:intro
     Press-Control $setup '다음' $button
-    # The AI app page is optional: it is skipped here (the guide button exists once the connection screen ships).
-    [void](Wait-Control $setup '^AI 앱 연결' $null -Regex)
+    # Role presets: 대학 행정 keeps the seeded categories the later steps of this run expect.
+    [void](Wait-Control $setup '어떤 일을 하시나요?' $null)
+    Click-Control $setup (Wait-Control $setup '^대학 행정' $null -Regex)
     Press-Control $setup '다음' $button
-    [void](Wait-Control $setup '음성 입력 확인' $null)
+    [void](Wait-Control $setup '기본 설정' $null)
+    Enter-Text $setup (Wait-Control $setup '' $edit) '17:30'
+    Press-Control $setup '다음' $button
+    [void](Wait-Control $setup '자주 하는 반복 업무 (선택)' $null)
+    Press-Control $setup '다음' $button
+    # The AI app page is optional: it is skipped here.
+    [void](Wait-Control $setup '^AI 앱 연결' $null -Regex)
     Press-Control $setup '다음' $button
     [void](Wait-Control $setup '업무일지 가져오기' $button)
     Press-Control $setup '다음' $button
-    [void](Wait-Control $setup '패널과 근무 시간' $null)
-    Enter-Text $setup (Wait-Control $setup '' $edit) '17:30'
-    Press-Control $setup '설정 완료' $button
+    [void](Wait-Control $setup '이제 사용할 수 있습니다' $null)
+    Press-Control $setup '시작하기' $button
     [void](Wait-For 'First-run setup closes' { -not (Get-Window $script:intro) })
     $window = Wait-Window $script:caption
 

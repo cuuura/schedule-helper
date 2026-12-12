@@ -91,4 +91,17 @@
 
 ## 5. 실행 기록
 
-(구현 후 채움)
+2026-12-13, Linux Python 3.13 + PySide6 6.8.3 offscreen.
+
+| 범위 | 결과 |
+|---|---|
+| `tests/test_role_presets.py` (RP-01·03·04·06 데이터, 직접 설정·대학 행정, 거절 경로, 모든 일반 규칙 생성) | 13 통과 |
+| `tests/test_academic_tab_visibility.py` (RP-07·08) | 4 통과 |
+| `tests/test_setup_wizard_presets.py` (RP-01·02·04·05·09·10 화면 경로, 쪽 순서, 버튼 문구) | 20 통과 |
+| 전체 123개 시험 모듈 | 117 통과. 실패 6개 중 5개(`test_input_attach_fixes`, `test_panel_always_visible`, `test_profile_move_repair`, `test_panel_cards`, `test_qt_agent_connection` 1건)는 변경 전 `origin/main` 64d3d21에서도 같은 Linux 실패. `test_packaged_smoke_strings`는 설치판 UI 시험 스크립트를 새 흐름으로 고쳐 통과 |
+
+- 기존 시험 중 바꾼 단언: `test_mcp_ui_removal`의 쪽 번호(0~7)·재개 매핑("2"→3)·쪽 목록, `test_first_run_records`의 재개 후 이전 이동 시험에서 `next()` 횟수(새 순서 0→5→6→1→3). 의도(저장된 쪽에서 이어짐, 선택 쪽에서 이전으로 돌아감)는 그대로다.
+- `windows_python/packaged_ui_smoke.ps1`: 설치판 첫 실행을 새 7단계(대학 행정 선택)로 통과하도록 바꿈. Windows 실행 미검증.
+- 반복 규칙은 적용 순간 업무를 만들지 않는다(`add_repeat`의 `through`를 과거로 둠). 이후 회차는 앱의 정기 반복 처리에서 생긴다.
+- 학사 기준 반복은 일정일 + `academic_offset`(-N일, 달력일, 휴일이면 직전 근무일)로 저장한다.
+- 미검증: RP-12(tpl-win11 설치판 실기), 실제 Windows 자동 실행 등록, AI 연결 화면을 창 안에 넣었을 때의 실제 연결 흐름.

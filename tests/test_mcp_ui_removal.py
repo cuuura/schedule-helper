@@ -378,23 +378,25 @@ class OnboardingStepTests(Base):
     def test_stored_steps_keep_their_pages(self):
         from schedule_helper import onboarding
         self.assertEqual((onboarding.PAGE_INTRO, onboarding.PAGE_AGENT, onboarding.PAGE_VOICE, onboarding.PAGE_IMPORT,
-                          onboarding.PAGE_LAST), (0, 1, 2, 3, 4))
-        for stored in "01234":
+                          onboarding.PAGE_LAST, onboarding.PAGE_ROLE, onboarding.PAGE_BASIC, onboarding.PAGE_ROUTINES),
+                         (0, 1, 2, 3, 4, 5, 6, 7))
+        for stored in "0134567":
             self.assertEqual(onboarding.resume_page(stored), int(stored))
-        for unknown in ("", "5", "-1", "x", None):
+        self.assertEqual(onboarding.resume_page("2"), onboarding.PAGE_IMPORT)  # the old voice page lives on the import page now
+        for unknown in ("", "8", "-1", "x", None):
             self.assertEqual(onboarding.resume_page(unknown), 0)
 
     def test_wizard_resumes_on_the_stored_page_and_the_voice_check_follows_the_voice_page(self):
         from schedule_helper.onboarding import PAGE_AGENT, PAGE_IMPORT, PAGE_VOICE, SetupWizard
         window = self.window()
-        for stored, expected in (("2", PAGE_IMPORT), ("1", PAGE_AGENT), ("0", 0)):  # no voice helper here: page 2 is skipped
+        for stored, expected in (("2", PAGE_IMPORT), ("1", PAGE_AGENT), ("0", 0)):  # page 2 is gone: it resumes on the import page
             self.store.set_setting("setup_step", stored)
             wizard = SetupWizard(window)
             self.addCleanup(wizard.deleteLater)
             wizard.show()
             self.app.processEvents()
             self.assertEqual(wizard.currentId(), expected, stored)
-            self.assertEqual([wizard.page(i).title() for i in wizard.pageIds()][PAGE_VOICE], "음성 입력 확인")
+            self.assertEqual(list(wizard.pageIds()), [0, 1, 3, 4, 5, 6, 7])  # no page 2 any more
             wizard.close()
 
     def test_first_page_no_longer_says_the_app_sends_data_and_the_ai_page_can_be_skipped(self):
