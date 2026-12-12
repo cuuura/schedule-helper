@@ -449,3 +449,69 @@ class DesktopTimingTests(TestCase):
         self.assertIsNone(row["due"])
         task["estimate_status"] = "unverified"
         self.assertFalse(list(_signals(task, "normal", cal)))
+
+
+class NextSignalPreviewTests(TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = DesktopStore(Path(folder.name) / "preview.sqlite3")
+        self.addCleanup(self.store.close)
+        self.now = datetime(2026, 1, 5, 10, 0, tzinfo=KST)  # Monday
+
+    def task(self, **values):
+        return {"id": 1, "title": "시험", "status": "해야 함", "due": None, "due_time": None, "reminder_utc": None,
+                "habit_start_days": None, "habit_clock": None, "created_utc": None, **values}
+
+    def test_fixed_reminder(self):
+        from schedule_helper.desktop_timing import describe_next_signal, next_signal
+        task = self.task(reminder_utc=_stamp(datetime(2026, 1, 6, 8, 30, tzinfo=KST)))
+        found = next_signal(task, self.store, self.now)
+        self.assertEqual(found, (datetime(2026, 1, 6, 8, 30, tzinfo=KST), "알림 시각 도달"))
+        self.assertEqual(describe_next_signal(task, self.store, self.now), "다음 알림: 1/6(화) 08:30 · 지정한 알림")
+
+    def test_due_based_habit_with_and_without_clock(self):
+        from schedule_helper.desktop_timing import describe_next_signal, next_signal
+        task = self.task(due="2026-01-14", habit_start_days=3, habit_clock="08:30")
+        found = next_signal(task, self.store, self.now)
+        # Jan 11 is a Sunday: the alert moves to the last workday before it.
+        self.assertEqual(found[0].date().isoformat(), "2026-01-09")
+        self.assertEqual(found[1], "업무 습관 · 권장 착수")
+        self.assertEqual(describe_next_signal(task, self.store, self.now), "다음 알림: 1/9(금) 08:30 · 마감 3일 전")
+        self.store.set_setting("work_end", "18:00")
+        bare = next_signal(self.task(due="2026-01-14", habit_start_days=2), self.store, self.now)
+        self.assertEqual(bare, (datetime(2026, 1, 12, 18, 0, tzinfo=KST), "업무 습관 · 권장 착수"))
+
+    def test_recommended_start_replaces_due_based_alert(self):
+        from schedule_helper.desktop_timing import describe_next_signal, next_signal
+        task = self.task(due="2026-01-14", habit_start_days=3, habit_clock="08:30", recommended_start="2026-01-07")
+        found = next_signal(task, self.store, self.now)
+        self.assertEqual(found[1], "권장 착수일 도래")
+        text = describe_next_signal(task, self.store, self.now)
+        self.assertEqual(text.splitlines()[0], "다음 알림: 1/7(수) 09:00 · 권장 착수일")
+        self.assertEqual(text.splitlines()[1], "권장 착수일이 있어 그 알림이 마감 기준 알림 대신 울립니다.")
+
+    def test_habit_without_due_explains_missing_alert(self):
+        from schedule_helper.desktop_timing import describe_next_signal
+        text = describe_next_signal(self.task(habit_start_days=2), self.store, self.now)
+        self.assertEqual(text, "예정된 알림이 없습니다.\n실제 마감이 없어 마감 기준 알림은 울리지 않습니다.")
+
+    def test_quiet_closed_and_empty(self):
+        from schedule_helper.desktop_timing import describe_next_signal
+        self.assertEqual(describe_next_signal(self.task(status="끝남", due="2026-01-14"), self.store, self.now),
+                         "끝난 업무라 알림이 없습니다.")
+        self.assertEqual(describe_next_signal(self.task(), self.store, self.now), "예정된 알림이 없습니다.")
+        from schedule_helper.workspace_settings import write_setting
+        write_setting(self.store._connection, "notification_task:1", "0")
+        self.assertEqual(describe_next_signal(self.task(due="2026-01-14"), self.store, self.now),
+                         "이 업무는 알림이 꺼져 있습니다.")
+
+    def test_alert_in_quiet_hours_is_shown_when_they_end(self):
+        from schedule_helper.desktop_timing import next_signal
+        self.store.set_setting("notification_quiet_hours", "22:00/08:00")
+        task = self.task(reminder_utc=_stamp(datetime(2026, 1, 6, 23, 30, tzinfo=KST)))
+        self.assertEqual(next_signal(task, self.store, self.now)[0], datetime(2026, 1, 7, 8, 0, tzinfo=KST))
+
+    def test_bad_dates_return_empty_text(self):
+        from schedule_helper.desktop_timing import describe_next_signal
+        self.assertEqual(describe_next_signal(self.task(due="2026-13-45"), self.store, self.now), "")

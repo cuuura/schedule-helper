@@ -311,7 +311,12 @@ class DetailDialogTests(QtCase):
                  ("알림 (한국 시각)", "12/25 9시", "reminder", "알림은 YYYY-MM-DD HH:MM 형식(한국 시각)으로 입력하세요"))
         for label, value, key, message in cases:
             with self.subTest(value=value), mock.patch.object(QMessageBox, "warning") as warning:
-                seen = self.detail(ident, lambda dialog: self.field(dialog, label).setText(value))
+                def act(dialog, label=label, value=value, key=key):
+                    if key == "reminder":
+                        dialog.findChild(QPushButton, "task.detail.alarm.fixed").click()
+                    self.field(dialog, label).setText(value)
+
+                seen = self.detail(ident, act)
                 self.assertEqual(list(seen["errors"]), ["task.detail.error." + key])
                 self.assertIn(message, seen["errors"]["task.detail.error." + key])
                 self.assertFalse(any("Invalid" in text or "does not match" in text for text in seen["errors"].values()))

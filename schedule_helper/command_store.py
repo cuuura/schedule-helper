@@ -22,9 +22,9 @@ _TASK_TABLES = {"tasks": "id", "task_board": "task_id", "task_deadlines": "task_
                 "task_archive": "task_id", "workspace_cancelled": "task_id", "waiting_recheck_times": "task_id",
                 "annual_cancellation_checks": "task_id", "task_deadline_data": "task_id", "task_importance": "task_id",
                 "task_academic_anchors": "task_id", "waiting_auto_returns": "task_id", "task_memo": "task_id",
-                "task_links": "task_id"}
+                "task_links": "task_id", "work_habit_task_defaults": "task_id"}
 _OPTIONAL_TASK_TABLES = {"waiting_recheck_times", "task_deadline_data", "task_importance", "task_academic_anchors",
-                         "waiting_auto_returns", "task_memo", "task_links"}
+                         "waiting_auto_returns", "task_memo", "task_links", "work_habit_task_defaults"}
 _TRACKED = {**_TASK_TABLES, "ai_task_sources": "task_id", "recurrence_occurrences": "task_id"}
 _RESET_OPERATION = dict(id="reset", action=RESET_WORKSPACE, target=None, depends_on=[], payload={})
 _SCHEMA = (
@@ -138,9 +138,11 @@ def _snapshot(db, task_id):
 
 
 def _matches_snapshot(kind, actual, expected):
-    if kind == "task" and actual and expected and "notification_override" not in expected["state"]:
+    if kind == "task" and actual and expected:
         state = actual["state"].copy()
-        state.pop("notification_override", None)
+        for key in ("notification_override", "work_habit_task_defaults"):  # keys older change logs never recorded
+            if key not in expected["state"]:
+                state.pop(key, None)
         actual = {**actual, "state": state}
     return actual == expected
 
@@ -650,7 +652,7 @@ def _restore(db, task_id, state):
         db.execute("DELETE FROM annual_cancellation_checks WHERE task_id=?", (task_id,))
     for table in ("task_archive", "workspace_cancelled", "task_board", "task_deadlines", "task_plan",
                   "annual_cancellation_checks", "task_deadline_data", "task_importance", "task_academic_anchors",
-                  "waiting_auto_returns", "task_memo", "task_links"):
+                  "waiting_auto_returns", "task_memo", "task_links", "work_habit_task_defaults"):
         if table in _OPTIONAL_TASK_TABLES and not _exists(db, table):
             continue
         record = state.get(table)
