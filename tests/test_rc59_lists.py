@@ -231,7 +231,7 @@ class ListMenuTests(unittest.TestCase):
     def test_review_menu_for_other_kinds_opens_the_row(self):
         from schedule_helper.qt_list_menu import build_review_menu
         window = self.window()
-        window.review_items = [{"kind": "annual", "target": 1, "title": "연간 업무 확인", "caption": "연간", "category": ""}]
+        window.review_items = [{"kind": "annual_cancel", "target": 1, "title": "연간 업무 확인", "caption": "연간", "category": ""}]
         with mock.patch.object(window, "_sync_review_actions"), mock.patch.object(window, "open_row") as open_row:
             window.entries.addItem("연간 업무 확인")
             window.entries.item(window.entries.count() - 1).setData(Qt.ItemDataRole.UserRole, "review/0")
