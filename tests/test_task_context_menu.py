@@ -98,7 +98,8 @@ class TaskContextMenuTests(unittest.TestCase):
         menu = self.right_click(self.window.entries, self.todo)
         self.assertEqual(menu.objectName(), "task.contextMenu")
         self.assertIn("할 일 업무", menu.accessibleName())
-        self.assertEqual(self.texts(menu), ["상세 열기", "완료", "대기로 전환…", "상태", "마감 변경…", "구분 변경", "제목 복사", "보관…"])
+        self.assertEqual(self.texts(menu), ["상세 열기", "완료", "대기로 전환…", "하는 중으로", "상세에서 마감 변경…", "구분 변경", "중요도", "알림 미루기",
+            "보관… (취소는 상세에서)"])
         self.assertTrue(menu.defaultAction().text() == "상세 열기")
 
     def test_briefing_list_has_the_menu(self):
@@ -159,14 +160,15 @@ class TaskContextMenuTests(unittest.TestCase):
         self.show("daily")
         view = self.window.entries
         doing = self.right_click(view, self.doing)
-        self.assertEqual(self.texts(doing), ["상세 열기", "완료", "대기로 전환…", "상태", "마감 변경…", "구분 변경", "제목 복사", "보관…"])
-        self.assertEqual([a.text() for a in doing.findChild(QMenu, "task.menu.status").actions()], ["할 일"])
+        self.assertEqual(self.texts(doing), ["상세 열기", "완료", "대기로 전환…", "할 일로", "상세에서 마감 변경…", "구분 변경", "중요도", "알림 미루기",
+            "보관… (취소는 상세에서)"])
+        self.assertIsNone(doing.findChild(QMenu, "task.menu.status"))  # one entry: a direct item, no submenu
         waiting = self.right_click(view, self.waiting)
         self.assertIn("대기 재확인 다시 설정…", self.texts(waiting))
         self.assertNotIn("대기로 전환…", self.texts(waiting))
         self.assertEqual([a.text() for a in waiting.findChild(QMenu, "task.menu.status").actions()], ["할 일", "하는 중"])
         done = self.right_click(view, self.done)
-        self.assertEqual(self.texts(done), ["상세 열기", "완료 취소", "구분 변경", "제목 복사", "보관…"])
+        self.assertEqual(self.texts(done), ["상세 열기", "완료 취소", "구분 변경", "중요도", "보관… (취소는 상세에서)"])
 
     def test_category_submenu_lists_categories_and_marks_the_current_one(self):
         self.show("daily")
@@ -201,10 +203,29 @@ class TaskContextMenuTests(unittest.TestCase):
         self.assertEqual(show.call_args.kwargs, {"focus": "due"})
         self.assertEqual(show.call_args.args[2]["id"], self.todo)
 
-    def test_copy_title(self):
+    def test_importance_submenu_changes_the_importance_like_the_detail_dialog(self):
         self.show("daily")
-        self.action(self.right_click(self.window.entries, self.todo), "task.menu.copy").trigger()
-        self.assertEqual(QGuiApplication.clipboard().text(), "할 일 업무")
+        menu = self.right_click(self.window.entries, self.todo)
+        sub = menu.findChild(QMenu, "task.menu.importance")
+        self.assertEqual([a.text() for a in sub.actions()], ["일반", "중요", "매우 중요", "낮음"])
+        self.assertTrue(self.action(menu, "task.menu.importance.0").isChecked())
+        for level in (2, 3, 1, 0):
+            self.action(self.right_click(self.window.entries, self.todo), "task.menu.importance.%d" % level).trigger()
+            self.assertEqual(next(t for t in self.store.tasks() if t["id"] == self.todo)["importance"], level)
+
+    def test_snooze_submenu_uses_the_reminder_engines_snooze(self):
+        self.show("daily")
+        with patch.object(self.window, "snooze_panel_task") as snooze:
+            menu = self.right_click(self.window.entries, self.todo)
+            self.action(menu, "panel.menu.snooze.hour").trigger()
+            self.action(menu, "panel.menu.snooze.morning").trigger()
+        self.assertEqual([c.args for c in snooze.call_args_list], [(self.todo, "hour"), (self.todo, "morning")])
+        done = self.right_click(self.window.entries, self.done)
+        self.assertIsNone(done.findChild(QMenu, "panel.menu.snooze"))
+
+    def test_the_menu_has_no_title_copy(self):
+        self.show("daily")
+        self.assertIsNone(self.right_click(self.window.entries, self.todo).findChild(QAction, "task.menu.copy"))
 
     def test_complete_goes_through_workspace_complete_and_undo_is_recorded(self):
         self.show("daily")

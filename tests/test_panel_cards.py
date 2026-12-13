@@ -264,7 +264,7 @@ class PanelCardTests(TestCase):
     def test_pc09_right_click_shows_the_shared_menu_and_the_panel_items(self):
         task = self.add("보고서 제출")
         seen = self.open_menu(task)
-        for text in ("상세 열기", "완료", "대기로 전환…", "마감 변경…", "제목 복사", "보관…",
+        for text in ("상세 열기", "완료", "대기로 전환…", "상세에서 마감 변경…", "중요도/중요", "보관… (취소는 상세에서)",
                      "알림 미루기/1시간 뒤", "알림 미루기/내일 아침", "오늘은 패널에서 숨기기"):
             self.assertIn(text, seen)
         self.assertEqual(seen["menu"], qt_task_menu.MENU_NAME)

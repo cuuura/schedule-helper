@@ -1817,10 +1817,12 @@ class OverlayController(QObject):
 
     def _add_panel_items(self, menu: QMenu, ident: Any) -> None:
         menu.addSeparator()
-        snooze = menu.addMenu("알림 미루기")
-        snooze.setObjectName("panel.menu.snooze")
-        snooze.addAction("1시간 뒤", lambda: self.snooze_task(ident, "hour")).setObjectName("panel.menu.snooze.hour")
-        snooze.addAction("내일 아침", lambda: self.snooze_task(ident, "morning")).setObjectName("panel.menu.snooze.morning")
+        if menu.findChild(QMenu, "panel.menu.snooze") is None:  # the shared task menu already carries 알림 미루기
+            snooze = menu.addMenu("알림 미루기")
+            snooze.setObjectName("panel.menu.snooze")
+            snooze.addAction("1시간 뒤", lambda: self.snooze_task(ident, "hour")).setObjectName("panel.menu.snooze.hour")
+            snooze.addAction("내일 아침", lambda: self.snooze_task(ident, "morning")).setObjectName(
+                "panel.menu.snooze.morning")
         menu.addAction("오늘은 패널에서 숨기기", lambda: self.hide_for_today(ident)).setObjectName("panel.menu.hideToday")
 
     def snooze_task(self, ident: Any, when: str) -> None:

@@ -297,6 +297,9 @@ def make_agent_page(store, parent=None):
 RIGHT_CLICK_HINT = "행을 오른쪽 클릭하면 더 많은 작업(상세 열기, 구분 변경, 제목 복사…)을 고를 수 있습니다."
 
 
+SEARCH_HINT = "검색은 업무에만 적용됩니다. 학사 일정과 반복·예상 표시는 그대로 보입니다."
+
+
 def label(text, name):
     result = QLabel(text)
     result.setTextFormat(Qt.PlainText)
@@ -605,6 +608,11 @@ class Workspace(QMainWindow):
         self._filters_in_title = False
         tools.addWidget(self._filters)
         layout.addLayout(tools)
+        self.search_hint = label(SEARCH_HINT, "muted")  # shown only while the search box has text
+        self.search_hint.setWordWrap(True)
+        self.search_hint.setVisible(False)
+        layout.addWidget(self.search_hint)
+        self.search.setToolTip(SEARCH_HINT)
         self.cal = QFrame()
         self.cal.setObjectName("surface")
         self.grid = QGridLayout(self.cal)
@@ -1476,6 +1484,8 @@ class Workspace(QMainWindow):
             self.academic_panel.refresh(self._academic)
         self.search.setVisible(self.section in ("일자별 업무","업무 진행판","통합 현황","달력","브리핑"))
         self._filters.setVisible(not (self.category.isHidden() and self.search.isHidden()))
+        self.search_hint.setVisible(bool(self.search.text().strip())
+                                    and self.section in ("통합 현황", "달력", "일자별 업무"))
         if show_plan:
             self.plan_panel.refresh()
         self.entries.setVisible(self.section in ("일자별 업무","브리핑","확인함"))
@@ -1501,10 +1511,10 @@ class Workspace(QMainWindow):
                     self.selected_day, self._day_auto, self._day_picked_on = today(), True, None
                 self.title.setText(f"{schedule_date(self.selected_day, today())} 업무")
                 by_id = {task["id"]: task for task in tasks}
-                for kind, caption, ident in self.dates.get(self.selected_day.isoformat(), ()):
-                    action = ("tab/repeat" if kind == "반복 예정" else "academic/" + self.selected_day.isoformat()
+                for kinds, caption, ident in self._merge_day_entries(self.dates.get(self.selected_day.isoformat(), ()), by_id):
+                    action = ("tab/repeat" if kinds[0] == "반복 예정" else "academic/" + self.selected_day.isoformat()
                               if isinstance(ident, str) else "tab/annual")
-                    note = self._day_note(kind, by_id.get(ident), overdue.get(ident, ""))
+                    note = self._day_note_merged(kinds, by_id.get(ident), overdue.get(ident, ""))
                     mark = " \U0001F517" if (by_id.get(ident) or {}).get("links") else ""  # the task has links
                     self.add_row(self.entries, caption+mark+"\n"+note, ident if isinstance(ident, int) else action)
                 from .academic_calendar import daily_rows, shown
@@ -1743,6 +1753,52 @@ class Workspace(QMainWindow):
             return note if note.startswith("마감 초과") else "마감 " + note
         return kind
 
+    @staticmethod
+    def _merge_day_entries(entries, by_id):
+        """One row per task and day: ``[(kinds, caption, ident)]``. Entries of the same task (마감 + 권장 착수 on one day, ...)
+        become one row listing every kind; entries without a task (학사, 예상, 반복 예정) stay as they are."""
+        merged, groups = [], {}
+        for kind, caption, ident in entries:
+            if isinstance(ident, int) and not isinstance(ident, bool) and ident in by_id:
+                if ident in groups:
+                    group = groups[ident]
+                    if kind not in group[0]:
+                        group[0].append(kind)
+                    if kind == "마감":
+                        group[1] = caption
+                    continue
+                groups[ident] = group = [[kind], caption, ident]
+                merged.append(group)
+            else:
+                merged.append([[kind], caption, ident])
+        return [(tuple(kinds), caption, ident) for kinds, caption, ident in merged]
+
+    @classmethod
+    def _day_note_merged(cls, kinds, task, overdue_text=""):
+        """The second line of a merged day row: badges [마감] · [착수] · [반복] (only those that apply)."""
+        kinds = list(kinds)
+        closed = bool(task) and bool(task["completed_utc"] or task["status"] in ("완료", "끝남"))
+        if closed and "마감" in kinds:  # a finished task is one 끝남 row: the 착수 hint no longer matters
+            kinds = [kind for kind in kinds if kind not in ("권장 착수", "습관 착수")]
+        if len(kinds) == 1 or not task:
+            return cls._day_note(kinds[0], task, overdue_text)
+        recurring = task.get("deadline_source") == "recurrence"
+        parts, start_seen = [], False
+        for kind in kinds:
+            if kind == "마감":
+                text = cls._day_note("마감", task, overdue_text)
+                text = text.removesuffix(" · 반복 규칙") if recurring else text
+                parts.insert(0, text if closed else "[마감] " + text.removeprefix("마감 "))
+            elif kind in ("권장 착수", "습관 착수"):
+                if not start_seen:
+                    parts.append("[착수]")
+                start_seen = True
+            else:
+                parts.append(f"[{kind}]")
+        if recurring:
+            parts.append("[반복]")
+        return " · ".join(parts)
+
     def day_rows(self, day, *, unfiltered=False):
         """What the calendar cell of ``day`` shows, as rows for the day popup (``unfiltered``: ignoring 검색 and 구분)."""
         by_id = {task["id"]: task for task in self.store.tasks()}
@@ -1753,15 +1809,15 @@ class Workspace(QMainWindow):
             rows.append({"id": None, "academic": event["id"], "title": event["title"], "subtitle": subtitle, "status": "",
                          "category": "", "color": color_of(event["kind"], self._academic_display)})
         source = getattr(self, "_dates_all", self.dates) if unfiltered else self.dates
-        for kind, caption, ident in source.get(day.isoformat(), ()):
-            if ident in hidden or kind == "학사":  # the academic events were listed above (all of them, periods too)
+        for kinds, caption, ident in self._merge_day_entries(source.get(day.isoformat(), ()), by_id):
+            if ident in hidden or kinds[0] == "학사":  # the academic events were listed above (all of them, periods too)
                 continue
             task = by_id.get(ident)
-            note = self._day_note(kind, task, self._overdue.get(ident, ""))
+            note = self._day_note_merged(kinds, task, self._overdue.get(ident, ""))
             if task:
                 status = "끝남" if task["completed_utc"] or task["status"] in ("완료", "끝남") else task["status"]
                 clock = task.get("due_time") or ""
-                parts = [note, clock if clock and clock not in note and kind == "마감" else "",
+                parts = [note, clock if clock and clock not in note and "마감" in kinds else "",
                          "" if status == "끝남" and note.startswith("끝남") else status]  # the note already says 끝남 (SW-07)
                 subtitle = " · ".join(dict.fromkeys(part for part in parts if part))
             else:

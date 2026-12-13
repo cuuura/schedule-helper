@@ -6,15 +6,19 @@ same as from the detail dialog, the board or the completion button:
 * 완료 -> ``Workspace.complete`` (completion check and undo),
 * 대기로 전환… -> ``Workspace.wait_task``,
 * 상태 · 구분 · 완료 취소 -> ``operations.save_details`` (what the detail dialog saves), then ``offer_task_undo``,
-* 마감 변경… -> the detail dialog with the focus on 실제 마감,
-* 보관… -> ``PlanningStore.archive_task`` after a confirmation.
+* 중요도 -> ``operations.save_details`` with the importance level,
+* 알림 미루기 -> the reminder engine's own snooze (``Workspace.snooze_panel_task``, as the panel's menu),
+* 상세에서 마감 변경… -> the detail dialog with the focus on 실제 마감,
+* 보관… -> ``PlanningStore.archive_task`` after a confirmation (the detail dialog's 이 업무 취소하기… is the same call with
+  ``cancel=True``: a cancelled task is marked 취소 in the history and an annual one asks for a cancellation check, so
+  the two stay separate and the labels say so).
 """
 from __future__ import annotations
 
 from sqlite3 import DatabaseError
 
 from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QPoint, Qt
-from PySide6.QtGui import QContextMenuEvent, QGuiApplication
+from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtWidgets import QAbstractItemView, QMenu, QMessageBox
 
 MENU_NAME = "task.contextMenu"
@@ -39,8 +43,8 @@ def _warn(host, error):
     QMessageBox.warning(host, "업무 변경", str(error))
 
 
-def save_changes(host, ident, *, status=None, category=None):
-    """Save a status or category change the way the detail dialog does; the undo offer follows."""
+def save_changes(host, ident, *, status=None, category=None, importance=None):
+    """Save a status, category or importance change the way the detail dialog does; the undo offer follows."""
     from .operations import save_details, task_plan
 
     task = _task(host.store, ident)
@@ -54,6 +58,9 @@ def save_changes(host, ident, *, status=None, category=None):
                "anchor_task": plan.get("anchor_task"), "anchor_event": plan.get("anchor_event")}
     if "anchor_event_id" in plan:
         details["anchor_event_id"] = plan["anchor_event_id"]
+    if importance is not None:  # the detail dialog keeps the 0..2 levels in the plan's priority, 낮음 only as importance
+        details["importance"] = importance
+        details["priority"] = importance if importance < 3 else 0
     try:
         transaction = save_details(
             host.store, task, task["title"], task["due"], details,
@@ -84,7 +91,8 @@ def archive(host, ident):
         host.refresh()
         return
     if QMessageBox.question(host, "업무 보관", f"'{task['title']}' 업무를 보관할까요?\n보관한 업무는 업무 기록의 "
-                            "'보관된 업무'에서 되돌릴 수 있습니다.", QMessageBox.Yes | QMessageBox.No,
+                            "'보관된 업무'에서 되돌릴 수 있습니다.\n(취소로 기록하려면 상세 창의 '이 업무 취소하기…'를 쓰세요.)",
+                            QMessageBox.Yes | QMessageBox.No,
                             QMessageBox.No) != QMessageBox.Yes:
         return
     commands = CommandService(host.store)
@@ -191,13 +199,20 @@ def build_menu(host, ident, parent=None):
         menu.addAction("대기 재확인 다시 설정…" if waiting else "대기로 전환…",
                        lambda: host.wait_task(ident)).setObjectName("task.menu.wait")
         moves = [state for state in _MOVABLE if state != task["status"]]
-        if moves:
+        if len(moves) == 1:  # one entry: no submenu, one click
+            state = moves[0]
+            menu.addAction(state + "으로" if state == "하는 중" else state + "로",
+                           lambda state=state: save_changes(host, ident, status=state)).setObjectName(
+                "task.menu.status." + state)
+        elif moves:
             sub = menu.addMenu("상태")
             sub.setObjectName("task.menu.status")
             for state in moves:
                 sub.addAction(state, lambda state=state: save_changes(host, ident, status=state)).setObjectName(
                     "task.menu.status." + state)
-        menu.addAction("마감 변경…", lambda: edit_deadline(host, ident)).setObjectName("task.menu.due")
+        action = menu.addAction("상세에서 마감 변경…", lambda: edit_deadline(host, ident))
+        action.setObjectName("task.menu.due")
+        action.setToolTip("상세 창을 열고 실제 마감 칸으로 이동합니다.")
     sub = menu.addMenu("구분 변경")
     sub.setObjectName("task.menu.category")
     names = [("미분류", "")] + [(row["name"], row["name"]) for row in host.store.categories()]
@@ -206,9 +221,26 @@ def build_menu(host, ident, parent=None):
         action.setCheckable(True)
         action.setChecked(value == (task["category"] or ""))
         action.setObjectName("task.menu.category." + (value or "none"))
+    from .task_semantics import IMPORTANCE_LABELS
+
+    sub = menu.addMenu("중요도")
+    sub.setObjectName("task.menu.importance")
+    current = task.get("importance", 0)
+    for level, label in enumerate(IMPORTANCE_LABELS):
+        action = sub.addAction(label, lambda level=level: save_changes(host, ident, importance=level))
+        action.setCheckable(True)
+        action.setChecked(level == current)
+        action.setObjectName("task.menu.importance.%d" % level)
+    if not closed and hasattr(host, "snooze_panel_task"):
+        sub = menu.addMenu("알림 미루기")
+        sub.setObjectName("panel.menu.snooze")
+        sub.addAction("1시간 뒤", lambda: host.snooze_panel_task(ident, "hour")).setObjectName("panel.menu.snooze.hour")
+        sub.addAction("내일 아침", lambda: host.snooze_panel_task(ident, "morning")).setObjectName(
+            "panel.menu.snooze.morning")
     menu.addSeparator()
-    menu.addAction("제목 복사", lambda: QGuiApplication.clipboard().setText(task["title"])).setObjectName("task.menu.copy")
-    menu.addAction("보관…", lambda: archive(host, ident)).setObjectName("task.menu.archive")
+    action = menu.addAction("보관… (취소는 상세에서)", lambda: archive(host, ident))
+    action.setObjectName("task.menu.archive")
+    action.setToolTip("업무 기록의 '보관된 업무'로 옮깁니다. 취소로 남기려면 상세 창의 '이 업무 취소하기…'를 쓰세요.")
     return menu
 
 
