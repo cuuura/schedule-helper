@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from . import theme
+from .qt_common import set_shown
 from .settings_changes import SettingsChangeLog
 
 # key, visible name. The order is the contract of README section 4.
@@ -228,4 +229,4 @@ class SettingsFooter(QWidget):
             self.line.clear()
             self.undo_button.hide()
         # Nothing to report and no reset on this page (e.g. AI 연결): the footer would only take space from the page.
-        self.setVisible(self.reset_button is not None or change is not None or undone is not None or info is not None)
+        set_shown(self, self.reset_button is not None or change is not None or undone is not None or info is not None)

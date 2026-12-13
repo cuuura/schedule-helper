@@ -37,7 +37,7 @@ from .overlay_placement import (ANCHOR_LABELS, EDGE_REST_EFFECTS, EDGE_REST_LABE
                                 MonitorRef, OverlaySettings, ScreenInfo, anchor_values, find_monitor, hotkey_text,
                                 panel_size, parse_hotkey, place_panel, position_text, resolve_screen, screen_label,
                                 screen_values, size_text, custom_size_values)
-from .qt_common import select_theme
+from .qt_common import select_theme, set_shown
 from .qt_monitor_map import MonitorMap
 from .qt_settings_nav import confirm_reset
 from . import theme
@@ -1027,7 +1027,7 @@ class PreferencesPanel(QWidget):
         startup.setEnabled(sys.platform == "win32" and can_use_startup)
         why = QLabel("기본 업무 저장소를 쓰는 Windows에서만 설정할 수 있습니다.")
         why.setObjectName("presetHint")
-        why.setVisible(not startup.isEnabled())
+        set_shown(why, not startup.isEnabled())
         if not startup.isEnabled():
             startup.setAccessibleDescription("Windows에서 기본 업무 저장소를 사용할 때 설정할 수 있습니다.")
         if startup.isEnabled():

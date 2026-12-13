@@ -2,18 +2,24 @@
 
 The look follows the theme, not the edition (the Chorong theme: sparkly gradient card with twinkling stars; every
 other theme: a clean card painted in that theme's colors, light or dark). The pill still names the edition.
-Everything is painted by hand and driven by one ~60 fps timer. The window never takes focus and is hidden around
-modal dialogs (``suspended``) so it can neither cover nor block them. ``SCHEDULEHELPER_NO_SPLASH=1`` turns it off.
+Everything is painted by hand. On Windows the frames are drawn and shown by a thread of their own in a native layered
+window (``_LayeredWindow``), because the Qt thread is busy building the main window for seconds and a Qt timer would
+not fire until it is done: the ring would stand still at each step. Elsewhere (tests) a ~60 fps Qt timer repaints the
+widget itself. The window never takes focus and is hidden around modal dialogs (``suspended``) so it can neither cover
+nor block them. ``SCHEDULEHELPER_NO_SPLASH=1`` turns it off.
 """
 
 import math
 import os
+import sys
+import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QFontMetricsF, QGuiApplication, QIcon, QImage,
-                           QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
+                           QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient)
 from PySide6.QtWidgets import QApplication, QWidget
 
 from . import edition as editions
@@ -90,31 +96,52 @@ class StartupSplash(QWidget):
         self._on_done = None
         self._closed = False
         self._frozen = None
-        self._clock = QElapsedTimer()
-        self._clock.start()
-        self._shadow = None
-        self._icon = QIcon(str(ICON))
+        self._t0 = time.perf_counter()
+        screen = QGuiApplication.primaryScreen()
+        self._ratio = screen.devicePixelRatio() if screen is not None else 1.0  # read here: the frame thread draws with it
+        self._icon = QIcon(str(ICON)).pixmap(28, 28).toImage()  # a QImage: a QPixmap may not be used off the Qt thread
+        self._shadow = self._shadow_image()
+        self._native = _LayeredWindow.create(self)
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.PreciseTimer)
-        self._timer.setInterval(16)
+        self._timer.setInterval(16 if self._native is None else 50)  # native: only watches for the end of the fade
         self._timer.timeout.connect(self._tick)
         theme.bus().changed.connect(self._theme_changed)
         self._center()
 
     # -- public API -------------------------------------------------------------------------------------------------
+    def shown(self):
+        """Whether the loading window is on screen (the native window on Windows, the widget elsewhere)."""
+        if self._native is not None:
+            return self._native.visible
+        return self.isVisible()
+
+    def _show(self):
+        if self._native is not None:
+            self._native.show()
+        else:
+            self.show()
+
+    def _hide(self):
+        if self._native is not None:
+            self._native.hide()
+        else:
+            self.hide()
+
     def show_step(self, text):
         """Name the current task and paint it right away (the caller usually blocks the event loop afterwards)."""
         self.text = text
-        if self.isVisible():
+        if self._native is None and self.isVisible():
             self.repaint()
             QApplication.processEvents()
 
     def start(self):
         self._center()
-        self.show()
+        self._show()
         self._timer.start()
-        self.repaint()
-        QApplication.processEvents()
+        if self._native is None:
+            self.repaint()
+            QApplication.processEvents()
 
     def finish(self, on_done=None):
         if self._closed:
@@ -125,21 +152,21 @@ class StartupSplash(QWidget):
         if self._done_at is None:
             self._done_at = self._now()
             self.text = DONE_TEXT
-            if not self._timer.isActive() and self.isVisible():
+            if not self._timer.isActive() and self.shown():
                 self._timer.start()
 
     @contextmanager
     def suspend(self):
         """Hide the splash while a modal dialog runs, then bring it back (never activated)."""
-        was_visible = self.isVisible() and not self._closed
+        was_visible = self.shown() and not self._closed
         if was_visible:
             self._timer.stop()
-            self.hide()
+            self._hide()
         try:
             yield
         finally:
             if was_visible and not self._closed:
-                self.show()
+                self._show()
                 self._timer.start()
 
     def dispose(self):
@@ -148,6 +175,8 @@ class StartupSplash(QWidget):
         if self._closed:
             return
         self._closed = True
+        if self._native is not None:
+            self._native.close()
         self.hide()
         self.close()
         callback, self._on_done = self._on_done, None
@@ -163,17 +192,30 @@ class StartupSplash(QWidget):
 
     # -- timing -----------------------------------------------------------------------------------------------------
     def _now(self):
-        return self._frozen if self._frozen is not None else self._clock.elapsed() / 1000
+        return self._frozen if self._frozen is not None else time.perf_counter() - self._t0
+
+    def _opacity(self, t):
+        """1 until the hold after finish() is over, then down to 0 over FADE seconds."""
+        if self._done_at is None:
+            return 1.0
+        late = t - self._done_at - self.HOLD
+        return 1 - _clamp(late / self.FADE) if late > 0 else 1.0
 
     def _tick(self):
         t = self._now()
+        if self._native is not None and self._native.failed:  # the frame thread gave up: fall back to the Qt widget
+            self._native = None
+            self._timer.setInterval(16)
+            if not self._closed:
+                self.show()
         if self._done_at is not None:
-            late = t - self._done_at - self.HOLD
-            if late >= self.FADE:
+            if t - self._done_at - self.HOLD >= self.FADE:
                 self.dispose()
                 return
-            self.setWindowOpacity(1 - _clamp(late / self.FADE) if late > 0 else 1.0)
-        self.update()
+            if self._native is None:
+                self.setWindowOpacity(self._opacity(t))
+        if self._native is None:
+            self.update()
 
     def _center(self):
         screen = QGuiApplication.primaryScreen()
@@ -181,7 +223,7 @@ class StartupSplash(QWidget):
             self.move(screen.availableGeometry().center() - self.rect().center())
 
     def _theme_changed(self):
-        self._shadow = None
+        self._shadow = self._shadow_image()  # swapped in whole: the frame thread may be drawing the old one
         self.update()
 
     def closeEvent(self, event):
@@ -189,11 +231,10 @@ class StartupSplash(QWidget):
         super().closeEvent(event)
 
     # -- painting ---------------------------------------------------------------------------------------------------
-    def _shadow_pixmap(self):
-        if self._shadow is not None:
-            return self._shadow
-        ratio = self.devicePixelRatioF()
-        image = QImage(int(self.width() * ratio), int(self.height() * ratio), QImage.Format_ARGB32_Premultiplied)
+    def _shadow_image(self):
+        ratio = self._ratio
+        width, height = CARD_W + 2 * MARGIN, CARD_H + 2 * MARGIN
+        image = QImage(math.ceil(width * ratio), math.ceil(height * ratio), QImage.Format_ARGB32_Premultiplied)
         image.setDevicePixelRatio(ratio)
         image.fill(0)
         if self.chorong:
@@ -221,8 +262,7 @@ class StartupSplash(QWidget):
             lp.end()
             painter.drawImage(0, 0, layer)
         painter.end()
-        self._shadow = QPixmap.fromImage(image)
-        return self._shadow
+        return image
 
     @staticmethod
     def _dark():
@@ -240,13 +280,25 @@ class StartupSplash(QWidget):
         return font
 
     def paintEvent(self, event):
-        t = self._now()
         painter = QPainter(self)
+        self._paint_frame(painter, self._now())
+        painter.end()
+
+    def frame_image(self, t):
+        """One whole frame at the screen's pixel ratio (the frame thread calls this; nothing here touches a QWidget)."""
+        image = QImage(self._shadow.size(), QImage.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(self._ratio)
+        image.fill(0)
+        painter = QPainter(image)
+        self._paint_frame(painter, t)
+        painter.end()
+        return image
+
+    def _paint_frame(self, painter, t):
         painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform)
-        painter.drawPixmap(0, 0, self._shadow_pixmap())
+        painter.drawImage(0, 0, self._shadow)
         painter.translate(MARGIN, MARGIN)
         self._paint_card(painter, t)
-        painter.end()
 
     def _paint_card(self, p, t):
         done = 0.0 if self._done_at is None else max(0.0, t - self._done_at)
@@ -277,7 +329,7 @@ class StartupSplash(QWidget):
         if self.chorong:
             self._paint_chorong_icon(p, QRectF(22, 18, 28, 28))
         else:
-            p.drawPixmap(22, 18, self._icon.pixmap(28, 28))
+            p.drawImage(QRectF(22, 18, 28, 28), self._icon)
         font = self._font(17, True)
         metrics = QFontMetricsF(font)
         x = 22 + 28 + 9
@@ -490,6 +542,245 @@ class StartupSplash(QWidget):
             gradient.setColorAt(stop, color)
         p.setPen(QPen(QBrush(gradient), 1))
         p.drawText(rect, Qt.AlignCenter, self.text)
+
+
+class _LayeredWindow:
+    """The loading window on Windows: a per-pixel-alpha Win32 window that a thread of its own creates, draws and serves.
+
+    The window belongs to that thread, so its messages are handled and its frames keep coming while the Qt thread is
+    busy for seconds building the main window. The Qt thread only flips ``visible`` and reads ``failed``; the frames
+    come from ``StartupSplash.frame_image`` (QPainter on a QImage, which Qt allows off its GUI thread).
+    """
+
+    FRAME = 1 / 50  # seconds between frames; leaves the busy Qt thread most of the interpreter
+    CLASS_NAME = "ScheduleHelperStartupSplash"
+
+    def __init__(self, splash):
+        self.splash = splash
+        self.visible = False  # wanted state, set by the Qt thread
+        self.failed = False
+        self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._error = None
+        self._hwnd = None
+        self._api = None
+        self._thread = threading.Thread(target=self._run, name="startup-splash", daemon=True)
+
+    @classmethod
+    def create(cls, splash):
+        """The native window on Windows, or None (other systems, ``SCHEDULEHELPER_SPLASH_QT=1``, or it failed)."""
+        if sys.platform != "win32" or os.environ.get("SCHEDULEHELPER_SPLASH_QT", "").strip() in ("1", "true", "yes"):
+            return None
+        window = cls(splash)
+        window._thread.start()
+        if not window._ready.wait(3) or window._error is not None:
+            window.close()
+            return None
+        return window
+
+    def show(self):
+        self.visible = True
+        self._wake()
+
+    def hide(self):
+        self.visible = False
+        self._wake()
+
+    def close(self):
+        self.visible = False
+        self._stop.set()
+        self._wake()
+        if self._thread.is_alive() and self._thread is not threading.current_thread():
+            self._thread.join(2)
+
+    def _wake(self):
+        hwnd, api = self._hwnd, self._api
+        if hwnd and api is not None:
+            api.wake(hwnd)
+
+    # -- frame thread -----------------------------------------------------------------------------------------------
+    def _run(self):
+        try:
+            api = _Win32()
+            hwnd = api.create_window(self.CLASS_NAME, TITLE)
+        except Exception as error:  # noqa: BLE001 - any failure means "use the Qt widget instead"
+            self._error = error
+            self._ready.set()
+            return
+        self._api, self._hwnd = api, hwnd
+        self._ready.set()
+        on_screen = False
+        try:
+            while not self._stop.is_set():
+                api.pump()
+                if self._stop.is_set():
+                    break
+                started = time.perf_counter()
+                if self.visible:
+                    t = self.splash._now()
+                    api.present(hwnd, self.splash.frame_image(t), self.splash._opacity(t))
+                    if not on_screen:
+                        api.show(hwnd)
+                        on_screen = True
+                elif on_screen:
+                    api.hide(hwnd)
+                    on_screen = False
+                api.wait(max(0.001, self.FRAME - (time.perf_counter() - started)))
+        except Exception:  # noqa: BLE001
+            self.failed = True
+        finally:
+            self._hwnd = None
+            api.destroy(hwnd, self.CLASS_NAME)
+
+
+class _Win32:
+    """The few user32/gdi32 calls the layered loading window needs, with 64-bit-safe signatures."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes as w
+
+        self.ctypes, self.w = ctypes, w
+        user32, gdi32 = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("gdi32")
+        kernel32 = ctypes.WinDLL("kernel32")
+        self.user32, self.gdi32 = user32, gdi32
+        LRESULT = ctypes.c_ssize_t
+        self.WNDPROC = ctypes.WINFUNCTYPE(LRESULT, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+
+        class WNDCLASSEXW(ctypes.Structure):
+            _fields_ = [("cbSize", w.UINT), ("style", w.UINT), ("lpfnWndProc", self.WNDPROC), ("cbClsExtra", ctypes.c_int),
+                        ("cbWndExtra", ctypes.c_int), ("hInstance", w.HINSTANCE), ("hIcon", w.HICON),
+                        ("hCursor", w.HANDLE), ("hbrBackground", w.HBRUSH), ("lpszMenuName", w.LPCWSTR),
+                        ("lpszClassName", w.LPCWSTR), ("hIconSm", w.HICON)]
+
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [("biSize", w.DWORD), ("biWidth", w.LONG), ("biHeight", w.LONG), ("biPlanes", w.WORD),
+                        ("biBitCount", w.WORD), ("biCompression", w.DWORD), ("biSizeImage", w.DWORD),
+                        ("biXPelsPerMeter", w.LONG), ("biYPelsPerMeter", w.LONG), ("biClrUsed", w.DWORD),
+                        ("biClrImportant", w.DWORD)]
+
+        class BLENDFUNCTION(ctypes.Structure):
+            _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
+                        ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
+
+        self.WNDCLASSEXW, self.BITMAPINFOHEADER, self.BLENDFUNCTION = WNDCLASSEXW, BITMAPINFOHEADER, BLENDFUNCTION
+        kernel32.GetModuleHandleW.restype = w.HMODULE
+        kernel32.GetModuleHandleW.argtypes = [w.LPCWSTR]
+        self.hinstance = kernel32.GetModuleHandleW(None)
+        sig = [
+            (user32.DefWindowProcW, LRESULT, [w.HWND, w.UINT, w.WPARAM, w.LPARAM]),
+            (user32.RegisterClassExW, w.ATOM, [ctypes.POINTER(WNDCLASSEXW)]),
+            (user32.UnregisterClassW, w.BOOL, [w.LPCWSTR, w.HINSTANCE]),
+            (user32.CreateWindowExW, w.HWND, [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, ctypes.c_int, ctypes.c_int,
+                                              ctypes.c_int, ctypes.c_int, w.HWND, w.HMENU, w.HINSTANCE, w.LPVOID]),
+            (user32.DestroyWindow, w.BOOL, [w.HWND]),
+            (user32.ShowWindow, w.BOOL, [w.HWND, ctypes.c_int]),
+            (user32.SetWindowPos, w.BOOL, [w.HWND, w.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.UINT]),
+            (user32.PeekMessageW, w.BOOL, [ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT]),
+            (user32.TranslateMessage, w.BOOL, [ctypes.POINTER(w.MSG)]),
+            (user32.DispatchMessageW, LRESULT, [ctypes.POINTER(w.MSG)]),
+            (user32.MsgWaitForMultipleObjects, w.DWORD, [w.DWORD, w.LPVOID, w.BOOL, w.DWORD, w.DWORD]),
+            (user32.PostMessageW, w.BOOL, [w.HWND, w.UINT, w.WPARAM, w.LPARAM]),
+            (user32.SystemParametersInfoW, w.BOOL, [w.UINT, w.UINT, w.LPVOID, w.UINT]),
+            (user32.GetDC, w.HDC, [w.HWND]),
+            (user32.ReleaseDC, ctypes.c_int, [w.HWND, w.HDC]),
+            (user32.UpdateLayeredWindow, w.BOOL, [w.HWND, w.HDC, ctypes.POINTER(w.POINT), ctypes.POINTER(w.SIZE), w.HDC,
+                                                  ctypes.POINTER(w.POINT), w.COLORREF, ctypes.POINTER(BLENDFUNCTION), w.DWORD]),
+            (gdi32.CreateCompatibleDC, w.HDC, [w.HDC]),
+            (gdi32.DeleteDC, w.BOOL, [w.HDC]),
+            (gdi32.CreateDIBSection, w.HBITMAP, [w.HDC, ctypes.POINTER(BITMAPINFOHEADER), w.UINT,
+                                                 ctypes.POINTER(ctypes.c_void_p), w.HANDLE, w.DWORD]),
+            (gdi32.SelectObject, w.HGDIOBJ, [w.HDC, w.HGDIOBJ]),
+            (gdi32.DeleteObject, w.BOOL, [w.HGDIOBJ]),
+        ]
+        for function, restype, argtypes in sig:
+            function.restype, function.argtypes = restype, argtypes
+        self._wndproc = self.WNDPROC(("DefWindowProcW", user32))  # straight to Windows: no Python on window messages
+        self._bitmap = None  # (size, hbitmap, bits pointer, memory dc)
+
+    def create_window(self, class_name, title):
+        ctypes = self.ctypes
+        wc = self.WNDCLASSEXW()
+        wc.cbSize = ctypes.sizeof(self.WNDCLASSEXW)
+        wc.lpfnWndProc = self._wndproc
+        wc.hInstance = self.hinstance
+        wc.lpszClassName = class_name
+        self.user32.RegisterClassExW(ctypes.byref(wc))  # 0 when an earlier splash left it registered: still usable
+        ex_style = 0x00080000 | 0x00000080 | 0x00000008 | 0x08000000  # LAYERED | TOOLWINDOW | TOPMOST | NOACTIVATE
+        hwnd = self.user32.CreateWindowExW(ex_style, class_name, title, 0x80000000, 0, 0, 1, 1,  # WS_POPUP
+                                           None, None, self.hinstance, None)
+        if not hwnd:
+            raise OSError(ctypes.get_last_error() or "CreateWindowExW failed")
+        return hwnd
+
+    def present(self, hwnd, image, opacity):
+        """Put one premultiplied ARGB frame on the window, centred on the primary work area, at the given opacity."""
+        ctypes, w = self.ctypes, self.w
+        width, height = image.width(), image.height()
+        if self._bitmap is None or self._bitmap[0] != (width, height):
+            self._free_bitmap()
+            header = self.BITMAPINFOHEADER(ctypes.sizeof(self.BITMAPINFOHEADER), width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+            bits = ctypes.c_void_p()
+            screen = self.user32.GetDC(None)
+            memory = self.gdi32.CreateCompatibleDC(screen)
+            self.user32.ReleaseDC(None, screen)
+            bitmap = self.gdi32.CreateDIBSection(memory, ctypes.byref(header), 0, ctypes.byref(bits), None, 0)
+            if not bitmap or not bits.value:
+                self.gdi32.DeleteDC(memory)
+                raise OSError("CreateDIBSection failed")
+            old = self.gdi32.SelectObject(memory, bitmap)
+            self._bitmap = ((width, height), bitmap, bits.value, memory, old)
+        _size, _bitmap, bits, memory, _old = self._bitmap
+        # Qt's ARGB32_Premultiplied is B,G,R,A in memory on little-endian Windows: exactly what the layered window takes
+        data = bytes(image.constBits())
+        ctypes.memmove(bits, data, min(len(data), width * height * 4))
+        area = w.RECT()
+        if not self.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0):  # SPI_GETWORKAREA, physical pixels
+            area.left, area.top, area.right, area.bottom = 0, 0, width, height
+        position = w.POINT((area.left + area.right - width) // 2, (area.top + area.bottom - height) // 2)
+        size, origin = w.SIZE(width, height), w.POINT(0, 0)
+        blend = self.BLENDFUNCTION(0, 0, round(255 * _clamp(opacity)), 1)  # AC_SRC_OVER, per-pixel AC_SRC_ALPHA
+        screen = self.user32.GetDC(None)
+        try:
+            if not self.user32.UpdateLayeredWindow(hwnd, screen, ctypes.byref(position), ctypes.byref(size), memory,
+                                                   ctypes.byref(origin), 0, ctypes.byref(blend), 2):  # ULW_ALPHA
+                raise OSError("UpdateLayeredWindow failed")
+        finally:
+            self.user32.ReleaseDC(None, screen)
+
+    def show(self, hwnd):
+        self.user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+        topmost = self.ctypes.c_void_p(-1 & ((1 << (8 * self.ctypes.sizeof(self.ctypes.c_void_p))) - 1))  # HWND_TOPMOST
+        self.user32.SetWindowPos(hwnd, topmost, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)  # TOPMOST; NOSIZE|NOMOVE|NOACTIVATE
+
+    def hide(self, hwnd):
+        self.user32.ShowWindow(hwnd, 0)  # SW_HIDE
+
+    def pump(self):
+        msg = self.w.MSG()
+        while self.user32.PeekMessageW(self.ctypes.byref(msg), None, 0, 0, 1):  # PM_REMOVE
+            self.user32.TranslateMessage(self.ctypes.byref(msg))
+            self.user32.DispatchMessageW(self.ctypes.byref(msg))
+
+    def wake(self, hwnd):
+        """From any thread: end the frame thread's wait now (a posted WM_USER)."""
+        self.user32.PostMessageW(hwnd, 0x0400, 0, 0)
+
+    def wait(self, seconds):
+        self.user32.MsgWaitForMultipleObjects(0, None, False, max(1, int(seconds * 1000)), 0x04FF)  # QS_ALLINPUT
+
+    def _free_bitmap(self):
+        if self._bitmap is not None:
+            _size, bitmap, _bits, memory, old = self._bitmap
+            self.gdi32.SelectObject(memory, old)
+            self.gdi32.DeleteObject(bitmap)
+            self.gdi32.DeleteDC(memory)
+            self._bitmap = None
+
+    def destroy(self, hwnd, class_name):
+        self._free_bitmap()
+        self.user32.DestroyWindow(hwnd)
+        self.user32.UnregisterClassW(class_name, self.hinstance)
 
 
 _current = None

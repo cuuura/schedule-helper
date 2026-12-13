@@ -14,6 +14,19 @@ from . import theme
 from .display_text import current_day
 
 
+def set_shown(widget, visible):
+    """``setVisible`` for a widget that may not have its parent yet.
+
+    ``setVisible(True)`` on a widget without a parent shows it as its own top-level window, which flashes on screen
+    for a moment while the app starts. Before it has a parent, "shown" only clears an earlier explicit hide, so it
+    appears together with the parent it is added to later.
+    """
+    if visible and widget.isWindow() and widget.parentWidget() is None:
+        widget.setAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide, False)
+        return
+    widget.setVisible(visible)
+
+
 def _painted_icon(size, draw):
     """A QIcon painted at devicePixelRatio 2 so thin strokes stay crisp on high-DPI screens."""
     pixmap = QPixmap(size * 2, size * 2)

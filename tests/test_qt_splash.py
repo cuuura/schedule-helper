@@ -3,8 +3,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -156,6 +158,99 @@ class StartupSplashTests(unittest.TestCase):
         qt_splash.dispose()
         self.assertTrue(_pump(lambda: seen))
         self.assertIsNone(qt_splash.current())
+
+
+class _FakeWin32:
+    """Stands in for the user32/gdi32 calls so the frame thread can run off Windows."""
+
+    def __init__(self):
+        self.frames, self.events, self.threads = [], [], set()
+
+    def create_window(self, class_name, title):
+        self.events.append(("create", title))
+        return 1
+
+    def present(self, hwnd, image, opacity):
+        self.threads.add(threading.current_thread().name)
+        self.frames.append((time.perf_counter(), image.size(), opacity))
+
+    def show(self, hwnd):
+        self.events.append(("show",))
+
+    def hide(self, hwnd):
+        self.events.append(("hide",))
+
+    def pump(self):
+        pass
+
+    def wake(self, hwnd):
+        pass
+
+    def wait(self, seconds):
+        time.sleep(seconds)
+
+    def destroy(self, hwnd, class_name):
+        self.events.append(("destroy",))
+
+
+class NativeFrameThreadTests(unittest.TestCase):
+    """The Windows loading window draws on its own thread: the ring keeps turning while the Qt thread is busy."""
+
+    def setUp(self):
+        theme.select("standard", "light")
+        self.fake = _FakeWin32()
+        patches = [mock.patch.object(qt_splash.sys, "platform", "win32"),
+                   mock.patch.object(qt_splash, "_Win32", lambda: self.fake)]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(qt_splash.dispose)
+
+    def test_frames_keep_coming_while_the_qt_thread_is_blocked(self):
+        splash = qt_splash.start(edition.STANDARD)
+        self.assertIsNotNone(splash._native)
+        self.assertFalse(splash.isVisible(), "the Qt widget itself stays hidden; the native window shows")
+        self.assertTrue(splash.shown())
+        time.sleep(0.05)
+        before = len(self.fake.frames)
+        time.sleep(0.6)  # the Qt event loop does not run here, as while the main window is being built
+        during = self.fake.frames[before:]
+        self.assertGreaterEqual(len(during), 15, "the ring must keep moving while the Qt thread is busy")
+        self.assertEqual(self.fake.threads, {"startup-splash"})
+        self.assertIn(("show",), self.fake.events)
+        self.assertEqual(during[-1][1], splash._shadow.size())
+
+    def test_suspend_finish_and_dispose(self):
+        splash = qt_splash.start(edition.STANDARD)
+        self.assertTrue(_pump(lambda: ("show",) in self.fake.events, 2))
+        with qt_splash.suspended():
+            self.assertFalse(splash.shown())
+            self.assertTrue(_pump(lambda: ("hide",) in self.fake.events, 2))
+        self.assertTrue(splash.shown())
+        closed = []
+        qt_splash.finish(lambda: closed.append(1))
+        self.assertTrue(_pump(lambda: closed, 5), "fade ends and the callback runs on the Qt thread")
+        self.assertIn(("destroy",), self.fake.events)
+        self.assertLess(min(opacity for _t, _s, opacity in self.fake.frames), 1.0, "it fades out")
+        self.assertFalse(splash._native._thread.is_alive())
+
+    def test_a_failing_frame_thread_falls_back_to_the_qt_widget(self):
+        def broken(hwnd, image, opacity):
+            raise OSError("UpdateLayeredWindow failed")
+
+        self.fake.present = broken
+        splash = qt_splash.start(edition.STANDARD)
+        self.assertTrue(_pump(lambda: splash.isVisible(), 3))
+        self.assertIsNone(splash._native)
+
+    def test_no_native_window_when_creation_fails(self):
+        def refuse(class_name, title):
+            raise OSError("CreateWindowExW failed")
+
+        self.fake.create_window = refuse
+        splash = qt_splash.start(edition.STANDARD)
+        self.assertIsNone(splash._native)
+        self.assertTrue(splash.isVisible())
 
 
 class MainIntegrationTests(unittest.TestCase):
