@@ -19,6 +19,7 @@ ALLOWLIST = {
     "academic_events.py": "KIND_COLORS: default palette of user-editable academic event kinds (stored user data)",
     "qt_workspace_metadata.py": "default value of the user-chosen category color field (stored user data)",
     "workspace_metadata.py": "default category palette and SQL default color (stored user data, never drawn here)",
+    "role_presets.py": "category palettes the first-run role presets store as the user's own category colors (stored user data)",
 }
 
 LITERALS = [

@@ -362,10 +362,11 @@ class SetupWizardPresetTests(unittest.TestCase):
 
     def test_role_cards_keep_their_height_under_the_app_style_sheet(self):
         # tpl-win11 field check: the app sheet's QPushButton{min-height:18px} squashed the cards to 32px tall.
+        from schedule_helper import theme
         from schedule_helper.desktop import STYLE, _arrow_style
         previous = self.app.styleSheet()
         self.addCleanup(self.app.setStyleSheet, previous)
-        self.app.setStyleSheet(_arrow_style(STYLE))
+        self.app.setStyleSheet(_arrow_style(theme.css(STYLE)))
         wizard = self.wizard(show=True)
         wizard.next()
         self.app.processEvents()

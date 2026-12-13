@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from .window_fit import fit_to_available
 from .desktop_timing import MODE_LABELS
 from .overlay_placement import OverlaySettings, PLACEMENTS, PLACEMENT_EFFECTS
-from . import role_presets
+from . import role_presets, theme
 from .role_presets import RoutineChoice
 from .workspace_settings import write_setting
 
@@ -38,8 +38,8 @@ _TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 ALERT_HELP = ("패널에만 표시하고 Windows 알림은 띄우지 않습니다.", "패널에 표시하고 Windows 알림을 1회 띄웁니다.",
               "단계별로 강조하고 끝내지 않으면 다시 알립니다.", "확인할 때까지 남아 있는 확인 창을 띄웁니다.")
 _NO_ACADEMIC = "학사일정을 가져온 뒤 연간 업무 › 반복 규칙에서 만들 수 있습니다"
-_MUTED = "color:#5b6b7e;"
-_CARD = "border:1px solid #d6dee8;border-radius:8px;background:#fff;"
+_MUTED = "color:@ink_muted@;"
+_CARD = "border:1px solid @line@;border-radius:8px;background:@surface@;"
 
 
 def resume_page(stored):
@@ -97,7 +97,7 @@ def _label(text="", *, muted=False, bold=False, wrap=True, size=None, name=""):
     label.setWordWrap(wrap)
     style = (_MUTED if muted else "") + ("font-weight:bold;" if bold else "") + (f"font-size:{size}px;" if size else "")
     if style:
-        label.setStyleSheet(style)
+        theme.styled(label, style)
     if name:
         label.setObjectName(name)
     return label
@@ -105,14 +105,14 @@ def _label(text="", *, muted=False, bold=False, wrap=True, size=None, name=""):
 
 def _box(text, name=""):
     note = _label(text, muted=True, name=name)
-    note.setStyleSheet("background:#f6f8fb;border-radius:6px;padding:10px 12px;color:#5b6b7e;")
+    theme.styled(note, "background:@surface_alt@;border-radius:6px;padding:10px 12px;color:@ink_muted@;")
     return note
 
 
 def _chip(name, color):
     chip = QLabel(f'<span style="color:{color}">●</span> {name}')
     chip.setTextFormat(Qt.TextFormat.RichText)
-    chip.setStyleSheet("border:1px solid #d6dee8;border-radius:11px;padding:2px 9px;background:#fff;")
+    theme.styled(chip, "border:1px solid @line@;border-radius:11px;padding:2px 9px;background:@surface@;")
     chip.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
     return chip
 
@@ -172,18 +172,18 @@ class _StepList(QWidget):
             mark = "✓" if index < position and not skipped else str(index + 1)
             text = f"{mark}&nbsp;&nbsp;{_STEP_TITLES[page]}"
             if page in _OPTIONAL:
-                text += '<br><small style="color:#5b6b7e">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;선택</small>'
+                text += theme.css('<br><small style="color:@ink_muted@">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;선택</small>')
             if skipped:
                 text = f"<s>{text}</s>"
             row = self.rows[page]
             row.setText(text)
-            color = "#245a96" if index == position else ("#1d2733" if index < position and not skipped else "#5b6b7e")
+            color = "@primary@" if index == position else ("@ink@" if index < position and not skipped else "@ink_muted@")
             style = f"color:{color};"
             if index == position:
-                style += "font-weight:bold;background:#e8f0fa;border-left:3px solid #245a96;"
+                style += "font-weight:bold;background:@selection_bg@;border-left:3px solid @primary@;"
             if skipped:
-                style += "color:#9aa5b1;"
-            row.setStyleSheet(style)
+                style += "color:@ink_disabled@;"
+            theme.styled(row, style)
 
 
 class _RoleCard(QPushButton):
@@ -197,20 +197,20 @@ class _RoleCard(QPushButton):
         self.setMinimumHeight(86)
         # The card's own sheet carries the height: the app sheet's QPushButton{min-height:18px} would otherwise squash
         # the two lines inside (a widget's own sheet wins over the application sheet).
-        self.setStyleSheet("QPushButton{min-height:72px;padding:0;border:1.5px solid #d6dee8;border-radius:7px;"
-                           "background:#fff;text-align:left}"
-                           "QPushButton:hover{border-color:#8fa9c8;background:#fff}"
-                           "QPushButton:focus{border-color:#8fa9c8;background:#fff}"
+        theme.styled(self, "QPushButton{min-height:72px;padding:0;border:1.5px solid @line@;border-radius:7px;"
+                           "background:@surface@;text-align:left}"
+                           "QPushButton:hover{border-color:@line_strong@;background:@surface@}"
+                           "QPushButton:focus{border-color:@line_strong@;background:@surface@}"
                            "QPushButton:checked,QPushButton:checked:focus,QPushButton:checked:hover"
-                           "{border-color:#245a96;background:#e8f0fa}")
+                           "{border-color:@primary@;background:@selection_bg@}")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(11, 8, 11, 8)
         layout.setSpacing(2)
         title = _label(role.name, bold=True)
         summary = _label(role.summary, muted=True, size=11)
-        for part in (title, summary):
+        for part, look in ((title, "font-weight:bold;"), (summary, _MUTED + "font-size:11px;")):
             part.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            part.setStyleSheet(part.styleSheet() + "background:transparent;border:0;")
+            theme.styled(part, look + "background:transparent;border:0;")
             layout.addWidget(part)
         layout.addStretch()
 
@@ -221,7 +221,7 @@ class _RolePreview(QFrame):
     def __init__(self):
         super().__init__()
         self.setObjectName("setupPreview")
-        self.setStyleSheet("QFrame#setupPreview{border:1px solid #d6dee8;border-radius:8px;background:#fafbfd}")
+        theme.styled(self, "QFrame#setupPreview{border:1px solid @line@;border-radius:8px;background:@surface_alt@}")
         self.setFixedWidth(230)
         self._layout = QVBoxLayout(self)
         self.values = {}
@@ -280,7 +280,7 @@ class _RoutineRow(QFrame):
         self.note.setVisible(bool(note))
         layout.addWidget(self.note)
         self.hint = _label("첫 날짜를 지정해야 만들 수 있습니다.", size=11)
-        self.hint.setStyleSheet("color:#b4591a;")
+        theme.styled(self.hint, "color:@warning_ink@;")
         self.hint.setVisible(False)
         layout.addWidget(self.hint)
         self.first_edit = None
@@ -313,7 +313,7 @@ class _RoutineRow(QFrame):
         self.edit.setVisible(False)
         self.check.setEnabled(not academic or match is not None)
         self.check.toggled.connect(self._toggled)
-        self.setStyleSheet("QFrame{border:0;border-top:1px solid #e8edf3}QLabel,QCheckBox{border:0}")
+        theme.styled(self, "QFrame{border:0;border-top:1px solid @line_soft@}QLabel,QCheckBox{border:0}")
 
     def set_first(self, day):
         self.first_edit.setDate(QDate(day.year, day.month, day.day))
@@ -430,12 +430,12 @@ class SetupWizard(QWizard):
                 ("패널에 다시 보여 줌", "다른 일을 하는 중에도 화면 가장자리에 할 일이 남아 있습니다."),
                 ("제때 알림", "마감과 준비 시점에 맞춰 알려 줍니다.")), 1):
             card = QFrame()
-            card.setStyleSheet("QFrame{" + _CARD + "}QLabel{border:0}")
+            theme.styled(card, "QFrame{" + _CARD + "}QLabel{border:0}")
             inner = QVBoxLayout(card)
             badge = _label(str(number), bold=True, wrap=False)
             badge.setFixedSize(24, 24)
             badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            badge.setStyleSheet("background:#e8f0fa;color:#245a96;border-radius:12px;font-weight:bold;")
+            theme.styled(badge, "background:@selection_bg@;color:@selection_ink@;border-radius:12px;font-weight:bold;")
             inner.addWidget(badge)
             inner.addWidget(_label(title, bold=True))
             inner.addWidget(_label(text, muted=True, size=12))
@@ -478,7 +478,7 @@ class SetupWizard(QWizard):
         form = QVBoxLayout()
         form.setSpacing(0)
         frame = QFrame()
-        frame.setStyleSheet("QFrame#setupForm{border:1px solid #d6dee8;border-radius:8px}")
+        theme.styled(frame, "QFrame#setupForm{border:1px solid @line@;border-radius:8px}")
         frame.setObjectName("setupForm")
         frame.setLayout(form)
         layout.addWidget(frame)
@@ -495,7 +495,7 @@ class SetupWizard(QWizard):
             control.addWidget(widget)
             if key:
                 tag = QLabel()
-                tag.setStyleSheet("color:#245a96;background:#e8f0fa;border-radius:3px;padding:1px 6px;font-size:10px;")
+                theme.styled(tag, "color:@selection_ink@;background:@selection_bg@;border-radius:3px;padding:1px 6px;font-size:10px;")
                 tag.setVisible(False)
                 control.addWidget(tag)
                 self.tags[key] = tag
@@ -533,7 +533,7 @@ class SetupWizard(QWizard):
                                      "기본 업무 저장소를 쓰는 Windows에서만 설정할 수 있습니다.", muted=True, size=11)
         row("PC 시작", self.autostart, self.autostart_help)
         self.error = _label("", wrap=True)
-        self.error.setStyleSheet("color:#b3261e;")
+        theme.styled(self.error, "color:@danger_ink@;")
         layout.addWidget(self.error)
         layout.addStretch()
         self.end_time.textChanged.connect(self._basic_edited)
@@ -548,7 +548,7 @@ class SetupWizard(QWizard):
         page.on_show = self._refresh_routines
         self.routines_page = page
         self.routine_frame = QFrame()
-        self.routine_frame.setStyleSheet("QFrame#setupRoutines{border:1px solid #d6dee8;border-radius:8px}")
+        theme.styled(self.routine_frame, "QFrame#setupRoutines{border:1px solid @line@;border-radius:8px}")
         self.routine_frame.setObjectName("setupRoutines")
         self.routine_layout = QVBoxLayout(self.routine_frame)
         self.routine_layout.setContentsMargins(0, 0, 0, 0)
@@ -617,7 +617,7 @@ class SetupWizard(QWizard):
             button.clicked.connect(action)
             line.addWidget(button)
             first = QLabel("먼저 권장")
-            first.setStyleSheet("color:#fff;background:#2f8f5b;border-radius:3px;padding:1px 6px;font-size:10px;")
+            theme.styled(first, "color:@success_ink@;background:@success_bg@;border-radius:3px;padding:1px 6px;font-size:10px;")
             first.setVisible(False)
             line.addWidget(first)
             line.addStretch()
@@ -654,7 +654,7 @@ class SetupWizard(QWizard):
                                       else "아래 내용을 적용합니다. 적용을 누르기 전에는 바뀌지 않습니다.")
         page.on_show = self._fill_summary
         self.summary_frame = QFrame()
-        self.summary_frame.setStyleSheet("QFrame#setupSummary{border:1px solid #d6dee8;border-radius:8px}")
+        theme.styled(self.summary_frame, "QFrame#setupSummary{border:1px solid @line@;border-radius:8px}")
         self.summary_frame.setObjectName("setupSummary")
         self.summary = QVBoxLayout(self.summary_frame)
         layout.addWidget(self.summary_frame)
@@ -663,7 +663,7 @@ class SetupWizard(QWizard):
                             ("상시 패널", "화면 가장자리에서 오늘 챙길 일을 보여 줍니다."),
                             ("대시보드", "패널의 ≡ 메뉴 › 대시보드 열기에서 달력과 전체 업무를 봅니다.")):
             tip = QFrame()
-            tip.setStyleSheet("QFrame{" + _CARD + "}QLabel{border:0}")
+            theme.styled(tip, "QFrame{" + _CARD + "}QLabel{border:0}")
             inner = QVBoxLayout(tip)
             inner.addWidget(_label(title, bold=True))
             inner.addWidget(_label(text, muted=True, size=12))
@@ -672,7 +672,7 @@ class SetupWizard(QWizard):
         layout.addLayout(tips)
         self.final_error = _label("", wrap=True)
         self.final_error.setObjectName("setup.finalError")
-        self.final_error.setStyleSheet("color:#b3261e;")
+        theme.styled(self.final_error, "color:@danger_ink@;")
         layout.addWidget(self.final_error)
         layout.addStretch()
 
