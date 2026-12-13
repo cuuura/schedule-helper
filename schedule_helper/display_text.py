@@ -109,6 +109,17 @@ def day_label(day: date | datetime | str, today: date) -> str:
     return f"{parsed.month}/{parsed.day}({weekday})"
 
 
+def week_of_month_label(monday: date) -> str:
+    """`12월 3주차` for the Monday-start week beginning at ``monday``.
+
+    The week belongs to the month that holds its Thursday (the ISO 8601 rule: a week counts for the month holding most
+    of its days), and its number is the Thursday's position in that month: days 1-7 -> 1주차, 8-14 -> 2주차, ...
+    So 2026-12-14..20 (Thursday 17th) is "12월 3주차", and 2026-12-28..2027-01-03 (Thursday 31st) is "12월 5주차".
+    """
+    thursday = monday + timedelta(days=3)
+    return f"{thursday.month}월 {(thursday.day - 1) // 7 + 1}주차"
+
+
 def is_far(day: date | datetime | str, today: date) -> bool:
     parsed = _day(day)
     return parsed is not None and abs((parsed - today).days) > FAR_DAYS

@@ -21,11 +21,11 @@ from PySide6.QtWidgets import (
 
 from .working_database import reset_selection, selection_broken, validate_existing_workspace, working_database
 from .desktop_store import DesktopStore
-from .display_text import day_label, schedule_date, schedule_with_relative
+from .display_text import day_label, schedule_date, schedule_with_relative, week_of_month_label
 from .desktop_timing import decorate_tasks, holiday_labels, read_workday_calendar
 from .agent_notice import ResultNotice
 from . import qt_splash, theme
-from .qt_common import SparkleLayer, select_theme, button, chevron_icon, fit_window_to_screen, heading, magnifier_icon
+from .qt_common import SparkleLayer, select_theme, button, chevron_icon, fit_window_to_screen, funnel_icon, heading, magnifier_icon
 from .qt_input import QuickInput
 from .qt_navigation import NAVIGATION_STYLE, NavigationBar
 from .qt_settings_nav import SETTINGS_NAV_STYLE, SettingsArea, SettingsCategoryBar, SettingsFooter
@@ -593,6 +593,12 @@ class Workspace(QMainWindow):
         filters = QHBoxLayout(self._filters)
         filters.setContentsMargins(0, 0, 0, 0)
         filters.setSpacing(6)
+        self._filter_mark = QLabel()  # decorative funnel; part of _filters so it moves with the boxes
+        self._filter_mark.setPixmap(funnel_icon().pixmap(QSize(16, 16), 2.0))
+        self._filter_mark.setFixedSize(16, 16)
+        self._filter_mark.setAccessibleName("업무 필터")
+        self._filter_mark.setToolTip("업무 필터")
+        filters.addWidget(self._filter_mark)
         filters.addWidget(self.category)
         filters.addWidget(self.search)
         self._tools_layout, self._title_bar = tools, bar
@@ -1189,6 +1195,21 @@ class Workspace(QMainWindow):
         weeks = Calendar().monthdatescalendar(self.view_month.year, self.view_month.month)
         return weeks[0][0], weeks[-1][-1]
 
+    def _sync_period_tooltips(self, daily, weekly):
+        """Action + the keyboard shortcut that really exists for it (accessible names stay the plain action).
+
+        일자별 업무: Alt+Left/Right (a window shortcut). Calendar views: PageUp/PageDown (month) and Home (today) work
+        while a calendar day cell has focus; the weekly view has no key that steps a week. 오늘 on the day list has none.
+        """
+        if daily:
+            tips = ("이전 날 (Alt+←)", "다음 날 (Alt+→)", "오늘로 이동")
+        elif weekly:
+            tips = ("이전 주", "다음 주", "오늘로 이동 (달력 날짜에서 Home)")
+        else:
+            tips = ("이전 달 (달력 날짜에서 PageUp)", "다음 달 (달력 날짜에서 PageDown)", "오늘로 이동 (달력 날짜에서 Home)")
+        for control, tip in zip((self.prev, self.nxt, self.current), tips):
+            control.setToolTip(tip)
+
     def navigate_period(self, amount):
         if self.section == "일자별 업무":
             self._step_day(amount)
@@ -1426,10 +1447,11 @@ class Workspace(QMainWindow):
         for control, name in ((self.prev, "이전 날" if daily else "이전 주" if weekly else "이전 달"),
                               (self.nxt, "다음 날" if daily else "다음 주" if weekly else "다음 달")):
             control.setAccessibleName(name)
-            control.setToolTip(name)
+        self._sync_period_tooltips(daily, weekly)
         if weekly:
             monday = self.week_anchor - timedelta(days=self.week_anchor.weekday())
-            self.month_title.setText(f"{day_label(monday, today())} – {day_label(monday + timedelta(days=6), today())}")
+            self.month_title.setText(f"{day_label(monday, today())} – {day_label(monday + timedelta(days=6), today())}"
+                                     f" · {week_of_month_label(monday)}")
         show_board = self.section in ("업무 진행판","통합 현황")
         self.cal.setVisible(show_cal)
         self.board.setVisible(show_board)

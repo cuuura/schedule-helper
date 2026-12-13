@@ -209,4 +209,64 @@ class WeekTitleTests(QtBase):
         window.calendar_period.setCurrentIndex(1)
         window.week_anchor = date(2026, 12, 30)
         window.refresh()
-        self.assertEqual(window.month_title.text(), "12/28(월) – 2027-01-03(일)")
+        self.assertEqual(window.month_title.text(), "12/28(월) – 2027-01-03(일) · 12월 5주차")
+
+    def test_week_label_rule_is_the_month_of_the_thursday(self):
+        from schedule_helper.display_text import week_of_month_label
+        for monday, expected in ((date(2026, 12, 14), "12월 3주차"), (date(2026, 12, 7), "12월 2주차"),
+                                 (date(2026, 11, 30), "12월 1주차"),   # Mon 11/30 .. Sun 12/6: Thursday is 12/3
+                                 (date(2026, 12, 28), "12월 5주차"),   # Thursday is 12/31
+                                 (date(2027, 1, 4), "1월 1주차"), (date(2026, 10, 26), "10월 5주차")):
+            self.assertEqual(week_of_month_label(monday), expected)
+
+    def test_week_title_appends_the_week_of_month_only_in_weekly_view(self):
+        window = self.workspace()
+        window.navigate("달력")
+        window.calendar_period.setCurrentIndex(1)
+        window.week_anchor = date(2026, 12, 16)
+        window.refresh()
+        self.assertEqual(window.month_title.text(), "12/14(월) – 12/20(일) · 12월 3주차")
+        window.calendar_period.setCurrentIndex(0)
+        window.refresh()
+        self.assertEqual(window.month_title.text(), "2026년 12월")
+
+
+class PeriodTooltipTests(QtBase):
+    def tips(self, window):
+        return window.prev.toolTip(), window.nxt.toolTip(), window.current.toolTip()
+
+    def test_month_view_tooltips_name_the_calendar_keys(self):
+        window = self.workspace()
+        window.navigate("달력")
+        self.assertEqual(self.tips(window), ("이전 달 (달력 날짜에서 PageUp)", "다음 달 (달력 날짜에서 PageDown)",
+                                             "오늘로 이동 (달력 날짜에서 Home)"))
+        self.assertEqual((window.prev.accessibleName(), window.nxt.accessibleName()), ("이전 달", "다음 달"))
+
+    def test_week_view_tooltips_have_no_invented_shortcut(self):
+        window = self.workspace()
+        window.navigate("달력")
+        window.calendar_period.setCurrentIndex(1)
+        self.assertEqual(self.tips(window)[:2], ("이전 주", "다음 주"))
+        self.assertEqual((window.prev.accessibleName(), window.nxt.accessibleName()), ("이전 주", "다음 주"))
+
+    def test_day_list_tooltips_name_alt_arrows_and_the_shortcut_works(self):
+        window = self.workspace()
+        window.day(date(2026, 12, 9))
+        self.assertEqual(self.tips(window), ("이전 날 (Alt+←)", "다음 날 (Alt+→)", "오늘로 이동"))
+        self.assertEqual((window.prev.accessibleName(), window.nxt.accessibleName()), ("이전 날", "다음 날"))
+        QTest.keyClick(window.entries, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
+        self.assertEqual(window.selected_day, date(2026, 12, 10))
+
+
+class FilterMarkTests(QtBase):
+    def test_filter_icon_travels_with_the_filters(self):
+        window = self.workspace()
+        window.navigate("통합 현황")
+        mark = window._filter_mark
+        self.assertEqual((mark.accessibleName(), mark.toolTip()), ("업무 필터", "업무 필터"))
+        self.assertIs(mark.parentWidget(), window._filters)
+        self.assertFalse(mark.pixmap().isNull())
+        self.assertLess(window._filters.layout().indexOf(mark), window._filters.layout().indexOf(window.category))
+        window.navigate("브리핑")  # the filters move into the title row; the mark moves with them
+        self.assertIs(mark.parentWidget(), window._filters)
+        self.assertTrue(window._filters_in_title)

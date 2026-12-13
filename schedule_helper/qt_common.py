@@ -65,6 +65,24 @@ def magnifier_icon(color=None, size=16):
     return _painted_icon(size, draw)
 
 
+def funnel_icon(color=None, size=16):
+    """A small filter funnel for the leading position of the 구분 / search group (decorative)."""
+    color = color or theme.hex_("ink_muted")  # same muted ink as the magnifier
+
+    def draw(painter):
+        painter.setPen(QPen(QColor(color), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        path = QPainterPath()
+        path.moveTo(2, 3)
+        path.lineTo(14, 3)
+        path.lineTo(9.3, 8.4)
+        path.lineTo(9.3, 12.6)
+        path.lineTo(6.7, 11.3)
+        path.lineTo(6.7, 8.4)
+        path.closeSubpath()
+        painter.drawPath(path)
+    return _painted_icon(size, draw)
+
+
 def button(label, action, primary=False):
     widget = QPushButton(label)
     widget.setProperty("primary", primary)
