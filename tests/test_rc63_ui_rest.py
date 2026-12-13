@@ -215,11 +215,11 @@ class RestTests(TestCase):
         wizard.back()
         self.assertEqual(wizard.currentId(), PAGE_AGENT)
         buttons = wizard.page(PAGE_IMPORT).findChildren(QPushButton)
-        imports = [b for b in buttons if b.text().endswith("가져오기")]
-        self.assertEqual(len(imports), 3)
-        self.assertTrue(all(not b.autoDefault() and not b.isDefault() for b in imports))
-        notes = [l.text() for l in wizard.page(PAGE_IMPORT).findChildren(QLabel) if l.objectName() == "muted"]
-        self.assertEqual(len(notes), 3)
+        actions = [b for b in buttons if b.objectName().startswith("setup.import.")]
+        self.assertEqual(sorted(b.objectName() for b in actions), [
+            "setup.import.ai", "setup.import.connect", "setup.import.manual", "setup.import.open", "setup.import.templateMenu"])
+        self.assertTrue(all(not b.autoDefault() and not b.isDefault() for b in actions))  # Enter must not start an import
+        self.assertTrue(all(not b.autoDefault() and not b.isDefault() for b in buttons))
 
     def test_first_run_resume_on_a_skipped_voice_page_lands_on_the_import_page(self):
         from schedule_helper.onboarding import PAGE_IMPORT, SetupWizard
