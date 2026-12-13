@@ -20,15 +20,15 @@ FULL_TEXT = {}
 MARGIN = 24  # logical pixels added to the measured width (bold checked tabs, badge digits)
 
 NAVIGATION_STYLE = """
-QFrame#navigation {background:#ffffff;border-bottom:1px solid #d2dce8;}
-QFrame#navigation QToolButton {background:white;color:#44596f;border:0;border-bottom:3px solid transparent;border-radius:0;padding:9px 10px;}
+QFrame#navigation {background:@surface@;border-bottom:1px solid @line@;}
+QFrame#navigation QToolButton {background:@surface@;color:@ink_soft@;border:0;border-bottom:3px solid transparent;border-radius:0;padding:9px 10px;}
 QFrame#navigation QToolButton[badge="true"] {padding-right:34px;}
 QFrame#navigation QToolButton::menu-indicator {image:none;width:0;}
-QFrame#navigation QToolButton:checked {color:#174e87;border-bottom:3px solid #245c97;font-weight:bold;}
-QFrame#navigation QToolButton:hover,QFrame#navigation QToolButton:focus {background:#f2f6fb;}
-QFrame#navigation QToolButton:pressed {background:#e4ecf5;}
-QFrame#navSeparator {background:#d2dce8;min-width:1px;max-width:1px;}
-QLabel#navBadge {background:#c8362e;color:#ffffff;border-radius:9px;font-size:8pt;font-weight:700;padding:0 5px;}
+QFrame#navigation QToolButton:checked {color:@nav_active~ink_strong~30@;border-bottom:3px solid @accent@;font-weight:bold;}
+QFrame#navigation QToolButton:hover,QFrame#navigation QToolButton:focus {background:@surface_hover@;}
+QFrame#navigation QToolButton:pressed {background:@surface_pressed@;}
+QFrame#navSeparator {background:@line@;min-width:1px;max-width:1px;}
+QLabel#navBadge {background:@danger_line@;color:@primary_ink@;border-radius:9px;font-size:8pt;font-weight:700;padding:0 5px;}
 """
 
 

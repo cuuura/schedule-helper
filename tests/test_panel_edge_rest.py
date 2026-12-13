@@ -552,8 +552,8 @@ class EdgeRestPanelTests(unittest.TestCase):
         self.assertEqual(handle.windowTitle(), "업무 비서 · 패널 펼치기")  # the window title the smoke tests read is unchanged
         pixels = handle.grab().toImage()
         centre = pixels.pixelColor(10, 36)  # inside the pill, off the glyphs: amber fill
-        from schedule_helper.display_text import SOON_FILL
-        self.assertEqual(centre.name().lower(), SOON_FILL.lower())
+        from schedule_helper.display_text import soon_colors
+        self.assertEqual(centre.name().lower(), soon_colors()[1].lower())
         overlay.update(self.tasks(0))
         self.assertEqual((handle.badge, handle.accessibleName()), (0, "패널 펼치기"))
 

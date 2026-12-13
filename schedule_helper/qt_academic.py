@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
 )
 
 from . import academic_events as ae
+from . import theme
+from .display_text import legible_on, readable_ink
 from .academic_calendar import DISPLAY_KEY, PANEL_MODES, SURFACES, display_settings, save_display_settings
 from .academic_events import AcademicEvents
 from .planning_ui import _button, _day_input, _fill, _table
@@ -27,7 +29,7 @@ _WEEKDAYS = "월화수목금토일"
 SURFACE_TEXT = {"calendar": "달력", "dashboard": "통합 현황", "briefing": "브리핑", "panel": "패널"}
 SKIP_HOLIDAYS_KEY = "academic_import_skip_holidays"
 TEMPLATE_HEADER = "일정명\t시작일\t종료일\t종류\t출처\r\n"
-_ERROR_STYLE = "color:#A63A32;"
+_ERROR_STYLE = "color:@danger_ink@;"
 _ROW_SELECT = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
 
 
@@ -112,7 +114,7 @@ class EventDialog(QDialog):
         self.error = QLabel("")
         self.error.setObjectName("academic.event.error")
         self.error.setWordWrap(True)
-        self.error.setStyleSheet(_ERROR_STYLE)
+        theme.styled(self.error, _ERROR_STYLE)
         self.error.setAccessibleName("입력 오류")
         layout.addWidget(self.error)
         layout.addWidget(_button_box(self))
@@ -222,7 +224,7 @@ class PreparationDialog(QDialog):
         layout.addLayout(form)
         self.error = QLabel("")
         self.error.setObjectName("academic.prep.error")
-        self.error.setStyleSheet(_ERROR_STYLE)
+        theme.styled(self.error, _ERROR_STYLE)
         self.error.setWordWrap(True)
         layout.addWidget(self.error)
         note = QLabel("한 번 만드는 업무입니다. 일정이 올 때마다 만들려면 연간 업무의 반복에서 ‘학사 일정 기준’ 규칙을 쓰세요. "
@@ -651,6 +653,7 @@ class AcademicPanel(QWidget):
         self.day_filter: date | None = None
         self._signature = None
         self._undo_mark: int | None = None
+        theme.bus().changed.connect(self._redraw)  # kind colors are painted as text: redo them for the new surface
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
@@ -672,10 +675,10 @@ class AcademicPanel(QWidget):
         self.day_chip = QPushButton("")
         self.day_chip.setObjectName("academic.dayFilter")
         self.day_chip.setFlat(True)
-        self.day_chip.setStyleSheet("QPushButton {text-align:left;background:#ffffff;border:1px solid #b6cde6;border-radius:10px;padding:2px 10px;color:#245c97;}"
-                                    "QPushButton:hover {background:#f2f6fb;border-color:#aebfd2;}"
-                                    "QPushButton:pressed {background:#e4ecf5;}"
-                                    "QPushButton:focus {background:#ffffff;border:1px solid #3d78b6;}")
+        theme.styled(self.day_chip, "QPushButton {text-align:left;background:@surface@;border:1px solid @selection_line@;border-radius:10px;padding:2px 10px;color:@link@;}"
+                                    "QPushButton:hover {background:@surface_hover@;border-color:@line_strong@;}"
+                                    "QPushButton:pressed {background:@surface_pressed@;}"
+                                    "QPushButton:focus {background:@surface@;border:1px solid @focus@;}")
         self.day_chip.clicked.connect(lambda: self.focus_day(None))
         self.day_chip.hide()
         self.count = QLabel("")
@@ -783,7 +786,7 @@ class AcademicPanel(QWidget):
         shown = self.visible_events()
         signature = (tuple((e["id"], e["title"], e["start"], e["end"], e["kind"], e["source_url"], e["memo"],
                             self.links.get(e["id"], 0), (e["title"], e["start"]) in self.reminders) for e in shown),
-                     self.day_filter, tuple(self.host._academic_display["colors"].items()))
+                     self.day_filter, tuple(self.host._academic_display["colors"].items()), theme.current_key(), theme.current_mode())
         total = len(self.events)
         self.count.setText(f"{len(shown)}건" + (f" / 전체 {total}건" if len(shown) != total else ""))
         self.count.setAccessibleName(self.count.text())
@@ -802,7 +805,8 @@ class AcademicPanel(QWidget):
                                   lambda e: f"{self.links[e['id']]}건" if self.links.get(e["id"]) else ""))
         for row, event in enumerate(shown):
             item = self.table.item(row, 2)
-            item.setForeground(QColor(colors.get(event["kind"], ae.KIND_COLORS["기타"])).darker(115))
+            kind_color = QColor(colors.get(event["kind"], ae.KIND_COLORS["기타"])).darker(115 if theme.current_mode() == "light" else 100)
+            item.setForeground(QColor(legible_on(kind_color.name(), theme.hex_("surface"))))  # user colors stay readable in dark
             if event["memo"]:
                 self.table.item(row, 1).setToolTip(f"{event['title']}\n{event['memo']}")
             if event["source_url"]:
@@ -1021,8 +1025,8 @@ class AcademicSettings(QWidget):
         for kind, swatch in self.colors.items():
             color = display["colors"][kind]
             swatch.setText(color.upper())
-            swatch.setStyleSheet(f"background:{color};color:{'#ffffff' if QColor(color).lightness() < 150 else '#1d2b3a'};"
-                                 "border:1px solid #8092a6;border-radius:4px;padding:3px;")
+            theme.styled(swatch, f"background:{color};color:{readable_ink(color)};"
+                                 "border:1px solid @line_strong~ink_muted~50@;border-radius:4px;padding:3px;")
         for (kind, surface), box in self.surface_boxes.items():
             box.setChecked(kind in display["surfaces"][surface])
         self.panel_mode.setCurrentIndex(max(0, self.panel_mode.findData(display["panel_mode"])))

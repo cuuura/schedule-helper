@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import sys
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -39,7 +40,8 @@ from .overlay_placement import (ANCHORS, ANCHOR_LABELS, DEFAULT_HOTKEY, DEFAULT_
                                 ScreenInfo, WindowsAppBar, anchor_values, find_monitor, hotkey_native, hotkey_text,
                                 panel_size, place_panel, placement_summary, resolve_screen, screen_at, screen_label,
                                 screen_number, screen_values, select_tasks)
-from .display_text import (SOON_FILL, SOON_INK, current_day, is_overdue_label, schedule_date, schedule_from_iso,
+from . import theme
+from .display_text import (soon_colors, current_day, is_overdue_label, schedule_date, schedule_from_iso,
                            split_overdue, unit_wrap)
 from .waiting import recheck_text
 
@@ -64,75 +66,75 @@ _GROUPS = ("마감 초과", "알림 도달", "24시간 이내", "미리 챙길 �
 _TOOL_FLAGS = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
 
 _STYLE = """
-QWidget#overlayHeader { background: #172b43; color: #ffffff; border: 1px solid #172b43;
+QWidget#overlayHeader { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 @rail@, stop:1 @rail_end@); color: @rail_ink@; border: 1px solid @rail@;
     border-top-left-radius: 9px; border-top-right-radius: 9px; }
-QWidget#overlayHeader[editing="true"] { background: #245c97; border-color: #245c97; }
-QWidget#overlayBody { background: #f3f6fa; border: 1px solid #cbd7e4;
+QWidget#overlayHeader[editing="true"] { background: @accent@; border-color: @accent@; }
+QWidget#overlayBody { background: @bg@; border: 1px solid @line~line_strong~15@;
     border-bottom-left-radius: 9px; border-bottom-right-radius: 9px; }
-QWidget#overlayBody[editing="true"] { border: 2px solid #245c97; }
-QWidget#overlayHeader[urgent="true"], QWidget#overlayBody[urgent="true"] { border: 2px solid #c57a23; }
-QLabel#countChip { background: #314b67; color: #ffffff; border-radius: 9px; padding: 4px 8px; font-size: 11px; font-weight: 700; }
-QLabel#countChip[urgent="true"] { background: #ffdfab; color: #59320b; }
+QWidget#overlayBody[editing="true"] { border: 2px solid @accent@; }
+QWidget#overlayHeader[urgent="true"], QWidget#overlayBody[urgent="true"] { border: 2px solid @warning_line@; }
+QLabel#countChip { background: @rail~rail_ink~14@; color: @rail_ink@; border-radius: 9px; padding: 4px 8px; font-size: 11px; font-weight: 700; }
+QLabel#countChip[urgent="true"] { background: @warning_border@; color: @warning_ink@; }
 QPushButton { min-height: 0; }
-QPushButton#headerAction { background: transparent; color: #ffffff; border: 1px solid transparent; border-radius: 6px;
+QPushButton#headerAction { background: transparent; color: @rail_ink@; border: 1px solid transparent; border-radius: 6px;
     padding: 3px 5px; text-align: left; font-size: 14px; font-weight: 700; }
-QPushButton#dashboard { background: #314b67; color: #ffffff; border: 1px solid #486382; border-radius: 6px; font-size: 15px; padding: 0; }
-QPushButton#panel\\.collapse { background: #314b67; color: #ffffff; border: 1px solid #486382; border-radius: 6px; font-size: 18px; font-weight: 700; padding: 0 0 2px 0; }
-QPushButton#panel\\.collapse:hover { background: #3c5c7e; }
-QPushButton#panel\\.collapse:pressed { background: #284662; }
-QPushButton#panel\\.collapse:disabled { color: #8fa3b8; }
-QPushButton#dashboard:hover, QPushButton#headerAction:hover { background: #3c5c7e; }
-QPushButton#dashboard:pressed, QPushButton#headerAction:pressed { background: #284662; }
-QPushButton#dashboard:focus, QPushButton#headerAction:focus { border: 1px solid #9cc2ea; }
+QPushButton#dashboard { background: @rail~rail_ink~14@; color: @rail_ink@; border: 1px solid @rail~rail_ink~26@; border-radius: 6px; font-size: 15px; padding: 0; }
+QPushButton#panel\\.collapse { background: @rail~rail_ink~14@; color: @rail_ink@; border: 1px solid @rail~rail_ink~26@; border-radius: 6px; font-size: 18px; font-weight: 700; padding: 0 0 2px 0; }
+QPushButton#panel\\.collapse:hover { background: @rail~rail_ink~22@; }
+QPushButton#panel\\.collapse:pressed { background: @rail~rail_ink~10@; }
+QPushButton#panel\\.collapse:disabled { color: @rail_sub~rail~40@; }
+QPushButton#dashboard:hover, QPushButton#headerAction:hover { background: @rail~rail_ink~22@; }
+QPushButton#dashboard:pressed, QPushButton#headerAction:pressed { background: @rail~rail_ink~10@; }
+QPushButton#dashboard:focus, QPushButton#headerAction:focus { border: 1px solid @rail_sub@; }
 QWidget#taskList, QScrollArea#taskScroll { background: transparent; border: none; }
-QScrollArea#taskScroll QScrollBar:vertical { width: 7px; background: #e9eff6; border: none; border-radius: 3px; }
-QScrollArea#taskScroll QScrollBar::handle:vertical { background: #a9bad0; min-height: 24px; border-radius: 3px; }
+QScrollArea#taskScroll QScrollBar:vertical { width: 7px; background: @surface_header@; border: none; border-radius: 3px; }
+QScrollArea#taskScroll QScrollBar::handle:vertical { background: @line_strong@; min-height: 24px; border-radius: 3px; }
 QScrollArea#taskScroll QScrollBar::add-line:vertical, QScrollArea#taskScroll QScrollBar::sub-line:vertical { height: 0; }
 QScrollArea#taskScroll QScrollBar::add-page:vertical, QScrollArea#taskScroll QScrollBar::sub-page:vertical { background: transparent; }
-QLabel#groupTitle { color: #374c65; font-size: 11px; font-weight: 700; padding: 1px 0; }
-QLabel#groupTitle[tone="late"] { color: #962e28; }
-QLabel#groupTitle[tone="soon"] { color: #794710; }
-QLabel#groupCount { color: #425670; background: #e4ebf4; border-radius: 7px; padding: 1px 6px; font-size: 11px; }
-QFrame#taskCard { background: #ffffff; border: 1px solid #dce4ee; border-left: 3px solid #76a1ca; border-radius: 6px; }
-QFrame#taskCard[tone="late"] { background: #fff6f4; border-color: #ecd0ce; border-left: 3px solid #ad3c33; }
-QFrame#taskCard[tone="soon"] { background: #fffbf1; border-color: #eddfc1; border-left: 3px solid #b87122; }
-QFrame#taskCard[tone="waiting"] { border-left-color: #899caf; }
-QFrame#taskCard[awake="true"] { background: #eaf3ff; border: 2px solid #245c97; border-left: 4px solid #245c97; }
+QLabel#groupTitle { color: @ink_soft~ink_muted~35@; font-size: 11px; font-weight: 700; padding: 1px 0; }
+QLabel#groupTitle[tone="late"] { color: @danger_ink@; }
+QLabel#groupTitle[tone="soon"] { color: @warning_ink@; }
+QLabel#groupCount { color: @ink_muted~ink_soft~30@; background: @chip_bg@; border-radius: 7px; padding: 1px 6px; font-size: 11px; }
+QFrame#taskCard { background: @surface@; border: 1px solid @line~line_soft~50@; border-left: 3px solid @info_line~surface~30@; border-radius: 6px; }
+QFrame#taskCard[tone="late"] { background: @danger_bg~surface~60@; border-color: @danger_bg~danger_line~12@; border-left: 3px solid @danger_line@; }
+QFrame#taskCard[tone="soon"] { background: @warning_bg~surface~50@; border-color: @warning_border~surface~30@; border-left: 3px solid @warning_line~warning_ink~25@; }
+QFrame#taskCard[tone="waiting"] { border-left-color: @ink_muted~surface~35@; }
+QFrame#taskCard[awake="true"] { background: @selection_bg@; border: 2px solid @accent@; border-left: 4px solid @accent@; }
 QWidget#overlayWake { background: transparent; }
-QLabel#taskTitle { color: #172b43; font-size: 13px; font-weight: 700; }
-QLabel#taskMeta { color: #245c97; font-size: 11px; font-weight: 650; }
-QLabel#taskMeta[tone="late"] { color: #962e28; }
-QLabel#taskMeta[tone="soon"] { color: #794710; }
-QLabel#workflowStatus, QLabel#recommendedStart, QLabel#recommendedFinish, QLabel#empty { color: #536478; font-size: 11px; }
-QLabel#priorityMark { color: #315477; background: #e8eff8; border-radius: 7px; padding: 1px 5px; font-size: 10px; font-weight: 700; }
-QLabel#priorityMark[tone="late"] { color: #962e28; background: #fae3df; }
-QWidget#overlayFooter { background: #e8eef6; border: 1px solid #d8e2ee; border-radius: 6px; }
-QLabel#waitingChip { color: #334c66; font-size: 11px; font-weight: 700; }
-QPushButton#footerAction, QPushButton#completeAction { color: #23405f; background: #ffffff; border: 1px solid #d0dae5;
+QLabel#taskTitle { color: @ink_strong@; font-size: 13px; font-weight: 700; }
+QLabel#taskMeta { color: @link@; font-size: 11px; font-weight: 650; }
+QLabel#taskMeta[tone="late"] { color: @danger_ink@; }
+QLabel#taskMeta[tone="soon"] { color: @warning_ink@; }
+QLabel#workflowStatus, QLabel#recommendedStart, QLabel#recommendedFinish, QLabel#empty { color: @ink_muted@; font-size: 11px; }
+QLabel#priorityMark { color: @chip_ink@; background: @chip_bg~surface~40@; border-radius: 7px; padding: 1px 5px; font-size: 10px; font-weight: 700; }
+QLabel#priorityMark[tone="late"] { color: @danger_ink@; background: @danger_bg@; }
+QWidget#overlayFooter { background: @surface_header@; border: 1px solid @line~line_soft~40@; border-radius: 6px; }
+QLabel#waitingChip { color: @chip_ink@; font-size: 11px; font-weight: 700; }
+QPushButton#footerAction, QPushButton#completeAction { color: @ink_soft@; background: @surface@; border: 1px solid @line@;
     border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600; }
-QPushButton#footerAction:hover, QPushButton#completeAction:hover { background: #f2f6fb; border-color: #aebfd2; }
-QPushButton#footerAction:pressed, QPushButton#completeAction:pressed { background: #e4ecf5; }
-QPushButton#footerAction:focus, QPushButton#completeAction:focus { background: #ffffff; border: 1px solid #3d78b6; }
-QPushButton#footerAction:disabled, QPushButton#completeAction:disabled { background: #edf1f5; border-color: #d8e0e8; color: #69798a; }
-QPushButton#academicLine, QPushButton#academicLine:disabled { text-align: left; color: #2b4d70; background: #eef3f9; border: 1px solid #d0dae5;
+QPushButton#footerAction:hover, QPushButton#completeAction:hover { background: @surface_hover@; border-color: @line_strong@; }
+QPushButton#footerAction:pressed, QPushButton#completeAction:pressed { background: @surface_pressed@; }
+QPushButton#footerAction:focus, QPushButton#completeAction:focus { background: @surface@; border: 1px solid @focus@; }
+QPushButton#footerAction:disabled, QPushButton#completeAction:disabled { background: @disabled_bg@; border-color: @line_soft@; color: @ink_disabled@; }
+QPushButton#academicLine, QPushButton#academicLine:disabled { text-align: left; color: @link@; background: @surface_header@; border: 1px solid @line@;
     border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 600; }
-QPushButton#academicLine:hover:enabled { background: #e9f0f8; }
-QPushButton#academicLine:pressed:enabled { background: #dde7f2; }
-QPushButton#academicLine:focus { background: #eef3f9; border: 1px solid #3d78b6; }
-QFrame#doneRow { background: #eef7ef; border: 1px solid #b9d7bd; border-left: 3px solid #3f8f4f; border-radius: 6px; }
-QLabel#doneText { color: #1f5a2b; font-size: 12px; font-weight: 650; }
-QWidget#overlayAlert { background: #ffffff; border: 1px solid #cbd7e4; border-radius: 9px; }
-QWidget#overlayAlert[tone="persistent"] { border: 2px solid #ad3c33; }
-QLabel#alertBand { color: #25486b; background: #e8eff8; border-radius: 5px; font-size: 11px; font-weight: 700; padding: 5px 8px; }
-QLabel#alertBand[tone="persistent"] { background: #ad3c33; color: white; }
-QLabel#alertTitle { color: #172b43; font-size: 16px; font-weight: 700; }
-QLabel#alertDeadline { color: #794710; background: #fff4df; border-radius: 4px; font-size: 11px; font-weight: 700; padding: 4px 7px; }
-QLabel#alertDetail { color: #425670; font-size: 12px; }
-QWidget#overlayAlert QPushButton#completeAction { background: #2563a6; color: #ffffff; border: 1px solid #2563a6; font-weight: 700; }
-QWidget#overlayAlert QPushButton#completeAction:hover { background: #1f5490; border-color: #1f5490; }
-QWidget#overlayAlert QPushButton#completeAction:pressed { background: #1a4878; border-color: #1a4878; }
-QWidget#overlayAlert QPushButton#completeAction:focus { background: #2563a6; border: 1px solid #1a4878; }
-QWidget#overlayAlert QPushButton#completeAction:disabled { background: #dde5ef; color: #647488; border-color: #d4deea; }
+QPushButton#academicLine:hover:enabled { background: @surface_header~surface_pressed~50@; }
+QPushButton#academicLine:pressed:enabled { background: @surface_pressed~line~30@; }
+QPushButton#academicLine:focus { background: @surface_header@; border: 1px solid @focus@; }
+QFrame#doneRow { background: @success_bg~surface~40@; border: 1px solid @success_bg~success_line~25@; border-left: 3px solid @success_line~success_bg~15@; border-radius: 6px; }
+QLabel#doneText { color: @success_ink@; font-size: 12px; font-weight: 650; }
+QWidget#overlayAlert { background: @surface@; border: 1px solid @line~line_strong~15@; border-radius: 9px; }
+QWidget#overlayAlert[tone="persistent"] { border: 2px solid @danger_line@; }
+QLabel#alertBand { color: @info_ink@; background: @info_bg@; border-radius: 5px; font-size: 11px; font-weight: 700; padding: 5px 8px; }
+QLabel#alertBand[tone="persistent"] { background: @danger_ink@; color: @danger_bg@; }
+QLabel#alertTitle { color: @ink_strong@; font-size: 16px; font-weight: 700; }
+QLabel#alertDeadline { color: @warning_ink@; background: @warning_bg@; border-radius: 4px; font-size: 11px; font-weight: 700; padding: 4px 7px; }
+QLabel#alertDetail { color: @ink_muted~ink_soft~30@; font-size: 12px; }
+QWidget#overlayAlert QPushButton#completeAction { background: @primary@; color: @primary_ink@; border: 1px solid @primary@; font-weight: 700; }
+QWidget#overlayAlert QPushButton#completeAction:hover { background: @primary_hover@; border-color: @primary_hover@; }
+QWidget#overlayAlert QPushButton#completeAction:pressed { background: @primary_pressed@; border-color: @primary_pressed@; }
+QWidget#overlayAlert QPushButton#completeAction:focus { background: @primary@; border: 1px solid @primary_pressed@; }
+QWidget#overlayAlert QPushButton#completeAction:disabled { background: @disabled_bg~line~40@; color: @ink_disabled@; border-color: @line_soft@; }
 """
 
 
@@ -185,6 +187,7 @@ class _CompleteCheck(QCheckBox):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setFixedSize(22, 22)
+        theme.bus().changed.connect(self.update)
 
     def hitButton(self, pos: QPoint) -> bool:
         return self.rect().contains(pos)
@@ -193,11 +196,12 @@ class _CompleteCheck(QCheckBox):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         checked, hot = self.isChecked(), self.underMouse() or self.hasFocus()
-        painter.setPen(QPen(QColor("#245c97" if hot or checked else "#7f95ad"), 2))
-        painter.setBrush(QColor("#245c97" if checked else "#e9f0fa" if hot else "#ffffff"))
+        accent = QColor(grip_rest())
+        painter.setPen(QPen(accent if hot or checked else QColor(theme.mix("line_strong", "ink_muted", 0.5)), 2))
+        painter.setBrush(accent if checked else theme.color("selection_bg") if hot else theme.color("surface"))
         painter.drawRoundedRect(QRectF(2, 2, 18, 18), 5, 5)
         if checked:
-            painter.setPen(QPen(QColor("#ffffff"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.setPen(QPen(theme.color("primary_ink"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPolyline(QPolygonF([QPointF(6.5, 11.5), QPointF(9.5, 14.5), QPointF(15.5, 7.5)]))
 
@@ -218,7 +222,7 @@ class _WakeWindow(QWidget):
         self.setObjectName("overlayWake")
         self.setAccessibleName("업무 카드 · 조작 가능")
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setStyleSheet(_STYLE)
+        theme.styled(self, _STYLE)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(card)
@@ -251,6 +255,59 @@ class _WakeWindow(QWidget):
 
     def leaveEvent(self, event) -> None:
         self.left.emit()
+
+
+def _sparkle_star(x: float, y: float, size: float) -> QPainterPath:
+    path = QPainterPath(QPointF(x, y - size))
+    for dx, dy in ((0.28, -0.28), (1, 0), (0.28, 0.28), (0, 1), (-0.28, 0.28), (-1, 0), (-0.28, -0.28), (0, -1)):
+        path.lineTo(QPointF(x + dx * size, y + dy * size))
+    path.closeSubpath()
+    return path
+
+
+class _PanelHeader(QWidget):
+    """The panel header. In the Chorong theme (sparkle on) it paints two small twinkling stars on its gradient; one
+    cheap timer runs only while the header is visible and sparkles are on."""
+
+    STARS = ((0.46, 0.30, 4.5, 0, 0.0), (0.60, 0.70, 3.2, 2, 1.3))  # x, y (fractions), radius, SPARKLE index, phase
+
+    def __init__(self, flags) -> None:
+        super().__init__(None, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._clock = time.monotonic
+        self._twinkle = QTimer(self)
+        self._twinkle.setInterval(140)
+        self._twinkle.timeout.connect(self.update)
+        theme.bus().changed.connect(self._sync_sparkle)
+
+    def _sync_sparkle(self) -> None:
+        run = self.isVisible() and theme.sparkle_enabled()
+        if run != self._twinkle.isActive():
+            self._twinkle.start() if run else self._twinkle.stop()
+        self.update()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_sparkle()
+
+    def hideEvent(self, event) -> None:
+        self._twinkle.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not theme.sparkle_enabled():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        now = self._clock()
+        for fx, fy, radius, index, phase in self.STARS:
+            wave = (1 - math.cos(now * 2.6 + phase)) / 2
+            colour = QColor(theme.SPARKLE[index])
+            colour.setAlphaF(0.35 + 0.65 * wave)
+            painter.setBrush(colour)
+            painter.drawPath(_sparkle_star(self.width() * fx, self.height() * fy, radius * (0.7 + 0.3 * wave)))
 
 
 def _visual_state(widget: QWidget, name: str, value: bool) -> None:
@@ -306,7 +363,21 @@ class _AdjustKeys(QWidget):
             super().keyPressEvent(event)
 
 
-GRIP_BACKING, GRIP_REST, GRIP_HOVER = "#ffffff", "#245c97", "#0b2a4a"  # DI-12: grip stripes on a white pill
+# DI-12: grip stripes on a pill of the surface colour. The constants are the Standard-light values (reference for tests).
+_LOOK = theme.TABLES["standard"]["light"]
+GRIP_BACKING, GRIP_REST, GRIP_HOVER = _LOOK["surface"], _LOOK["accent"], theme._mix(_LOOK["accent"], _LOOK["shadow"], 0.55)
+
+
+def grip_backing() -> str:
+    return theme.hex_("surface")
+
+
+def grip_rest() -> str:
+    return theme.hex_("accent" if theme.current_mode() == "light" else "focus")
+
+
+def grip_hover() -> str:
+    return theme.mix("accent", "shadow", 0.55) if theme.current_mode() == "light" else theme.mix("focus", "primary_ink", 0.45)
 
 
 def contrast_ratio(foreground: str, background: str) -> float:
@@ -337,6 +408,7 @@ class _EdgeHandle(QWidget):
         self.setFixedSize(*_EDGE_HANDLE_SIZE)
         self.glyph, self._on_right, self._hot = "‹", True, False
         self.badge = 0  # 임박·초과 tasks waiting in the hidden panel (0: no badge, plain arrow)
+        theme.bus().changed.connect(self.update)
 
     def set_badge(self, count: int) -> None:
         """The handle turns amber and shows the count ("9+" over 9) while imminent or overdue tasks wait."""
@@ -377,10 +449,11 @@ class _EdgeHandle(QWidget):
         shape = QPainterPath()
         shape.addRoundedRect(QRectF(-radius if not self._on_right else 0, 0, width + radius, height), radius, radius)
         amber = self.badge > 0
-        colour = QColor(SOON_INK if amber else GRIP_HOVER if self._hot else GRIP_REST)
+        soon_ink, soon_fill = soon_colors()
+        colour = QColor(soon_ink if amber else grip_hover() if self._hot else grip_rest())
         painter.setClipRect(self.rect())
         painter.setPen(QPen(colour.darker(130) if amber and self._hot else colour, 1.5))
-        fill = QColor(SOON_FILL).darker(108 if self._hot else 100) if amber else QColor(GRIP_BACKING)
+        fill = QColor(soon_fill).darker(108 if self._hot else 100) if amber else QColor(grip_backing())
         painter.setBrush(fill)
         painter.drawPath(shape)
         font = painter.font()
@@ -414,6 +487,7 @@ class _ResizeHandle(QWidget):
         self._press: QPoint | None = None
         self._hover = False
         self.dx = self.dy = 0
+        theme.bus().changed.connect(self.update)
         self.setObjectName("overlayResizeHandle")
         self.setAccessibleName(name)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, False)
@@ -444,14 +518,14 @@ class _ResizeHandle(QWidget):
             self.update()
 
     def grip_color(self) -> str:
-        return GRIP_HOVER if self._hover else GRIP_REST
+        return grip_hover() if self._hover else grip_rest()
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         corner = bool(self.dx and self.dy)
-        # A faint strip shows the hit area; the grip sits on a white pill so it reads on the dark header and the pale body.
-        painter.fillRect(self.rect(), QColor(37, 99, 235, 80 if self._hover else 38))
+        # A faint strip shows the hit area; the grip sits on a surface-coloured pill so it reads on the dark header and the pale body.
+        painter.fillRect(self.rect(), theme.color("focus", 80 if self._hover else 38))
         w, h = self.width(), self.height()
         if corner:
             size = min(w, h, 12)
@@ -462,8 +536,8 @@ class _ResizeHandle(QWidget):
             pill = QRect((w - 24) // 2, (h - 5) // 2, 24, 5)
         else:
             pill = QRect((w - 5) // 2, (h - 24) // 2, 5, 24)
-        painter.setPen(QColor(GRIP_REST))
-        painter.setBrush(QColor(GRIP_BACKING))
+        painter.setPen(QColor(grip_rest()))
+        painter.setBrush(QColor(grip_backing()))
         painter.drawRect(pill.adjusted(0, 0, -1, -1))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(self.grip_color()))
@@ -876,12 +950,12 @@ class OverlayController(QObject):
 
     @staticmethod
     def _window(accessible_name: str, object_name: str) -> QWidget:
-        window = QWidget(None, _TOOL_FLAGS)
+        window = _PanelHeader(_TOOL_FLAGS) if object_name == "overlayHeader" else QWidget(None, _TOOL_FLAGS)
         window.setObjectName(object_name)
         window.setWindowTitle(accessible_name)
         window.setAccessibleName(accessible_name)
         window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        window.setStyleSheet(_STYLE)
+        theme.styled(window, _STYLE)
         return window
 
     def show(self) -> None:
@@ -2163,8 +2237,7 @@ class OverlayController(QObject):
             ghost.setAccessibleName("자리 확보 후보")
             ghost.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
             ghost.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            ghost.setStyleSheet("#overlayDropGhost { background: rgba(37, 99, 235, 46); "
-                                "border: 2px solid rgba(37, 99, 235, 220); }")
+            theme.styled(ghost, "#overlayDropGhost { background: @focus%18@; border: 2px solid @focus%86@; }")
             self._ghost = ghost
         left, top, width, height = screen.available
         strip = min(live_width or self._strip_width(screen), width)
@@ -3254,7 +3327,7 @@ def _snapshot(path: Path) -> None:
             image = screen.grabWindow(0, area.x(), area.y(), area.width(), area.height())
         else:
             image = QPixmap(bounds.size())
-            image.fill(Qt.GlobalColor.white)
+            image.fill(theme.color("bg"))
             with QPainter(image) as painter:
                 painter.drawPixmap(0, 0, overlay.header.grab())
                 painter.drawPixmap(0, overlay.header.height(), overlay.body.grab())

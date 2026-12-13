@@ -1,3 +1,4 @@
+import re
 import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -6,10 +7,12 @@ from sqlite3 import DatabaseError
 
 from PySide6.QtCore import QIODevice, QSaveFile, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QPainter, QPixmap
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QTextEdit,
     QToolButton, QVBoxLayout, QWidget)
 from .attachments import FILE_TODO, export_for_open, file_label
+from . import theme
+from .korean_text import josa
 from .operations import FieldError, TaskChangedError, check_details, reminder_value, save_details, task_plan
 from .qt_common import button, fit_window_to_screen, heading
 from .waiting import WAIT_MODES, auto_return_enabled
@@ -170,40 +173,45 @@ def _scrolling_tab(page):
 TWO_COLUMN_WIDTH = 820  # the body is laid out in two columns from this width (px of the scrolling body), else in one
 
 DETAIL_STYLE = """
-QFrame#task\\.detail\\.header {background:#ffffff;border:1px solid #d0dbe7;border-radius:8px;}
+QFrame#task\\.detail\\.header {background:@surface@;border:1px solid @line@;border-radius:8px;}
 QFrame#task\\.detail\\.header QLabel {background:transparent;}
-QFrame#task\\.detail\\.header QLabel[chip="true"] {background:#e8eff7;color:#254769;}
-QFrame#task\\.detail\\.header QLabel[chip="true"][tone="doing"] {background:#dbe9fb;color:#174a86;}
-QFrame#task\\.detail\\.header QLabel[chip="true"][tone="waiting"] {background:#fdefd2;color:#7a4a05;}
-QFrame#task\\.detail\\.header QLabel[chip="true"][tone="done"] {background:#dcf3e3;color:#17603a;}
-QFrame#task\\.detail\\.header QLabel[chip="true"][tone="muted"] {background:#eef2f6;color:#4b5d72;}
-QFrame#task\\.detail\\.header QLabel[chip="true"][tone="important"] {background:#fde4e0;color:#8f2418;}
-QTabWidget#task\\.detail\\.tabs::pane {background:#f3f6fa;}
+QFrame#task\\.detail\\.header QLabel[chip="true"] {background:@info_bg@;color:@info_ink@;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="doing"] {background:@selection_bg@;color:@selection_ink@;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="waiting"] {background:@warning_bg~warning_line~12@;color:@warning_ink@;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="done"] {background:@success_bg@;color:@success_ink@;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="muted"] {background:@surface_header@;color:@ink_muted@;}
+QFrame#task\\.detail\\.header QLabel[chip="true"][tone="important"] {background:@danger_bg@;color:@danger_ink@;}
+QTabWidget#task\\.detail\\.tabs::pane {background:@bg@;}
 QWidget#task\\.detail\\.body {background:transparent;}
 QLineEdit[titleEdit="true"] {font-size:15pt;font-weight:700;padding:4px 8px;border:1px solid transparent;background:transparent;}
 QLineEdit[titleEdit="true"] {border-radius:7px;}
-QLineEdit[titleEdit="true"]:hover {border-color:#d0dae5;}
-QLineEdit[titleEdit="true"]:focus {border:1px solid #3d78b6;background:#ffffff;}
-QLabel[chip="true"] {border-radius:10px;padding:2px 10px;font-size:9pt;font-weight:600;background:#e8eff7;color:#254769;}
-QLabel[chip="true"][tone="doing"] {background:#dbe9fb;color:#174a86;}
-QLabel[chip="true"][tone="waiting"] {background:#fdefd2;color:#7a4a05;}
-QLabel[chip="true"][tone="done"] {background:#dcf3e3;color:#17603a;}
-QLabel[chip="true"][tone="muted"] {background:#eef2f6;color:#4b5d72;}
-QLabel[chip="true"][tone="important"] {background:#fde4e0;color:#8f2418;}
-QLabel[dueSummary="true"] {color:#254769;font-weight:600;}
-QLabel[muted="true"] {color:#54667b;font-size:9pt;}
-QFrame[linkRow="true"] {background:#f6f9fc;border:1px solid #e1e8f0;border-radius:6px;}
+QLineEdit[titleEdit="true"]:hover {border-color:@line@;}
+QLineEdit[titleEdit="true"]:focus {border:1px solid @focus@;background:@surface@;}
+QLabel[chip="true"] {border-radius:10px;padding:2px 10px;font-size:9pt;font-weight:600;background:@info_bg@;color:@info_ink@;}
+QLabel[chip="true"][tone="doing"] {background:@selection_bg@;color:@selection_ink@;}
+QLabel[chip="true"][tone="waiting"] {background:@warning_bg~warning_line~12@;color:@warning_ink@;}
+QLabel[chip="true"][tone="done"] {background:@success_bg@;color:@success_ink@;}
+QLabel[chip="true"][tone="muted"] {background:@surface_header@;color:@ink_muted@;}
+QLabel[chip="true"][tone="important"] {background:@danger_bg@;color:@danger_ink@;}
+QLabel[dueSummary="true"] {color:@info_ink@;font-weight:600;}
+QLabel[muted="true"] {color:@ink_muted@;font-size:9pt;}
+QFrame[linkRow="true"] {background:@surface_alt@;border:1px solid @line_soft@;border-radius:6px;}
 QFrame[linkRow="true"] QLabel {background:transparent;}
-QFrame[hintBar="true"] {background:#fff7e0;border:1px solid #f0d78a;border-radius:6px;}
-QFrame[hintBar="true"] QLabel {background:transparent;color:#5c4308;}
+QFrame[hintBar="true"] {background:@warning_bg@;border:1px solid @warning_border@;border-radius:6px;}
+QFrame[hintBar="true"] QLabel {background:transparent;color:@warning_ink@;}
 QPushButton[small="true"] {padding:3px 10px;font-size:9pt;border-radius:6px;}
-QPushButton[danger="true"] {color:#B42318;border-color:#E3B5AF;border-radius:6px;}
-QPushButton[danger="true"]:hover {background:#FDF1EF;border-color:#B42318;}
-QPushButton[danger="true"]:pressed {background:#F9E1DD;border-color:#B42318;}
-QPushButton[danger="true"]:focus {background:#ffffff;border:1px solid #B42318;}
-QToolButton#task\\.detail\\.more {border:0;background:transparent;color:#284967;font-weight:700;padding:4px 2px;}
-QToolButton#task\\.detail\\.more:hover {color:#184a80;}
-QToolButton#task\\.detail\\.more:pressed {color:#1a4878;}
+QPushButton[danger="true"] {color:@danger_ink@;border-color:@surface~danger_line~30@;border-radius:6px;}
+QPushButton[danger="true"]:hover {background:@surface~danger_line~8@;border-color:@danger_line@;}
+QPushButton[danger="true"]:pressed {background:@danger_bg@;border-color:@danger_line@;}
+QPushButton[danger="true"]:focus {background:@surface@;border:1px solid @danger_line@;}
+QPushButton[alarmMode="true"] {padding:4px 12px;border:1px solid @line_strong@;border-radius:6px;background:@surface@;color:@ink@;}
+QPushButton[alarmMode="true"]:hover {border-color:@focus@;}
+QPushButton[alarmMode="true"]:checked {background:@accent@;border-color:@accent@;color:@primary_ink@;font-weight:600;}
+QPushButton[alarmMode="true"]:focus {border:2px solid @focus@;}
+QPushButton[alarmMode="true"]:checked:focus {border:2px solid @primary_pressed@;}
+QToolButton#task\\.detail\\.more {border:0;background:transparent;color:@ink_soft@;font-weight:700;padding:4px 2px;}
+QToolButton#task\\.detail\\.more:hover {color:@link@;}
+QToolButton#task\\.detail\\.more:pressed {color:@nav_active@;}
 """
 
 
@@ -308,7 +316,7 @@ def build_task_dialog(parent,store,task,focus=None):
 
     dialog=QDialog(parent)
     dialog.setWindowTitle("업무 상세")
-    dialog.setStyleSheet(DETAIL_STYLE)
+    theme.styled(dialog, DETAIL_STYLE)
     dialog.resize(1000,700)
     root=QVBoxLayout(dialog)
     root.setContentsMargins(16,12,16,12)
@@ -389,7 +397,7 @@ def build_task_dialog(parent,store,task,focus=None):
             note=QLabel()
             note.setObjectName("task.detail.error."+key)
             note.setAccessibleName(label+" 오류")
-            note.setStyleSheet("color:#B42318")
+            theme.styled(note, "color:@danger_ink@")
             note.setWordWrap(True)
             note.setTextFormat(Qt.TextFormat.PlainText)
             note.hide()
@@ -401,7 +409,7 @@ def build_task_dialog(parent,store,task,focus=None):
         note=QLabel()
         note.setObjectName("task.detail.error."+key)
         note.setAccessibleName(label+" 오류")
-        note.setStyleSheet("color:#B42318")
+        theme.styled(note, "color:@danger_ink@")
         note.setWordWrap(True)
         note.setTextFormat(Qt.TextFormat.PlainText)
         note.hide()
@@ -441,9 +449,82 @@ def build_task_dialog(parent,store,task,focus=None):
     days.setSuffix(" 근무일 전")
     when.addRow("권장 착수",days)
     days.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+    # 알림: one row, three exclusive modes; only the chosen mode's fields show (고정 시각 = tasks.reminder_utc,
+    # 마감 기준 = work_habit_task_defaults days/clock before the real deadline)
+    alarm_box=QWidget()
+    alarm_box.setObjectName("task.detail.alarm")
+    alarm_layout=QHBoxLayout(alarm_box)
+    alarm_layout.setContentsMargins(0,0,0,0)
+    alarm_layout.setSpacing(6)
+    alarm_group=QButtonGroup(alarm_box)
+    alarm_group.setExclusive(True)
+    alarm_buttons={}
+    for mode_key,mode_label in (("none","없음"),("due","마감 기준"),("fixed","날짜·시각 지정")):
+        mode_button=QPushButton(mode_label)
+        mode_button.setCheckable(True)
+        mode_button.setProperty("alarmMode",True)  # DETAIL_STYLE paints the chosen mode filled
+        mode_button.setAutoDefault(False)
+        mode_button.setObjectName("task.detail.alarm."+mode_key)
+        mode_button.setAccessibleName("알림 "+mode_label)
+        alarm_group.addButton(mode_button)
+        alarm_layout.addWidget(mode_button)
+        alarm_buttons[mode_key]=mode_button
+    alarm_layout.addStretch()
+    when.addRow("알림",alarm_box)
+    alarm_due_box=QWidget()
+    alarm_due_layout=QHBoxLayout(alarm_due_box)
+    alarm_due_layout.setContentsMargins(0,0,0,0)
+    alarm_days=QSpinBox()
+    alarm_days.setObjectName("task.detail.alarm.days")
+    alarm_days.setAccessibleName("알림 시작일 (마감 며칠 전)")
+    alarm_days.setRange(0,366)
+    alarm_days.setSuffix("일 전")
+    alarm_clock=QLineEdit(task.get("habit_clock") or "")
+    alarm_clock.setObjectName("task.detail.alarm.clock")
+    alarm_clock.setAccessibleName("알림 시각")
+    alarm_clock.setPlaceholderText("HH:MM · 선택")
+    alarm_due_layout.addWidget(alarm_days)
+    alarm_due_layout.addWidget(alarm_clock,1)
+    habit_days_now=task.get("habit_start_days")
+    alarm_days.setValue(habit_days_now if habit_days_now is not None else 0)
+    alarm_habit=QLabel()  # 습관 일치: the due-based values equal what a saved habit gives this task
+    alarm_habit.setObjectName("task.detail.habit.alarm")
+    alarm_habit.setTextFormat(Qt.TextFormat.PlainText)
+    alarm_habit.setProperty("muted",True)
+    alarm_due_layout.addWidget(alarm_habit)
+    when.addRow("마감 기준",alarm_due_box)
+    when.addRow(error_note("alarm_due","마감 기준 알림",alarm_days))
+    when.addRow(error_note("habit_clock","알림 시각",alarm_clock))
     reminder=entry(when,"알림 (한국 시각)",None,"YYYY-MM-DD HH:MM","reminder")
     if task["reminder_utc"]:
         reminder.setText(datetime.fromisoformat(task["reminder_utc"]).astimezone(kst).strftime("%Y-%m-%d %H:%M"))
+    alarm_preview=QLabel()
+    alarm_preview.setObjectName("task.detail.alarm.preview")
+    alarm_preview.setAccessibleName("알림 미리보기")
+    alarm_preview.setTextFormat(Qt.TextFormat.PlainText)
+    alarm_preview.setWordWrap(True)
+    alarm_preview.setProperty("muted",True)
+    when.addRow(alarm_preview)
+    if task["reminder_utc"]:
+        initial_mode="fixed"
+    elif task.get("habit_start_days") is not None or task.get("habit_clock") is not None:
+        initial_mode="due"
+    else:
+        initial_mode="none"
+    alarm_buttons[initial_mode].setChecked(True)
+
+    def alarm_mode():
+        for key,widget in alarm_buttons.items():
+            if widget.isChecked():
+                return key
+        return "none"
+
+    def refresh_alarm_rows(*_):
+        mode=alarm_mode()
+        when.setRowVisible(alarm_due_box,mode=="due")
+        when.setRowVisible(reminder,mode=="fixed")
+        for key in ("alarm_due","habit_clock","reminder"):
+            problems[key][1].hide()
     recheck=entry(when,"대기 재확인 날짜",task["recheck_date"],"YYYY-MM-DD","recheck")
     recheck.setAccessibleName("대기 재확인 날짜")
     check_clock=entry(when,"재확인 시각 (한국 시각)",task.get("recheck_time"),"HH:MM · 선택","recheck_time")
@@ -466,6 +547,11 @@ def build_task_dialog(parent,store,task,focus=None):
         category.addItem(task["category"] + " · 보관", task["category"])
     category.setCurrentIndex(max(0, category.findData(task["category"])))
     content.addRow("업무 구분", category)
+    category_habit=QLabel()
+    category_habit.setObjectName("task.detail.habit.category")
+    category_habit.setTextFormat(Qt.TextFormat.PlainText)
+    category_habit.setProperty("muted",True)
+    content.addRow("",category_habit)
     for combo in (category,):
         combo.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
     from .qt_board import category_legend
@@ -719,37 +805,6 @@ def build_task_dialog(parent,store,task,focus=None):
     body_layout.addStretch()
     tabs.addTab(_scrolling_tab(body),"기본")
 
-    # ---- 습관
-    habits = QWidget()
-    habits_layout = QVBoxLayout(habits)
-    habits_layout.setContentsMargins(2,10,2,10)
-    habit_card, habit_form = card("습관 교정")
-    habit_days = QSpinBox()
-    habit_days.setRange(-1, 366)
-    habit_days.setSpecialValueText("설정 없음")
-    habit_days.setValue(task["habit_start_days"] if task.get("habit_start_days") is not None else -1)
-    habit_form.addRow("알림 시작일 (마감 며칠 전)", habit_days)
-    habit_clock = QLineEdit(task.get("habit_clock") or "")
-    habit_clock.setPlaceholderText("HH:MM")
-    habit_form.addRow("기본 알림 시각", habit_clock)
-    habit_note = QLabel("이 업무에만 적용됩니다. 제목이 같은 업무를 세 건 이상 같게 고치면 설정에서 습관으로 제안합니다.")
-    habit_note.setWordWrap(True)
-    habit_note.setTextFormat(Qt.TextFormat.PlainText)
-    habit_form.addRow(habit_note)
-    all_habits = QPushButton("모든 습관 보기…")
-    all_habits.setObjectName("task.detail.allHabits")
-
-    def view_habits():
-        from .qt_workspace_metadata import show_all_habits
-
-        show_all_habits(dialog, store)
-
-    all_habits.clicked.connect(view_habits)
-    habit_form.addRow(all_habits)
-    habits_layout.addWidget(habit_card)
-    habits_layout.addStretch()
-    tabs.addTab(_scrolling_tab(habits), "습관")
-
     originals=QTabWidget()
     for src in store.linked_sources(task["id"]):
         record=store.source(src["id"])
@@ -783,6 +838,73 @@ def build_task_dialog(parent,store,task,focus=None):
     for edit in (due,cutoff):
         edit.textChanged.connect(refresh_header)
     refresh_header()
+    refresh_alarm_rows()
+    initial_days,initial_anchor=days.value(),anchor.currentIndex()
+    habit_plan_now={}
+    if hasattr(store,"habit_plan"):
+        material=[task["title"]]
+        for src in store.linked_sources(task["id"]):
+            record=store.source(src["id"])
+            if record and record.get("input"):
+                material.append(record["input"])
+        try:
+            habit_plan_now=store.habit_plan("\n".join(material))
+        except (ValueError,DatabaseError):
+            habit_plan_now={}
+
+    def refresh_habit_marks(*_):
+        """Mark a value that equals what a saved habit gives this task's title/original (not a record that it applied)."""
+        found=habit_plan_now.get("category")
+        same=bool(found) and category.currentData()==found["value"]
+        category_habit.setText(f"습관 ‘{found['pattern']}’{josa(found['pattern'],'과/와')} 같은 값" if same else "")
+        content.setRowVisible(category_habit,same)
+        parts=[(alarm_days.value(),habit_plan_now["reminder_start"]) if "reminder_start" in habit_plan_now else None,
+               (alarm_clock.text().strip(),habit_plan_now["default_clock"]) if "default_clock" in habit_plan_now else None]
+        parts=[part for part in parts if part]
+        same=alarm_mode()=="due" and bool(parts) and all(value==found["value"] for value,found in parts)
+        alarm_habit.setText(f"습관 ‘{parts[0][1]['pattern']}’{josa(parts[0][1]['pattern'],'과/와')} 같은 값" if same else "")
+    category.currentIndexChanged.connect(refresh_habit_marks)
+    alarm_days.valueChanged.connect(refresh_habit_marks)
+    alarm_clock.textChanged.connect(refresh_habit_marks)
+    for widget in alarm_buttons.values():
+        widget.toggled.connect(refresh_habit_marks)
+    refresh_habit_marks()
+
+    def refresh_alarm_preview(*_):
+        mode=alarm_mode()
+        text_due=due.text().strip()
+        try:
+            date.fromisoformat(text_due)
+        except ValueError:
+            text_due=None
+        clock_text=alarm_clock.text().strip()
+        reminder_instant=None
+        if mode=="fixed":
+            try:
+                reminder_instant=reminder_value(task,reminder.text())
+            except (FieldError,ValueError):
+                reminder_instant=None
+        draft=dict(task)
+        draft.update(due=text_due,due_time=cutoff.text().strip() or None,reminder_utc=reminder_instant,
+                     habit_start_days=alarm_days.value() if mode=="due" else None,
+                     habit_clock=(clock_text if re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]",clock_text) else None) if mode=="due" else None)
+        try:
+            from .desktop_timing import describe_next_signal
+            text=describe_next_signal(draft,store) or ""
+        except (ImportError,ValueError):
+            text=""
+        if text and (days.value()!=initial_days or anchor.currentIndex()!=initial_anchor):
+            text+="\n권장 착수 변경은 저장 후 반영됩니다."
+        alarm_preview.setText(text)
+    for widget in alarm_buttons.values():
+        widget.toggled.connect(refresh_alarm_rows)
+        widget.toggled.connect(refresh_alarm_preview)
+    for edit in (due,cutoff,reminder,alarm_clock):
+        edit.textChanged.connect(refresh_alarm_preview)
+    for spin in (alarm_days,days):
+        spin.valueChanged.connect(refresh_alarm_preview)
+    anchor.currentIndexChanged.connect(refresh_alarm_preview)
+    refresh_alarm_preview()
     render_links()
     refresh_memo_hint()
 
@@ -790,7 +912,7 @@ def build_task_dialog(parent,store,task,focus=None):
         return (name.text(),due.text(),cutoff.text(),internal.text(),condition.text(),completion.text(),reminder.text(),
                 recheck.text(),check_clock.text(),memo.toPlainText(),category.currentData(),priority.currentIndex(),
                 anchor.currentIndex(),days.value(),status.currentText(),wait_mode.currentIndex(),
-                tuple((i["url"],i["label"]) for i in link_items),habit_days.value(),habit_clock.text())
+                tuple((i["url"],i["label"]) for i in link_items),alarm_mode(),alarm_days.value(),alarm_clock.text())
     baseline=form_state()
 
     def save():
@@ -799,7 +921,15 @@ def build_task_dialog(parent,store,task,focus=None):
         try:
             if link_url.text().strip() and not add_link():  # an address typed but not added yet is not dropped silently
                 return
-            instant=reminder_value(task,reminder.text())
+            mode=alarm_mode()
+            instant=reminder_value(task,reminder.text()) if mode=="fixed" else None
+            habit_clock_value=None
+            if mode=="due":
+                habit_clock_value=alarm_clock.text().strip() or None
+                if habit_clock_value is not None and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]",habit_clock_value):
+                    raise FieldError("habit_clock","알림 시각은 HH:MM(24시간)으로 입력하세요")
+                if not due.text().strip():
+                    raise FieldError("alarm_due","마감 기준 알림은 실제 마감이 있어야 합니다. 실제 마감을 입력하거나 다른 알림 방식을 고르세요.")
             anchor_value=anchor.currentData()
             academic_id = int(anchor_value.split(":", 1)[1]) if isinstance(anchor_value,str) and anchor_value.startswith("academic:") else None
             legacy_name = anchor_value.split(":", 1)[1] if isinstance(anchor_value,str) and anchor_value.startswith("legacy:") else None
@@ -818,8 +948,8 @@ def build_task_dialog(parent,store,task,focus=None):
                     dialog, "실제 마감 변경", f"{change}\n실제 마감을 변경할까요?",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
-            corrected = {"habit_start_days": None if habit_days.value() < 0 else habit_days.value(),
-                         "habit_clock": habit_clock.text().strip() or None}
+            corrected = {"habit_start_days": alarm_days.value() if mode == "due" else None,
+                         "habit_clock": habit_clock_value}
             updated.update((key, value) for key, value in corrected.items() if value != task.get(key))
             transaction = save_details(store,task,name.text(),due.text(),updated,category.currentData(),recheck.text(),instant,
                                        status=status.currentText(), recheck_time=check_clock.text().strip(),
@@ -898,6 +1028,53 @@ def build_task_dialog(parent,store,task,focus=None):
     rule.setFrameShape(QFrame.Shape.HLine)
     rule.setFrameShadow(QFrame.Shadow.Sunken)
     root.addWidget(rule)
+    habit_notice_row = QWidget()
+    habit_notice_layout = QHBoxLayout(habit_notice_row)
+    habit_notice_layout.setContentsMargins(0, 0, 0, 0)
+    habit_notice = QLabel()
+    habit_notice.setObjectName("task.detail.habitNotice")
+    habit_notice.setTextFormat(Qt.TextFormat.PlainText)
+    habit_notice.setWordWrap(True)
+    habit_notice_layout.addWidget(habit_notice, 1)
+    habit_undo = QPushButton("방금 만든 습관 취소")
+    habit_undo.setObjectName("task.detail.habitUndo")
+    habit_undo.setAutoDefault(False)
+    habit_notice_layout.addWidget(habit_undo)
+    habit_notice_row.hide()
+    root.addWidget(habit_notice_row)
+    created_habits = []
+
+    def make_habit_from_task():
+        from .qt_workspace_metadata import habit_from_task
+
+        in_due = alarm_mode() == "due"
+        clock_text = alarm_clock.text().strip()
+        try:
+            ids = habit_from_task(dialog, store, title=name.text().strip(), category_name=category.currentData() or None,
+                                  start_days=alarm_days.value() if in_due else None,
+                                  clock=clock_text if in_due and clock_text else None)
+        except ValueError as exc:
+            QMessageBox.warning(dialog, "습관 만들기", str(exc))
+            return
+        if ids:
+            created_habits[:] = list(ids)
+            habit_notice.setText(f"습관 {len(ids)}건을 만들었습니다. 편집·중지는 설정 › 업무 습관에서 합니다.")
+            habit_undo.show()
+            habit_notice_row.show()
+
+    def undo_habits():
+        from .qt_workspace_metadata import undo_created_habits
+
+        try:
+            undo_created_habits(store, list(created_habits))
+        except ValueError as exc:
+            QMessageBox.warning(dialog, "습관 만들기", str(exc))
+            return
+        created_habits.clear()
+        habit_undo.hide()
+        habit_notice.setText("방금 만든 습관을 취소했습니다.")
+
+    habit_undo.clicked.connect(undo_habits)
     actions = QHBoxLayout()
     cancel = button("이 업무 취소하기…", cancel_task)
     cancel.setObjectName("task.detail.cancelTask")
@@ -906,6 +1083,11 @@ def build_task_dialog(parent,store,task,focus=None):
     cancel.setProperty("danger",True)
     cancel.setAutoDefault(False)
     actions.addWidget(cancel)
+    make_habit = button("이 업무로 습관 만들기…", lambda: make_habit_from_task())
+    make_habit.setObjectName("task.detail.makeHabit")
+    make_habit.setAccessibleName("이 업무로 습관 만들기")
+    make_habit.setAutoDefault(False)
+    actions.addWidget(make_habit)
     actions.addStretch()
     close_button = button("닫기", dialog.reject)
     close_button.setObjectName("task.detail.close")

@@ -26,7 +26,8 @@ class NavigationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
-        cls.app.setStyleSheet(STYLE)
+        from schedule_helper import theme
+        cls.app.setStyleSheet(theme.css(STYLE))
 
     def setUp(self):
         directory = TemporaryDirectory()
@@ -80,7 +81,8 @@ class NavigationTests(unittest.TestCase):
         review_count = len(self.window.review_items)
         self.assertEqual(self.button("확인함").badge.isVisible(), review_count > 0)
         self.assertEqual(self.button("확인함").accessibleName(), f"확인함, {review_count}건" if review_count else "확인함")
-        self.assertIn("#c8362e", self.app.styleSheet().lower())
+        from schedule_helper import theme
+        self.assertIn(theme.hex_("danger_line"), self.app.styleSheet().lower())  # badge red now comes from the theme
 
     def test_summary_only_on_dashboard_but_notices_stay_everywhere(self):
         self.assertRegex(self.window.summary.text(), r"미완료 \d+")

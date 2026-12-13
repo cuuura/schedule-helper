@@ -1,13 +1,16 @@
 """Small widgets and dialogs shared by several native screens."""
 from __future__ import annotations
 
+import math
 import re
+import sys
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
                                QWidget)
 
+from . import theme
 from .display_text import current_day
 
 
@@ -23,8 +26,10 @@ def _painted_icon(size, draw):
     return QIcon(pixmap)
 
 
-def chevron_icon(direction, color="#44596f", size=14, stroke=1.6):
-    """A stroked "<" / ">" chevron (direction "left" or "right")."""
+def chevron_icon(direction, color=None, size=14, stroke=1.6):
+    """A stroked "<" / ">" chevron (direction "left" or "right"); color defaults to the theme's soft ink at call time."""
+    color = color or theme.hex_("ink_soft")
+
     def draw(painter):
         painter.setPen(QPen(QColor(color), stroke, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         centre, reach = size / 2, size * 0.22
@@ -36,8 +41,10 @@ def chevron_icon(direction, color="#44596f", size=14, stroke=1.6):
     return _painted_icon(size, draw)
 
 
-def magnifier_icon(color="#6b7f95", size=16):
+def magnifier_icon(color=None, size=16):
     """A search magnifier for the leading position of a search box."""
+    color = color or theme.hex_("ink_muted")
+
     def draw(painter):
         painter.setPen(QPen(QColor(color), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawEllipse(QRectF(2.5, 2.5, 8, 8))
@@ -155,7 +162,7 @@ class ManualFields(tuple):
 def _habit_note():
     note = QLabel()
     note.setTextFormat(Qt.TextFormat.PlainText)
-    note.setStyleSheet("color:#54667b;font-size:9pt;")
+    theme.styled(note, "color:@ink_muted@;font-size:9pt;")
     return note
 
 
@@ -303,7 +310,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     name_count = QLabel()
     name_count.setObjectName("manual.nameCount")
     name_count.setWordWrap(True)
-    name_count.setStyleSheet("color:#8a4b00;font-size:9pt;")
+    theme.styled(name_count, "color:@warning_ink@;font-size:9pt;")
     name_count.hide()
     name.setObjectName("manual.name")
     name.setAccessibleName("업무명")
@@ -319,7 +326,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     date_row.addWidget(deadline)
     due_preview = QLabel()
     due_preview.setObjectName("manual.duePreview")
-    due_preview.setStyleSheet("color:#54667b;font-size:9pt;")
+    theme.styled(due_preview, "color:@ink_muted@;font-size:9pt;")
     due_preview.setTextFormat(Qt.TextFormat.PlainText)
     date_row.addWidget(due_preview)
     due_touched = []
@@ -563,7 +570,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
         habit_summary.setObjectName("manual.habitSummary")
         habit_summary.setTextFormat(Qt.TextFormat.PlainText)
         habit_summary.setWordWrap(True)
-        habit_summary.setStyleSheet("color:#54667b;font-size:9pt;")
+        theme.styled(habit_summary, "color:@ink_muted@;font-size:9pt;")
         habit_summary.hide()
         form.addRow("", habit_summary)
 
@@ -742,7 +749,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
             paste_link.setFlat(True)
             paste_link.setCursor(Qt.CursorShape.PointingHandCursor)
             paste_link.setAutoDefault(False)
-            paste_link.setStyleSheet("QPushButton{color:#1f5fa8;text-decoration:underline;border:0;padding:2px 0;"
+            theme.styled(paste_link, "QPushButton{color:@nav_active@;text-decoration:underline;border:0;padding:2px 0;"
                                      "text-align:left;background:transparent;}")
             paste_link.clicked.connect(lambda: switch(False))
             filter_ = _PasteSwitch(dialog, name, lambda: switch(True))
@@ -810,7 +817,7 @@ def troubleshoot_hint(text):
     result = QLabel(text)
     result.setWordWrap(True)
     result.setTextFormat(Qt.TextFormat.PlainText)
-    result.setStyleSheet("color:#54667b;font-size:9pt;")
+    theme.styled(result, "color:@ink_muted@;font-size:9pt;")
     return result
 
 
@@ -818,3 +825,122 @@ def heading(text):
     label = QLabel(text)
     label.setObjectName("heading")
     return label
+
+
+def animations_enabled():
+    """False when Windows has "show animations" turned off (SPI_GETCLIENTAREAANIMATION); True elsewhere or on failure."""
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+
+        flag = ctypes.c_int(1)
+        ok = ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(flag), 0)
+        return bool(flag.value) if ok else True
+    except Exception:
+        return True
+
+
+class SparkleLayer(QWidget):
+    """A few small four-point stars that twinkle over a header (Chorong theme only).
+
+    A transparent child that covers its parent and ignores the mouse. One 30 fps timer runs only while the stars are
+    visible: it stops when the theme has no sparkle, the window is hidden or minimized; with Windows animations off the
+    stars are drawn still.
+    """
+
+    SPOTS = ((0.36, 0.34, 7.0, 0.0), (0.50, 0.68, 5.0, 2.1), (0.63, 0.36, 6.5, 4.2))  # x, y (fractions), radius, phase
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self._clock = 0.0
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._tick)
+        parent.installEventFilter(self)
+        theme.bus().changed.connect(self._sync)
+        self.setGeometry(parent.rect())
+        self._sync()
+
+    def _window_active(self):
+        window = self.window()
+        return self.isVisible() and window.isVisible() and not window.isMinimized()
+
+    def _sync(self):
+        from shiboken6 import isValid
+
+        if not isValid(self):  # a queued call can arrive after the rail (and this layer) was deleted
+            return
+        on = theme.sparkle_enabled()
+        self.setVisible(on)
+        self.raise_()
+        running = on and self._window_active() and animations_enabled()
+        if running and not self._timer.isActive():
+            self._timer.start()
+        elif not running:
+            self._timer.stop()
+        self.update()
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if watched is self.parentWidget():
+            if kind == QEvent.Type.Resize:
+                self.setGeometry(watched.rect())
+            elif kind in (QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.WindowStateChange, QEvent.Type.ParentChange):
+                QTimer.singleShot(0, self._sync)
+        return False
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def _tick(self):
+        if not self._window_active() or not theme.sparkle_enabled():
+            self._sync()
+            return
+        self._clock += 0.033
+        self.update()
+
+    def paintEvent(self, event):
+        if not theme.sparkle_enabled():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        moving = self._timer.isActive()
+        for index, (fx, fy, radius, phase) in enumerate(self.SPOTS):
+            wave = 0.5 + 0.5 * math.sin(self._clock * 2.2 + phase) if moving else 0.8
+            fill = QColor(theme.SPARKLE[index % len(theme.SPARKLE)])
+            fill.setAlphaF(0.25 + 0.7 * wave)
+            size = radius * (0.55 + 0.45 * wave)
+            cx, cy = self.width() * fx, self.height() * fy
+            star = QPainterPath()
+            for step in range(8):  # four long points, four short inner corners
+                angle = step * math.pi / 4 - math.pi / 2
+                reach = size if step % 2 == 0 else size * 0.28
+                point = QPointF(cx + reach * math.cos(angle), cy + reach * math.sin(angle))
+                star.moveTo(point) if step == 0 else star.lineTo(point)
+            star.closeSubpath()
+            painter.setBrush(fill)
+            painter.drawPath(star)
+
+
+def select_theme(theme_key=None, mode=None, sparkle=None, app=None):
+    """theme.select that lets 'Windows 따르기' read the real Windows scheme (an earlier forced Light/Dark would hide it)."""
+    app = app or QApplication.instance()
+    if mode == "system" and app is not None:
+        app.styleHints().setColorScheme(Qt.ColorScheme.Unknown)
+    if app is None:
+        return theme.select(theme_key, mode, sparkle, app=app)
+    # Repolishing every open window takes a moment on a full workspace: show a busy cursor instead of a frozen one.
+    app.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        return theme.select(theme_key, mode, sparkle, app=app)
+    finally:
+        app.restoreOverrideCursor()

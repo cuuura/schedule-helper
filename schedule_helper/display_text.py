@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
 
+from . import theme
+
 KST = timezone(timedelta(hours=9))
 WEEKDAYS = "월화수목금토일"
 OVERDUE = "마감 초과"
@@ -194,8 +196,50 @@ def is_overdue_label(label: str) -> bool:
 
 # Colour families (6.1): a real overdue is red, an imminent deadline (today, tomorrow, within 24h) is orange.
 # Each pair is (text, background) and keeps at least 4.5:1 contrast.
-OVERDUE_INK, OVERDUE_FILL = "#962E28", "#FBE3DF"
-SOON_INK, SOON_FILL = "#794710", "#FFF1D6"
+_LOOK = theme.TABLES["standard"]["light"]
+OVERDUE_INK, OVERDUE_FILL = _LOOK["danger_ink"].upper(), _LOOK["danger_bg"].upper()
+SOON_INK, SOON_FILL = _LOOK["warning_ink"].upper(), theme._mix(_LOOK["warning_bg"], _LOOK["warning_border"], 0.2).upper()
+# The two pairs above are the Standard-light values (kept for tests and exports). Screens use these, which follow the theme.
+
+
+def overdue_colors() -> tuple[str, str]:
+    """(ink, fill) of a real overdue in the current theme and mode."""
+    return theme.hex_("danger_ink"), theme.hex_("danger_bg")
+
+
+def readable_ink(background: str) -> str:
+    """Text color for a user-chosen or palette background (a category, an academic kind): white or near-black,
+    whichever reads better, so such colors stay legible in light and dark themes."""
+    value = background.lstrip("#")
+    channels = [int(value[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    r, g, b = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    return _LOOK["primary_ink"] if 1.05 / (luminance + 0.05) >= (luminance + 0.05) / 0.072 else _LOOK["ink_strong"]
+
+
+def _luminance(value: str) -> float:
+    r, g, b = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+               for c in (int(value.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4))]
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def legible_on(color: str, surface: str, minimum: float = 4.5) -> str:
+    """A user-chosen color (category, academic kind) used as TEXT on ``surface``: the color itself, moved toward black on
+    a light surface or toward white on a dark one until it reaches ``minimum`` contrast (hue is kept)."""
+    target = 0.0 if _luminance(surface) > 0.4 else 255.0
+    channels = [float(int(color.lstrip("#")[i:i + 2], 16)) for i in (0, 2, 4)]
+    for step in range(21):
+        value = "#" + "".join(f"{round(c):02x}" for c in channels)
+        high, low = sorted((_luminance(value), _luminance(surface)), reverse=True)
+        if (high + 0.05) / (low + 0.05) >= minimum or step == 20:
+            return value
+        channels = [c + (target - c) * 0.12 for c in channels]
+    return value
+
+
+def soon_colors() -> tuple[str, str]:
+    """(ink, fill) of an imminent deadline in the current theme and mode."""
+    return theme.hex_("warning_ink"), theme.mix("warning_bg", "warning_border", 0.2)
 
 
 def deadline_tone(day: date | datetime | str | None, today: date, *, overdue: bool = False) -> str:

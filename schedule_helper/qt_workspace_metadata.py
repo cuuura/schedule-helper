@@ -10,6 +10,9 @@ from sqlite3 import Error as DatabaseError
 from .desktop_timing import MODE_LABELS
 from .workspace_metadata import HABIT_LABELS, LEGACY_HABIT_LABEL, OFFERED_HABIT_KINDS
 
+# The color a new 업무 구분 starts with is user data (stored with the category), so it does not follow the theme.
+DEFAULT_CATEGORY_COLOR = QColor(100, 116, 139).name().upper()
+
 
 def _button(text, action, name=""):
     button = QPushButton(text)
@@ -82,7 +85,7 @@ def _category_editor(parent, store, row):
     root.addLayout(form)
     name = QLineEdit(row.get("name", ""))
     name.setMinimumWidth(200)
-    color = QLineEdit(row.get("color", "#64748B"))
+    color = QLineEdit(row.get("color", DEFAULT_CATEGORY_COLOR))
     color.setMaxLength(7)
 
     def choose_color():
@@ -191,24 +194,153 @@ def habit_sentence(row, names):
     return f"‘{row['match_text']}’ 자료에서 {description}{priority}{state}"
 
 
-def show_all_habits(parent, store):
-    """Read-only list of every saved habit (업무 상세 › 습관 교정 › 모든 습관 보기)."""
-    dialog = QDialog(parent)
-    dialog.setWindowTitle("모든 습관")
-    dialog.resize(520, 340)
-    layout = QVBoxLayout(dialog)
-    names = {str(row["id"]): row["name"] for row in store.categories(include_archived=True)}
-    habits = store.work_habits()
-    layout.addWidget(_label("저장한 업무 습관입니다. 추가·편집·중지는 설정 › 업무 습관에서 합니다."))
-    listing = QListWidget()
-    listing.setAccessibleName("모든 업무 습관")
+HABIT_ACTOR = "manual"  # a person's own change in a dialog (same value as desktop.py's manual registration)
+_CONFLICT_TEXT = ("같은 문구의 다른 습관과 겹쳐 그 칸은 자동으로 채워지지 않습니다. "
+                  "설정 › 업무 습관에서 우선순위를 정하세요.")
+
+
+def _overlap(habits, kind, phrase, effect):
+    """What ``workspace_metadata._refuse_overlap`` would say for a new priority-0 habit: 'same' (identical rule exists),
+    'refused' (another value for an overlapping phrase at the same priority) or '' (fine).  Uses the matcher's folding."""
+    from .workspace_metadata import _fold
+
+    phrase, found = _fold(phrase), ""
     for row in habits:
-        listing.addItem(habit_sentence(row, names))
-    if not habits:
-        listing.addItem("저장한 습관이 없습니다.")
-    layout.addWidget(listing, 1)
-    layout.addWidget(_button("닫기", dialog.accept), alignment=Qt.AlignRight)
-    dialog.exec()
+        if row["kind"] != kind or not row["enabled"] or row.get("priority", 0) != 0:
+            continue
+        other = _fold(row["match_text"])
+        if phrase == other and row["effect"] == effect:
+            return "same"
+        if row["effect"] != effect and (phrase in other or other in phrase):
+            found = "refused"
+    return found
+
+
+def habit_from_task(parent, store, *, title, category_name, start_days, clock):
+    """업무 상세 › 이 업무로 습관 만들기…: one dialog that turns a task's category / 알림 시작일 / 기본 알림 시각 into 습관
+    rules (§5.3, AT-23).  The task itself is not changed.  Returns the new habit ids (one transaction), [] on cancel."""
+    from .workspace_metadata import _fold
+
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("이 업무로 습관 만들기")
+    root = QVBoxLayout(dialog)
+    match = QLineEdit(title or "")
+    match.setObjectName("habitFromTask.match")
+    match.setMinimumWidth(320)
+    form = QFormLayout()
+    form.addRow("입력에 포함된 문구", match)
+    root.addLayout(form)
+    root.addWidget(_label("업무명을 줄여 쓰면 비슷한 업무에도 적용됩니다."))
+    root.addWidget(_label("이 문구가 들어간 새 업무에 채울 값"))
+    active = {item["name"]: str(item["id"]) for item in store.categories()}
+    archived = {item["name"] for item in store.categories(include_archived=True)} - set(active)
+    clock = (clock or "").strip()
+    entries = []  # (kind, effect or None, label, name, missing-reason)
+    if category_name and category_name in active:
+        entries.append(("category", active[category_name], f"업무 구분 → {category_name}", "habitFromTask.category", ""))
+    else:
+        reason = " (보관된 구분)" if category_name in archived else " (값 없음)"
+        entries.append(("category", None, f"업무 구분 → {category_name or '없음'}", "habitFromTask.category", reason))
+    if start_days is None or str(start_days).strip() == "":
+        entries.append(("reminder_start", None, "알림 시작일", "habitFromTask.reminderStart", " (값 없음)"))
+    else:
+        days = str(int(start_days))
+        entries.append(("reminder_start", days, f"알림 시작일 → 마감 {days}일 전", "habitFromTask.reminderStart", ""))
+    if clock:
+        entries.append(("default_clock", clock, f"기본 알림 시각 → {clock}", "habitFromTask.defaultClock", ""))
+    else:
+        entries.append(("default_clock", None, "기본 알림 시각", "habitFromTask.defaultClock", " (값 없음)"))
+    boxes = []
+    for kind, effect, text, name, reason in entries:
+        box = QCheckBox(text)
+        box.setObjectName(name)
+        box.setProperty("base_text", text)
+        box.stateChanged.connect(lambda *_: update_save())
+        root.addWidget(box)
+        boxes.append((box, kind, effect, reason))
+    conflict = _label(_CONFLICT_TEXT)
+    conflict.setObjectName("habitFromTask.conflict")
+    root.addWidget(conflict)
+    root.addWidget(_label("체크한 항목마다 습관이 하나씩 설정 › 업무 습관에 추가됩니다. 이 업무는 바뀌지 않습니다."))
+    status = _label()
+    status.setObjectName("habitFromTask.error")
+    root.addWidget(status)
+    actions = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+    save_button = actions.button(QDialogButtonBox.Save)
+    save_button.setObjectName("habitFromTask.save")
+    actions.button(QDialogButtonBox.Cancel).setText("취소")
+    root.addWidget(actions)
+    state = {"enabled": set()}
+
+    def refresh_rules():
+        habits = store.work_habits()
+        phrase = match.text()
+        warn = False
+        previous = {id(box): box.isChecked() for box, *_ in boxes}
+        old_enabled = state["enabled"]
+        state["enabled"] = set()
+        for box, kind, effect, reason in boxes:
+            why = reason
+            if not why:
+                verdict = _overlap(habits, kind, phrase, effect) if phrase.strip() else ""
+                if verdict == "same":
+                    why = " (이미 있음)"
+                elif verdict == "refused":
+                    why = " (다른 값의 습관이 있음)"
+                elif any(r["kind"] == kind and r["enabled"] and _fold(r["match_text"]) == _fold(phrase)
+                         and r["effect"] != effect for r in habits) and phrase.strip():
+                    warn = True
+            box.blockSignals(True)
+            box.setText(box.property("base_text") + why)
+            box.setEnabled(not why)
+            if not why:
+                state["enabled"].add(id(box))
+                box.setChecked(previous[id(box)] if id(box) in old_enabled else True)
+            else:
+                box.setChecked(False)
+            box.blockSignals(False)
+        conflict.setVisible(warn)
+        update_save()
+
+    def update_save():
+        count = sum(1 for box, *_ in boxes if box.isEnabled() and box.isChecked())
+        save_button.setText(f"습관 {count}개 저장")
+        save_button.setEnabled(count > 0 and bool(match.text().strip()))
+
+    created = []
+
+    def accept():
+        add = [{"kind": kind, "match_text": match.text().strip(), "effect": effect, "priority": 0}
+               for box, kind, effect, _ in boxes if box.isEnabled() and box.isChecked()]
+        try:
+            outcome = store.apply_habit_changes(add=add, actor=HABIT_ACTOR)
+        except (ValueError, DatabaseError) as error:
+            status.setText(str(error))
+            return
+        created.extend(outcome["added"])
+        from .metadata_bus import notify
+
+        notify()
+        dialog.accept()
+
+    match.textChanged.connect(lambda *_: refresh_rules())
+    actions.accepted.connect(accept)
+    actions.rejected.connect(dialog.reject)
+    refresh_rules()
+    return list(created) if dialog.exec() == QDialog.Accepted else []
+
+
+def undo_created_habits(store, ids):
+    """Stop habits that ``habit_from_task`` just created (the undo of that action).  A just-created habit is at revision 1;
+    one that was edited or stopped since (revision changed) or no longer exists is skipped silently, never overwritten."""
+    for habit_id in ids:
+        try:
+            store.undo_habit(habit_id, 1)
+        except ValueError:
+            continue
+    from .metadata_bus import notify
+
+    notify()
 
 
 class _Section(QWidget):
@@ -232,6 +364,9 @@ class WorkspaceMetadataPanel(QWidget):
         super().__init__()
         self.store = store
         self.changed = changed
+        from .metadata_bus import follow
+
+        follow(self, self.refresh_if_changed)  # e.g. 업무 상세 › 이 업무로 습관 만들기 while this page is open
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.notice = _label()

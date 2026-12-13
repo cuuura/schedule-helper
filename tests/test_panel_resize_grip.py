@@ -10,7 +10,7 @@ try:
 except ModuleNotFoundError:
     QApplication = None
 else:
-    from schedule_helper.qt_overlay import GRIP_BACKING, GRIP_HOVER, GRIP_REST, contrast_ratio
+    from schedule_helper.qt_overlay import GRIP_BACKING, GRIP_HOVER, GRIP_REST, contrast_ratio, grip_hover, grip_rest
 
 import test_panel_placement as base
 import test_panel_settings_ui as ui
@@ -48,16 +48,16 @@ class GripHoverTests(unittest.TestCase):
         overlay.show()
         overlay._toggle_edit()
         handle = overlay._handles["bw"]
-        self.assertEqual(handle.grip_color(), GRIP_REST)
+        self.assertEqual(handle.grip_color(), grip_rest())
         before = handle.grab().toImage()
         QApplication.sendEvent(handle, QEnterEvent(QPointF(2, 2), QPointF(2, 2), QPointF(2, 2)))
-        self.assertEqual(handle.grip_color(), GRIP_HOVER)
+        self.assertEqual(handle.grip_color(), grip_hover())
         self.assertNotEqual(handle.grab().toImage(), before)
         QApplication.sendEvent(handle, QEvent(QEvent.Type.Leave))
-        self.assertEqual(handle.grip_color(), GRIP_REST)
+        self.assertEqual(handle.grip_color(), grip_rest())
         QApplication.sendEvent(handle, QEnterEvent(QPointF(2, 2), QPointF(2, 2), QPointF(2, 2)))
         overlay._toggle_edit()
-        self.assertEqual(handle.grip_color(), GRIP_REST)
+        self.assertEqual(handle.grip_color(), grip_rest())
 
     def test_grip_is_painted_in_the_centre_of_every_handle_kind(self):
         overlay = self.make()

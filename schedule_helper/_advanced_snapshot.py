@@ -21,13 +21,16 @@ _CONTROLS = (
 def seed_dark_host(app):
     """Exercise dark input defaults without modifying the Windows profile."""
     app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
+    from . import theme
+
+    dark = theme.TABLES["standard"]["dark"]
     palette = QPalette(app.palette())
     for role in (QPalette.Window, QPalette.Base, QPalette.AlternateBase, QPalette.Button):
-        palette.setColor(role, QColor("#191b1f"))
+        palette.setColor(role, QColor(dark["surface"]))
     for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
-        palette.setColor(role, QColor("#eff2f6"))
+        palette.setColor(role, QColor(dark["ink"]))
     app.setPalette(palette)
-    if app.palette().color(QPalette.Base).name() != "#191b1f":
+    if app.palette().color(QPalette.Base).name() != dark["surface"]:
         raise RuntimeError("Could not seed dark input colors for the settings snapshot")
 
 

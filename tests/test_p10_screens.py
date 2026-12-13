@@ -104,11 +104,11 @@ class OverlayAndBoardTests(_Clock):
 
         text, accent, ink = caption("2026-12-04", "마감 초과 · 휴무일")
         self.assertEqual(text, "마감 초과 · 12/4(금) · 2일 지남 · 휴무일")
-        self.assertEqual((accent, ink), (dt.OVERDUE_INK, dt.OVERDUE_INK))
+        self.assertEqual((accent.upper(), ink.upper()), (dt.OVERDUE_INK, dt.OVERDUE_INK))  # tokens are lowercase hex
         text, _, ink = caption("2026-12-06", "마감 초과 · 근무 종료 지남", due_time="09:30")
         self.assertEqual(text, "마감 초과 · 12/6(일) 09:30 · 오늘 · 근무 종료 지남")
         text, _, ink = caption("2026-12-07")
-        self.assertEqual((text, ink), ("마감 12/7(월) · 내일", dt.SOON_INK))
+        self.assertEqual((text, ink.upper()), ("마감 12/7(월) · 내일", dt.SOON_INK))
         text, _, ink = caption("2026-12-09")
         self.assertEqual((text, ink), ("마감 12/9(수) · 3일 남음", None))
         text, _, _ = caption("2027-01-04")

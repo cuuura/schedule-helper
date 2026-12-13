@@ -24,8 +24,8 @@ from .desktop_store import DesktopStore
 from .display_text import day_label, schedule_date, schedule_with_relative
 from .desktop_timing import decorate_tasks, holiday_labels, read_workday_calendar
 from .agent_notice import ResultNotice
-from . import qt_splash
-from .qt_common import button, chevron_icon, fit_window_to_screen, heading, magnifier_icon
+from . import qt_splash, theme
+from .qt_common import SparkleLayer, select_theme, button, chevron_icon, fit_window_to_screen, heading, magnifier_icon
 from .qt_input import QuickInput
 from .qt_navigation import NAVIGATION_STYLE, NavigationBar
 from .qt_settings_nav import SETTINGS_NAV_STYLE, SettingsArea, SettingsCategoryBar, SettingsFooter
@@ -38,43 +38,43 @@ STATES = ("할 일", "하는 중", "기다리는 중", "끝남")
 _RESET_CLEANUP_HELP = ("업무 데이터는 초기화했습니다. 사용 중이거나 접근할 수 없는 원본 사본의 파일 정리가 남아 있습니다. "
                        "파일을 사용하는 프로그램을 닫고 설정 → 문제 해결에서 ‘원본 사본 정리 다시 시도’를 선택하세요.")
 STYLE = """
-* { font-family:'Malgun Gothic','Noto Sans CJK KR',sans-serif; font-size:10pt; color:#20334c; }
-QMainWindow,QDialog,QWidget#page {background:#f3f6fa;}
-QFrame#rail {background:#172c47;}
-QLabel#brand {color:#ffffff;font-size:15pt;font-weight:700;}
-QLabel#dateStamp {color:#d8e4f1;font-size:9pt;}
-QPushButton {min-height:18px;padding:5px 14px;background:#ffffff;color:#23405f;font-weight:600;border:1px solid #d0dae5;border-radius:7px;}
-QPushButton:hover {background:#f2f6fb;border-color:#aebfd2;}
-QPushButton:pressed {background:#e4ecf5;}
-QPushButton:focus {background:#ffffff;border:1px solid #3d78b6;}
-QPushButton:disabled {color:#69798a;background:#edf1f5;border-color:#d8e0e8;}
-QPushButton[primary="true"] {background:#2563a6;color:white;border:1px solid #2563a6;font-weight:700;}
-QPushButton[primary="true"]:hover {background:#1f5490;border-color:#1f5490;}
-QPushButton[primary="true"]:pressed {background:#1a4878;border-color:#1a4878;}
-QPushButton[primary="true"]:focus {background:#2563a6;border:2px solid #1a4878;}
-QPushButton[primary="true"]:disabled {background:#dde5ef;color:#647488;border-color:#d4deea;}
-QPushButton[ghost="true"] {background:transparent;border:1px solid transparent;color:#2b4d70;}
-QPushButton[ghost="true"]:hover {background:#e9f0f8;border-color:transparent;}
-QPushButton[ghost="true"]:pressed {background:#dde7f2;}
-QPushButton[ghost="true"]:focus {background:transparent;border:1px solid #3d78b6;}
-QPushButton[notice="true"] {background:#fff6e5;border:1px solid #f0d29a;color:#8a5a00;border-radius:15px;}
-QPushButton[notice="true"]:hover {background:#ffefcf;border-color:#e6bf78;}
-QPushButton[notice="true"]:pressed {background:#fde5b8;}
-QPushButton[notice="true"]:focus {background:#fff6e5;border:1px solid #3d78b6;}
-QLabel#heading {font-size:20pt;font-weight:700;color:#172b43;}
-QLabel#subhead {font-size:12pt;font-weight:700;color:#263f5b;}
-QLabel#muted {color:#54667b;font-size:9pt;}
-QLabel[emptyState="true"] {color:#54667b;font-size:10pt;background:transparent;border:0;}
-QFrame#surface,QListWidget,QTextBrowser,QTextEdit,QPlainTextEdit,QLineEdit,QComboBox,QAbstractSpinBox {background:#ffffff;color:#20334c;border:1px solid #d3dde8;border-radius:6px;}
+* { font-family:'Malgun Gothic','Noto Sans CJK KR',sans-serif; font-size:10pt; color:@ink@; }
+QMainWindow,QDialog,QWidget#page {background:@bg@;}
+QFrame#rail {background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 @rail@,stop:1 @rail_end@);}
+QLabel#brand {color:@rail_ink@;font-size:15pt;font-weight:700;}
+QLabel#dateStamp {color:@rail_sub@;font-size:9pt;}
+QPushButton {min-height:18px;padding:5px 14px;background:@surface@;color:@ink_soft@;font-weight:600;border:1px solid @line@;border-radius:7px;}
+QPushButton:hover {background:@surface_hover@;border-color:@line_strong@;}
+QPushButton:pressed {background:@surface_pressed@;}
+QPushButton:focus {background:@surface@;border:1px solid @focus@;}
+QPushButton:disabled {color:@ink_disabled@;background:@disabled_bg@;border-color:@line@;}
+QPushButton[primary="true"] {background:@primary@;color:@primary_ink@;border:1px solid @primary@;font-weight:700;}
+QPushButton[primary="true"]:hover {background:@primary_hover@;border-color:@primary_hover@;}
+QPushButton[primary="true"]:pressed {background:@primary_pressed@;border-color:@primary_pressed@;}
+QPushButton[primary="true"]:focus {background:@primary@;border:2px solid @primary_pressed@;}
+QPushButton[primary="true"]:disabled {background:@disabled_bg@;color:@ink_disabled@;border-color:@line@;}
+QPushButton[ghost="true"] {background:transparent;border:1px solid transparent;color:@ink_soft@;}
+QPushButton[ghost="true"]:hover {background:@surface_hover@;border-color:transparent;}
+QPushButton[ghost="true"]:pressed {background:@surface_pressed@;}
+QPushButton[ghost="true"]:focus {background:transparent;border:1px solid @focus@;}
+QPushButton[notice="true"] {background:@warning_bg@;border:1px solid @warning_border@;color:@warning_ink@;border-radius:15px;}
+QPushButton[notice="true"]:hover {background:@warning_bg~warning_border~25@;border-color:@warning_border~warning_line~30@;}
+QPushButton[notice="true"]:pressed {background:@warning_bg~warning_border~50@;}
+QPushButton[notice="true"]:focus {background:@warning_bg@;border:1px solid @focus@;}
+QLabel#heading {font-size:20pt;font-weight:700;color:@ink_strong@;}
+QLabel#subhead {font-size:12pt;font-weight:700;color:@ink_soft@;}
+QLabel#muted {color:@ink_muted@;font-size:9pt;}
+QLabel[emptyState="true"] {color:@ink_muted@;font-size:10pt;background:transparent;border:0;}
+QFrame#surface,QListWidget,QTextBrowser,QTextEdit,QPlainTextEdit,QLineEdit,QComboBox,QAbstractSpinBox {background:@surface@;color:@ink@;border:1px solid @line@;border-radius:6px;}
 QListWidget {padding:4px;}
-QListWidget::item {padding:8px;border-bottom:1px solid #e3e9f0;}
-QListWidget::item:selected {background:#e1edfa;color:#173e69;}
-QLineEdit,QComboBox,QAbstractSpinBox {min-height:28px;padding:0 10px;border:1px solid #d0dae5;border-radius:7px;selection-background-color:#275f9c;selection-color:#ffffff;}
-QTextEdit,QPlainTextEdit {border-color:#d0dae5;border-radius:7px;}
-QLineEdit:hover,QComboBox:hover,QAbstractSpinBox:hover,QTextEdit:hover,QPlainTextEdit:hover {border-color:#aebfd2;}
-QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus,QTextEdit:focus,QPlainTextEdit:focus {border:1px solid #3d78b6;}
-QLineEdit:disabled,QComboBox:disabled,QAbstractSpinBox:disabled,QTextEdit:disabled,QPlainTextEdit:disabled {background:#edf2f7;color:#566881;border-color:#d3dce6;}
-QCheckBox:disabled,QRadioButton:disabled {color:#566881;}
+QListWidget::item {padding:8px;border-bottom:1px solid @line_soft@;}
+QListWidget::item:selected {background:@selection_bg@;color:@selection_ink@;}
+QLineEdit,QComboBox,QAbstractSpinBox {min-height:28px;padding:0 10px;border:1px solid @line@;border-radius:7px;selection-background-color:@accent@;selection-color:@primary_ink@;}
+QTextEdit,QPlainTextEdit {border-color:@line@;border-radius:7px;}
+QLineEdit:hover,QComboBox:hover,QAbstractSpinBox:hover,QTextEdit:hover,QPlainTextEdit:hover {border-color:@line_strong@;}
+QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus,QTextEdit:focus,QPlainTextEdit:focus {border:1px solid @focus@;}
+QLineEdit:disabled,QComboBox:disabled,QAbstractSpinBox:disabled,QTextEdit:disabled,QPlainTextEdit:disabled {background:@disabled_bg@;color:@ink_disabled@;border-color:@line@;}
+QCheckBox:disabled,QRadioButton:disabled {color:@ink_disabled@;}
 QComboBox {padding-right:26px;}
 QComboBox::drop-down {subcontrol-origin:padding;subcontrol-position:center right;width:24px;border:0;}
 QComboBox::down-arrow,QDateEdit::down-arrow,QAbstractSpinBox::down-arrow {image:url(@ARROW_DOWN@);width:10px;height:6px;}
@@ -85,63 +85,63 @@ QAbstractSpinBox {padding-right:24px;}
 QAbstractSpinBox::up-button,QAbstractSpinBox::down-button {subcontrol-origin:border;width:22px;border:0;background:transparent;}
 QAbstractSpinBox::up-button {subcontrol-position:top right;border-top-right-radius:6px;}
 QAbstractSpinBox::down-button {subcontrol-position:bottom right;border-bottom-right-radius:6px;}
-QAbstractSpinBox::up-button:hover,QAbstractSpinBox::down-button:hover {background:#eff4fa;}
+QAbstractSpinBox::up-button:hover,QAbstractSpinBox::down-button:hover {background:@surface_hover@;}
 QDateEdit::drop-down {subcontrol-origin:padding;subcontrol-position:center right;width:24px;border:0;}
-QComboBox QAbstractItemView,QMenu {background:#ffffff;color:#20334c;selection-background-color:#245c97;selection-color:#ffffff;border:1px solid #bccddd;}
-QMenu::item:selected {background:#245c97;color:white;}
-QMenu::item:disabled {color:#566881;}
-QToolTip {background:#fffaf0;color:#20334c;border:1px solid #bccddd;}
-QLabel#material {background:#e8eff7;color:#254769;padding:10px 12px;border-radius:5px;}
-QFrame#segmented {background:#ffffff;border:1px solid #d0dae5;border-radius:7px;}
+QComboBox QAbstractItemView,QMenu {background:@surface@;color:@ink@;selection-background-color:@accent@;selection-color:@primary_ink@;border:1px solid @line_strong@;}
+QMenu::item:selected {background:@accent@;color:@primary_ink@;}
+QMenu::item:disabled {color:@ink_disabled@;}
+QToolTip {background:@tooltip_bg@;color:@ink@;border:1px solid @line_strong@;}
+QLabel#material {background:@info_bg@;color:@info_ink@;padding:10px 12px;border-radius:5px;}
+QFrame#segmented {background:@surface@;border:1px solid @line@;border-radius:7px;}
 QFrame#segmented QPushButton {border:0;border-radius:0;background:transparent;padding:0 12px;min-height:28px;}
-QFrame#segmented QPushButton:hover {background:#eef3f9;}
-QFrame#segmented QPushButton:pressed {background:#e4ecf5;}
-QFrame#segmented QPushButton:focus {background:#eef3f9;border:0;}
+QFrame#segmented QPushButton:hover {background:@surface_hover@;}
+QFrame#segmented QPushButton:pressed {background:@surface_pressed@;}
+QFrame#segmented QPushButton:focus {background:@surface_hover@;border:0;}
 QFrame#segmented QPushButton[seg="first"] {border-top-left-radius:6px;border-bottom-left-radius:6px;}
 QFrame#segmented QPushButton[seg="last"] {border-top-right-radius:6px;border-bottom-right-radius:6px;}
-QFrame#segmented QFrame#segDivider {background:#e3e9f0;border:0;}
-QTabWidget::pane,QGroupBox {border:1px solid #d0dbe7;border-radius:6px;background:#fff;}
+QFrame#segmented QFrame#segDivider {background:@line_soft@;border:0;}
+QTabWidget::pane,QGroupBox {border:1px solid @line@;border-radius:6px;background:@surface@;}
 QGroupBox {margin-top:15px;padding:15px 10px 8px;}
-QGroupBox::title {subcontrol-origin:margin;left:10px;padding:0 6px;font-weight:bold;color:#284967;}
-QTabBar::tab {padding:7px 13px;border-bottom:2px solid transparent;background:#eef2f7;color:#445c76;}
-QTabBar::tab:selected {border-bottom:2px solid #245c97;color:#1e4d7a;background:white;font-weight:700;}
-QTableWidget {background:white;alternate-background-color:#f7f9fc;border:1px solid #d3dce6;border-radius:5px;selection-background-color:#dae8f8;selection-color:#193e65;}
-QTableWidget::item {padding:3px 6px;border-bottom:1px solid #e6ecf2;}
-QHeaderView::section {background:#eef3f8;color:#405872;border:0;border-bottom:1px solid #ccd8e5;padding:6px;font-weight:bold;}
-QFrame#quickSplit {background:#245c97;border:1px solid #245c97;border-radius:6px;}
-QFrame#quickSplit QPushButton {background:transparent;color:#ffffff;border:1px solid transparent;border-radius:5px;font-weight:700;padding:5px 4px 5px 11px;text-align:left;min-height:0;}
-QFrame#quickSplit QPushButton:hover {background:#2c689f;}
-QFrame#quickSplit QPushButton:pressed,QFrame#quickSplit QToolButton:pressed {background:#184a80;}
-QFrame#quickSplit QPushButton:focus {border:1px solid #ffffff;}
-QFrame#quickSplit QLabel#quickHint {background:transparent;border:0;color:#cfe0f3;font-size:8pt;padding:0 8px 0 2px;}
-QFrame#quickSplit QLabel#quickHint[failed="true"] {color:#8fa9c6;font-style:italic;}
-QFrame#quickSplit QToolButton {background:transparent;color:#ffffff;border:1px solid transparent;border-radius:5px;padding:5px 7px;}
-QFrame#quickSplit QFrame#quickDivider {background:#5a86b6;border:0;}
-QFrame#quickSplit QToolButton:hover {background:#2c689f;}
-QFrame#quickSplit QToolButton:focus {background:#2c689f;border:1px solid #ffffff;}
+QGroupBox::title {subcontrol-origin:margin;left:10px;padding:0 6px;font-weight:bold;color:@ink_soft@;}
+QTabBar::tab {padding:7px 13px;border-bottom:2px solid transparent;background:@surface_header@;color:@ink_soft@;}
+QTabBar::tab:selected {border-bottom:2px solid @accent@;color:@selection_ink@;background:@surface@;font-weight:700;}
+QTableWidget {background:@surface@;alternate-background-color:@surface_alt@;border:1px solid @line@;border-radius:5px;selection-background-color:@selection_bg@;selection-color:@selection_ink@;}
+QTableWidget::item {padding:3px 6px;border-bottom:1px solid @line_soft@;}
+QHeaderView::section {background:@surface_header@;color:@ink_soft@;border:0;border-bottom:1px solid @line@;padding:6px;font-weight:bold;}
+QFrame#quickSplit {background:@accent@;border:1px solid @accent@;border-radius:6px;}
+QFrame#quickSplit QPushButton {background:transparent;color:@primary_ink@;border:1px solid transparent;border-radius:5px;font-weight:700;padding:5px 4px 5px 11px;text-align:left;min-height:0;}
+QFrame#quickSplit QPushButton:hover {background:@accent~primary_ink~6@;}
+QFrame#quickSplit QPushButton:pressed,QFrame#quickSplit QToolButton:pressed {background:@accent~shadow~20@;}
+QFrame#quickSplit QPushButton:focus {border:1px solid @primary_ink@;}
+QFrame#quickSplit QLabel#quickHint {background:transparent;border:0;color:@rail_sub@;font-size:8pt;padding:0 8px 0 2px;}
+QFrame#quickSplit QLabel#quickHint[failed="true"] {color:@rail_sub~rail~45@;font-style:italic;}
+QFrame#quickSplit QToolButton {background:transparent;color:@primary_ink@;border:1px solid transparent;border-radius:5px;padding:5px 7px;}
+QFrame#quickSplit QFrame#quickDivider {background:@accent~primary_ink~30@;border:0;}
+QFrame#quickSplit QToolButton:hover {background:@accent~primary_ink~6@;}
+QFrame#quickSplit QToolButton:focus {background:@accent~primary_ink~6@;border:1px solid @primary_ink@;}
 QFrame#quickSplit QToolButton::menu-indicator {image:none;width:0;}
-QFrame#rail QPushButton[agentChip="true"] {background:transparent;color:#d8e4f1;border:1px solid #7f97b3;border-radius:11px;padding:4px 12px;font-weight:600;min-height:0;}
-QFrame#rail QPushButton[agentChip="true"][connected="true"] {color:#ffffff;border-color:#8fd0a6;}
-QFrame#rail QPushButton[agentChip="true"]:hover,QFrame#rail QPushButton[agentChip="true"]:focus {background:#223d5d;border-color:#c9d8e8;}
-QFrame#rail QPushButton[agentChip="true"]:pressed {background:#1b3350;border-color:#c9d8e8;}
+QFrame#rail QPushButton[agentChip="true"] {background:transparent;color:@rail_sub@;border:1px solid @rail_sub~rail~45@;border-radius:11px;padding:4px 12px;font-weight:600;min-height:0;}
+QFrame#rail QPushButton[agentChip="true"][connected="true"] {color:@rail_ink@;border-color:@success_line~primary_ink~55@;}
+QFrame#rail QPushButton[agentChip="true"]:hover,QFrame#rail QPushButton[agentChip="true"]:focus {background:@rail~primary_ink~8@;border-color:@rail_sub@;}
+QFrame#rail QPushButton[agentChip="true"]:pressed {background:@rail~primary_ink~3@;border-color:@rail_sub@;}
 """ + NAVIGATION_STYLE + SETTINGS_NAV_STYLE
 
 
 def _arrow_style(style):
-    """Fill the @ARROW_*@ tokens: thin stroked chevron PNGs (20x12 for a 10x6 display size) written once to the temp folder (Qt style sheets cannot draw them)."""
+    """Fill the @ARROW_*@ tokens: thin stroked chevron PNGs (20x12 for a 10x6 display size) written once per color to the temp folder (Qt style sheets cannot draw them)."""
     import tempfile
     from pathlib import Path
 
     from PySide6.QtGui import QImage, QPainter, QPen
     from PySide6.QtCore import QPointF
 
-    folder = Path(tempfile.gettempdir()) / "ScheduleHelperUI-arrows-2"
+    folder = Path(tempfile.gettempdir()) / "ScheduleHelperUI-arrows-3"
     names = {}
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        for token, up, color in (("ARROW_DOWN", False, "#44596f"), ("ARROW_DOWN_OFF", False, "#9aa8b8"),
-                                 ("ARROW_UP", True, "#44596f"), ("ARROW_UP_OFF", True, "#9aa8b8")):
-            target = folder / (token.lower() + ".png")
+        for token, up, color in (("ARROW_DOWN", False, theme.hex_("ink_soft")), ("ARROW_DOWN_OFF", False, theme.hex_("ink_disabled")),
+                                 ("ARROW_UP", True, theme.hex_("ink_soft")), ("ARROW_UP_OFF", True, theme.hex_("ink_disabled"))):
+            target = folder / f"{token.lower()}_{color.lstrip('#')}.png"
             if not target.exists():
                 image = QImage(20, 12, QImage.Format.Format_ARGB32)
                 image.fill(Qt.GlobalColor.transparent)
@@ -160,39 +160,88 @@ def _arrow_style(style):
     return style
 
 
+def _palette(style):
+    """The Qt palette for the current theme and mode; Standard light keeps the values it had before themes."""
+    role, group = QPalette.ColorRole, QPalette.ColorGroup
+    c = theme.hex_
+    normal = {
+        role.Window: c("bg"), role.WindowText: c("ink"),
+        role.Base: c("surface"), role.AlternateBase: c("surface_alt"), role.Text: c("ink"),
+        role.PlaceholderText: c("ink_muted"), role.Button: c("surface"), role.ButtonText: c("ink"),
+        role.Highlight: c("accent"), role.HighlightedText: c("primary_ink"), role.Accent: c("accent"),
+        role.ToolTipBase: c("tooltip_bg"), role.ToolTipText: c("ink"),
+        role.Link: c("link"), role.LinkVisited: theme.mix("link", "ink_muted", 0.5), role.BrightText: c("primary_ink"),
+        role.Light: c("surface"), role.Midlight: theme.mix("surface_header", "line_soft", 0.5), role.Mid: c("line_strong"),
+        role.Dark: c("ink_muted"), role.Shadow: c("ink"),
+    }
+    disabled = {
+        role.WindowText: c("ink_disabled"), role.Base: c("disabled_bg"), role.Text: c("ink_disabled"),
+        role.PlaceholderText: c("ink_disabled"), role.Button: c("disabled_bg"), role.ButtonText: c("ink_disabled"),
+        role.Highlight: theme.mix("selection_bg", "line", 0.4), role.HighlightedText: c("selection_ink"),
+        role.Accent: theme.mix("selection_bg", "line", 0.4),
+    }
+    palette = style.standardPalette()
+    for state in (group.Active, group.Inactive, group.Disabled):
+        for target, color in ({**normal, **disabled} if state == group.Disabled else normal).items():
+            palette.setColor(state, target, QColor(color))
+    return palette
+
+
+def _start_preferences(store, snapshot):
+    """The look to start with: stored choice, or edition defaults (plus SCHEDULEHELPER_THEME) for snapshots, which ignore the user's profile."""
+    if not snapshot:
+        return theme.read_preferences(store)
+    key, _, mode = os.environ.get("SCHEDULEHELPER_THEME", "").partition(":")
+    return theme.usable(key if key in theme.TABLES else theme.default_theme()), mode if mode in theme.MODES else "light", True
+
+
+def _paint_theme(app):
+    follow = theme.preferred_mode() == "system"  # Unknown lets Qt keep reporting the real Windows scheme
+    app.styleHints().setColorScheme(Qt.ColorScheme.Unknown if follow else
+                                    Qt.ColorScheme.Dark if theme.current_mode() == "dark" else Qt.ColorScheme.Light)
+    signature = (theme.current_key(), theme.current_mode(), id(app.style()))
+    if getattr(app, "_theme_signature", None) == signature and app.styleSheet() == getattr(app, "_theme_css", None):
+        return  # same look already applied; re-setting the app style sheet repolishes every widget
+    app._theme_signature = signature
+    app.setPalette(_palette(app.style()))
+    app._theme_css = _arrow_style(theme.css(STYLE))
+    app.setStyleSheet(app._theme_css)
+
+
+class _TitleBars(QObject):
+    """Dark or light caption for every top-level window, including ones shown later."""
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Show and isinstance(obj, QWidget) and obj.isWindow():
+            theme.set_dark_title_bar(obj)
+        return False
+
+
+def _refresh_title_bars(app):
+    for widget in app.topLevelWidgets():
+        if widget.isVisible():
+            theme.set_dark_title_bar(widget)
+
+
 def apply_theme(app):
-    """Keep the application's light surfaces paired with matching Qt colors."""
+    """Build the palette and application style sheet for the current theme and mode, and keep them following switches."""
     from .qt_locale import install_korean_ui
 
     install_korean_ui(app)
     from .qt_gc import install as install_safe_gc
 
     install_safe_gc(app)  # CH-03: the cyclic collector runs from the event loop only
-    app.styleHints().setColorScheme(Qt.ColorScheme.Light)
-    app.setStyle("Fusion")
-    role = QPalette.ColorRole
-    normal = {
-        role.Window: "#f3f6fa", role.WindowText: "#20334c",
-        role.Base: "#ffffff", role.AlternateBase: "#f7f9fc", role.Text: "#20334c",
-        role.PlaceholderText: "#53677e", role.Button: "#ffffff", role.ButtonText: "#20334c",
-        role.Highlight: "#245c97", role.HighlightedText: "#ffffff", role.Accent: "#245c97",
-        role.ToolTipBase: "#fffaf0", role.ToolTipText: "#20334c",
-        role.Link: "#205889", role.LinkVisited: "#574883", role.BrightText: "#ffffff",
-        role.Light: "#ffffff", role.Midlight: "#e8eef5", role.Mid: "#adbcd0",
-        role.Dark: "#596e85", role.Shadow: "#20334c",
-    }
-    disabled = {
-        role.WindowText: "#566881", role.Base: "#edf2f7", role.Text: "#566881",
-        role.PlaceholderText: "#566881", role.Button: "#edf2f7", role.ButtonText: "#566881",
-        role.Highlight: "#d5e0ed", role.HighlightedText: "#415975", role.Accent: "#d5e0ed",
-    }
-    palette = app.style().standardPalette()
-    for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive, QPalette.ColorGroup.Disabled):
-        colors = {**normal, **disabled} if group == QPalette.ColorGroup.Disabled else normal
-        for target, color in colors.items():
-            palette.setColor(group, target, QColor(color))
-    app.setPalette(palette)
-    app.setStyleSheet(_arrow_style(STYLE))
+    if not getattr(app, "_fusion_style", False):  # setStyle repolishes every live widget; once per app is enough
+        app._fusion_style = True
+        app.setStyle("Fusion")
+    theme.select(app=app)
+    _paint_theme(app)
+    if not getattr(app, "_theme_wired", False):
+        app._theme_wired = True
+        theme.bus().changed.connect(lambda: (_paint_theme(app), _refresh_title_bars(app)))
+        app._title_bars = _TitleBars(app)
+        app.installEventFilter(app._title_bars)
+        theme.follow_system(app)
 
 
 def today():
@@ -358,6 +407,7 @@ class Workspace(QMainWindow):
         shell.setSpacing(0)
         mast = QFrame()
         mast.setObjectName("rail")
+        self.sparkles = SparkleLayer(mast)  # twinkling stars, only while the Chorong theme has them on
         masthead = QHBoxLayout(mast)
         masthead.setContentsMargins(21, 8, 21, 8)
         mark = QLabel()
@@ -454,7 +504,7 @@ class Workspace(QMainWindow):
         self.academic_line.setObjectName("academic.line")
         self.academic_line.setFlat(True)
         self.academic_line.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.academic_line.setStyleSheet("text-align:left;border:0;padding:2px 4px;color:#3C5167;")
+        theme.styled(self.academic_line, "text-align:left;border:0;padding:2px 4px;color:@ink_soft@;")
         self.academic_line.hide()
         layout.addWidget(self.academic_line)
 
@@ -464,6 +514,7 @@ class Workspace(QMainWindow):
         self.month_title.setStyleSheet("font-size:13pt;font-weight:700;")
         self.nxt = button("", lambda: self.navigate_period(1))
         self.current = button("오늘", self.go_today)
+        self._chevrons = ((self.prev, "left"), (self.nxt, "right"))
         for control, accessible_name, direction in ((self.prev, "이전 달", "left"), (self.nxt, "다음 달", "right")):
             control.setIcon(chevron_icon(direction))
             control.setIconSize(QSize(14, 14))
@@ -499,8 +550,9 @@ class Workspace(QMainWindow):
         self.search.setPlaceholderText("업무 검색")
         self.search.setMaximumWidth(200)
         self.search.setClearButtonEnabled(True)
-        self.search.addAction(magnifier_icon(), QLineEdit.ActionPosition.LeadingPosition)
+        self._magnifier = self.search.addAction(magnifier_icon(), QLineEdit.ActionPosition.LeadingPosition)
         self.search.textChanged.connect(self.refresh)
+        theme.bus().changed.connect(self._theme_changed)
         self.category = QComboBox()
         self.category.setAccessibleName("업무 구분")
         self.category.setMaximumWidth(200)
@@ -1033,6 +1085,12 @@ class Workspace(QMainWindow):
                 self.week_anchor = self.view_month
         self.refresh()
 
+    def _theme_changed(self):
+        for control, direction in self._chevrons:
+            control.setIcon(chevron_icon(direction))
+        self._magnifier.setIcon(magnifier_icon())
+        self.refresh()
+
     def showEvent(self, event):
         super().showEvent(event)
         handle = self.windowHandle()
@@ -1293,7 +1351,7 @@ class Workspace(QMainWindow):
                 pieces.append(f"진행판에서 숨긴 구분 {hidden_on_board}건")
                 counts += (hidden_on_board,)
             plain_pieces = list(pieces)
-            summary = "  ·  ".join(f'<span style="color:#8795A5">{text}</span>' if not count else text
+            summary = "  ·  ".join(f'<span style="color:{theme.mix('ink_muted', 'surface', 0.3)}">{text}</span>' if not count else text
                                    for text, count in zip(pieces, counts))
         else:
             plain_pieces = []
@@ -2511,6 +2569,7 @@ def _run(argv):
         parser.error("--snapshot requires an explicit fixture --db and --output")
     app = QApplication(sys.argv[:1])
     app.setApplicationName("ScheduleHelper")
+    select_theme(*_start_preferences(None, args.snapshot), app=app)  # the stored look (QSettings mirror) before any window, so the loading window can follow it
     from . import crash_log
     if crash_log.is_installed():
         crash_log.install_qt_handler()
@@ -2539,6 +2598,7 @@ def _run(argv):
         if opened is None:
             return 2
         selected, store = opened
+        select_theme(*_start_preferences(store, args.snapshot), app=app)  # the work DB is the source of truth; before Workspace so nothing flashes
         window = Workspace(store, adopt_restored=selected.adopt)
         window.workspace_reset_completed.connect(app.quit)
         qt_splash.step("패널과 알림을 켜는 중…")
@@ -2639,7 +2699,7 @@ def _run(argv):
                         body = window.overlay.body.grab()
                         from PySide6.QtGui import QPainter
                         composed = QPixmap(max(image.width(),body.width()),image.height()+body.height())
-                        composed.fill(QColor("#f4f6f2"))
+                        composed.fill(theme.color("bg"))
                         painter = QPainter(composed)
                         painter.drawPixmap(0,0,image)
                         painter.drawPixmap(0,image.height(),body)

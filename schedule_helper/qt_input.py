@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QFrame, QLabel, QLineEdit, QMessageBox, QScrollArea, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
 )
 
+from . import theme
 from .attachments import describe_files
 from .desktop_store import MAX_MEMO, MAX_SOURCE_TEXT, _bounded
 from .qt_common import button, fit_window_to_screen, heading, manual_fields
@@ -22,21 +23,21 @@ OPEN_STATES = ("pending", "ready", "analysing", "failed")
 
 
 _QUICK_INPUT_STYLE = """
-QDialog#quickInput {background:#f4f7fb;color:#172b43;}
+QDialog#quickInput {background:@bg@;color:@ink_strong@;}
 QScrollArea#quickViewport {border:0;}
-QWidget#quickCanvas {background:#f4f7fb;}
-QWidget#quickFooter {background:#f4f7fb;border-top:1px solid #d6e0eb;}
-QFrame#quickSource {background:white;border:1px solid #d6e0eb;border-radius:12px;}
-QFrame#quickSource[dropping="true"] {background:#eef5fc;border:2px dashed #2f6fb5;}
-QLabel#quickSourceTitle {color:#203b59;font-size:12pt;font-weight:700;}
-QLabel#quickSection {color:#243e59;font-size:11pt;font-weight:700;}
-QLabel#quickSourceMeta, QLabel#quickEvidence {color:#475e76;}
-QLabel#quickDuplicate {color:#684707;}
-QLabel#quickNotice {color:#435971;padding:3px 0;}
-QTextBrowser#quickOriginal {background:#f7f9fc;border:1px solid #dce5ef;border-radius:8px;padding:5px;}
+QWidget#quickCanvas {background:@bg@;}
+QWidget#quickFooter {background:@bg@;border-top:1px solid @line@;}
+QFrame#quickSource {background:@surface@;border:1px solid @line@;border-radius:12px;}
+QFrame#quickSource[dropping="true"] {background:@surface_hover@;border:2px dashed @focus@;}
+QLabel#quickSourceTitle {color:@ink_strong@;font-size:12pt;font-weight:700;}
+QLabel#quickSection {color:@ink_soft@;font-size:11pt;font-weight:700;}
+QLabel#quickSourceMeta, QLabel#quickEvidence {color:@ink_muted@;}
+QLabel#quickDuplicate {color:@warning_ink@;}
+QLabel#quickNotice {color:@ink_muted@;padding:3px 0;}
+QTextBrowser#quickOriginal {background:@surface_alt@;border:1px solid @line@;border-radius:8px;padding:5px;}
 QScrollArea#quickImages {background:transparent;border:0;}
-QWidget#quickImageStrip {background:white;}
-QLabel#quickThumb {background:#eff4fa;border:1px solid #d3dfec;border-radius:6px;}
+QWidget#quickImageStrip {background:@surface@;}
+QLabel#quickThumb {background:@surface_hover@;border:1px solid @line@;border-radius:6px;}
 """
 
 
@@ -74,7 +75,7 @@ class QuickInput(QDialog):
         self.last_preview = None
         self.setWindowTitle("빠른 입력 · 업무 비서")
         self.setObjectName("quickInput")
-        self.setStyleSheet(_QUICK_INPUT_STYLE)
+        theme.styled(self, _QUICK_INPUT_STYLE)
         self.resize(760, 640)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -116,7 +117,7 @@ class QuickInput(QDialog):
         self.stale_text.setObjectName("quick.staleText")
         self.stale_text.setTextFormat(Qt.PlainText)
         self.stale_text.setWordWrap(True)
-        self.stale_text.setStyleSheet("color:#8a4b00;font-weight:600;")
+        theme.styled(self.stale_text, "color:@warning_ink@;font-weight:600;")
         self.stale_restore = button("제외 취소", self._restore_stale)
         self.stale_restore.setObjectName("quick.staleRestore")
         self.stale_close = button("닫기", self._close_stale)
@@ -150,7 +151,7 @@ class QuickInput(QDialog):
         self.source_evidence = self._source_label(source, "quickEvidence")
         self.source_broken = self._source_label(source, "quickDuplicate")
         self.source_broken.setObjectName("quick.brokenSources")
-        self.source_broken.setStyleSheet("color:#684707;")
+        theme.styled(self.source_broken, "color:@warning_ink@;")
         self.attachment_list = QVBoxLayout()
         self.attachment_list.setSpacing(3)
         source.addLayout(self.attachment_list)
@@ -532,7 +533,7 @@ class QuickInput(QDialog):
             label.setWordWrap(True)
             if entry["hint"]:
                 label.setToolTip(entry["hint"])
-                label.setStyleSheet("color:#684707;")
+                theme.styled(label, "color:@warning_ink@;")
             layout.addWidget(label, 1)
             remove = button("빼기", lambda _=False, kind=entry["kind"], position=entry["position"]:
                             self.remove_attachment(kind, position))

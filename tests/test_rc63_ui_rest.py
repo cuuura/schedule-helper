@@ -24,7 +24,8 @@ class RestTests(TestCase):
         from schedule_helper.qt_gc import install
         self.addCleanup(self._flush)  # runs last: closed windows are deleted, or every later setStyleSheet repolishes them (CH-03)
         install(self.app)
-        self.app.setStyleSheet(_arrow_style(STYLE))
+        from schedule_helper import theme
+        self.app.setStyleSheet(_arrow_style(theme.css(STYLE)))
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.store = DesktopStore(Path(temp.name) / "work.sqlite3")
@@ -114,10 +115,11 @@ class RestTests(TestCase):
 
     # UA-03: spin and combo arrows are real images, not the thin native bars
     def test_arrow_images_are_written_and_referenced(self):
-        style = _arrow_style(STYLE)
+        from schedule_helper import theme
+        style = _arrow_style(theme.css(STYLE))
         self.assertNotIn("@ARROW", style)
-        for token in ("arrow_down.png", "arrow_up.png", "arrow_down_off.png", "arrow_up_off.png"):
-            self.assertIn(token, style)
+        for token in ("arrow_down_", "arrow_up_", "arrow_down_off_", "arrow_up_off_"):  # file names carry the theme color
+            self.assertRegex(style, token + r"[0-9a-f]{6}\.png")
         import re
         for path in re.findall(r"url\(([^)]+arrow[^)]+\.png)\)", style):
             self.assertTrue(Path(path).is_file(), path)
