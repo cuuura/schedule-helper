@@ -22,7 +22,7 @@ _MAX_TITLES = 3
 class AgentBatch:
     id: int
     client: str  # "Claude" | "ChatGPT(Codex)" | "AI 앱"
-    verb: str  # created | updated | status | academic_created | academic_updated | academic_deleted
+    verb: str  # created | updated | status | academic_created | academic_updated | academic_deleted | annual_created
     task_ids: list = field(default_factory=list)  # task numbers (academic_*: academic event numbers)
     titles: list = field(default_factory=list)
     summary: str = ""
@@ -33,6 +33,10 @@ class AgentBatch:
         return self.verb.startswith("academic_")
 
     @property
+    def annual(self) -> bool:
+        return self.verb == "annual_created"
+
+    @property
     def count(self) -> int:
         return len(self.task_ids)
 
@@ -41,6 +45,8 @@ class AgentBatch:
         if self.academic:
             word = {"academic_created": "추가함", "academic_updated": "수정함", "academic_deleted": "삭제함"}[self.verb]
             return f"{self.client}가 학사 일정 {self.count}건을 {word}"
+        if self.annual:
+            return f"{self.client}가 업무일지 {self.count}건을 연간 업무에 추가함"
         if self.verb == "created":
             return f"{self.client}가 {self.count}건 등록함"
         if self.verb == "status":
@@ -148,7 +154,7 @@ def _describe(store, batch_id: int, summary: str, client: str) -> AgentBatch | N
         "SELECT DISTINCT l.entity_id,l.before_json,l.after_json FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
         "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='task' ORDER BY l.entity_id, l.transaction_id", (batch_id,)).fetchall()
     if not rows:
-        return _describe_academic(store, batch_id, summary, client)
+        return _describe_academic(store, batch_id, summary, client) or _describe_annual(store, batch_id, summary, client)
     created = [r for r in rows if json.loads(r["before_json"]) is None]
     changed = [r for r in rows if json.loads(r["before_json"]) is not None]
     chosen = created or changed
@@ -189,6 +195,18 @@ def _describe_academic(store, batch_id: int, summary: str, client: str) -> Agent
         titles.append(f"{state['name']} · {period_text(state['day'], state['end_day'])}")
         days.append(state["day"])
     return AgentBatch(batch_id, client, verb, list(chosen), titles, summary, days)
+
+
+def _describe_annual(store, batch_id: int, summary: str, client: str) -> AgentBatch | None:
+    """A batch that only added 업무일지 observations (add_annual_observations)."""
+    rows = store._connection.execute(
+        "SELECT l.entity_id,l.after_json FROM change_log l JOIN change_transactions t ON t.id=l.transaction_id "
+        "WHERE t.batch_id=? AND t.undo_of IS NULL AND l.entity_kind='annual_observation' ORDER BY l.entity_id, t.id", (batch_id,)).fetchall()
+    if not rows:
+        return None
+    last = {row["entity_id"]: json.loads(row["after_json"]) for row in rows}
+    titles = [f"{state['title']} · {state['observed']}" for state in last.values() if state]
+    return AgentBatch(batch_id, client, "annual_created", list(last), titles, summary)
 
 
 def new_batches(store, *, advance: bool = True) -> list[AgentBatch]:

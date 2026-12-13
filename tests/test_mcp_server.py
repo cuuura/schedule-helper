@@ -158,8 +158,8 @@ class ProtocolTests(Base):
         self.assertEqual(set(tools), {"today_briefing", "list_tasks", "get_task", "add_task", "add_tasks", "update_task", "set_status",
                                       "list_categories", "set_categories", "list_habits", "set_habits", "undo_last", "list_inbox",
                                       "read_inbox_item", "file_inbox_item", "list_academic_events", "add_academic_events",
-                                      "update_academic_event", "delete_academic_events"})
-        self.assertEqual(len(TOOLS), 19)
+                                      "update_academic_event", "delete_academic_events", "add_annual_observations"})
+        self.assertEqual(len(TOOLS), 20)
         # The connection self-check and the .mcpb manifest count agent_registration.MCP_TOOLS: keep both lists equal.
         from schedule_helper.agent_registration import MCP_TOOLS
         self.assertEqual(sorted(name for name, _ in MCP_TOOLS), sorted(tool["name"] for tool in TOOLS))

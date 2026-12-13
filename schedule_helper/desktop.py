@@ -929,6 +929,10 @@ class Workspace(QMainWindow):
     def show_agent_batch(self, batch):
         """Open the first task of the batch (a single task: its detail; several: the daily list of its day).
         A batch of academic events opens the calendar on the first event's month."""
+        if batch.annual:  # 업무일지 observations feed 연간 업무; their numbers are not task numbers
+            self.open_dashboard()
+            self.navigate("연간 업무")
+            return
         if batch.academic:
             self.open_dashboard()
             if batch.days:

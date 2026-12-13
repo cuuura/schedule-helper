@@ -1,8 +1,9 @@
 """First-run setup for the native desktop workspace (docs/qa/ROLE-PRESETS.md §3, mockup first-run-setup.html).
 
 Page ids are the stored ``setup_step`` values.  0..4 keep their earlier meaning (page 2, the old voice page, no longer
-exists: a stored 2 resumes on the import page which now holds the voice controls); 5..7 are new.  The display order is
-``PAGE_ORDER``.  Nothing but the step and a JSON draft (``setup_draft``) is written until the last page's finish button.
+exists: a stored 2 resumes on the import page which now holds the voice controls); 5..7 are new and 8 is the 근무 시간 page
+(split off the old 기본 설정 page, which is now 패널과 알림; an older stored 6 resumes on that page and walks on to 8).
+The display order is ``PAGE_ORDER``.  Nothing but the step and a JSON draft (``setup_draft``) is written until the last page's finish button.
 """
 import json
 import re
@@ -12,32 +13,46 @@ from datetime import date, datetime, timezone
 
 import importlib.util
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QObject, Qt, Signal
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget, QWizard, QWizardPage,
+    QButtonGroup, QCheckBox, QDateEdit, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
+    QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget, QWizard, QWizardPage,
 )
 from .window_fit import fit_to_available
 from .desktop_timing import MODE_LABELS
-from .overlay_placement import OverlaySettings, PLACEMENTS, PLACEMENT_EFFECTS
-from . import role_presets, theme
+from .overlay_placement import OverlaySettings, PLACEMENTS
+from . import role_presets, standard_files, theme
 from .role_presets import RoutineChoice
 from .workspace_settings import write_setting
 from .qt_common import set_shown
 
-PAGE_INTRO, PAGE_AGENT, PAGE_VOICE, PAGE_IMPORT, PAGE_LAST, PAGE_ROLE, PAGE_BASIC, PAGE_ROUTINES = range(8)
-STEP_VALUES = tuple(str(page) for page in range(8))
+PAGE_INTRO, PAGE_AGENT, PAGE_VOICE, PAGE_IMPORT, PAGE_LAST, PAGE_ROLE, PAGE_BASIC, PAGE_ROUTINES, PAGE_WORK = range(9)
+STEP_VALUES = tuple(str(page) for page in range(9))
 # What the user sees, in order.  PAGE_VOICE has no page of its own any more (kept as a constant for compatibility).
-PAGE_ORDER = (PAGE_INTRO, PAGE_ROLE, PAGE_BASIC, PAGE_ROUTINES, PAGE_AGENT, PAGE_IMPORT, PAGE_LAST)
-_STEP_TITLES = {PAGE_INTRO: "환영", PAGE_ROLE: "하는 일 고르기", PAGE_BASIC: "기본 설정", PAGE_ROUTINES: "반복 업무",
-                PAGE_AGENT: "AI 연결", PAGE_IMPORT: "더 해 둘 수 있는 것", PAGE_LAST: "사용 준비 완료"}
+PAGE_ORDER = (PAGE_INTRO, PAGE_ROLE, PAGE_BASIC, PAGE_WORK, PAGE_ROUTINES, PAGE_AGENT, PAGE_IMPORT, PAGE_LAST)
+_STEP_TITLES = {PAGE_INTRO: "환영", PAGE_ROLE: "하는 일 고르기", PAGE_BASIC: "패널과 알림", PAGE_WORK: "근무 시간",
+                PAGE_ROUTINES: "반복 업무", PAGE_AGENT: "AI 연결", PAGE_IMPORT: "기존 자료 가져오기", PAGE_LAST: "사용 준비 완료"}
 _OPTIONAL = (PAGE_ROUTINES, PAGE_AGENT, PAGE_IMPORT)
 
 # Pre-filled in the wizard when no work end time is stored yet (the user can still clear it on a reopened wizard).
 DEFAULT_WORK_END = "18:00"
 _TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
-ALERT_HELP = ("패널에만 표시하고 Windows 알림은 띄우지 않습니다.", "패널에 표시하고 Windows 알림을 1회 띄웁니다.",
-              "단계별로 강조하고 끝내지 않으면 다시 알립니다.", "확인할 때까지 남아 있는 확인 창을 띄웁니다.")
+# Every option of the panel and alert choices is described on the card itself (the user compares them before choosing).
+# The texts follow desktop_timing.py: stages 180/60/10 minutes before the cutoff are the defaults of 적극적으로,
+# 확실하게 alerts 10 minutes before, and a date-only deadline is announced the day before and on the day at the
+# 시각 미명시 마감 알림 time (17:00 unless changed), then at the work end.
+ALERT_CARDS = ("패널에만 표시하고 Windows 알림은 띄우지 않습니다. 알림이 방해되는 분이나 패널을 자주 보는 분께 맞습니다.",
+               "마감 시각이 되면 패널에 표시하고 Windows 알림을 1회 띄웁니다. 날짜만 있는 마감은 전날과 당일 오후(기본 17:00)에 미리 알려 줍니다. "
+               "처음 쓰는 분께 권장하는 시작점입니다.",
+               "마감 3시간 전, 1시간 전, 10분 전에 단계별로 강조하고 끝내지 않으면 다시 알립니다. 마감을 자주 놓치는 분께 맞습니다.",
+               "마감 10분 전에 확인할 때까지 남아 있는 확인 창을 띄웁니다. 놓치면 안 되는 업무에만 쓰기를 권합니다(업무마다 따로 정할 수도 있습니다).")
+ALERT_COMMON = ("3시간·1시간·10분 같은 시각은 기본값이며 설정에서 바꿀 수 있습니다. 나중에 설정 › 일반에서 바꿀 수 있고, 업무마다 알림 강도를 따로 정할 수도 있습니다. "
+                "조용한 시간을 정하면 그 시간의 알림은 끝난 뒤 한꺼번에 알려 드립니다.")
+PANEL_CARDS = ("업무 패널이 다른 창 위에 항상 떠 있습니다. 평소에는 펼쳐 두고, 마우스를 올리면 반투명해져 뒤의 화면이 보입니다. 처음 쓰는 분께 가장 단순합니다.",
+               "패널이 화면 가장자리에 붙어 있다가, 마우스를 올리거나 평소 상태에 따라 화면 밖으로 숨습니다. 가장자리의 화살표를 눌러 다시 펼칩니다. "
+               "작업 화면은 그대로 쓰고 필요할 때만 보고 싶을 때 좋습니다.",
+               "Windows 작업 영역을 줄여 패널 자리를 따로 만듭니다. 다른 창이 패널 밑으로 들어가지 않아 항상 한눈에 보이지만 화면이 그만큼 좁아집니다. "
+               "큰 모니터에서 항상 업무를 보고 싶을 때 좋습니다.")
 _NO_ACADEMIC = "학사일정을 가져온 뒤 연간 업무 › 반복 규칙에서 만들 수 있습니다"
 _MUTED = "color:@ink_muted@;"
 _CARD = "border:1px solid @line@;border-radius:8px;background:@surface@;"
@@ -58,11 +73,12 @@ def setup_needed(store):
     return store.get_setting("setup_completed_version") != "1"  # a blank work end is allowed ("설정 안 함")
 
 
-def _import_academic(workspace, wizard):
-    """The wizard's 학사일정 가져오기: the 학사 일정 screen's import (preview, undo), with the wizard as its dialogs' owner."""
+def _import_academic(workspace, wizard, path=None):
+    """The wizard's 학사일정 가져오기: the 학사 일정 screen's import (preview, undo), with the wizard as its dialogs' owner.
+    Returns the import report (None when cancelled or failed)."""
     from .qt_academic import import_file
 
-    import_file(workspace, parent=wizard)
+    return import_file(workspace, path, parent=wizard)
 
 
 # -- Windows start-up (thin wrappers over qt_preferences so tests and non-Windows runs can replace them) ---------------
@@ -127,6 +143,83 @@ def _clear(layout):
             widget.deleteLater()
         elif inner is not None:
             _clear(inner)
+
+
+class _ChoiceCard(QFrame):
+    """One option as a card: a radio button with its title and the whole description under it (visible, not only when chosen)."""
+
+    def __init__(self, name, title, text):
+        super().__init__()
+        self.setObjectName("setupChoiceCard")
+        self.radio = QRadioButton(title)
+        self.radio.setObjectName(name)
+        self.radio.setAccessibleName(title)
+        self.radio.setAccessibleDescription(text)
+        theme.styled(self.radio, "QRadioButton{font-weight:bold;background:transparent;border:0}")
+        self.description = _label(text, muted=True, size=11)
+        self.description.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 8, 12, 9)
+        layout.setSpacing(2)
+        layout.addWidget(self.radio)
+        description = QHBoxLayout()
+        description.setContentsMargins(24, 0, 0, 0)  # under the title, not under the radio dot
+        description.addWidget(self.description)
+        layout.addLayout(description)
+        self.set_selected(False)
+
+    def set_selected(self, selected):
+        look = ("border:1.5px solid @primary@;background:@selection_bg@;" if selected else "border:1px solid @line@;background:@surface@;")
+        theme.styled(self, "QFrame#setupChoiceCard{border-radius:7px;" + look + "}QLabel{border:0;background:transparent}")
+
+    def mousePressEvent(self, event):  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.radio.click()
+            self.radio.setFocus()
+        super().mousePressEvent(event)
+
+
+class _ChoiceGroup(QObject):
+    """Radio cards that behave like the combo box they replace: ``currentIndex`` / ``setCurrentIndex`` / ``currentIndexChanged``."""
+
+    currentIndexChanged = Signal(int)
+
+    def __init__(self, name, options):
+        super().__init__()
+        self.widget = QWidget()
+        column = QVBoxLayout(self.widget)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        self._buttons = QButtonGroup(self)
+        self._buttons.setExclusive(True)
+        self.cards = []
+        self._index = -1
+        for index, (title, text) in enumerate(options):
+            card = _ChoiceCard(f"{name}.{index}", title, text)
+            self._buttons.addButton(card.radio, index)
+            card.radio.toggled.connect(lambda checked, index=index: checked and self._chosen(index))
+            column.addWidget(card)
+            self.cards.append(card)
+
+    def _chosen(self, index):
+        self._index = index
+        for number, card in enumerate(self.cards):
+            card.set_selected(number == index)
+        self.currentIndexChanged.emit(index)
+
+    def count(self):
+        return len(self.cards)
+
+    def itemText(self, index):  # noqa: N802
+        return self.cards[index].radio.text()
+
+    def currentIndex(self):  # noqa: N802
+        return self._index
+
+    def setCurrentIndex(self, index):  # noqa: N802
+        if 0 <= index < len(self.cards):
+            self.cards[index].radio.setChecked(True)
 
 
 class _Page(QWizardPage):
@@ -368,6 +461,7 @@ class SetupWizard(QWizard):
         self._build_intro()
         self._build_role()
         self._build_basic()
+        self._build_work()
         self._build_routines()
         self._build_agent()
         self._build_import()
@@ -473,9 +567,29 @@ class SetupWizard(QWizard):
         row.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(row)
 
+    def _section(self, layout, title, key, group, note=""):
+        """One titled block of radio cards (every option's description stays visible) inside the panel page's frame."""
+        holder = QWidget()
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(14, 12, 14, 6)
+        column.setSpacing(6)
+        head = QHBoxLayout()
+        head.addWidget(_label(title, bold=True), 0)
+        tag = QLabel()
+        theme.styled(tag, "color:@selection_ink@;background:@selection_bg@;border-radius:3px;padding:1px 6px;font-size:10px;")
+        tag.setVisible(False)
+        head.addWidget(tag)
+        head.addStretch()
+        column.addLayout(head)
+        self.tags[key] = tag
+        column.addWidget(group.widget)
+        if note:
+            column.addWidget(_label(note, muted=True, size=11))
+        layout.addWidget(holder)
+
     def _build_basic(self):
-        page, layout = self._new_page(PAGE_BASIC, "기본 설정", "직군에 맞춰 채워 두었습니다. 그대로 두거나 바꾸세요.")
-        page.is_ready = self._basic_ready
+        page, layout = self._new_page(PAGE_BASIC, "패널과 알림",
+                                      "패널을 어떻게 보이고, 마감을 얼마나 강하게 알릴지 고릅니다. 직군에 맞춰 채워 두었으니 그대로 두거나 바꾸세요.")
         form = QVBoxLayout()
         form.setSpacing(0)
         frame = QFrame()
@@ -484,47 +598,14 @@ class SetupWizard(QWizard):
         frame.setLayout(form)
         layout.addWidget(frame)
         self.tags = {}
-
-        def row(title, widget, help_label, key=None):
-            holder = QWidget()
-            line = QHBoxLayout(holder)
-            line.setContentsMargins(14, 10, 14, 10)
-            line.addWidget(_label(title, bold=True), 0, Qt.AlignmentFlag.AlignTop)
-            line.itemAt(0).widget().setFixedWidth(130)
-            column = QVBoxLayout()
-            control = QHBoxLayout()
-            control.addWidget(widget)
-            if key:
-                tag = QLabel()
-                theme.styled(tag, "color:@selection_ink@;background:@selection_bg@;border-radius:3px;padding:1px 6px;font-size:10px;")
-                tag.setVisible(False)
-                control.addWidget(tag)
-                self.tags[key] = tag
-            control.addStretch()
-            column.addLayout(control)
-            column.addWidget(help_label)
-            line.addLayout(column, 1)
-            form.addWidget(holder)
-            return holder
-
-        self.end_time = QLineEdit(self.store.get_setting("work_end") or DEFAULT_WORK_END)
-        self.end_time.setPlaceholderText("HH:MM · 비워 두면 설정 안 함")
-        self.end_time.setFixedWidth(120)
-        self.end_help = _label("날짜만 있는 마감은 이 시각부터 '마감 초과'로 표시합니다. 비워 두면 설정 안 함.", muted=True, size=11)
-        row("평소 근무 종료", self.end_time, self.end_help, "end")
-        self.intensity = QComboBox()
-        self.intensity.addItems(MODE_LABELS)
+        self.placement = _ChoiceGroup("setup.placement", [(name, PANEL_CARDS[index]) for index, name in enumerate(PLACEMENTS)])
+        self.placement.setCurrentIndex(OverlaySettings.read(self.store).placement)
+        self._section(form, "패널 표시 방식", "panel", self.placement,
+                      "나중에 설정 › 일반에서 바꿀 수 있습니다.")
+        self.intensity = _ChoiceGroup("setup.alert", [(name, ALERT_CARDS[index]) for index, name in enumerate(MODE_LABELS)])
         level = self.store.get_setting("notification_mode", "1")
         self.intensity.setCurrentIndex(int(level) if level in ("0", "1", "2", "3") else 1)
-        self.intensity_help = _label("", muted=True, size=11)
-        row("알림 강도", self.intensity, self.intensity_help, "alert")
-        self.placement = QComboBox()
-        self.placement.addItems(PLACEMENTS)
-        for index, effect in enumerate(PLACEMENT_EFFECTS):
-            self.placement.setItemData(index, effect, Qt.ItemDataRole.ToolTipRole)
-        self.placement.setCurrentIndex(OverlaySettings.read(self.store).placement)
-        self.placement_help = _label("", muted=True, size=11)
-        row("패널 표시 방식", self.placement, self.placement_help, "panel")
+        self._section(form, "알림 강도", "alert", self.intensity, ALERT_COMMON)
         supported = _autostart_supported(self.store)
         self.autostart = QCheckBox("PC 켤 때 자동 실행")
         self.autostart.setObjectName("setup.autostart")
@@ -532,14 +613,55 @@ class SetupWizard(QWizard):
         self.autostart.setChecked(_autostart_read() if supported else False)
         self.autostart_help = _label("꺼 두면 PC를 켠 뒤 앱을 직접 열기 전까지 알림이 오지 않습니다." if supported else
                                      "기본 업무 저장소를 쓰는 Windows에서만 설정할 수 있습니다.", muted=True, size=11)
-        row("PC 시작", self.autostart, self.autostart_help)
+        start = QWidget()
+        column = QVBoxLayout(start)
+        column.setContentsMargins(14, 12, 14, 12)
+        column.setSpacing(4)
+        column.addWidget(_label("PC 시작", bold=True))
+        column.addWidget(self.autostart)
+        column.addWidget(self.autostart_help)
+        form.addWidget(start)
+        layout.addStretch()
+        self.intensity.currentIndexChanged.connect(self._basic_edited)
+        self.placement.currentIndexChanged.connect(self._basic_edited)
+
+    def _build_work(self):
+        page, layout = self._new_page(PAGE_WORK, "근무 시간",
+                                      "평소 근무가 끝나는 시각입니다. 마감 시각이 적혀 있지 않은 업무의 '마감 초과'와 알림 시각이 이 시각을 따릅니다.")
+        page.is_ready = self._basic_ready
+        frame = QFrame()
+        theme.styled(frame, "QFrame#setupWork{border:1px solid @line@;border-radius:8px}")
+        frame.setObjectName("setupWork")
+        line = QHBoxLayout(frame)
+        line.setContentsMargins(14, 12, 14, 12)
+        line.addWidget(_label("평소 근무 종료", bold=True), 0, Qt.AlignmentFlag.AlignTop)
+        line.itemAt(0).widget().setFixedWidth(130)
+        column = QVBoxLayout()
+        control = QHBoxLayout()
+        self.end_time = QLineEdit(self.store.get_setting("work_end") or DEFAULT_WORK_END)
+        self.end_time.setObjectName("setup.workEnd")
+        self.end_time.setAccessibleName("평소 근무 종료 시각")
+        self.end_time.setPlaceholderText("HH:MM · 비워 두면 설정 안 함" if self._allow_blank else "HH:MM (예: 18:00)")
+        self.end_time.setFixedWidth(120)
+        control.addWidget(self.end_time)
+        tag = QLabel()
+        theme.styled(tag, "color:@selection_ink@;background:@selection_bg@;border-radius:3px;padding:1px 6px;font-size:10px;")
+        tag.setVisible(False)
+        control.addWidget(tag)
+        self.tags["end"] = tag
+        control.addStretch()
+        column.addLayout(control)
+        self.end_help = _label("24시간 형식 HH:MM으로 입력합니다(예: 18:00).", muted=True, size=11)
+        column.addWidget(self.end_help)
+        line.addLayout(column, 1)
+        layout.addWidget(frame)
+        self.end_note = _box("", "setup.workNote")
+        layout.addWidget(self.end_note)
         self.error = _label("", wrap=True)
         theme.styled(self.error, "color:@danger_ink@;")
         layout.addWidget(self.error)
         layout.addStretch()
         self.end_time.textChanged.connect(self._basic_edited)
-        self.intensity.currentIndexChanged.connect(self._basic_edited)
-        self.placement.currentIndexChanged.connect(self._basic_edited)
         self._basic_edited()
 
     def _build_routines(self):
@@ -596,39 +718,104 @@ class SetupWizard(QWizard):
         # The connection screen scrolls by itself: a second scroll bar around it would only nest two bars.
         self.page(PAGE_AGENT).area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
+    def _import_card(self, name, title, text):
+        card = QFrame()
+        card.setObjectName(name)
+        theme.styled(card, "QFrame{" + _CARD + "}QLabel{border:0}")
+        inner = QVBoxLayout(card)
+        inner.setContentsMargins(14, 11, 14, 12)
+        inner.setSpacing(5)
+        inner.addWidget(_label(title, bold=True))
+        if text:
+            inner.addWidget(_label(text, muted=True, size=12))
+        return card, inner
+
+    def _status_label(self, name):
+        status = _label("", wrap=True, name=name)
+        status.setVisible(False)
+        return status
+
+    def _say(self, label, text, *, problem=False):
+        theme.styled(label, "color:@danger_ink@;" if problem else "color:@success_ink@;")
+        label.setText(text)
+        label.setVisible(bool(text))
+
     def _build_import(self):
-        page, layout = self._new_page(PAGE_IMPORT, "더 해 둘 수 있는 것 (선택)",
-                                      "모두 선택입니다. 지금 하지 않아도 대시보드 메뉴에서 언제든 할 수 있습니다.")
-        page.on_show = self._order_imports
+        page, layout = self._new_page(PAGE_IMPORT, "기존 자료 가져오기 (선택)",
+                                      "학사일정과 지난 업무일지가 있으면 올해 달력과 반복 업무 후보가 빨리 채워집니다. 없거나 모르면 건너뛰세요.")
+        page.on_show = self._refresh_import
         workspace = self.workspace
-        self.import_rows = {}
-        self.import_layout = layout
-        for key, title, explanation, action in (
-                ("academic", "학사일정 가져오기", "학사일정 CSV·TSV 파일(일정명·날짜 2열 또는 시작·종료·종류·출처가 있는 5열)을 불러와 달력과 학사 일정 탭에 표시합니다.",
-                 lambda: _import_academic(workspace, self)),
-                ("journal", "업무일지 가져오기", "문서·표 등 형식이 자유로운 기존 업무일지를 읽고 반복 업무 후보를 찾습니다.", workspace.plan_panel._import_mixed),
-                ("standard", "표준 업무일지 가져오기", "이 앱의 CSV·TSV 양식에 맞춰 정리한 업무 목록을 불러옵니다.", lambda: workspace.plan_panel._import(False))):
-            holder = QWidget()
-            inner = QVBoxLayout(holder)
-            inner.setContentsMargins(0, 0, 0, 6)
-            line = QHBoxLayout()
-            button = QPushButton(title)
-            button.setAutoDefault(False)  # the first button must not look like a preselected choice
-            button.setDefault(False)
-            button.clicked.connect(action)
+        self.import_counts = {"academic": 0, "journal": 0}
+        self.import_hint = _box("이 직군은 학사일정을 먼저 가져오면 학사 기준 반복 업무를 만들 수 있습니다.", "setup.importHint")
+        layout.addWidget(self.import_hint)
+
+        # 1. a file in one of the app's standard layouts
+        card, inner = self._import_card("setup.import.standard", "① 표준 양식 파일 열기",
+                                        "이 앱의 표준 양식으로 정리한 CSV·TSV 파일을 엽니다. 업무일지(" + standard_files.COLUMNS[standard_files.JOURNAL]
+                                        + ")인지 학사일정(" + standard_files.COLUMNS[standard_files.ACADEMIC]
+                                        + ")인지는 열 구성을 보고 알아서 구분합니다. 가져오기 전에 미리 보고 확인합니다.")
+        self.open_standard_button = QPushButton("표준 파일 열기")
+        self.open_standard_button.setObjectName("setup.import.open")
+        self.open_standard_button.setAutoDefault(False)
+        self.open_standard_button.clicked.connect(self.open_standard_file)
+        line = QHBoxLayout()
+        line.addWidget(self.open_standard_button)
+        line.addStretch()
+        inner.addLayout(line)
+        self.import_status = self._status_label("setup.import.status")
+        inner.addWidget(self.import_status)
+        layout.addWidget(card)
+
+        # 2. the templates
+        card, inner = self._import_card("setup.import.template", "② 양식 받기",
+                                        "표준 양식 파일이 아직 없으면 여기서 받으세요. 엑셀 등에서 채워 저장한 뒤 ①의 '표준 파일 열기'로 가져옵니다. "
+                                        "예시가 들어 있는 양식은 '예시 ·'로 시작하는 줄을 지우고 쓰세요.")
+        self.template_button = QPushButton("양식 받기 ▾")
+        self.template_button.setObjectName("setup.import.templateMenu")
+        self.template_button.setAutoDefault(False)
+        menu = QMenu(self.template_button)
+        menu.setObjectName("setup.import.templateActions")
+        self.template_actions = {}
+        for kind, example in ((standard_files.JOURNAL, True), (standard_files.ACADEMIC, True),
+                              (standard_files.JOURNAL, False), (standard_files.ACADEMIC, False)):
+            caption = f"{standard_files.NAMES[kind]} 양식 · " + ("예시 줄 포함" if example else "머리글만")
+            action = menu.addAction(caption, lambda kind=kind, example=example: self.save_template(kind, example))
+            self.template_actions[kind, example] = action
+        self.template_button.setMenu(menu)
+        line = QHBoxLayout()
+        line.addWidget(self.template_button)
+        line.addStretch()
+        inner.addLayout(line)
+        self.template_status = self._status_label("setup.import.templateStatus")
+        inner.addWidget(self.template_status)
+        layout.addWidget(card)
+
+        # 3. a free-form journal: the connected AI reads it and calls add_annual_observations
+        card, inner = self._import_card("setup.import.journal", "③ 한글·Word·PDF·엑셀 등 자유 형식 업무일지", "")
+        self.journal_text = _label("", muted=True, size=12, name="setup.import.journalText")
+        inner.addWidget(self.journal_text)
+        line = QHBoxLayout()
+        self.ai_import_button = QPushButton("AI에 맡기기")
+        self.ai_import_button.setObjectName("setup.import.ai")
+        self.ai_import_button.setAutoDefault(False)
+        self.ai_import_button.clicked.connect(self.hand_journal_to_ai)
+        self.connect_ai_button = QPushButton("AI 연결 열기")
+        self.connect_ai_button.setObjectName("setup.import.connect")
+        self.connect_ai_button.setAutoDefault(False)
+        self.connect_ai_button.clicked.connect(self.open_agent_guide)
+        self.manual_journal_button = QPushButton("문서 보며 직접 정리하기")
+        self.manual_journal_button.setObjectName("setup.import.manual")
+        self.manual_journal_button.setAutoDefault(False)
+        self.manual_journal_button.clicked.connect(workspace.plan_panel._import_mixed)
+        for button in (self.ai_import_button, self.connect_ai_button, self.manual_journal_button):
             line.addWidget(button)
-            first = QLabel("먼저 권장")
-            theme.styled(first, "color:@success_ink@;background:@success_bg@;border-radius:3px;padding:1px 6px;font-size:10px;")
-            first.setVisible(False)
-            line.addWidget(first)
-            line.addStretch()
-            inner.addLayout(line)
-            note = QLabel(explanation)
-            note.setObjectName("muted")
-            note.setWordWrap(True)
-            inner.addWidget(note)
-            self.import_rows[key] = (holder, first)
-            layout.addWidget(holder)
+        line.addStretch()
+        inner.addLayout(line)
+        self.ai_status = self._status_label("setup.import.aiStatus")
+        inner.addWidget(self.ai_status)
+        layout.addWidget(card)
+
+        layout.addWidget(_box("지금 하지 않아도 됩니다. 나중에 연간 업무 › 가져오기 / 학사 일정 › 가져오기에서 할 수 있습니다.", "setup.importFooter"))
         controller = getattr(workspace, "voice", None)
         self.transcript = QLabel()
         layout.addWidget(_label("음성 입력 시험", bold=True))
@@ -638,16 +825,93 @@ class SetupWizard(QWizard):
             layout.addWidget(QLabel("이 PC에서는 음성 입력을 쓸 수 없습니다. 설치 버전에서 사용할 수 있습니다."))
         layout.addWidget(self.transcript)
         layout.addStretch()
+        self._refresh_import()
 
-    def _order_imports(self):
+    def connected_ai(self):
+        """The AI app that is connected (``Claude`` / ``ChatGPT(Codex)`` label) or None; the page asks again each time it is shown."""
+        try:
+            from .agent_notice import connection_state
+
+            return connection_state(self.store)[0]
+        except (ImportError, OSError, ValueError):
+            return None
+
+    def _refresh_import(self):
         role = self.current_role()
-        academic_first = bool(role and role.show_academic)
-        order = ["academic", "journal", "standard"] if academic_first else ["journal", "standard", "academic"]
-        for key, (holder, _first) in self.import_rows.items():
-            self.import_layout.removeWidget(holder)
-        for position, key in enumerate(order):
-            self.import_layout.insertWidget(position, self.import_rows[key][0])
-        self.import_rows["academic"][1].setVisible(academic_first)
+        self.import_hint.setVisible(bool(role and role.show_academic))
+        app = self.connected_ai()
+        if app:
+            self.journal_text.setText(
+                f"{app}가 연결되어 있습니다. 'AI에 맡기기'를 누르면 AI 앱이 열리고 요청이 미리 입력됩니다. AI 앱 대화창에 업무일지 파일을 올리거나 글을 붙여 넣고 "
+                "전송하면, AI가 읽어서 언제 어떤 업무를 했는지를 연간 업무에 등록합니다. 먼저 미리 보여 달라고 요청해 두었고, 등록한 뒤에는 AI 앱에서 "
+                "'방금 거 되돌려줘'라고 하면 취소됩니다. 이 앱이 파일을 AI에 보내지는 않습니다.")
+        else:
+            self.journal_text.setText(
+                "AI 앱(Claude, ChatGPT)을 연결하면 이런 문서를 AI에게 맡겨 정리할 수 있습니다. 앞 단계에서 연결하지 않았다면 'AI 연결 열기'로 연결하거나, "
+                "나중에 설정 › AI 연결에서 할 수 있습니다. 지금은 '문서 보며 직접 정리하기'로 원문을 보며 표준 양식 칸에 옮겨 적을 수도 있습니다.")
+        self.ai_import_button.setVisible(bool(app))
+        self.connect_ai_button.setVisible(not app)
+
+    # -- the import page's actions ----------------------------------------------------------------------------------------
+    def _pick_standard_file(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "표준 CSV·TSV 파일 열기", "", "표준 구분 파일 (*.csv *.tsv *.txt)")
+        return filename
+
+    def _import_summary(self):
+        names = (("academic", "학사일정"), ("journal", "업무일지"))
+        text = "가져옴: " + " / ".join(f"{label} {self.import_counts[key]}건" for key, label in names if self.import_counts[key])
+        return text + (" · 학사일정은 학사 일정 화면의 되돌리기로 취소할 수 있습니다." if self.import_counts["academic"] else "")
+
+    def open_standard_file(self, path=None):
+        """① 표준 파일 열기: the file's columns tell 업무일지 from 학사일정, then that kind's own preview and confirmation run."""
+        path = path or self._pick_standard_file()
+        if not path:
+            return None
+        try:
+            _text, kind = standard_files.read_standard_file(path)
+        except ValueError as error:
+            self._say(self.import_status, str(error), problem=True)
+            return None
+        panel = self.workspace.plan_panel
+        if kind == standard_files.ACADEMIC:
+            report = _import_academic(self.workspace, self, path)
+            done = len(report["added"]) + len(report["updated"]) if report else 0
+            key = "academic"
+        else:
+            panel.feedback.setText("")
+            done = panel._import(False, path=path, parent=self) or 0
+            key = "journal"
+            if not done and panel.feedback.text():
+                self._say(self.import_status, panel.feedback.text(), problem=True)
+                return None
+        if done:
+            self.import_counts[key] += done
+            self._say(self.import_status, self._import_summary())
+        return kind if done else None
+
+    def save_template(self, kind, example, path=None):
+        """② 양식 받기: save the bundled template (with its example rows, or the header only)."""
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "양식 저장", standard_files.default_file_name(kind, example),
+                                                  "탭 구분 파일 (*.tsv)")
+        if not path:
+            return None
+        try:
+            saved = standard_files.save_template(kind, path, example=example)
+        except OSError as error:
+            self._say(self.template_status, f"양식을 저장하지 못했습니다: {error}", problem=True)
+            return None
+        self._say(self.template_status, f"저장했습니다: {saved}. 엑셀 등에서 채운 뒤 ①의 '표준 파일 열기'로 가져오세요.")
+        return saved
+
+    def hand_journal_to_ai(self):
+        """③ AI에 맡기기: open the connected AI app with a short request; the user attaches the file there."""
+        from . import qt_ai_request
+
+        result = qt_ai_request.request_ai(self.store, qt_ai_request.journal_prompt(), open_guide=self.open_agent_guide)
+        self._say(self.ai_status, result.message + ("" if result.outcome == "no_ai" else " 대화창에 업무일지 파일을 올리거나 붙여 넣으세요."),
+                  problem=result.outcome != "opened")
+        return result
 
     def _build_last(self):
         page, layout = self._new_page(PAGE_LAST, "이제 사용할 수 있습니다",
@@ -711,16 +975,30 @@ class SetupWizard(QWizard):
             tag.setText(f"{role.name} 기본값" if role else "")
             tag.setVisible(bool(show and same.get(key)))
 
+    def _time_problem(self):
+        """What the red line says about a bad work end (the first run does not accept an empty one, a reopened window does)."""
+        return ("평소 근무 종료 시각을 24시간 형식 HH:MM으로 입력하거나 비워 두세요." if self._allow_blank
+                else "평소 근무 종료 시각을 24시간 형식 HH:MM(예: 18:00)으로 입력하세요.")
+
     def _basic_edited(self, *_):
-        self.intensity_help.setText(f"{MODE_LABELS[self.intensity.currentIndex()]} — {ALERT_HELP[self.intensity.currentIndex()]}")
-        self.placement_help.setText(f"{PLACEMENTS[self.placement.currentIndex()]} — {PLACEMENT_EFFECTS[self.placement.currentIndex()]}")
-        valid = self._basic_ready()
-        self.error.setText("" if valid else "평소 근무 종료 시각을 24시간 형식 HH:MM으로 입력하거나 비워 두세요."
-                           if self._allow_blank else "평소 근무 종료 시각을 24시간 형식 HH:MM으로 입력하세요.")
+        self.error.setText("" if self._basic_ready() else self._time_problem())
+        self._refresh_end_note()
         self.update_tags()
-        page = self.page(PAGE_BASIC)
+        page = self.page(PAGE_WORK)
         if page is not None:
             page.completeChanged.emit()
+
+    def _refresh_end_note(self):
+        """Why the work end is asked, in the user's own number (desktop_timing: an untimed deadline falls due at the work end)."""
+        value = self.end_time.text().strip()
+        end = value if _TIME.fullmatch(value) else "근무 종료 시각"
+        paragraphs = [f"이 시각은 마감 '시각'이 적혀 있지 않은 업무의 마감 시한으로 쓰입니다. 예를 들어 '12월 22일 마감'만 있고 시각이 없으면, "
+                      f"12월 22일 {end}부터 '마감 초과'로 표시하고 알림도 이 시각을 기준으로 냅니다. "
+                      "('적극적으로' 알림은 이 시각의 3시간·1시간·10분 전에 알립니다.)"]
+        if self._allow_blank:
+            paragraphs.append("비워 두면 날짜가 지난 다음 날부터 '마감 초과'로 표시하고, 시각 없는 마감 알림은 '시각 미명시 마감 알림' 시각(기본 17:00)에 나갑니다.")
+        paragraphs.append("특정한 날만 일찍 끝나면 설정에서 '단축 근무일'로 그날만 바꿀 수 있습니다. 근무 종료 시각 자체도 설정 › 일반에서 나중에 바꿀 수 있습니다.")
+        self.end_note.setText(chr(10).join(paragraphs))
 
     def _basic_ready(self):
         value = self.end_time.text().strip()
@@ -941,7 +1219,7 @@ class SetupWizard(QWizard):
     def finish_setup(self):
         value = self.end_time.text().strip()
         if (value or not self._allow_blank) and not _TIME.fullmatch(value):
-            return self._fail("평소 근무 종료 시각을 24시간 형식 HH:MM으로 입력하거나 비워 두세요.", self.end_time)
+            return self._fail(self._time_problem(), self.end_time)
         try:
             choices = self._choices()
         except ValueError as error:

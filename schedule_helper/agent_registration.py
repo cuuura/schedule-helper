@@ -71,6 +71,7 @@ MCP_TOOLS = (
     ("add_academic_events", "학사 일정을 한 번에 등록합니다."),
     ("update_academic_event", "학사 일정 한 건을 고칩니다."),
     ("delete_academic_events", "학사 일정을 삭제합니다."),
+    ("add_annual_observations", "지난 업무일지의 업무와 날짜를 연간 업무 관측 자료로 등록합니다."),
 )
 
 

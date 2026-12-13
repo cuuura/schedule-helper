@@ -590,11 +590,15 @@ class PlanningPanel(QWidget):
         except (ValueError, OSError, DatabaseError) as exc:
             self.feedback.setText(str(exc))
 
-    def _import(self, academic):
-        filename, _ = QFileDialog.getOpenFileName(self, "표준 CSV·TSV 가져오기", "", "표준 구분 파일 (*.csv *.tsv *.txt)")
-        if not filename:
-            return
-        path = Path(filename)
+    def _import(self, academic, path=None, parent=None):
+        """표준 CSV·TSV 가져오기 (preview, confirm). ``path`` skips the file dialog and ``parent`` owns the dialogs (the first-run
+        window passes both). Returns the number of rows imported, or None when nothing was (cancelled or failed: see ``feedback``)."""
+        owner = parent or self
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(owner, "표준 CSV·TSV 가져오기", "", "표준 구분 파일 (*.csv *.tsv *.txt)")
+        if not path:
+            return None
+        path = Path(path)
         delimiter = "," if path.suffix.lower() == ".csv" else "\t"
         try:
             if path.stat().st_size > 4 * 1024 * 1024:
@@ -603,7 +607,7 @@ class PlanningPanel(QWidget):
             rows = parse_annual_tsv(text, academic, delimiter=delimiter)
             if not rows:
                 raise ValueError("가져올 행이 없습니다.")
-            dialog = QDialog(self)
+            dialog = QDialog(owner)
             dialog.setWindowTitle(f"{len(rows)}개 행을 가져오기 전에 확인")
             dialog.resize(680, 360)
             layout = QVBoxLayout(dialog)
@@ -615,10 +619,12 @@ class PlanningPanel(QWidget):
             buttons.rejected.connect(dialog.reject)
             layout.addWidget(buttons)
             if dialog.exec():
-                self._run(lambda: self.planning.import_annual(text, academic, delimiter=delimiter),
+                imported = []
+                self._run(lambda: imported.append(self.planning.import_annual(text, academic, delimiter=delimiter)),
                           f"{len(rows)}개 행을 가져왔습니다.")
                 if self.planning.import_notes:
                     self.feedback.setText(self.feedback.text() + "\n" + "\n".join(self.planning.import_notes))
+                return len(rows) if imported else None
         except (ValueError, OSError) as exc:
             self.feedback.setText(str(exc))
             if path.suffix.lower() == ".csv":

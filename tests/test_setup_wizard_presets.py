@@ -14,7 +14,7 @@ from schedule_helper import onboarding
 from schedule_helper.desktop import Workspace
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.onboarding import (
-    PAGE_AGENT, PAGE_BASIC, PAGE_IMPORT, PAGE_INTRO, PAGE_LAST, PAGE_ROLE, PAGE_ROUTINES, SetupWizard, setup_needed,
+    PAGE_AGENT, PAGE_BASIC, PAGE_IMPORT, PAGE_INTRO, PAGE_LAST, PAGE_ROLE, PAGE_ROUTINES, PAGE_WORK, SetupWizard, setup_needed,
 )
 from schedule_helper.workspace_settings import write_setting
 
@@ -70,17 +70,17 @@ class SetupWizardPresetTests(unittest.TestCase):
     # -- page order and buttons ----------------------------------------------------------------------------------------
     def test_page_order_and_routines_are_skipped_when_the_preset_has_none(self):
         wizard = self.wizard(show=True)
-        self.assertEqual(list(wizard.pageIds()), [0, 1, 3, 4, 5, 6, 7])
+        self.assertEqual(list(wizard.pageIds()), [0, 1, 3, 4, 5, 6, 7, 8])
         self.assertFalse(wizard.page(PAGE_ROLE).isComplete())  # nothing preselected
         self.assertTrue(all(not card.isChecked() for card in wizard.role_cards.values()))
-        self.assertEqual(self.walk(wizard), [PAGE_INTRO, PAGE_ROLE, PAGE_BASIC, PAGE_AGENT, PAGE_IMPORT, PAGE_LAST])  # no role: no routines
+        self.assertEqual(self.walk(wizard), [PAGE_INTRO, PAGE_ROLE, PAGE_BASIC, PAGE_WORK, PAGE_AGENT, PAGE_IMPORT, PAGE_LAST])  # no role: no routines
         wizard.restart()
         wizard.role_cards["teacher"].click()
         self.assertTrue(wizard.page(PAGE_ROLE).isComplete())
-        self.assertEqual(self.walk(wizard), [PAGE_INTRO, PAGE_ROLE, PAGE_BASIC, PAGE_ROUTINES, PAGE_AGENT, PAGE_IMPORT, PAGE_LAST])
+        self.assertEqual(self.walk(wizard), [PAGE_INTRO, PAGE_ROLE, PAGE_BASIC, PAGE_WORK, PAGE_ROUTINES, PAGE_AGENT, PAGE_IMPORT, PAGE_LAST])
         wizard.restart()
         wizard.role_cards["custom"].click()
-        self.assertEqual(self.walk(wizard), [PAGE_INTRO, PAGE_ROLE, PAGE_BASIC, PAGE_AGENT, PAGE_IMPORT, PAGE_LAST])
+        self.assertEqual(self.walk(wizard), [PAGE_INTRO, PAGE_ROLE, PAGE_BASIC, PAGE_WORK, PAGE_AGENT, PAGE_IMPORT, PAGE_LAST])
         wizard.back()
         self.assertEqual(wizard.currentId(), PAGE_IMPORT)
 
@@ -110,6 +110,7 @@ class SetupWizardPresetTests(unittest.TestCase):
         before = [row[0] for row in self.store._connection.execute("SELECT id FROM work_categories ORDER BY sort_order,id")]
         wizard = self.wizard(show=True)
         wizard.role_cards["teacher"].click()
+        wizard.next()
         wizard.next()
         wizard.next()
         wizard.next()
@@ -166,6 +167,7 @@ class SetupWizardPresetTests(unittest.TestCase):
     def test_rp05_academic_routines_are_disabled_without_academic_events(self):
         wizard = self.wizard(show=True)
         wizard.role_cards["univ"].click()
+        wizard.next()
         wizard.next()
         wizard.next()
         wizard.next()
@@ -227,7 +229,8 @@ class SetupWizardPresetTests(unittest.TestCase):
         wizard = self.wizard(show=True)
         wizard.role_cards["teacher"].click()
         wizard.end_time.setText("26:00")
-        self.assertFalse(wizard.page(PAGE_BASIC).isComplete())
+        self.assertTrue(wizard.page(PAGE_BASIC).isComplete())  # the choices always have a selection
+        self.assertFalse(wizard.page(PAGE_WORK).isComplete())
         self.assertFalse(wizard.finish_setup())
         self.assertIn("HH:MM", wizard.error.text())
         self.assertIn("HH:MM", wizard.final_error.text())
@@ -305,20 +308,14 @@ class SetupWizardPresetTests(unittest.TestCase):
         self.assertIn("바뀌지 않음", texts)
 
     # -- other pages ---------------------------------------------------------------------------------------------------
-    def test_import_page_puts_the_academic_import_first_for_school_roles(self):
+    def test_import_page_hints_at_the_academic_import_for_school_roles(self):
         wizard = self.wizard(show=True)
-
-        def order():
-            wizard.page(PAGE_IMPORT).on_show()
-            texts = [wizard.import_layout.itemAt(i).widget() for i in range(3)]
-            return [item.findChild(onboarding.QPushButton).text() for item in texts]
-
         wizard.role_cards["teacher"].click()
-        self.assertEqual(order()[0], "학사일정 가져오기")
-        self.assertFalse(wizard.import_rows["academic"][1].isHidden())
+        wizard.page(PAGE_IMPORT).on_show()
+        self.assertFalse(wizard.import_hint.isHidden())
         wizard.role_cards["dev"].click()
-        self.assertEqual(order()[-1], "학사일정 가져오기")
-        self.assertTrue(wizard.import_rows["academic"][1].isHidden())
+        wizard.page(PAGE_IMPORT).on_show()
+        self.assertTrue(wizard.import_hint.isHidden())
 
     def test_the_ai_page_embeds_the_connection_screen_once(self):
         self.store.set_setting("setup_step", "1")

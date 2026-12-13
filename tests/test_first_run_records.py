@@ -55,7 +55,7 @@ class FirstRunRecordsTests(unittest.TestCase):
         from schedule_helper.onboarding import SetupWizard
         first = SetupWizard(self.window)
         first.show()
-        for _ in range(4):  # 환영 -> 직군 -> 기본 설정 -> (반복 업무: no role, skipped) -> AI 연결 -> 더 해 둘 수 있는 것
+        for _ in range(5):  # 환영 -> 직군 -> 패널과 알림 -> 근무 시간 -> (반복 업무: no role, skipped) -> AI 연결 -> 기존 자료 가져오기
             first.next()
         first.reject()
         second = SetupWizard(self.window)

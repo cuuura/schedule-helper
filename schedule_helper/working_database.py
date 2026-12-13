@@ -180,7 +180,7 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
         command_tables = {"command_batches", "command_items", "command_receipts", "task_change_versions", "change_transactions", "change_log"}
         if command_tables & objects.keys():
             if not command_tables <= objects.keys() or database.execute("""SELECT 1 FROM change_log
-                WHERE schema_version<>1 OR entity_kind NOT IN ('task','category','habit','repeat','academic_event')
+                WHERE schema_version<>1 OR entity_kind NOT IN ('task','category','habit','repeat','academic_event','annual_observation')
                     OR NOT COALESCE(json_valid(before_json),0) OR NOT COALESCE(json_valid(after_json),0)
                     OR json_type(before_json) NOT IN ('object','null') OR json_type(after_json) NOT IN ('object','null')
                 LIMIT 1""").fetchone():

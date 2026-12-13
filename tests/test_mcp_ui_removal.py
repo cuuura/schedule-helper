@@ -378,12 +378,12 @@ class OnboardingStepTests(Base):
     def test_stored_steps_keep_their_pages(self):
         from schedule_helper import onboarding
         self.assertEqual((onboarding.PAGE_INTRO, onboarding.PAGE_AGENT, onboarding.PAGE_VOICE, onboarding.PAGE_IMPORT,
-                          onboarding.PAGE_LAST, onboarding.PAGE_ROLE, onboarding.PAGE_BASIC, onboarding.PAGE_ROUTINES),
-                         (0, 1, 2, 3, 4, 5, 6, 7))
-        for stored in "0134567":
+                          onboarding.PAGE_LAST, onboarding.PAGE_ROLE, onboarding.PAGE_BASIC, onboarding.PAGE_ROUTINES, onboarding.PAGE_WORK),
+                         (0, 1, 2, 3, 4, 5, 6, 7, 8))
+        for stored in "01345678":
             self.assertEqual(onboarding.resume_page(stored), int(stored))
         self.assertEqual(onboarding.resume_page("2"), onboarding.PAGE_IMPORT)  # the old voice page lives on the import page now
-        for unknown in ("", "8", "-1", "x", None):
+        for unknown in ("", "9", "-1", "x", None):
             self.assertEqual(onboarding.resume_page(unknown), 0)
 
     def test_wizard_resumes_on_the_stored_page_and_the_voice_check_follows_the_voice_page(self):
@@ -396,7 +396,7 @@ class OnboardingStepTests(Base):
             wizard.show()
             self.app.processEvents()
             self.assertEqual(wizard.currentId(), expected, stored)
-            self.assertEqual(list(wizard.pageIds()), [0, 1, 3, 4, 5, 6, 7])  # no page 2 any more
+            self.assertEqual(list(wizard.pageIds()), [0, 1, 3, 4, 5, 6, 7, 8])  # no page 2 any more
             wizard.close()
 
     def test_first_page_no_longer_says_the_app_sends_data_and_the_ai_page_can_be_skipped(self):

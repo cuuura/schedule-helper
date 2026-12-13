@@ -275,6 +275,10 @@ def _entity_snapshot(db, kind, identifier):
         from . import academic_events
 
         return academic_events.snapshot(db, identifier)
+    if kind == "annual_observation":
+        from . import annual_changes
+
+        return annual_changes.snapshot(db, identifier)
     raise ValueError("업무 변경 기록의 종류를 확인하세요.")
 
 
@@ -642,6 +646,10 @@ def _restore_entity(db, kind, key, before, after):
         from . import academic_events
 
         academic_events.restore(db, key, before, after)
+    elif kind == "annual_observation":
+        from . import annual_changes
+
+        annual_changes.restore(db, key, before, after)
 
 
 def _restore(db, task_id, state):

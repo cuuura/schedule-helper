@@ -112,6 +112,13 @@ def _has_history_import_files(connection):
     ).fetchone() is not None
 
 
+def check_annual_row(data) -> None:
+    """The rule every standard-import row obeys (file import and the AI tool alike): a name, items up to 300 characters, a real date."""
+    if not data[0] or any(len(item.encode("utf-16-le")) // 2 > 300 for item in data):
+        raise ValueError("업무 또는 일정 이름과 항목 길이를 확인하세요.")
+    _day(data[1])
+
+
 def parse_annual_tsv(text: str, academic: bool = False, *, delimiter="\t") -> list[tuple[str, ...]]:
     if len(text.encode("utf-8")) > 4 * 1024 * 1024 or "\0" in text:
         raise ValueError("표준 CSV·TSV 파일은 최대 4MB입니다.")
@@ -129,9 +136,7 @@ def parse_annual_tsv(text: str, academic: bool = False, *, delimiter="\t") -> li
                 if len(fields) != len(header):
                     raise ValueError(f"표준 양식의 {len(header)}개 열을 확인하세요.")
                 data = tuple(item.strip() for item in fields)
-                if not data[0] or any(len(item.encode("utf-16-le")) // 2 > 300 for item in data):
-                    raise ValueError("업무 또는 일정 이름과 항목 길이를 확인하세요.")
-                _day(data[1])
+                check_annual_row(data)
                 rows.append(data)
         except csv.Error as exc:
             raise ValueError("표준 파일의 구분 문자, 따옴표와 줄바꿈을 확인하세요.") from exc
@@ -195,6 +200,63 @@ class PlanningStore:
             if academic and repeats.has_schema(db):
                 db.execute("INSERT OR IGNORE INTO academic_event_ids(name,day) SELECT name,day FROM academic_events")
         return len(rows)
+
+    def add_observations(self, items, *, actor=None, dry_run=False) -> dict:
+        """Add 업무일지 observations ({title, observed, category, anchor}) through the standard import's row rule.
+
+        A row whose (title, category, observed) is already stored is left alone (same 기준 학사일정) or has its anchor
+        updated; a row repeated inside one call is dropped.  With ``actor`` every change is logged so the batch can be
+        undone; ``dry_run`` reports what would happen without writing.
+        """
+        from . import annual_changes
+
+        prepared, errors = [], []
+        for index, item in enumerate(items):
+            data = (item["title"].strip(), item["observed"].strip(), item.get("category", "").strip(), item.get("anchor", "").strip())
+            try:
+                check_annual_row(data)
+            except ValueError as error:
+                errors.append(f"rows[{index}]: {error}")
+                continue
+            prepared.append((index, data))
+        if errors:
+            raise ValueError("; ".join(errors[:5]) + (f" 외 {len(errors) - 5}건" if len(errors) > 5 else "") + " 한 건도 저장하지 않았습니다.")
+        report = {"dry_run": dry_run, "added": [], "updated": [], "unchanged": [], "duplicate": []}
+
+        def run(db):
+            seen = set()
+            for index, (title, observed, category, anchor) in prepared:
+                row = {"title": title, "observed": observed, "category": category, "anchor": anchor}
+                key = (title, category, observed)
+                if key in seen:
+                    report["duplicate"].append(row)
+                    continue
+                seen.add(key)
+                found = db.execute("SELECT rowid,anchor FROM annual_observations WHERE title=? AND category=? AND observed=?", key).fetchone()
+                if found is None:
+                    report["added"].append(row)
+                    if not dry_run:
+                        before = None
+                        rowid = db.execute("INSERT INTO annual_observations(title,observed,category,anchor) VALUES (?,?,?,?)",
+                                           (title, observed, category, anchor)).lastrowid
+                        if actor:
+                            annual_changes.record_change(db, rowid, before, actor)
+                elif found["anchor"] == anchor:
+                    report["unchanged"].append(row)
+                else:
+                    report["updated"].append({**row, "previous_anchor": found["anchor"]})
+                    if not dry_run:
+                        before = annual_changes.snapshot(db, found["rowid"])
+                        db.execute("UPDATE annual_observations SET anchor=? WHERE rowid=?", (anchor, found["rowid"]))
+                        if actor:
+                            annual_changes.record_change(db, found["rowid"], before, actor)
+
+        if dry_run:
+            run(self.store._connection)
+        else:
+            with self.store._write() as db:
+                run(db)
+        return report
 
     def _academic_import_rows(self, db, rows):
         """Drop dates the user already moved away from; report a known name arriving with another date."""
