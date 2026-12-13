@@ -296,7 +296,16 @@ function Paste-Capture($Owner, [string]$Path, [int]$Number) {
     }
 }
 
+# The source facts (원본 보관됨 label, 자료 메모, 원문 미리보기) live behind the collapsed 자세히 button of the chat-style
+# composer. A source opened from the inbox starts expanded, so only press the button while the memo field is hidden.
+function Open-QuickDetails($Window) {
+    if (Find-Control $Window '자료 메모' $edit) { return }
+    Press-ControlById $Window 'quick.details' $null '^자세히'
+    [void](Wait-Control $Window '자료 메모' $edit)
+}
+
 function Confirm-Capture($Window, [switch]$Mixed) {
+    Open-QuickDetails $Window
     [void](Wait-Control $Window '원본 보관됨 · 캡처 2장' $null)
     [void](Wait-Control $Window '원본 캡처 1' $null)
     [void](Wait-Control $Window '원본 캡처 2' $null)
@@ -612,6 +621,7 @@ try {
     for ($index = 0; $index -lt $capturePages.Count; $index++) {
         Paste-Capture $quick $capturePages[$index] ($index + 1)
     }
+    Open-QuickDetails $quick
     Enter-Text $quick (Wait-Control $quick '자료 메모' $edit) $captureMemo
     Confirm-Capture $quick
     Click-Control $quick (Wait-ControlById $quick 'quick.submit' $button '^입력함에 보관$') -VerifyOnly
@@ -620,10 +630,11 @@ try {
     }
     Save-Window $quick '06-capture-preview'
 
-    $script:stage = 'keep mixed material in the inbox with Enter'
+    $script:stage = 'keep mixed material in the inbox with Ctrl+Enter'
     $descendants = [System.Windows.Automation.TreeScope]::Descendants
     Enter-Text $quick (Wait-Control $quick '직접 입력할 원문' $edit) $captureText
-    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    # Enter now means "save, then ask the AI"; Ctrl+Enter only keeps the source in the inbox.
+    [Windows.Forms.SendKeys]::SendWait('^{ENTER}')
     [void](Wait-For 'Quick Input closes after the source is kept in the inbox' { -not (Get-Window $script:quickCaption) })
     $window = Wait-Window $script:caption
     Open-Section $window 'nav.materials' '미처리 자료함' '^미처리 자료함, 1건$'

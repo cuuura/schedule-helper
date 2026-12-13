@@ -286,7 +286,12 @@ class PanelCardTests(TestCase):
             if 99 in self.overlay._cards_by_id:
                 break
             QTest.qWait(100)
-        self.assertIn(99, self.overlay._cards_by_id)
+        # The redraw only defers while a menu, modal dialog or popup is up (qt_overlay._draw_tasks). If it still has not
+        # happened after 10 s, name the blocker instead of failing blind: a leaked dialog or popup from an earlier test is
+        # a different problem from a slow runner, and the redraw logic itself is a real bug only when nothing blocks it.
+        blockers = {"menu_open": self.overlay._menu_open, "redraw_waiting": self.overlay._redraw_waiting,
+                    "modal": QApplication.activeModalWidget(), "popup": QApplication.activePopupWidget()}
+        self.assertIn(99, self.overlay._cards_by_id, blockers)
 
     def test_pc10_snooze_uses_the_reminder_engines_own_snooze(self):
         task = self.add("보고서 제출")

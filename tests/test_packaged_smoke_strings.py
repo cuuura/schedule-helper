@@ -192,9 +192,28 @@ class PackagedSmokeStringTests(unittest.TestCase):
                 self.assertEqual(dialog.typed.accessibleName(), "직접 입력할 원문")
                 self.assertEqual(dialog.memo.accessibleName(), "자료 메모")
                 self.assertEqual(dialog.original.accessibleName(), "보관할 원문")
+                self.assertTrue(dialog.memo.isVisibleTo(dialog), "an opened inbox item starts with 자세히 expanded")
             finally:
                 dialog.close()
                 dialog.deleteLater()
+            # A new input starts compact: the memo is behind 자세히 (objectName quick.details), which the smoke presses
+            # only while the memo is hidden (Open-QuickDetails), and Ctrl+Enter keeps the source (Enter sends to the AI).
+            fresh = QuickInput(store)
+            fresh.show()
+            app.processEvents()
+            try:
+                self.assertEqual(fresh.details_button.objectName(), "quick.details")
+                self.assertTrue(fresh.details_button.accessibleName().startswith("자세히"))
+                self.assertFalse(fresh.memo.isVisibleTo(fresh))
+                fresh.details_button.click()
+                app.processEvents()
+                self.assertTrue(fresh.memo.isVisibleTo(fresh))
+                self.assertEqual(fresh.details_button.accessibleName()[:3], "자세히")
+            finally:
+                fresh.close()
+                fresh.deleteLater()
+        self.assertIn("^{ENTER}", self.text)
+        self.assertIn("Open-QuickDetails", self.text)
 
     def test_open_section_menu_order_matches_the_navigation_groups(self):
         from schedule_helper.desktop import NAV_KEYS
