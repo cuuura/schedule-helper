@@ -318,8 +318,8 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     original/capture window through ``switch_to_paste(title, memo, clipboard)``.  ``register(fields)`` (quick mode) stores the
     task before the dialog closes; a ``ValueError`` it raises is shown in the form and keeps it open."""
     from PySide6.QtCore import QDate
-    from PySide6.QtWidgets import (QCalendarWidget, QComboBox, QDialogButtonBox, QMenu, QSpinBox, QToolButton,
-                                   QWidgetAction)
+    from PySide6.QtWidgets import (QCalendarWidget, QComboBox, QDialogButtonBox, QMenu, QSizePolicy, QSpinBox,
+                                   QToolButton, QWidgetAction)
     from .relative_dates import TYPED_DATE_FORMS, next_year_of, parse_due_input
     from .task_semantics import IMPORTANCE_LABELS
     store = getattr(parent, "store", None)
@@ -350,7 +350,6 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     deadline.setObjectName("manual.due")
     deadline.setPlaceholderText("1/5 · 2027-01-05 · 기한 없으면 비움" if quick else
                                 "예: 1/5 · 기한이 없으면 비움")
-    deadline.setToolTip("1/5, 2027-01-05, 2027년 1월 5일 형식으로 입력할 수 있습니다. 기한이 없으면 비워 두세요.")
     form.addRow("업무명", name)
     form.addRow("", name_count)
     date_row = QHBoxLayout()
@@ -359,7 +358,6 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     due_preview.setObjectName("manual.duePreview")
     theme.styled(due_preview, "color:@ink_muted@;font-size:9pt;")
     due_preview.setTextFormat(Qt.TextFormat.PlainText)
-    date_row.addWidget(due_preview)
     due_touched = []
     picker = QToolButton()
     picker.setText("달력")
@@ -382,8 +380,24 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     menu.aboutToShow.connect(show_day)
     picker.setMenu(menu)
     picker.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    picker.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)  # keeps its size hint; the field shrinks instead
     date_row.addWidget(picker)
     form.addRow("마감 날짜" if quick else "실제 마감", date_row)
+    form.addRow(due_preview)  # the "→ 1/5(월)" echo has its own line under the field, so the row never squeezes the 달력 button
+    form.setRowVisible(due_preview, False)
+    # The date complaint sits right under the date field in a short sentence; the full list of forms is a tooltip.
+    due_error = QLabel()
+    due_error.setObjectName("manual.dueError")
+    due_error.setAccessibleName("마감 날짜 오류")
+    due_error.setTextFormat(Qt.TextFormat.PlainText)
+    due_error.setWordWrap(True)
+    theme.styled(due_error, "color:@danger_ink@;")
+    due_error.setToolTip("쓸 수 있는 날짜 형식: " + TYPED_DATE_FORMS)
+    form.addRow(due_error)
+    form.setRowVisible(due_error, False)
+    theme.styled(deadline, 'QLineEdit[invalid="true"]{border:1px solid @danger_line@;}')
+    deadline.setToolTip("1/5, 2027-01-05, 2027년 1월 5일 형식으로 입력할 수 있습니다. 기한이 없으면 비워 두세요.\n"
+                        "쓸 수 있는 날짜 형식: " + TYPED_DATE_FORMS)
     if quick:
         from datetime import timedelta
 
@@ -628,6 +642,27 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
     error.setObjectName("manual.error")
     error.setWordWrap(True)
     form.addRow(error)
+
+    def refit():
+        """A complaint adds a line: grow the popup to fit it (never covering a field) and keep it on the screen."""
+        if dialog.isVisible():
+            dialog.adjustSize()
+            fit_window_to_screen(dialog)
+
+    def show_error(text):
+        error.setText(text)
+        refit()
+
+    def show_due_error(text):
+        due_error.setText(text)
+        form.setRowVisible(due_error, bool(text))
+        form.setRowVisible(due_preview, bool(due_preview.text()) and not text)
+        deadline.setProperty("invalid", bool(text))
+        deadline.style().unpolish(deadline)
+        deadline.style().polish(deadline)
+        if text:
+            deadline.setFocus()
+        refit()
     fill_from_habits()
     if quick:
         summarize()
@@ -654,9 +689,11 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
             state, day_, _kind = found
             label = (f"{day_.month}/{day_.day}" if day_.year == today_.year else f"{day_.year}-{day_.month:02}-{day_.day:02}")
             due_preview.setText(f"→ {label}({'월화수목금토일'[day_.weekday()]})" + (" 지난 날짜" if state == "ask" else ""))
+        form.setRowVisible(due_preview, bool(due_preview.text()) and not due_error.text())  # the red error says it already
 
     for field_ in (name, deadline, clock, habit_clock):
         field_.textChanged.connect(lambda *_: error.setText(""))  # an old complaint never outlives the edit that fixes it
+    deadline.textChanged.connect(lambda *_: due_error.text() and show_due_error(""))
     name.textChanged.connect(refresh_counts)
     deadline.textChanged.connect(refresh_preview)
     refresh_counts()
@@ -681,7 +718,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
         try:
             _title(cleaned)
         except ValueError as problem:
-            error.setText("업무명에 쓸 수 없는 제어 문자가 있습니다. 해당 문자를 지우세요." if "잘못된 문자" in str(problem) else str(problem))
+            show_error("업무명에 쓸 수 없는 제어 문자가 있습니다. 해당 문자를 지우세요." if "잘못된 문자" in str(problem) else str(problem))
             return
         if cleaned != name.text():
             name.setText(cleaned)  # tabs, line breaks and invisible characters were tidied
@@ -689,7 +726,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
         today = current_day()
         parsed = resolve_due(value, today) if value else None
         if value and parsed is None:
-            error.setText(f"마감일을 알아보지 못했습니다. 쓸 수 있는 형식: {TYPED_DATE_FORMS}")
+            show_due_error("날짜를 알아보지 못했습니다. 예) 2027-01-05 · 1/5 · 내일 · 이번 주 금")
             return
         state, day, _kind = parsed if parsed else ("ok", None, None)
         past_confirmed = False
@@ -708,7 +745,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
                 return
         if day:
             if not today.year - 1 <= day.year <= today.year + 5:
-                error.setText(f"마감일은 {today.year - 1}년부터 {today.year + 5}년 사이로 입력하세요.")
+                show_due_error(f"마감일은 {today.year - 1}년부터 {today.year + 5}년 사이로 입력하세요.")
                 return
         time_text = clock.text().strip()
         if time_text:
@@ -716,10 +753,10 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
             try:
                 field_clock(time_text, "cutoff", "마감 시각")
             except FieldError as problem:
-                error.setText(str(problem))
+                show_error(str(problem))
                 return
             if day is None:
-                error.setText("마감 시각과 함께 마감 날짜를 입력하세요.")
+                show_due_error("마감 시각과 함께 마감 날짜를 입력하세요.")
                 return
         habit_time = habit_clock.text().strip()
         if habit_time:
@@ -727,7 +764,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
             try:
                 field_clock(habit_time, "cutoff", "기본 알림 시각")
             except FieldError as problem:
-                error.setText(str(problem))
+                show_error(str(problem))
                 return
         if link_url is not None and link_url.text().strip():
             from .task_links import clean_links
@@ -736,7 +773,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
             except ValueError as problem:
                 if not link_url.isVisible():
                     link_toggle.setChecked(True)
-                error.setText(str(problem))
+                show_error(str(problem))
                 link_url.setFocus()
                 return
         if day and day < today and not past_confirmed:
@@ -753,7 +790,7 @@ def manual_form(parent, title="", due="", source_text="", *, quick=False, regist
             try:
                 register(build())
             except (ValueError, OSError, DatabaseError) as problem:
-                error.setText(str(problem) if not isinstance(problem, DatabaseError) else
+                show_error(str(problem) if not isinstance(problem, DatabaseError) else
                               "업무를 저장하지 못했습니다. 데이터베이스 상태를 확인하세요.")
                 return
         error.setText("")

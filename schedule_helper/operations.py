@@ -274,6 +274,24 @@ def _issued_heading(value: str) -> str | None:
     return None
 
 
+def header_document_fields(materials):
+    """The (number, sender, issued) a source's own header states, or None unless all three are there, unambiguous and valid.
+
+    Only used to pre-fill the form; nothing is stored until the user confirms."""
+    found = {role: set() for role in _DOCUMENT_FIELDS}
+    for original in materials:
+        for label, value in _HEADER_FIELD.findall(unicodedata.normalize("NFKC", original or "")[:_DOCUMENT_HEADER_LENGTH]):
+            role = _HEADER_ROLES[_identity_value(label)]
+            value = value.strip()
+            if role == "issued":
+                value = _issued_heading(value)
+            if value:
+                found[role].add(value)
+    if any(len(values) != 1 for values in found.values()):
+        return None
+    return tuple(next(iter(found[role])) for role in _DOCUMENT_FIELDS)
+
+
 def _same_document_headings(materials, expected, evidence=None):
     """Use one complete header, with no conflicting identity in the same source."""
     grounded = False

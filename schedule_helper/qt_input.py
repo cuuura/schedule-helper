@@ -8,7 +8,8 @@ from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QTimer, Qt, S
 from PySide6.QtGui import QKeySequence, QShortcut, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
-    QFrame, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
+    QFrame, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QTextBrowser, QToolButton, QVBoxLayout,
+    QWidget,
 )
 
 from . import theme
@@ -42,6 +43,8 @@ QScrollArea#quickImages {background:transparent;border:0;}
 QWidget#quickImageStrip {background:@surface@;}
 QLabel#quickThumb {background:@surface_hover@;border:1px solid @line@;border-radius:4px;}
 QFrame#quickChip {background:@surface_alt@;border:1px solid @line@;border-radius:8px;}
+QFrame#quickChip:hover {background:@surface_hover@;}
+QFrame#quickChip:focus {border:2px solid @focus@;}
 QPushButton[chipX="true"] {border:0;background:transparent;padding:0 6px;min-width:18px;}
 QFrame#quickDetails {background:transparent;}
 QLabel#quickTarget {color:@ink_muted@;}
@@ -69,6 +72,38 @@ class _SourceLineEdit(QLineEdit):
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+class _ChipFrame(QFrame):
+    """An attachment chip that opens its preview: a click, or Enter / Space while it has the keyboard focus."""
+    activated = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.activated.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.activated.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+def _size_text(count):
+    if count < 1024:
+        return f"{count}바이트"
+    if count < 1024 * 1024:
+        return f"{count / 1024:.1f}KB"
+    return f"{count / 1024 / 1024:.1f}MB"
 
 
 class _ComposerEdit(QPlainTextEdit):
@@ -389,12 +424,109 @@ class QuickInput(QDialog):
 
     @staticmethod
     def _chip():
-        chip = QFrame()
+        chip = _ChipFrame()
         chip.setObjectName("quickChip")
         row = QHBoxLayout(chip)
         row.setContentsMargins(6, 3, 2, 3)
         row.setSpacing(6)
         return chip, row
+
+    def preview_capture(self, number, data):
+        """A capture chip was pressed: the picture, scaled to fit the screen, in its own small window."""
+        picture = QPixmap()
+        if not picture.loadFromData(data):
+            QMessageBox.information(self, "캡처 미리보기", "이 캡처를 그림으로 읽지 못했습니다.")
+            return None
+        dialog = QDialog(self)
+        dialog.setObjectName("quick.capturePreview")
+        dialog.setWindowTitle(f"캡처 {number} 미리보기")
+        layout = QVBoxLayout(dialog)
+        screen = self.screen() or QApplication.primaryScreen()
+        area = screen.availableGeometry() if screen is not None else None
+        limit_w, limit_h = (int(area.width() * 0.7), int(area.height() * 0.7)) if area else (900, 600)
+        shown = picture if picture.width() <= limit_w and picture.height() <= limit_h else picture.scaled(
+            limit_w, limit_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        label = QLabel()
+        label.setObjectName("quick.captureImage")
+        label.setAccessibleName(f"캡처 {number}")
+        label.setPixmap(shown)
+        label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(label)
+        note = QLabel(f"{picture.width()}x{picture.height()}" + (" · 화면에 맞춰 줄였습니다" if shown is not picture else ""))
+        note.setObjectName("quickNotice")
+        layout.addWidget(note)
+        close = button("닫기", dialog.accept)
+        close.setObjectName("quick.previewClose")
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(close)
+        layout.addLayout(row)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.chip_preview = dialog
+        dialog.open()
+        close.setFocus()
+        return dialog
+
+    def preview_file(self, entry, record):
+        """A file chip was pressed: its name, kind, size and a button that opens it with the program Windows chose for it."""
+        from .qt_details import open_source_file
+
+        stored = next((item for item in record.get("attachment_files", ())
+                       if (item["kind"], item["position"]) == (entry["kind"], entry["position"])), None)
+        if stored is None and entry["kind"] == "document":
+            # a document kept in the database itself: open it from the stored bytes
+            positions = record.get("document_positions", range(len(record["documents"])))
+            held = next((d for p, d in zip(positions, record["documents"]) if p == entry["position"]), None)
+            if held is not None and held.get("data"):
+                stored = {"kind": "document", "position": entry["position"], "state": "available", "mode": "copy",
+                          "name": entry["name"], "data": held["data"], "locator": None}
+        size = None
+        if stored is not None and stored["state"] == "available":
+            if stored["data"]:
+                size = len(stored["data"])
+            elif stored["mode"] == "path" and stored["locator"]:
+                try:
+                    size = Path(stored["locator"]).stat().st_size
+                except OSError:
+                    size = None
+        dialog = QDialog(self)
+        dialog.setObjectName("quick.filePreview")
+        dialog.setWindowTitle("파일 미리보기")
+        layout = QVBoxLayout(dialog)
+        name = QLabel(entry["name"])
+        name.setObjectName("quickSourceTitle")
+        name.setTextFormat(Qt.PlainText)
+        name.setWordWrap(True)
+        layout.addWidget(name)
+        facts = " · ".join(part for part in (entry["kind_label"], entry["status"],
+                                              _size_text(size) if size is not None else "") if part)
+        meta = QLabel(facts)
+        meta.setObjectName("quickSourceMeta")
+        layout.addWidget(meta)
+        if entry["hint"]:
+            hint = QLabel(entry["hint"])
+            hint.setObjectName("quickNotice")
+            hint.setWordWrap(True)
+            layout.addWidget(hint)
+        opener = button("열기", lambda: open_source_file(dialog, stored, entry["name"]))
+        opener.setObjectName("quick.previewOpen")
+        opener.setAccessibleName("파일 열기")
+        if stored is None:
+            opener.setEnabled(False)
+            opener.setToolTip("원본 파일은 보관되지 않아 열 수 없습니다.")
+        close = button("닫기", dialog.accept)
+        close.setObjectName("quick.previewClose")
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(opener)
+        row.addWidget(close)
+        layout.addLayout(row)
+        dialog.setMinimumWidth(360)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.chip_preview = dialog
+        dialog.open()
+        (opener if opener.isEnabled() else close).setFocus()
+        return dialog
 
     def toggle_details(self, *_):
         shown = self.details_button.isChecked()
@@ -533,7 +665,9 @@ class QuickInput(QDialog):
                 else:
                     size = ""
                 thumb.setAccessibleName(f"원본 캡처 {idx}")
-                thumb.setToolTip(f"캡처 {idx} · 원본·공문 정보에서 확대")
+                chip.setToolTip(f"캡처 {idx} · 눌러서 미리보기")
+                chip.setAccessibleName(f"캡처 {idx} 미리보기")
+                chip.activated.connect(lambda number=idx, picture=data: self.preview_capture(number, picture))
                 chip_layout.addWidget(thumb)
                 chip_layout.addWidget(QLabel(f"캡처 {idx}{size}"))
                 remove = button("×", lambda _=False, position=positions[idx - 1]: self.remove_attachment("image", position))
@@ -547,6 +681,9 @@ class QuickInput(QDialog):
                 if entry["kind"] != "document":
                     continue
                 chip, chip_layout = self._chip()
+                chip.setToolTip(f"{entry['name']} · 눌러서 미리보기")
+                chip.setAccessibleName(f"{entry['name']} 미리보기")
+                chip.activated.connect(lambda found=entry, current=record: self.preview_file(found, current))
                 chip_layout.addWidget(QLabel(entry["name"]))
                 remove = button("×", lambda _=False, position=entry["position"]: self.remove_attachment("document", position))
                 remove.setProperty("chipX", True)
@@ -1034,7 +1171,7 @@ class QuickInput(QDialog):
 
     def inspect(self, *, selected_positions=None):
         from .qt_details import source_view
-        from .operations import confirm_key, matches, link_source
+        from .operations import confirm_key, header_document_fields, matches, link_source
         from .source_corrections import apply_source_correction, has_correction_text, preview_source_correction
         from PySide6.QtWidgets import QComboBox
         record = self.store.source(self.source_id)
@@ -1046,13 +1183,37 @@ class QuickInput(QDialog):
         layout = QVBoxLayout(dialog)
         layout.addWidget(source_view(record, self.store, on_relink=lambda: (self.reload(), dialog.reject())), 1)
         key = self.store._connection.execute("SELECT number,sender,issued FROM source_document_keys WHERE request_id=?", (self.source_id,)).fetchone()
+        # 공문 정보 is optional (it only helps find the same 공문 again): folded away unless the user opens it.
+        header = None if key else header_document_fields([record["input"], *(d["extracted_text"] or "" for d in record["documents"])])
+        info_toggle = QToolButton()
+        info_toggle.setObjectName("inspect.documentToggle")
+        info_toggle.setCheckable(True)
+        info_toggle.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        info_toggle.setAccessibleName("공문 정보 (선택)")
+        info_toggle.setToolTip("같은 공문이 다시 들어왔을 때 찾거나 정정 공문의 마감을 반영하려면 공문번호·발신처·시행일을 확인해 두세요.")
+        info_toggle.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        layout.addWidget(info_toggle)
+        info = QWidget()
+        info.setObjectName("inspect.documentInfo")
+        info_layout = QVBoxLayout(info)
+        info_layout.setContentsMargins(0, 0, 0, 0)
         fields = QFormLayout()
         inputs = []
         for idx, (title, name) in enumerate((("공문번호","number"),("발신처","sender"),("시행일","issued"))):
-            field = QLineEdit(key[idx] if key else record.get("suggested_" + name) or "")
+            field = QLineEdit(key[idx] if key else header[idx] if header else record.get("suggested_" + name) or "")
+            field.setAccessibleName(title)
             fields.addRow(title, field)
             inputs.append(field)
-        layout.addLayout(fields)
+        info_layout.addLayout(fields)
+        info.setVisible(False)
+
+        def sync_info(opened):
+            state = "확인됨" if key else "원문 머리글에서 채움" if header else ""
+            info_toggle.setText("공문 정보 (선택)" + (f" · {state}" if state else "") + (" · 접기" if opened else " · 펼치기"))
+            info.setVisible(opened)
+        info_toggle.toggled.connect(sync_info)
+        sync_info(False)
+        layout.addWidget(info)
         choices = QComboBox()
         def refresh_matches():
             choices.clear()
@@ -1067,7 +1228,7 @@ class QuickInput(QDialog):
                 refresh_matches()
             except ValueError as exc:
                 QMessageBox.information(dialog, "공문 정보", str(exc))
-        layout.addWidget(button("공문 정보 확인", save_key))
+        info_layout.addWidget(button("공문 정보 확인", save_key))
         refresh_matches()
         choices.setAccessibleName("연결할 기존 업무")
         layout.addWidget(choices)

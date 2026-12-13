@@ -126,9 +126,12 @@ class InputRc62Tests(unittest.TestCase):
     def test_ei01_the_error_lists_the_accepted_forms(self):
         entry = self.register("제출", "다음주")
         self.assertTrue(entry.isVisible())
-        text = " ".join(self.errors(entry))
-        for form in ("YYYY-MM-DD", "1/5", "내일", "모레", "다음 주 월요일"):
+        text = self.child(entry, "manual.dueError").text()
+        for form in ("1/5", "내일"):  # the short sentence under the date field gives examples
             self.assertIn(form, text)
+        tip = self.child(entry, "manual.dueError").toolTip()  # the full list of forms is the tooltip
+        for form in ("YYYY-MM-DD", "1/5", "내일", "모레", "다음 주 월요일"):
+            self.assertIn(form, tip)
         self.assertIsNone(self.task("제출"))
         entry.reject()
 

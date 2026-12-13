@@ -67,9 +67,13 @@ DOWNLOAD_PAGE = {CLAUDE: "https://claude.com/download", CODEX: "https://chatgpt.
 # (text shown, text copied)
 EXAMPLES = (
     ("업무 비서에 오늘 할 일 보여줘", "업무 비서에 오늘 할 일 보여줘"),
-    ("이 공문 업무 비서에 등록해줘 (공문 붙여넣기)", "이 공문 업무 비서에 등록해줘"),
+    ("이 공문 업무 비서에 등록해줘", "이 공문 업무 비서에 등록해줘"),
     ("업무 비서 입력함 정리해줘", "업무 비서 입력함 정리해줘"),
 )
+# a muted note under a sentence (keyed by the copied text); it is not part of what is said, so it is not copied
+EXAMPLE_NOTES = {"이 공문 업무 비서에 등록해줘": "공문 글이나 캡처를 같이 붙여 넣으세요."}
+EXAMPLES_HEADING = "AI 앱 대화창에서 이렇게 말해 보세요"
+EXAMPLES_GROUP_NAME = "예시 문장 3개"
 CHECKLIST = ("AI 앱을 트레이 아이콘까지 완전히 종료했다가 다시 열었나요?",
              "AI 앱에 로그인했나요?",
              "ChatGPT라면 Codex 화면에서 전송했나요? (일반 ChatGPT 대화창에서는 업무 비서를 쓸 수 없습니다)",
@@ -95,6 +99,9 @@ QFrame#acRow {background:@surface@;border:1px solid @line_soft@;border-radius:6p
 QFrame#acRow[state="current"] {border:1px solid @surface~focus~60@;background:@surface_alt@;}
 QFrame#acRow[state="failed"] {background:@surface~danger_bg~40@;}
 QFrame#exRow {background:@bg@;border:1px solid @line_soft@;border-radius:6px;}
+QFrame#exBubble {background:@surface_alt@;border:1px solid @line_soft@;border-left:3px solid @nav_active@;border-radius:10px;}
+QFrame#exBubble QLabel {border:0;background:transparent;}
+QLabel#exQuote {color:@ink_strong@;font-size:11pt;}
 QLabel#acChip {border-radius:10px;padding:1px 9px;font-size:9pt;font-weight:700;background:@chip_bg@;color:@chip_ink@;}
 QLabel#acChip[kind="ok"] {background:@success_bg@;color:@success_ink@;}
 QLabel#acChip[kind="warn"] {background:@warning_bg@;color:@warning_ink@;}
@@ -770,6 +777,44 @@ def copy_button(get_text: Callable[[], str] | str, label: str = "복사") -> QPu
     return widget
 
 
+def example_block(copy_buttons: list, *, open_example: Callable[[str], None] | None = None,
+                  open_buttons: list | None = None) -> QWidget:
+    """The sentences to say to the AI app: indented speech-bubble cards, each quoted, with a copy button.
+
+    What is shown in quotes is exactly what is copied; a hint such as "공문 글을 같이 붙여 넣으세요" sits outside the quote."""
+    block = QWidget()
+    block.setObjectName("exampleBlock")
+    block.setAccessibleName(EXAMPLES_GROUP_NAME)
+    layout = QVBoxLayout(block)
+    layout.setContentsMargins(24, 0, 0, 0)
+    layout.setSpacing(6)
+    for shown, copied in EXAMPLES:
+        bubble = QFrame()
+        bubble.setObjectName("exBubble")
+        row = QHBoxLayout(bubble)
+        row.setContentsMargins(12, 7, 8, 7)
+        text = QVBoxLayout()
+        text.setSpacing(1)
+        quote = _label("“" + shown + "”", "exQuote")
+        text.addWidget(quote)
+        if copied in EXAMPLE_NOTES:
+            text.addWidget(_label(EXAMPLE_NOTES[copied], "acMuted"))
+        row.addLayout(text, 1)
+        if open_example is not None:
+            opener = button("Codex에서 열기", lambda _=False, sentence=copied: open_example(sentence))
+            opener.setObjectName("codexOpenExample")
+            opener.setAccessibleName("Codex에서 열기: " + copied)
+            if open_buttons is not None:
+                open_buttons.append(opener)
+            row.addWidget(opener)
+        copy = copy_button(copied)
+        copy.setAccessibleName("복사: " + copied)
+        copy_buttons.append(copy)
+        row.addWidget(copy)
+        layout.addWidget(bubble)
+    return block
+
+
 def _clear_layout(layout) -> None:
     while layout.count():
         item = layout.takeAt(0)
@@ -1104,18 +1149,9 @@ class AgentConnectionPage(QWidget):
 
         # --- examples
         panel, inner = self._panel()
-        inner.addWidget(_label("이렇게 말해 보세요", "acTitle", wrap=False))
+        inner.addWidget(_label(EXAMPLES_HEADING, "acTitle", wrap=False))
         self.example_buttons: list[QPushButton] = []
-        for shown, copied in EXAMPLES:
-            row = QFrame()
-            row.setObjectName("exRow")
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(10, 5, 8, 5)
-            rl.addWidget(_label(shown), 1)
-            copy = copy_button(copied)
-            self.example_buttons.append(copy)
-            rl.addWidget(copy)
-            inner.addWidget(row)
+        inner.addWidget(example_block(self.example_buttons))
         layout.addWidget(panel)
 
         # --- approval and checks
@@ -2544,26 +2580,14 @@ class AgentSetupWizard(QDialog):
     # --- usage
     def _build_usage(self) -> QWidget:
         page, layout = self._page()
-        intro = ("연결됐습니다. AI 앱 대화창에서 이렇게 말해 보세요." if self.target != CODEX
-                 else "연결됐습니다. ChatGPT 앱의 Codex 화면에서 이렇게 말해 보세요. " + CODEX_MODE_NOTE)
-        layout.addWidget(_label(intro, "acHint"))
+        layout.addWidget(_label("연결됐습니다." + (" " + CODEX_MODE_NOTE if self.target == CODEX else ""), "acHint"))
         self.usage_buttons = []
         self.usage_open_buttons = []
-        for shown, copied in EXAMPLES:
-            row = QFrame()
-            row.setObjectName("exRow")
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(10, 5, 8, 5)
-            rl.addWidget(_label(shown), 1)
-            if self.target == CODEX:
-                opener = button("Codex에서 열기", lambda _=False, text=copied: self.backend.open_url(codex_new_thread_url(text)))
-                opener.setObjectName("codexOpenExample")
-                self.usage_open_buttons.append(opener)
-                rl.addWidget(opener)
-            copy = copy_button(copied)
-            self.usage_buttons.append(copy)
-            rl.addWidget(copy)
-            layout.addWidget(row)
+        heading = ("ChatGPT 앱의 Codex 화면에서 이렇게 말해 보세요" if self.target == CODEX else EXAMPLES_HEADING)
+        layout.addWidget(_label(heading, "acTitle", wrap=False))
+        layout.addWidget(example_block(
+            self.usage_buttons, open_buttons=self.usage_open_buttons,
+            open_example=((lambda text: self.backend.open_url(codex_new_thread_url(text))) if self.target == CODEX else None)))
         row = QHBoxLayout()
         row.addStretch(1)
         self.finish_button = button("완료", self.accept, True)
