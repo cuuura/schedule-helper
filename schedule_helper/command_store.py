@@ -465,7 +465,7 @@ class CommandService:
                 continue
             event = row["summary"] or _describe_task_change(before, after)
             restorable = not row["closed"] and _matches_current(db, "task", row["entity_id"], row["id"], after)
-            results.append(dict(transaction=row["id"], task_id=row["entity_id"], title=title,
+            results.append(dict(transaction=row["id"], task_id=row["entity_id"], title=title, actor=row["actor"],
                                 at_utc=row["occurred_utc"], event=event, closed=bool(row["closed"]),
                                 restorable=restorable,
                                 reason="" if restorable or row["closed"] else NOT_RESTORABLE))

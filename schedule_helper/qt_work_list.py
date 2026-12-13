@@ -6,25 +6,43 @@ from PySide6.QtWidgets import QStyle, QStyledItemDelegate
 from .theme import color
 
 
-HEADING_ROLE = Qt.ItemDataRole.UserRole + 7  # a group heading row (not a task)
+HEADING_ROLE = Qt.ItemDataRole.UserRole + 7  # a group heading row (not a task); "sub", "note", "summary" are its quieter forms
 
 
 class WorkListDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
-        if index.data(HEADING_ROLE):
-            return QSize(160, option.fontMetrics.height() + 12)
+        kind = index.data(HEADING_ROLE)
+        if kind:
+            extra = {"sub": 8, "note": 10, "summary": 22}.get(kind, 12)
+            return QSize(160, option.fontMetrics.height() + extra)
         return QSize(160, max(56, option.fontMetrics.height() * 2 + 16))
 
     def paint(self, painter, option, index):
         painter.save()
         rect = option.rect
-        if index.data(HEADING_ROLE):
-            painter.fillRect(rect, color("surface_header"))
+        kind = index.data(HEADING_ROLE)
+        if kind:
             heading = QFont(option.font)
-            heading.setBold(True)
+            if kind == "note":
+                heading.setItalic(True)
+                painter.fillRect(rect, color("surface"))
+                painter.setPen(color("ink_muted"))
+            elif kind == "sub":
+                heading.setBold(True)
+                painter.fillRect(rect, color("surface"))
+                painter.fillRect(QRect(rect.left(), rect.bottom(), rect.width(), 1), color("line_soft"))
+                painter.setPen(color("ink_muted"))
+            else:
+                heading.setBold(True)
+                painter.fillRect(rect, color("surface_header"))
+                painter.setPen(color("ink_strong" if kind == "summary" else "ink_soft"))
+            if kind == "summary":
+                heading.setPointSizeF(heading.pointSizeF() * 1.1)
             painter.setFont(heading)
-            painter.setPen(color("ink_soft"))
-            painter.drawText(rect.adjusted(14, 0, -14, 0), Qt.AlignLeft | Qt.AlignVCenter, index.data())
+            if option.state & QStyle.State_Selected:  # a folding heading takes the keyboard focus
+                painter.fillRect(QRect(rect.left(), rect.top(), 3, rect.height()), color("accent"))
+            indent = {"sub": 26, "note": 26}.get(kind, 14)
+            painter.drawText(rect.adjusted(indent, 0, -14, 0), Qt.AlignLeft | Qt.AlignVCenter, index.data())
             painter.restore()
             return
         selected = bool(option.state & QStyle.State_Selected)

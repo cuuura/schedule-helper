@@ -11,6 +11,8 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy, QToolButton
 
+from . import shortcuts
+
 VIEW_SECTIONS = ("통합 현황", "달력", "업무 진행판", "일자별 업무", "브리핑")
 PLAN_SECTIONS = ("연간 업무", "업무 기록", "학사 일정")
 INBOX_SECTIONS = ("확인함", "미처리 자료함")
@@ -77,12 +79,14 @@ def _separator(parent):
 class NavigationBar(QFrame):
     """Owns the navigation QActions (``nav.<key>``) and the compact/wide presentation."""
 
-    def __init__(self, window, keys: dict[str, str], navigate):
+    def __init__(self, window, keys: dict[str, str], navigate, key_of=None):
+        """``key_of(shortcut id)`` gives the key now in force (the registry's default when omitted)."""
         super().__init__(window)
         self.setObjectName("navigation")
         self.setAccessibleName("화면 이동")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.keys = keys
+        self._key_of = key_of or (lambda identifier: shortcuts.normalize(shortcuts.BY_ID[identifier].default))
         self.actions_by_name: dict[str, QAction] = {}
         self.buttons: dict[str, NavButton] = {}
         self.counts: dict[str, int] = {}
@@ -104,14 +108,13 @@ class NavigationBar(QFrame):
         self._separators.append(_separator(self))
         layout.addWidget(self._separators[1])
         self._tab(SETTINGS_SECTION, layout, window, navigate)
-        self.buttons[SETTINGS_SECTION].setToolTip("설정 (Ctrl+,)")
         self.group_names = {"보기": VIEW_SECTIONS, "계획·기록": PLAN_SECTIONS}
         self._shortcuts = []
         self._shortcut_target: dict = {}
-        for number, name in enumerate(VIEW_SECTIONS + PLAN_SECTIONS, 1):
-            self._shortcut(window, f"Ctrl+{number}", name, navigate)
-            self.buttons[name].setToolTip(f"{name} (Ctrl+{number})")
-        self._shortcut(window, "Ctrl+,", SETTINGS_SECTION, navigate)
+        for name in VIEW_SECTIONS + PLAN_SECTIONS:
+            self._shortcut(window, self._key_of(shortcuts.TAB_IDS[name]), name, navigate)
+        self._shortcut(window, self._key_of(shortcuts.SETTINGS_ID), SETTINGS_SECTION, navigate)
+        self._sync_tooltips()
 
     # -- construction -------------------------------------------------------------------------------------------
     def _tab(self, name, layout, window, navigate):
@@ -155,6 +158,24 @@ class NavigationBar(QFrame):
         shortcut.activated.connect(lambda section=name: navigate(section))
         self._shortcuts.append(shortcut)
         self._shortcut_target[shortcut] = name
+
+    def _shortcut_id(self, name):
+        return shortcuts.SETTINGS_ID if name == SETTINGS_SECTION else shortcuts.TAB_IDS[name]
+
+    def _sync_tooltips(self):
+        for name in VIEW_SECTIONS + PLAN_SECTIONS + (SETTINGS_SECTION,):
+            key = shortcuts.display(self._key_of(self._shortcut_id(name)))
+            self.buttons[name].setToolTip(f"{name} ({key})")
+
+    def apply_keys(self, key_of=None):
+        """Follow a changed shortcut setting: the keys of the QShortcuts and the tooltips."""
+        if key_of is not None:
+            self._key_of = key_of
+        for shortcut, name in self._shortcut_target.items():
+            key = QKeySequence(self._key_of(self._shortcut_id(name)))
+            if shortcut.key() != key:
+                shortcut.setKey(key)
+        self._sync_tooltips()
 
     # -- state --------------------------------------------------------------------------------------------------
     def set_count(self, name: str, count: int):
@@ -226,7 +247,6 @@ class NavigationBar(QFrame):
             menu_button.setVisible(compact)
         for name in SHORT_TEXT:
             self.actions_by_name[name].setText(SHORT_TEXT[name] if compact else FULL_TEXT.get(name, name))
-        self.buttons[SETTINGS_SECTION].setToolTip("설정 (Ctrl+,)")
         self.buttons["미처리 자료함"].setToolTip("미처리 자료함" if compact else "")
         self._layout.invalidate()
 

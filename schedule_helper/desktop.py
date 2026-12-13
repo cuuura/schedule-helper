@@ -27,6 +27,7 @@ from .agent_notice import ResultNotice
 from . import qt_splash, theme
 from .qt_common import SparkleLayer, select_theme, button, chevron_icon, fit_window_to_screen, funnel_icon, heading, magnifier_icon
 from .qt_input import QuickInput
+from . import shortcuts
 from .qt_navigation import NAVIGATION_STYLE, NavigationBar
 from .qt_settings_nav import SETTINGS_NAV_STYLE, SettingsArea, SettingsCategoryBar, SettingsFooter
 from .settings_changes import SettingsChangeLog
@@ -494,7 +495,7 @@ class Workspace(QMainWindow):
         self.agent_chip.setToolTip("설정 › AI 연결 열기")
         masthead.addWidget(self.agent_chip)
         shell.addWidget(mast)
-        self.navbar = NavigationBar(self, NAV_KEYS, self.navigate)
+        self.navbar = NavigationBar(self, NAV_KEYS, self.navigate, key_of=self.shortcut_key)
         self.links = self.navbar.actions_by_name
         shell.addWidget(self.navbar)
         root = QHBoxLayout()
@@ -632,6 +633,8 @@ class Workspace(QMainWindow):
         self.entries.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)  # a 20px overflow scrolls 20px, not a whole row
         self.entries.setToolTip(RIGHT_CLICK_HINT)
         self.entries.itemActivated.connect(self.open_row)
+        self._briefing_open = set()  # the folded 브리핑 sections that are open
+        self.entries.itemClicked.connect(self._entry_clicked)
         from .qt_task_menu import install as install_task_menu
         install_task_menu(self.entries, self, lambda index: index.data(Qt.UserRole) if isinstance(index.data(Qt.UserRole), int) else None)
         from .qt_list_menu import install_review_menu
@@ -644,8 +647,10 @@ class Workspace(QMainWindow):
         layout.addWidget(self.entries,1)
         from .qt_common import EmptyState
         self.empty_note = EmptyState(self.entries, "", "entries.empty")  # centred inside the list itself
-        for sequence, step in (("Alt+Left", -1), ("Alt+Right", 1)):
-            QShortcut(QKeySequence(sequence), self, activated=lambda step=step: self._step_day(step))
+        self._day_step_shortcuts = {}
+        for identifier, step in ((shortcuts.DAY_PREV, -1), (shortcuts.DAY_NEXT, 1)):
+            self._day_step_shortcuts[identifier] = QShortcut(
+                QKeySequence(self.shortcut_key(identifier)), self, activated=lambda step=step: self._step_day(step))
         self._day_escape = QShortcut(QKeySequence("Esc"), self, activated=lambda: self.navigate("달력"))
         self._day_escape.setEnabled(False)
         from .qt_review_actions import ReviewActions
@@ -1207,14 +1212,27 @@ class Workspace(QMainWindow):
         weeks = Calendar().monthdatescalendar(self.view_month.year, self.view_month.month)
         return weeks[0][0], weeks[-1][-1]
 
+    def shortcut_key(self, identifier):
+        """The key now in force for a shortcut of the registry (settings › 일반 › 단축키)."""
+        return shortcuts.key_of(self.store, identifier)
+
+    def _apply_shortcuts(self):
+        """Follow a changed 단축키 setting: tab, settings and day-step keys (the tooltips follow in refresh)."""
+        self.navbar.apply_keys(self.shortcut_key)
+        for identifier, shortcut in self._day_step_shortcuts.items():
+            key = QKeySequence(self.shortcut_key(identifier))
+            if shortcut.key() != key:
+                shortcut.setKey(key)
+
     def _sync_period_tooltips(self, daily, weekly):
         """Action + the keyboard shortcut that really exists for it (accessible names stay the plain action).
 
-        일자별 업무: Alt+Left/Right (a window shortcut). Calendar views: PageUp/PageDown (month) and Home (today) work
-        while a calendar day cell has focus; the weekly view has no key that steps a week. 오늘 on the day list has none.
+        일자별 업무: the day-step keys of the registry (a window shortcut). Calendar views: PageUp/PageDown (month) and Home
+        (today) work while a calendar day cell has focus; the weekly view has no key that steps a week. 오늘 on the day list has none.
         """
         if daily:
-            tips = ("이전 날 (Alt+←)", "다음 날 (Alt+→)", "오늘로 이동")
+            tips = (f"이전 날 ({shortcuts.display(self.shortcut_key(shortcuts.DAY_PREV))})",
+                    f"다음 날 ({shortcuts.display(self.shortcut_key(shortcuts.DAY_NEXT))})", "오늘로 이동")
         elif weekly:
             tips = ("이전 주", "다음 주", "오늘로 이동 (달력 날짜에서 Home)")
         else:
@@ -1459,6 +1477,7 @@ class Workspace(QMainWindow):
         for control, name in ((self.prev, "이전 날" if daily else "이전 주" if weekly else "이전 달"),
                               (self.nxt, "다음 날" if daily else "다음 주" if weekly else "다음 달")):
             control.setAccessibleName(name)
+        self._apply_shortcuts()
         self._sync_period_tooltips(daily, weekly)
         if weekly:
             monday = self.week_anchor - timedelta(days=self.week_anchor.weekday())
@@ -1524,17 +1543,29 @@ class Workspace(QMainWindow):
                     self.add_row(self.entries, event["title"] + "\n" + note, "academic/" + event["start"])
                 self.empty_note.setText("이 날 할 일이 없습니다")
             elif self.section == "브리핑":
-                from .briefing import briefing_groups
-
                 from .academic_calendar import shown
+                from .briefing import briefing_plan
+
                 academic_today = shown(self._academic, self._academic_display, "briefing")
                 chosen = self.category.currentData()
                 active = [t for t in active if not chosen or t["category"] == chosen]  # the 구분 box is shown here too
-                for heading, rows in briefing_groups(active, {k: v for k, v in overdue.items() if k in {t["id"] for t in active}},
-                                                     today(), academic_today, term=term):
-                    self.add_heading(self.entries, f"{heading} {len(rows)}건")
-                    for ident, title, note in rows:
-                        self.add_row(self.entries, title+"\n"+note, ident)
+                recommended = {ident for kind, _, ident in self._dates_all.get(today().isoformat(), ())
+                               if kind in ("권장 착수", "습관 착수") and isinstance(ident, int)}
+                lines = briefing_plan(active, {k: v for k, v in overdue.items() if k in {t["id"] for t in active}},
+                                      today(), academic_today, term=term, recommended=recommended,
+                                      review_kinds=[row["kind"] for row in self.review_items], pending=pending_count,
+                                      ai_changes=self._recent_ai_changes(), opened=frozenset(self._briefing_open))
+                for line in lines:
+                    if line[0] == "row":
+                        self.add_row(self.entries, line[2] + "\n" + line[3], line[1])
+                    elif line[0] == "heading":
+                        _, key, text, collapsed = line
+                        if collapsed is None:
+                            self.add_heading(self.entries, text)
+                        else:  # a folding section: click or Enter opens and closes it
+                            self.add_heading(self.entries, text + (" · 눌러서 펼치기" if collapsed else " · 눌러서 접기"), toggle="briefing/toggle/" + key)
+                    else:
+                        self.add_heading(self.entries, line[-1], {"summary": "summary", "sub": "sub", "note": "note"}[line[0]])
                 self.empty_note.setText("오늘 확인할 일이 없습니다")
             else:
                 if self.section == "확인함":
@@ -1696,13 +1727,52 @@ class Workspace(QMainWindow):
         self.review_actions.set_status(message)
 
     @staticmethod
-    def add_heading(widget, text):
+    def add_heading(widget, text, kind=True, toggle=None):
+        """A heading line; ``toggle`` (an id) makes it selectable so that Enter or a click can fold the section below."""
         from .qt_work_list import HEADING_ROLE
 
         item = QListWidgetItem(text)
-        item.setData(HEADING_ROLE, True)
-        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        item.setData(HEADING_ROLE, kind)
+        flags = Qt.ItemFlag.ItemIsEnabled
+        if toggle is not None:
+            item.setData(Qt.ItemDataRole.UserRole, toggle)
+            flags |= Qt.ItemFlag.ItemIsSelectable
+        item.setFlags(flags)
         widget.addItem(item)
+
+    def _recent_ai_changes(self):
+        """[(task id or None, title, note)] the AI app changed in the last week and that can still be undone, newest first."""
+        from .briefing import AI_CHANGE_DAYS
+        from .command_store import CommandService
+
+        existing = {task["id"] for task in self.store.tasks()}
+        first = today() - timedelta(days=AI_CHANGE_DAYS)
+        rows = []
+        for item in CommandService(self.store).task_change_history(limit=300):
+            if item.get("actor") != "agent" or item["closed"]:
+                continue
+            try:
+                moment = datetime.fromisoformat(item["at_utc"]).astimezone(KST)
+            except ValueError:
+                continue
+            if moment.date() >= first:
+                rows.append((item["task_id"] if item["task_id"] in existing else None, item["title"],
+                             f"{item['event']} · {moment.month}/{moment.day} {moment:%H:%M}"))
+        return rows
+
+    def _toggle_briefing_section(self, key):
+        self._briefing_open.symmetric_difference_update({key})
+        self.refresh()
+        ident = "briefing/toggle/" + key
+        for index in range(self.entries.count()):
+            if self.entries.item(index).data(Qt.ItemDataRole.UserRole) == ident:
+                self.entries.setCurrentRow(index)
+                break
+
+    def _entry_clicked(self, item):
+        ident = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(ident, str) and ident.startswith("briefing/toggle/"):
+            self._toggle_briefing_section(ident.rsplit("/", 1)[1])
 
     @staticmethod
     def add_row(widget, title, identifier):
@@ -1939,7 +2009,17 @@ class Workspace(QMainWindow):
         ident = item.data(Qt.UserRole)
         if ident is None:
             return
-        if isinstance(ident,str) and ident.startswith("review/"):
+        if isinstance(ident, str) and ident.startswith("briefing/toggle/"):
+            self._toggle_briefing_section(ident.rsplit("/", 1)[1])
+        elif isinstance(ident, str) and ident.startswith("go/"):
+            self.navigate(ident.split("/", 1)[1])
+        elif isinstance(ident, str) and ident.startswith("filter/"):  # a 구분 row of the workload table: filter by it
+            index = self.category.findData(ident.split("/", 1)[1])
+            if index >= 0:
+                self.category.setCurrentIndex(index)
+        elif isinstance(ident, str) and ident.startswith("note/"):
+            return
+        elif isinstance(ident,str) and ident.startswith("review/"):
             review = self.review_items[int(ident.split("/")[1])]
             kind = review["kind"]
             if kind == "workspace_reset":

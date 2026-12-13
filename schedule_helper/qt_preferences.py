@@ -20,7 +20,7 @@ from typing import Any
 from PySide6.QtCore import QDate, QRectF, QSize, QTime, QTimer, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout, QKeySequenceEdit, QLabel,
+    QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QKeySequenceEdit, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QTimeEdit, QToolButton, QVBoxLayout,
     QWidget,
 )
@@ -40,7 +40,7 @@ from .overlay_placement import (ANCHOR_LABELS, EDGE_REST_EFFECTS, EDGE_REST_LABE
 from .qt_common import select_theme, set_shown
 from .qt_monitor_map import MonitorMap
 from .qt_settings_nav import confirm_reset
-from . import theme
+from . import shortcuts, theme
 from .settings_changes import SettingsChangeLog
 
 
@@ -680,6 +680,10 @@ class PreferencesPanel(QWidget):
             ("overlay_quick_hotkey", "빠른 입력 단축키", None, hotkey_text(current_overlay.quick_hotkey),
              hotkey_text(DEFAULT_QUICK_HOTKEY)),
         ]
+        for item in shortcuts.CONFIGURABLE:
+            if not item.storage:
+                rows.append((shortcuts.SETTING_PREFIX + item.id, f"단축키 · {item.label}", None,
+                             shortcuts.display(shortcuts.key_of(store, item.id)), shortcuts.display(item.default)))
         rows.append((theme.SETTING_THEME, "색 테마", theme.default_theme(), theme.LABELS[self._look_value(theme.SETTING_THEME)],
                      theme.LABELS[theme.default_theme()]))
         rows.append((theme.SETTING_MODE, "화면 모드", "light", theme.MODE_LABELS[self._look_value(theme.SETTING_MODE)],
@@ -1058,7 +1062,8 @@ class PreferencesPanel(QWidget):
 
         startup.toggled.connect(commit_login)
         system_form.addRow("PC 시작", startup_holder)
-        system_form.addRow("패널 숨김 단축키", self._with_error("hotkey", _line(self._shortcut), self._shortcut))
+        hide_row = _line(self._shortcut)  # these rows are shown in the 단축키 group (_shortcut_settings)
+        hide_error = self._error_line("hotkey", self._shortcut)
         self._bind("hotkey", lambda: OverlaySettings.read(store).hotkey,
                    lambda value: self._shortcut.setKeySequence(QKeySequence(hotkey_text(value))))
         self._shortcut.editingFinished.connect(self._commit_hotkey)
@@ -1069,7 +1074,6 @@ class PreferencesPanel(QWidget):
         self._hide_warning.setTextFormat(Qt.TextFormat.PlainText)
         self._hide_warning.setAccessibleName("단축키 경고")
         self._hide_warning.hide()
-        system_form.addRow("", self._hide_warning)
         self._rule_warning = QLabel()
         self._rule_warning.setObjectName("prefs.warn.hotkeyRule")
         self._rule_warning.setProperty("fieldError", True)
@@ -1077,12 +1081,12 @@ class PreferencesPanel(QWidget):
         self._rule_warning.setTextFormat(Qt.TextFormat.PlainText)
         self._rule_warning.setAccessibleName("단축키 규칙 경고")
         self._rule_warning.hide()
-        system_form.addRow("", self._rule_warning)
         self._bind("hideHotkeyWarning", self._hide_hotkey_warning, lambda text: (self._hide_warning.setText(text),
                                                                                   self._hide_warning.setVisible(bool(text))))
         self._bind("hotkeyRule", self._hotkey_rule_warning, lambda text: (self._rule_warning.setText(text),
                                                                            self._rule_warning.setVisible(bool(text))))
-        quick_row = self._with_error("quickHotkey", _line(self._quick_shortcut), self._quick_shortcut)
+        quick_row = _line(self._quick_shortcut)
+        quick_error = self._error_line("quickHotkey", self._quick_shortcut)
         self._quick_warning = QLabel("다른 프로그램이 사용 중이라 업무 비서 창 안에서만 동작합니다. 다른 키로 바꿔 보세요.")
         self._quick_warning.setObjectName("prefs.warn.quickHotkey")
         self._quick_warning.setProperty("fieldError", True)
@@ -1090,14 +1094,153 @@ class PreferencesPanel(QWidget):
         self._quick_warning.setTextFormat(Qt.TextFormat.PlainText)
         self._quick_warning.setAccessibleName("단축키 경고")
         self._quick_warning.hide()
-        quick_row.layout().addWidget(self._quick_warning)
-        system_form.addRow("빠른 입력 단축키", quick_row)
         self._bind("quickHotkey", lambda: OverlaySettings.read(store).quick_hotkey,
                    lambda value: self._quick_shortcut.setKeySequence(QKeySequence(hotkey_text(value))))
         self._bind("quickHotkeyWarning", lambda: self._quick_hotkey_failed(),
                    lambda failed: self._quick_warning.setVisible(bool(failed)))
         self._quick_shortcut.editingFinished.connect(self._commit_quick_hotkey)
         layout.addWidget(system)
+        self._shortcut_settings(layout, (hide_row, hide_error, self._hide_warning, self._rule_warning),
+                                (quick_row, quick_error, self._quick_warning))
+
+    # -- 단축키 ---------------------------------------------------------------------------------------------
+    def _shortcut_settings(self, layout, hide_rows: tuple, quick_rows: tuple) -> None:
+        """The 단축키 card: every shortcut of the registry; the changeable ones take a new key, the rest are read-only."""
+        store = self.store
+        group = QGroupBox("단축키")
+        group.setObjectName("prefs.shortcuts")
+        grid = QGridLayout(group)
+        grid.setContentsMargins(9, 7, 9, 7)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(4)
+        grid.setColumnStretch(3, 1)
+        self._shortcut_edits: dict[str, QKeySequenceEdit] = {}
+        row = 0
+
+        def span(widget):
+            nonlocal row
+            grid.addWidget(widget, row, 0, 1, 4)
+            row += 1
+
+        intro = QLabel("키 칸을 누른 뒤 새 키를 누르면 바로 저장되고, 설정 변경 기록에서 되돌릴 수 있습니다. "
+                       "같은 키를 이미 쓰는 동작이 있으면 저장하지 않고 알려 드립니다.")
+        intro.setObjectName("presetHint")
+        intro.setWordWrap(True)
+        span(intro)
+
+        def title(text):
+            label = QLabel(text)
+            label.setObjectName("presetTitle")
+            span(label)
+
+        def add(item, field, default_button):
+            nonlocal row
+            caption = QLabel(item.label)
+            caption.setWordWrap(True)
+            caption.setMinimumWidth(190)
+            where = QLabel(item.where)
+            where.setObjectName("presetHint")
+            grid.addWidget(caption, row, 0)
+            grid.addWidget(field, row, 1)
+            if default_button is not None:
+                grid.addWidget(default_button, row, 2)
+            grid.addWidget(where, row, 3)
+            row += 1
+
+        def default_button(item, apply):
+            button = _button("기본값", apply, f"prefs.shortcutDefault.{item.id}")
+            button.setAccessibleName(f"{item.label} 기본값으로")
+            return button
+
+        title("바꿀 수 있는 단축키")
+        hide, quick = shortcuts.BY_ID[shortcuts.HIDE_PANEL], shortcuts.BY_ID[shortcuts.QUICK_INPUT]
+        for item, (holder, *notes), edit, commit in ((hide, hide_rows, self._shortcut, self._commit_hotkey),
+                                                     (quick, quick_rows, self._quick_shortcut, self._commit_quick_hotkey)):
+            def restore(_checked=False, edit=edit, commit=commit, item=item):  # clicked passes its checked flag first
+                edit.setKeySequence(QKeySequence(item.default))
+                commit()
+
+            button = default_button(item, restore)
+            self._bind(f"shortcutDefault.{item.id}", lambda item=item: shortcuts.key_of(store, item.id),
+                       lambda key, item=item, button=button: button.setEnabled(key != shortcuts.normalize(item.default)))
+            add(item, holder, button)
+            for note in notes:  # the error and the warnings of the global keys sit under the row, across the card
+                span(note)
+        for item in shortcuts.CONFIGURABLE:
+            if item.storage:
+                continue
+            edit = QKeySequenceEdit()
+            edit.setObjectName(f"prefs.shortcut.{item.id}")
+            edit.setMaximumSequenceLength(1)
+            edit.setAccessibleName(f"{item.label} 단축키")
+            self._shortcut_edits[item.id] = edit
+            field = f"shortcut.{item.id}"
+            button = default_button(item, lambda _checked=False, item=item: self._set_shortcut(item.id, item.default))
+            self._bind(field, lambda item=item: shortcuts.key_of(store, item.id),
+                       lambda key, edit=edit, item=item, button=button: (
+                           edit.setKeySequence(QKeySequence(key)), button.setEnabled(key != shortcuts.normalize(item.default))))
+            edit.editingFinished.connect(lambda item=item: self._commit_shortcut(item.id))
+            add(item, _line(edit), button)
+            span(self._error_line(field, edit))
+        span(_line(_button("모든 단축키 기본값으로", self.reset_shortcuts, "prefs.shortcutsReset")))
+        title("고정 단축키 (바꿀 수 없음)")
+        for item in shortcuts.ENTRIES:
+            if item.configurable:
+                continue
+            key = QLabel(item.default)
+            key.setObjectName(f"prefs.shortcutFixed.{item.id}")
+            key.setAccessibleName(f"{item.label}: {item.default}")
+            key.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            add(item, key, None)
+        layout.addWidget(group)
+
+    def _commit_shortcut(self, identifier: str) -> None:
+        if self._syncing:
+            return
+        edit = self._shortcut_edits[identifier]
+        self._set_shortcut(identifier, edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText))
+
+    def _set_shortcut(self, identifier: str, key: str) -> None:
+        """Save one window or screen shortcut (the default key is stored as nothing); a refused key stays shown with the reason."""
+        item, field = shortcuts.BY_ID[identifier], f"shortcut.{identifier}"
+        key = shortcuts.normalize(key)
+        if key == shortcuts.key_of(self.store, identifier):
+            self._clear_error(field)
+            self._bindings[field](True)
+            return
+        reason = shortcuts.problem(identifier, key, shortcuts.all_keys(self.store))
+        if reason:
+            self._shortcut_edits[identifier].setKeySequence(QKeySequence(key))
+            self._fail(field, reason)
+            return
+        self._commit(field, f"단축키 · {item.label}",
+                     {shortcuts.SETTING_PREFIX + identifier: None if key == shortcuts.normalize(item.default) else key})
+
+    def _global_conflict(self, identifier: str, text: str) -> str | None:
+        other = shortcuts.conflict(identifier, text, shortcuts.all_keys(self.store))
+        if other is None:
+            return None
+        return f"{shortcuts.display(text)}은(는) ‘{other.label}’({other.where})에서 이미 씁니다. 다른 키를 입력하세요."
+
+    def reset_shortcuts(self) -> bool:
+        """Every shortcut back to its default as one undoable change (the two global keys included)."""
+        values: dict[str, Any] = {}
+        for item in shortcuts.CONFIGURABLE:
+            if shortcuts.key_of(self.store, item.id) == shortcuts.normalize(item.default):
+                continue
+            if item.storage:
+                values[item.storage] = str(DEFAULT_HOTKEY if item.id == shortcuts.HIDE_PANEL else DEFAULT_QUICK_HOTKEY)
+            else:
+                values[shortcuts.SETTING_PREFIX + item.id] = None
+        if not values:
+            self.log.tell("general", "단축키는 이미 기본값입니다.")
+            return False
+        if not self._commit("shortcuts", "단축키 모두 기본값으로", values, log_key="shortcuts.reset"):
+            return False
+        for item in shortcuts.CONFIGURABLE:
+            self._clear_error("hotkey" if item.id == shortcuts.HIDE_PANEL else "quickHotkey" if item.storage
+                              else f"shortcut.{item.id}")
+        return True
 
     def _hide_hotkey_warning(self) -> str:
         live = self._overlay() if self._overlay else None
@@ -1131,6 +1274,9 @@ class PreferencesPanel(QWidget):
         if hotkey == OverlaySettings.read(self.store).hotkey:
             self._clear_error("hotkey")
             return
+        if reason := self._global_conflict(shortcuts.HIDE_PANEL, hotkey_text(hotkey)):
+            self._fail("hotkey", reason)
+            return
         self._commit("hotkey", "패널 숨김 단축키", {_OVERLAY_FIELDS["hotkey"]: str(hotkey)})
 
     def _commit_quick_hotkey(self) -> None:
@@ -1144,6 +1290,9 @@ class PreferencesPanel(QWidget):
             return
         if hotkey == OverlaySettings.read(self.store).quick_hotkey:
             self._clear_error("quickHotkey")
+            return
+        if reason := self._global_conflict(shortcuts.QUICK_INPUT, hotkey_text(hotkey)):
+            self._fail("quickHotkey", reason)
             return
         self._commit("quickHotkey", "빠른 입력 단축키", {_OVERLAY_FIELDS["quick_hotkey"]: str(hotkey)})
 

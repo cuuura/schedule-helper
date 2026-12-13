@@ -107,21 +107,23 @@ class BriefingTests(QtBase):
         window = self.workspace()
         window.navigate("브리핑")
         items = self.rows(window)
-        headings = [i.text().split("\n")[0] for i in items if i.data(Qt.UserRole) is None]
-        order = ["마감 초과", "오늘 마감", "오늘 재확인", "학사 일정", "이번 주"]
-        self.assertEqual([next(o for o in order if h.startswith(o)) for h in headings[:5]], order)
+        sections = ("마감 초과", "오늘 할 일", "확인함", "이번 주")  # the 브리핑 order (summary line first)
+        headings = [i.text() for i in items if i.data(Qt.UserRole) is None and i.text().startswith(sections)
+                    and " · " not in i.text()]  # not the summary line
+        self.assertEqual([next(o for o in sections if h.startswith(o)) for h in headings], list(sections))
         group, seen = None, {}
         for item in items:
             if item.data(Qt.UserRole) is None:
-                group = item.text().split("\n")[0]
+                group = item.text() if item.text().startswith(sections) and " · " not in item.text() else group
             else:
                 seen[item.data(Qt.UserRole)] = (group, self.row_text(item))
         self.assertTrue(seen[over][0].startswith("마감 초과"))
         self.assertTrue(seen[timed_over][0].startswith("마감 초과"))
         self.assertIn("마감 초과", seen[timed_over][1])
         self.assertIn("09:00", seen[timed_over][1])
-        self.assertTrue(seen[today][0].startswith("오늘 마감"))
-        self.assertTrue(seen[waiting][0].startswith("오늘 재확인"))
+        self.assertTrue(seen[today][0].startswith("오늘 할 일"))
+        self.assertTrue(seen[waiting][0].startswith("오늘 할 일"))
+        self.assertIn("재확인 10:00", seen[waiting][1])
         self.assertTrue(seen[week][0].startswith("이번 주"))
         self.assertTrue(seen[period][0].startswith("이번 주"))
         self.assertIn("기간", seen[period][1])

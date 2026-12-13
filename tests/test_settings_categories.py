@@ -189,9 +189,12 @@ class SettingsCategoryTests(unittest.TestCase):
                 found = [w for w in window.settings_page.findChildren(QWidget) if w.accessibleName() == name]
                 self.assertGreaterEqual(len(found), 1, name)
                 self.assertTrue(all(self.in_page(window, w, key) for w in found), f"{name} belongs to {key}")
-        # Each hotkey editor (panel hide, quick input) exists exactly once (the old duplicate display is gone).
-        self.assertEqual(sorted(w.objectName() for w in window.findChildren(QKeySequenceEdit)),
-                         ["prefs.hotkey", "prefs.quickHotkey"])
+        # Each hotkey editor (panel hide, quick input) exists exactly once (the old duplicate display is gone); the other
+        # editors are the 단축키 card's window shortcuts (one per changeable registry entry).
+        names = sorted(w.objectName() for w in window.findChildren(QKeySequenceEdit))
+        self.assertEqual(names.count("prefs.hotkey"), 1)
+        self.assertEqual(names.count("prefs.quickHotkey"), 1)
+        self.assertTrue(all(name.startswith("prefs.shortcut.") for name in names if "otkey" not in name), names)
         # Three presets with their effect text are the first card of 일반 (no "AI가 바꿀 때" any more).
         presets = {radio.property("presetKey") for radio in window.findChildren(QAbstractButton, "preferenceOption")}
         self.assertEqual(presets, {"notificationMode", "panelPlacement", "panelEdgeRest", "panelContent"})
@@ -227,11 +230,11 @@ class SettingsCategoryTests(unittest.TestCase):
         self.assertIn("조용한 시간 22:00–07:00", self.find(window, "prefs.section.notify").findChild(
             QLabel, "presetHint").text())
 
-    def test_hotkey_edit_lives_in_the_work_card_and_applies_the_panel_hotkey_only(self):
+    def test_hotkey_edit_lives_in_the_shortcut_card_and_applies_the_panel_hotkey_only(self):
         from schedule_helper.overlay_placement import OverlaySettings
 
         window = self.open_window()
-        editor = self.find(window, "settingsPage.general").findChild(QKeySequenceEdit)
+        editor = self.find(window, "prefs.hotkey", QKeySequenceEdit)
         self.assertTrue(editor.isVisible())
         work_end = next(w for w in window.findChildren(QLineEdit) if w.accessibleName() == "근무 종료 시각")
         def card(widget):
@@ -240,7 +243,8 @@ class SettingsCategoryTests(unittest.TestCase):
             return widget
 
         self.assertIsNotNone(card(editor))
-        self.assertIs(card(editor), card(work_end))
+        self.assertEqual(card(editor).objectName(), "prefs.shortcuts")  # moved from 근무와 시작 into the 단축키 card
+        self.assertIsNot(card(editor), card(work_end))
         before = OverlaySettings.read(self.store)
         from PySide6.QtGui import QKeySequence
         editor.setKeySequence(QKeySequence("Ctrl+Alt+J"))
