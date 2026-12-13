@@ -230,8 +230,9 @@ class QuickInputOpenTests(unittest.TestCase):
         dialog.typed.clear()
         self.clipboard.setText(MULTILINE)
         QTest.keyClick(dialog.typed, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
-        self.assertEqual(dialog.typed.text(), "")
-        self.assertIsNotNone(dialog.source_id)
+        self.assertEqual(dialog.typed.text(), MULTILINE)  # the composer is multi-line: the text stays in the text area
+        self.assertIsNone(dialog.source_id)
+        dialog.store_in_inbox()
         self.assertEqual(self.store.source(dialog.source_id)["input"], MULTILINE)
         dialog.reject()
 

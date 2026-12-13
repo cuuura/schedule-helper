@@ -8,15 +8,18 @@ from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QTimer, Qt, S
 from PySide6.QtGui import QKeySequence, QShortcut, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
-    QFrame, QLabel, QLineEdit, QMessageBox, QScrollArea, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
+    QFrame, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from . import theme
 from .attachments import describe_files
 from .desktop_store import MAX_MEMO, MAX_SOURCE_TEXT, _bounded
+from .qt_ai_request import composed_prompt, find_agent_guide_opener, item_prompt, request_ai, target_label
 from .qt_common import button, fit_window_to_screen, heading, manual_fields
 
 INBOX_HINT = 'AI 앱에서 "업무 비서 입력함 정리해줘"라고 말하거나, 바로 등록하려면 직접 등록을 누르세요.'
+SHORTCUT_HINT = "Enter AI에게 보내기  ·  Ctrl+Enter 입력함에 보관  ·  Shift+Enter 줄바꿈"
+SAVE_FIRST_NOTE = "캡처와 글은 먼저 이 PC의 입력함에 저장하고, AI 창에는 입력함 번호만 미리 써서 보냅니다. 이미지는 링크로 보낼 수 없기 때문입니다."
 STORED_MESSAGE = "입력함에 보관했습니다. AI 앱에서 \"업무 비서 입력함 정리해줘\"라고 말하면 정리해 등록합니다."
 # A source in one of these states is shown like a pending one: nothing is analysed inside the app any more.
 OPEN_STATES = ("pending", "ready", "analysing", "failed")
@@ -37,8 +40,14 @@ QLabel#quickNotice {color:@ink_muted@;padding:3px 0;}
 QTextBrowser#quickOriginal {background:@surface_alt@;border:1px solid @line@;border-radius:8px;padding:5px;}
 QScrollArea#quickImages {background:transparent;border:0;}
 QWidget#quickImageStrip {background:@surface@;}
-QLabel#quickThumb {background:@surface_hover@;border:1px solid @line@;border-radius:6px;}
+QLabel#quickThumb {background:@surface_hover@;border:1px solid @line@;border-radius:4px;}
+QFrame#quickChip {background:@surface_alt@;border:1px solid @line@;border-radius:8px;}
+QPushButton[chipX="true"] {border:0;background:transparent;padding:0 6px;min-width:18px;}
+QFrame#quickDetails {background:transparent;}
+QLabel#quickTarget {color:@ink_muted@;}
 """
+
+SENT_CLOSE_MS = 2000  # how long the window stays after the request was written into the AI app
 
 
 class _SourceLineEdit(QLineEdit):
@@ -57,6 +66,68 @@ class _SourceLineEdit(QLineEdit):
             else:
                 super().keyPressEvent(event)
             # Enter in the field owns the action and cannot activate a second button.
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class _ComposerEdit(QPlainTextEdit):
+    """One multi-line text area with a QLineEdit-like surface (text/setText/insert/setMaxLength) for code written for the old line.
+
+    Enter sends, Ctrl+Enter keeps in the inbox, Shift+Enter is a newline; Enter during Korean IME composition only commits it.
+    """
+    send_requested = Signal()
+    store_requested = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.composing = False
+        self.max_length = 0
+        self.setTabChangesFocus(True)
+        self.textChanged.connect(self._limit)
+
+    def text(self):
+        return self.toPlainText()
+
+    def setText(self, value):
+        self.setPlainText(value)
+
+    def insert(self, value):
+        self.insertPlainText(value)
+
+    def setMaxLength(self, value):
+        self.max_length = value
+
+    def maxLength(self):
+        return self.max_length
+
+    def _limit(self):
+        text = self.toPlainText()
+        if self.max_length and len(text) > self.max_length:
+            position = self.textCursor().position()
+            self.blockSignals(True)
+            self.setPlainText(text[:self.max_length])
+            self.blockSignals(False)
+            cursor = self.textCursor()
+            cursor.setPosition(min(position, self.max_length))
+            self.setTextCursor(cursor)
+
+    def inputMethodEvent(self, event):
+        self.composing = bool(event.preeditString())
+        super().inputMethodEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            modifiers = event.modifiers()
+            if self.composing:
+                QApplication.inputMethod().commit()
+            elif modifiers & Qt.KeyboardModifier.ShiftModifier:
+                super().keyPressEvent(event)
+                return
+            elif modifiers & Qt.KeyboardModifier.ControlModifier:
+                self.store_requested.emit()
+            else:
+                self.send_requested.emit()
             event.accept()
             return
         super().keyPressEvent(event)
@@ -102,12 +173,13 @@ class QuickInput(QDialog):
         header.addWidget(self.title_label, 1)
         layout.addLayout(header)
 
+        # --- the composer card: chips, one text area, add-file, target AI, send
         source_card = QFrame()
         source_card.setObjectName("quickSource")
         self._source_card = source_card
-        source = self.source_layout = QVBoxLayout(source_card)
-        source.setContentsMargins(15, 12, 15, 13)
-        source.setSpacing(8)
+        card = QVBoxLayout(source_card)
+        card.setContentsMargins(15, 12, 15, 12)
+        card.setSpacing(8)
         self._live = None  # whether the source was still open when this window first showed it
         self._stale = QFrame()
         self._stale.setObjectName("quick.staleNotice")
@@ -126,13 +198,72 @@ class QuickInput(QDialog):
         stale_row.addWidget(self.stale_restore)
         stale_row.addWidget(self.stale_close)
         self._stale.hide()
-        source.addWidget(self._stale)
-        toolbar = self.source_toolbar = QHBoxLayout()
+        card.addWidget(self._stale)
         self.setAcceptDrops(True)
+        self.previews = QScrollArea()
+        self.previews.setObjectName("quickImages")
+        self.previews.setAccessibleName("원본 캡처 목록")
+        self.previews.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.previews.setWidgetResizable(True)
+        self.previews.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.previews.setFixedHeight(54)
+        thumbnails = QWidget()
+        thumbnails.setObjectName("quickImageStrip")
+        self.preview = QHBoxLayout(thumbnails)
+        self.preview.setContentsMargins(0, 0, 0, 0)
+        self.preview.setSpacing(8)
+        self.preview.setAlignment(Qt.AlignLeft)
+        self.previews.setWidget(thumbnails)
+        card.addWidget(self.previews)
+        self.typed = _ComposerEdit()
+        self.typed.setObjectName("quick.originalInput")
+        self.typed.setMaxLength(MAX_SOURCE_TEXT)
+        self.typed.setPlaceholderText("할 일이나 공문 내용을 입력하세요. 캡처는 Ctrl+V로 붙여넣습니다.")
+        self.typed.setAccessibleName("직접 입력할 원문")
+        self.typed.setMinimumHeight(150)
+        self.typed.installEventFilter(self)
+        self.typed.viewport().installEventFilter(self)
+        self.typed.send_requested.connect(self.submit_typed)
+        self.typed.store_requested.connect(self.store_in_inbox)
+        self.typed.textChanged.connect(self.typed_changed)
+        card.addWidget(self.typed, 1)
+        composer_row = QHBoxLayout()
+        self.attach_button = button("＋ 파일 추가", self.attach)
+        self.attach_button.setObjectName("quick.attach")
+        composer_row.addWidget(self.attach_button)
+        composer_row.addStretch()
+        self.target_label = QLabel()
+        self.target_label.setObjectName("quickTarget")
+        self.target_label.setAccessibleName("보낼 AI")
+        composer_row.addWidget(self.target_label)
+        self.send_button = button("AI에게 보내기", self.send_to_ai, True)
+        self.send_button.setObjectName("quick.send")
+        composer_row.addWidget(self.send_button)
+        card.addLayout(composer_row)
+        layout.addWidget(source_card, 1)
+        self.save_note = QLabel(SAVE_FIRST_NOTE)
+        self.save_note.setObjectName("quickNotice")
+        self.save_note.setWordWrap(True)
+        layout.addWidget(self.save_note)
+        self.hint = QLabel(SHORTCUT_HINT)
+        self.hint.setObjectName("quickNotice")
+        self.hint.setWordWrap(True)
+        layout.addWidget(self.hint)
+
+        # --- 자세히: source facts the inbox needs (origin, document identity, files, memo, original preview, voice)
+        self.details_button = button("자세히", self.toggle_details)
+        self.details_button.setObjectName("quick.details")
+        self.details_button.setCheckable(True)
+        self.details_button.setAccessibleName("자세히 (원본 정보, 첨부 목록, 메모)")
+        layout.addWidget(self.details_button, alignment=Qt.AlignLeft)
+        self.details = QFrame()
+        self.details.setObjectName("quickDetails")
+        source = self.source_layout = QVBoxLayout(self.details)
+        source.setContentsMargins(0, 0, 0, 0)
+        source.setSpacing(8)
+        toolbar = self.source_toolbar = QHBoxLayout()
         self.paste_button = button("붙여넣기", self.paste)
-        self.attach_button = button("파일 추가", self.attach)
         toolbar.addWidget(self.paste_button)
-        toolbar.addWidget(self.attach_button)
         toolbar.addStretch()
         self.inspect_button = button("원본·공문 정보", self.inspect)
         self.dismiss_button = button("처리 제외", self.dismiss)
@@ -158,31 +289,6 @@ class QuickInput(QDialog):
         self.thumb_remove_buttons = []
         self.work_groups_button = button("업무 묶음 보기…", self.show_work_groups)
         source.addWidget(self.work_groups_button, alignment=Qt.AlignLeft)
-
-        self.previews = QScrollArea()
-        self.previews.setObjectName("quickImages")
-        self.previews.setAccessibleName("원본 캡처 목록")
-        self.previews.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.previews.setWidgetResizable(True)
-        self.previews.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.previews.setFixedHeight(112)
-        thumbnails = QWidget()
-        thumbnails.setObjectName("quickImageStrip")
-        self.preview = QHBoxLayout(thumbnails)
-        self.preview.setContentsMargins(0, 0, 0, 0)
-        self.preview.setSpacing(8)
-        self.preview.setAlignment(Qt.AlignLeft)
-        self.previews.setWidget(thumbnails)
-        source.addWidget(self.previews)
-        self.typed = _SourceLineEdit()
-        self.typed.setObjectName("quick.originalInput")
-        self.typed.setMaxLength(MAX_SOURCE_TEXT)
-        self.typed.setPlaceholderText("등록할 일정을 입력한 뒤 Enter (입력함에 보관)")
-        self.typed.setAccessibleName("직접 입력할 원문")
-        self.typed.installEventFilter(self)
-        self.typed.returnPressed.connect(self.submit_typed)
-        self.typed.textChanged.connect(self.typed_changed)
-        source.addWidget(self.typed)
         self.memo = _SourceLineEdit()
         self.memo.setPlaceholderText("이 자료에 덧붙일 메모")
         self.memo.setAccessibleName("자료 메모")
@@ -192,7 +298,6 @@ class QuickInput(QDialog):
         self.voice_controls = voice.controls(self.receive_voice, self.can_capture_voice, self) if voice is not None else None
         if self.voice_controls is not None:
             source.addWidget(self.voice_controls)
-        layout.addWidget(source_card)
 
         duplicate_row = QHBoxLayout()
         self.duplicate_notice = QLabel()
@@ -202,10 +307,10 @@ class QuickInput(QDialog):
         self.duplicate_link = button("기존 업무에 연결…", self.inspect)
         duplicate_row.addWidget(self.duplicate_notice, 1)
         duplicate_row.addWidget(self.duplicate_link)
-        layout.addLayout(duplicate_row)
+        source.addLayout(duplicate_row)
         self.content_label = QLabel()
         self.content_label.setObjectName("quickSection")
-        layout.addWidget(self.content_label)
+        source.addWidget(self.content_label)
         self.original = QTextBrowser()
         self.original.setObjectName("quickOriginal")
         self.original.setAccessibleName("보관할 원문")
@@ -213,9 +318,9 @@ class QuickInput(QDialog):
         self.original.setMinimumHeight(96)
         for target in (self.original, self.original.viewport(), self.previews, self.previews.viewport()):
             target.installEventFilter(self)
-        layout.addWidget(self.original, 1)
+        source.addWidget(self.original, 1)
         self.voice_correction = button("받아쓰기 교정…", self.edit_voice)
-        layout.addWidget(self.voice_correction, alignment=Qt.AlignLeft)
+        source.addWidget(self.voice_correction, alignment=Qt.AlignLeft)
         self.result_area = QWidget()
         result_layout = QVBoxLayout(self.result_area)
         result_layout.setContentsMargins(0, 0, 0, 0)
@@ -223,10 +328,17 @@ class QuickInput(QDialog):
         self.dropped_notice = self._source_label(result_layout, "quickNotice")
         self.dropped_notice.hide()
         result_layout.addStretch()
-        layout.addWidget(self.result_area, 1)
+        source.addWidget(self.result_area, 1)
         self._capture_space = QWidget()
         self._capture_space.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
-        layout.addWidget(self._capture_space, 1)
+        source.addWidget(self._capture_space, 1)
+        layout.addWidget(self.details, 0)
+        # An opened inbox item is the processing screen: its source facts start visible. A new input starts compact.
+        self._opened_with_source = source_id is not None
+        self.details_button.setChecked(self._opened_with_source)
+        self.details.setVisible(self._opened_with_source)
+        self.toggle_details()
+        self._sent = False
         footer = QWidget()
         footer.setObjectName("quickFooter")
         footer_layout = QVBoxLayout(footer)
@@ -238,14 +350,10 @@ class QuickInput(QDialog):
         self.message.setTextFormat(Qt.PlainText)
         self.message.setWordWrap(True)
         footer_layout.addWidget(self.message)
-        self.hint = QLabel(INBOX_HINT)
-        self.hint.setObjectName("quickNotice")
-        self.hint.setWordWrap(True)
-        footer_layout.addWidget(self.hint)
         actions = QHBoxLayout()
         self.manual = button("직접 등록…", self.manual_task)
         self.manual.setObjectName("quick.manual")
-        self.store_button = button("입력함에 보관", self.store_in_inbox, True)
+        self.store_button = button("입력함에 보관", self.store_in_inbox)
         self.store_button.setObjectName("quick.submit")
         actions.addWidget(self.manual)
         actions.addStretch()
@@ -259,9 +367,15 @@ class QuickInput(QDialog):
         self.memo.textChanged.connect(self.typed_changed)
         self.typed.textChanged.connect(self.typed_changed)
         self.reload()
-        needed = canvas.sizeHint().height() + footer.sizeHint().height() + 4  # an empty window opens without a scrollbar
-        if needed > self.height():
-            self.resize(self.width(), needed)
+        self._content, self._footer = content, footer
+        self._fit_height()
+
+    def _fit_height(self):
+        """Grow or shrink to the content (an empty window has neither a scrollbar nor a gap above the footer)."""
+        content = self._content.layout()
+        body = max(content.totalHeightForWidth(max(self.width(), 500)), content.sizeHint().height())
+        needed = body + self._footer.sizeHint().height() + 24
+        self.resize(self.width(), needed)
 
     @staticmethod
     def _source_label(layout, name):
@@ -272,8 +386,26 @@ class QuickInput(QDialog):
         layout.addWidget(label)
         return label
 
+    @staticmethod
+    def _chip():
+        chip = QFrame()
+        chip.setObjectName("quickChip")
+        row = QHBoxLayout(chip)
+        row.setContentsMargins(6, 3, 2, 3)
+        row.setSpacing(6)
+        return chip, row
+
+    def toggle_details(self, *_):
+        shown = self.details_button.isChecked()
+        self.details.setVisible(shown)
+        self.details_button.setText("자세히 닫기" if shown else "자세히")
+        if hasattr(self, "_content"):
+            self._fit_height()
+
     def typed_changed(self):
-        self.store_button.setEnabled(bool(self.source_id or self.typed.text().strip() or self.memo.text().strip()))
+        ready = bool(self.source_id or self.typed.text().strip() or self.memo.text().strip()) and not self._sent
+        self.store_button.setEnabled(ready)
+        self.send_button.setEnabled(ready)
 
     def commit_typed(self):
         text = self.typed.text().strip()
@@ -283,12 +415,30 @@ class QuickInput(QDialog):
         return not text
 
     def submit_typed(self):
-        if self.typed.composing or not self.typed.text().strip():
+        """Enter in the text area: save to the inbox first, then open the AI with a prompt that names the new item."""
+        if self.typed.composing:
             return
-        self.store_in_inbox()
+        self.send_to_ai()
 
-    def store_in_inbox(self):
+    def send_to_ai(self):
+        if self._sent or not self._store(close=False):
+            return False
+        ident = self.source_id
+        prompt = item_prompt(ident) if self._opened_with_source else composed_prompt(ident)
+        result = request_ai(self.store, prompt, open_guide=find_agent_guide_opener(self.parent() or self))
+        self._sent = True
+        for control in (self.typed, self.send_button, self.store_button, self.attach_button, self.memo, self.manual):
+            control.setEnabled(False)
+        self.message.setText(f"입력함 #{ident}에 저장했습니다. {result.message}")
+        if result.outcome == "opened":
+            QTimer.singleShot(SENT_CLOSE_MS, self, self.accept)
+        return True
+
+    def store_in_inbox(self, *_):
         """Keep what was typed, pasted or attached in the inbox for the AI app (or a later manual registration)."""
+        return self._store(close=True)
+
+    def _store(self, close):
         if self.sync_source_state():
             return False
         if self.typed.composing or self.memo.composing:
@@ -308,8 +458,9 @@ class QuickInput(QDialog):
             self.message.setText("보관할 내용이 없습니다. 글을 입력하거나 캡처·파일을 추가하세요.")
             return False
         self.updated.emit()
-        self.message.setText(STORED_MESSAGE)
-        self.accept()
+        if close:
+            self.message.setText(STORED_MESSAGE)
+            self.accept()
         return True
 
     def has_work(self):
@@ -350,6 +501,7 @@ class QuickInput(QDialog):
         if self.voice_controls is not None:
             self.voice_controls.setVisible(editable)
         self.typed.setVisible(editable)
+        self.target_label.setText("보낼 AI  " + target_label(self.store))
         preview_key = (self.source_id,record["revision"],len(record["images"])) if record else None
         if preview_key != self.last_preview:
             self.last_preview = preview_key
@@ -360,26 +512,40 @@ class QuickInput(QDialog):
             self.thumb_remove_buttons = []
             positions = record.get("image_positions", ()) if record else ()
             for idx, (_,data) in enumerate(record["images"] if record else (),1):
-                cell = QWidget()
-                cell_layout = QVBoxLayout(cell)
-                cell_layout.setContentsMargins(0, 0, 0, 0)
-                cell_layout.setSpacing(2)
+                chip, chip_layout = self._chip()
                 thumb = QLabel()
                 thumb.setObjectName("quickThumb")
-                thumb.setFixedSize(110, 66)
+                thumb.setFixedSize(40, 26)
                 thumb.setAlignment(Qt.AlignCenter)
                 pixmap = QPixmap()
                 if pixmap.loadFromData(data):
-                    thumb.setPixmap(pixmap.scaled(104, 60, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                    thumb.setPixmap(pixmap.scaled(38, 24, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                    size = f"  ({pixmap.width()}x{pixmap.height()})"
+                else:
+                    size = ""
                 thumb.setAccessibleName(f"원본 캡처 {idx}")
                 thumb.setToolTip(f"캡처 {idx} · 원본·공문 정보에서 확대")
-                cell_layout.addWidget(thumb)
-                remove = button("빼기", lambda _=False, position=positions[idx - 1]: self.remove_attachment("image", position))
+                chip_layout.addWidget(thumb)
+                chip_layout.addWidget(QLabel(f"캡처 {idx}{size}"))
+                remove = button("×", lambda _=False, position=positions[idx - 1]: self.remove_attachment("image", position))
+                remove.setProperty("chipX", True)
                 remove.setObjectName("quick.thumbRemove")
                 remove.setAccessibleName(f"캡처 {idx} 빼기")
                 self.thumb_remove_buttons.append(remove)
-                cell_layout.addWidget(remove)
-                self.preview.addWidget(cell)
+                chip_layout.addWidget(remove)
+                self.preview.addWidget(chip)
+            for entry in describe_files(record) if record else ():
+                if entry["kind"] != "document":
+                    continue
+                chip, chip_layout = self._chip()
+                chip_layout.addWidget(QLabel(entry["name"]))
+                remove = button("×", lambda _=False, position=entry["position"]: self.remove_attachment("document", position))
+                remove.setProperty("chipX", True)
+                remove.setObjectName("quick.chipRemove")
+                remove.setAccessibleName(f"{entry['name']} 빼기")
+                self.thumb_remove_buttons.append(remove)
+                chip_layout.addWidget(remove)
+                self.preview.addWidget(chip)
         self.previews.setVisible(self.preview.count() > 0)
         self.inspect_button.setEnabled(bool(record))
         self.dismiss_button.setEnabled(bool(record) and record["state"] in OPEN_STATES)
@@ -417,8 +583,8 @@ class QuickInput(QDialog):
 
     def sync_source_state(self):
         """True (and every action disabled) when this window's source was excluded, deleted or filed from somewhere else."""
-        controls = (self.manual, self.store_button, self.dismiss_button, self.inspect_button, self.paste_button,
-                    self.attach_button, self.typed, self.memo)
+        controls = (self.manual, self.store_button, self.send_button, self.dismiss_button, self.inspect_button,
+                    self.paste_button, self.attach_button, self.typed, self.memo)
         if not self.source_id:
             return False
         record = self.store.source(self.source_id)
@@ -689,12 +855,11 @@ class QuickInput(QDialog):
         if kind == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Paste):
             mime = QApplication.clipboard().mimeData()
             what, value = self._clip(mime) if mime is not None else ("none", None)
-            if what in ("files", "image") or (what == "text" and (
-                    (watched is self.typed and self._multiline(value)) or self._overflow(watched, value))):
+            if what in ("files", "image") or (what == "text" and self._overflow(watched, value)):
                 self.paste()
                 return True
         elif kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
-            return self._drag_event(event, watched in (self.typed, self.memo))
+            return self._drag_event(event, watched in (self.typed, self.typed.viewport(), self.memo))
         elif kind == QEvent.Type.DragLeave:
             self._set_dropping(False)
         return super().eventFilter(watched, event)
@@ -774,8 +939,7 @@ class QuickInput(QDialog):
         if mime is None:
             return
         what, value = self._clip(mime)
-        field = self.typed if self.typed.hasFocus() and not (what == "text" and self._multiline(value)) else (
-            self.memo if self.memo.hasFocus() else None)
+        field = self.typed if self.typed.hasFocus() else (self.memo if self.memo.hasFocus() else None)
         if what == "text" and field is not None:
             if problem := self._overflow(field, value):
                 self.message.setText(problem)

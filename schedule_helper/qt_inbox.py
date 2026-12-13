@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 
 from .display_text import record_time
 from .qt_details import source_view
+from .qt_ai_request import all_prompt, find_agent_guide_opener, item_prompt, request_ai
 from .qt_common import EmptyState, button, heading
 from .qt_list_menu import INBOX_MENU_NAME, ListMenuController
 from .qt_work_list import WorkListDelegate
@@ -28,6 +29,8 @@ class MaterialsInbox(QWidget):
         self.working_id = None
         self.groups = [[], []]
         self.displayed = []
+        self.open_agent_guide = None  # set by the host; default: the main window's open_agent_settings
+        self.ai_notice_text = ""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
@@ -41,6 +44,12 @@ class MaterialsInbox(QWidget):
         self.hint.setObjectName("muted")
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
+        self.ai_notice = QLabel()
+        self.ai_notice.setObjectName("muted")
+        self.ai_notice.setWordWrap(True)
+        self.ai_notice.setAccessibleName("AI 처리 요청 안내")
+        self.ai_notice.hide()
+        layout.addWidget(self.ai_notice)
 
         self.rows = QListWidget()
         self.rows.setAccessibleName("저장한 자료 목록")
@@ -55,6 +64,14 @@ class MaterialsInbox(QWidget):
         self.empty = EmptyState(self.rows)
 
         actions = QHBoxLayout()
+        self.ask_all = button("모두 AI에 처리 요청", self.ask_all_ai)
+        self.ask_all.setObjectName("inbox.askAll")
+        self.ask_all.setToolTip("정리 안 된 입력함 항목 전체를 AI 앱이 읽고 업무로 등록하도록 요청문을 써 줍니다. 전송은 직접 누릅니다.")
+        self.ask_one = button("AI에 처리 요청", self.ask_selected_ai)
+        self.ask_one.setObjectName("inbox.askAi")
+        self.ask_one.setToolTip("고른 자료 하나를 AI 앱이 읽고 업무로 등록하도록 요청문을 써 줍니다. 전송은 직접 누릅니다.")
+        actions.addWidget(self.ask_all)
+        actions.addWidget(self.ask_one)
         actions.addStretch()
         self.read = button("원본 보기", self.view_selected)
         self.process = button("처리 화면 열기", self.process_selected, True)
@@ -153,6 +170,27 @@ class MaterialsInbox(QWidget):
         self.restore.setEnabled(selected is not None)
         self.purge.setEnabled(selected is not None)
         self.process.setEnabled(selected is not None and not excluded)
+        self.ask_one.setVisible(not excluded)
+        self.ask_one.setEnabled(selected is not None and not excluded)
+        self.ask_all.setVisible(not excluded)
+        self.ask_all.setEnabled(bool(self.groups[0]))
+
+    def _ask(self, prompt):
+        opener = self.open_agent_guide or find_agent_guide_opener(self)
+        result = request_ai(self.store, prompt, open_guide=opener)
+        self.ai_notice_text = result.message
+        self.ai_notice.setText(result.message)
+        self.ai_notice.show()
+        return result
+
+    def ask_selected_ai(self):
+        ident = self.selected_id()
+        if ident is not None and self.ask_one.isEnabled():
+            return self._ask(item_prompt(ident))
+
+    def ask_all_ai(self):
+        if self.ask_all.isEnabled():
+            return self._ask(all_prompt())
 
     def activate_source(self, item):
         self.rows.setCurrentItem(item)
@@ -189,6 +227,7 @@ class MaterialsInbox(QWidget):
         else:
             opener = menu.addAction("처리 화면 열기 (직접 등록)", self.process_selected)
             opener.setObjectName("inbox.menu.process")
+            menu.addAction("AI에 처리 요청", self.ask_selected_ai).setObjectName("inbox.menu.askAi")
             menu.addSeparator()
             menu.addAction("처리 제외", self.dismiss_selected).setObjectName("inbox.menu.dismiss")
             menu.setDefaultAction(opener)

@@ -172,7 +172,7 @@ class ListMenuTests(unittest.TestCase):
         self.assertEqual(inbox.filters.currentIndex(), 0)
         menu = self.right_click(inbox.rows, 0)
         self.assertEqual(menu.objectName(), "inbox.contextMenu")
-        self.assertEqual(self.texts(menu), ["원본 보기", "처리 화면 열기 (직접 등록)", "처리 제외"])
+        self.assertEqual(self.texts(menu), ["원본 보기", "처리 화면 열기 (직접 등록)", "AI에 처리 요청", "처리 제외"])
         # 처리 제외 asks first (the same question as the quick input), then moves the material to 제외함
         with mock.patch("schedule_helper.qt_inbox.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
             menu.findChild(QAction, "inbox.menu.dismiss").trigger()

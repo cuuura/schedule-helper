@@ -189,8 +189,9 @@ class InputAttachFixesTests(unittest.TestCase):
         dialog.typed.clear()
         self._text_and_image("여러 줄\n업무")
         QTest.keyClick(dialog.typed, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
-        record = self.record(dialog)
-        self.assertEqual((record["input"], len(record["images"])), ("여러 줄\n업무", 0))
+        # The composer is a multi-line text area: pasted lines stay in it (saved when the user sends or keeps them).
+        self.assertEqual(dialog.typed.text(), "여러 줄\n업무")
+        self.assertIsNone(dialog.source_id)
 
     def test_ia03_blank_text_leaves_the_image_as_the_capture(self):
         dialog = self.quick()

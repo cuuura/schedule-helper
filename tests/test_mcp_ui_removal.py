@@ -13,7 +13,7 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
     from schedule_helper.desktop import Workspace, make_agent_page
-    from schedule_helper.qt_input import INBOX_HINT, QuickInput
+    from schedule_helper.qt_input import INBOX_HINT, SHORTCUT_HINT, QuickInput
 except ImportError:  # pragma: no cover
     QApplication = None
 
@@ -65,14 +65,14 @@ class QuickInputManualOnlyTests(Base):
         for removed in ("AI 분석", "분석 취소", "날짜 확인", "선택 업무 등록", "방금 자동 등록 취소", "AI 대화",
                         "AI 연결 설정 열기", "진단 정보 복사"):
             self.assertNotIn(removed, names)
-        self.assertEqual(dialog.hint.text(), INBOX_HINT)
+        self.assertEqual(dialog.hint.text(), SHORTCUT_HINT)  # the composer shows its keys; the inbox sentence stays a constant
         self.assertIn("업무 비서 입력함 정리해줘", INBOX_HINT)
-        self.assertTrue(dialog.store_button.property("primary"))
+        self.assertTrue(dialog.send_button.property("primary"))  # Enter sends to the AI; keeping is the secondary action
         dialog.typed.setText("교무처 공문 · 2027-03-15까지 제출")
         updates = []
         dialog.updated.connect(lambda: updates.append(1))
-        QTest.keyClick(dialog.typed, Qt.Key.Key_Return)
-        self.assertFalse(dialog.isVisible(), "Enter keeps the text and closes the window")
+        QTest.keyClick(dialog.typed, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+        self.assertFalse(dialog.isVisible(), "Ctrl+Enter keeps the text and closes the window")
         sources = self.store.sources()
         self.assertEqual(len(sources), 1)
         self.assertEqual(self.store.source(sources[0]["id"])["input"].strip(), "교무처 공문 · 2027-03-15까지 제출")
