@@ -310,14 +310,26 @@ def habit_from_task(parent, store, *, title, category_name, start_days, clock):
     created = []
 
     def accept():
-        add = [{"kind": kind, "match_text": match.text().strip(), "effect": effect, "priority": 0}
-               for box, kind, effect, _ in boxes if box.isEnabled() and box.isChecked()]
+        phrase = match.text().strip()
+        stopped = {(row["kind"], _fold(row["match_text"]), row["effect"]): row["id"] for row in store.work_habits()
+                   if not row["enabled"] and row.get("priority", 0) == 0}
+        add, revive = [], []
+        for box, kind, effect, _ in boxes:
+            if not (box.isEnabled() and box.isChecked()):
+                continue
+            again = stopped.get((kind, _fold(phrase), effect))
+            if again is not None:  # the same rule was stopped before (e.g. made and cancelled): use it again, no copy
+                revive.append({"id": again, "match_text": phrase, "enabled": True})
+            else:
+                add.append({"kind": kind, "match_text": phrase, "effect": effect, "priority": 0})
         try:
-            outcome = store.apply_habit_changes(add=add, actor=HABIT_ACTOR)
+            outcome = store.apply_habit_changes(add=add, update=revive, actor=HABIT_ACTOR)
         except (ValueError, DatabaseError) as error:
             status.setText(str(error))
             return
-        created.extend(outcome["added"])
+        created.extend(outcome["added"] + outcome["updated"])
+        revisions = {row["id"]: row["revision"] for row in store.work_habits()}
+        _CREATED_REVISIONS.update((habit_id, revisions[habit_id]) for habit_id in created if habit_id in revisions)
         from .metadata_bus import notify
 
         notify()
@@ -330,14 +342,17 @@ def habit_from_task(parent, store, *, title, category_name, start_days, clock):
     return list(created) if dialog.exec() == QDialog.Accepted else []
 
 
+_CREATED_REVISIONS = {}  # habit id -> revision right after habit_from_task made or re-enabled it
+
+
 def undo_created_habits(store, ids):
-    """Stop habits that ``habit_from_task`` just created (the undo of that action).  A just-created habit is at revision 1;
-    one that was edited or stopped since (revision changed) or no longer exists is skipped silently, never overwritten."""
-    for habit_id in ids:
-        try:
-            store.undo_habit(habit_id, 1)
-        except ValueError:
-            continue
+    """Stop habits that ``habit_from_task`` just made or re-enabled (the undo of that action), in one transaction.  One
+    that was edited or stopped since (revision changed) or no longer exists is skipped silently, never overwritten."""
+    current = {row["id"]: row for row in store.work_habits()}
+    stop = [habit_id for habit_id in ids if habit_id in current and current[habit_id]["enabled"]
+            and current[habit_id]["revision"] == _CREATED_REVISIONS.get(habit_id)]
+    if stop:
+        store.apply_habit_changes(disable=stop, actor=HABIT_ACTOR)
     from .metadata_bus import notify
 
     notify()
@@ -477,8 +492,15 @@ class WorkspaceMetadataPanel(QWidget):
         for row in rows:
             state = " · 보관" if row["archived"] else ""
             self._row(self.category_rows, row["name"] + state, row).setToolTip(f"표시 순서 {row['sort_order']} · {row['color']}")
+        known, self._habit_ids = getattr(self, "_habit_ids", None), {row["id"] for row in habits}
+        newest = None
         for row in habits:
-            self._row(self.habit_rows, habit_sentence(row, names), row)
+            item = self._row(self.habit_rows, habit_sentence(row, names), row)
+            if known is not None and row["id"] not in known:
+                newest = item  # added elsewhere (업무 상세, AI 앱) while this page was open: show it, not below the fold
+        if newest is not None:
+            self.habit_rows.setCurrentItem(newest)
+            self.habit_rows.scrollToItem(newest)
         self.habit_empty.setVisible(not habits)
         self._load_suggestions(self.store.habit_suggestions(include_resolved=True))
 

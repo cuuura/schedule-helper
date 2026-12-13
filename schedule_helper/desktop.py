@@ -747,6 +747,9 @@ class Workspace(QMainWindow):
         self.backup_settings = BackupSettings(store, self.backup_guard, self.refresh, adopt_restored=adopt_restored,
                                               log=self.settings_log)
         self.backup_settings.status_changed.connect(self._refresh_settings_status)
+        from .metadata_bus import follow
+
+        follow(self.metadata_settings, lambda: self._refresh_settings_status())  # "습관 N개" / "구분 N개" stay current
         add_page("backup", scrolled(self.backup_settings), lambda: self.backup_settings.reset_defaults())
         # 문제 해결: 버전·저장소 진단 · 처음 설정 · 위험 영역.
         trouble = QWidget()

@@ -107,6 +107,17 @@ class SettingsCategoryTests(unittest.TestCase):
         window.refresh()
         self.assertEqual(window.settings_bar.buttons["general"].status_label.text(), "알림 확실하게")
 
+    def test_habit_count_follows_a_habit_made_elsewhere_without_a_refresh(self):
+        """RC 실기: 업무 상세 › 이 업무로 습관 만들기 뒤에도 메뉴 옆 '습관 N개'가 바로 바뀌어야 한다."""
+        from schedule_helper.metadata_bus import notify
+
+        window = self.open_window()
+        self.assertEqual(window.settings_bar.buttons["habits"].status_label.text(), "습관 0개")
+        self.store.apply_habit_changes(add=[{"kind": "default_clock", "match_text": "연말 정산", "effect": "08:30",
+                                             "priority": 0}], actor="manual")
+        notify()
+        self.assertEqual(window.settings_bar.buttons["habits"].status_label.text(), "습관 1개")
+
     def test_the_last_opened_category_is_remembered_within_a_run(self):
         window = self.open_window()
         show_settings_category(window, "habits")

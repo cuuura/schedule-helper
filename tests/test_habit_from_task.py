@@ -204,6 +204,57 @@ class HabitFromTaskTests(unittest.TestCase):
         undo_created_habits(self.store, ids)  # twice is harmless
 
 
+class RepeatedMakeAndUndoTests(unittest.TestCase):
+    """RC 실기: 같은 문구로 만들기·취소를 반복해도 중지된 습관이 쌓이지 않는다."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication(["habit-repeat", "-platform", "offscreen"])
+
+    def make(self, store, **values):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication, QDialog, QPushButton
+        from schedule_helper.qt_workspace_metadata import habit_from_task
+
+        def press():
+            dialog = next(w for w in QApplication.topLevelWidgets()
+                          if isinstance(w, QDialog) and w.isVisible() and w.windowTitle() == "이 업무로 습관 만들기")
+            dialog.findChild(QPushButton, "habitFromTask.save").click()
+
+        QTimer.singleShot(0, press)
+        return habit_from_task(None, store, **values)
+
+    def test_making_again_reuses_the_stopped_rule_and_undo_still_works(self):
+        from schedule_helper.desktop_store import DesktopStore
+        from schedule_helper.qt_workspace_metadata import undo_created_habits
+
+        with TemporaryDirectory() as directory, DesktopStore(Path(directory) / "repeat.sqlite") as store:
+            values = dict(title="연말 정산", category_name=None, start_days=3, clock="08:30")
+            first = self.make(store, **values)
+            self.assertEqual(len(first), 2)
+            for _ in range(3):
+                undo_created_habits(store, first)
+                self.assertEqual([h["enabled"] for h in store.work_habits()], [0, 0])
+                again = self.make(store, **values)
+                self.assertEqual(sorted(again), sorted(first))
+                self.assertEqual(len(store.work_habits()), 2)
+                self.assertTrue(all(h["enabled"] for h in store.work_habits()))
+            undo_created_habits(store, first)
+            self.assertEqual([h["enabled"] for h in store.work_habits()], [0, 0])
+
+    def test_undo_skips_a_rule_edited_since(self):
+        from schedule_helper.desktop_store import DesktopStore
+        from schedule_helper.qt_workspace_metadata import undo_created_habits
+
+        with TemporaryDirectory() as directory, DesktopStore(Path(directory) / "edited.sqlite") as store:
+            ids = self.make(store, title="연말 정산", category_name=None, start_days=None, clock="08:30")
+            row = store.work_habits()[0]
+            store.save_habit("default_clock", "연말 정산", "09:00", habit_id=row["id"], expected_revision=row["revision"])
+            undo_created_habits(store, ids)
+            self.assertEqual((store.work_habits()[0]["effect"], store.work_habits()[0]["enabled"]), ("09:00", 1))
+
+
 class SettingsListFollowsTests(unittest.TestCase):
     """실기 RC 지적: 업무 상세에서 만든 습관이 열려 있는 설정 › 업무 습관 목록에 바로 나타나야 한다."""
 
@@ -231,6 +282,7 @@ class SettingsListFollowsTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertEqual(panel.habit_rows.count(), 1)
                 self.assertIn("연말 정산", panel.habit_rows.item(0).text())
+                self.assertIs(panel.habit_rows.currentItem(), panel.habit_rows.item(0))  # the new rule is selected
             finally:
                 panel.close()
                 panel.deleteLater()
