@@ -55,12 +55,12 @@ class FirstRunRecordsTests(unittest.TestCase):
         from schedule_helper.onboarding import SetupWizard
         first = SetupWizard(self.window)
         first.show()
-        first.next()
-        first.next()
+        for _ in range(4):  # 환영 -> 직군 -> 기본 설정 -> (반복 업무: no role, skipped) -> AI 연결 -> 더 해 둘 수 있는 것
+            first.next()
         first.reject()
         second = SetupWizard(self.window)
         second.show()
-        self.assertEqual(second.currentId(), 3)  # a build without the voice helper skips the voice page (UA-19)
+        self.assertEqual(second.currentId(), 3)  # the import page; the old voice page no longer exists
         second.back()
         self.assertEqual(second.currentId(), 1)
         second.reject()

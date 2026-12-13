@@ -88,6 +88,7 @@ class NavigationBar(QFrame):
         self.counts: dict[str, int] = {}
         self.compact = False
         self.current = ""
+        self.hidden: set[str] = set()  # tabs switched off in the settings; the current page's tab stays visible
         self._needed = None
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 0, 10, 1)  # the frame's 1px bottom border stays visible
@@ -106,6 +107,7 @@ class NavigationBar(QFrame):
         self.buttons[SETTINGS_SECTION].setToolTip("설정 (Ctrl+,)")
         self.group_names = {"보기": VIEW_SECTIONS, "계획·기록": PLAN_SECTIONS}
         self._shortcuts = []
+        self._shortcut_target: dict = {}
         for number, name in enumerate(VIEW_SECTIONS + PLAN_SECTIONS, 1):
             self._shortcut(window, f"Ctrl+{number}", name, navigate)
             self.buttons[name].setToolTip(f"{name} (Ctrl+{number})")
@@ -152,6 +154,7 @@ class NavigationBar(QFrame):
         shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
         shortcut.activated.connect(lambda section=name: navigate(section))
         self._shortcuts.append(shortcut)
+        self._shortcut_target[shortcut] = name
 
     # -- state --------------------------------------------------------------------------------------------------
     def set_count(self, name: str, count: int):
@@ -166,6 +169,21 @@ class NavigationBar(QFrame):
     def _update_names(self, name):
         count = self.counts.get(name, 0)
         self.buttons[name].setAccessibleName(f"{name}, {count}건" if count else name)
+
+    def set_hidden(self, name: str, hidden: bool):
+        """Hide or restore one tab (its shortcut and menu entry follow); the page itself is still reachable by navigate()."""
+        if (name in self.hidden) == hidden:
+            return
+        self.hidden.symmetric_difference_update({name})
+        for shortcut, target in self._shortcut_target.items():
+            if target == name:
+                shortcut.setEnabled(not hidden)
+        self._needed = None
+        self._apply(self.compact)
+        self._update_mode()
+
+    def _shown(self, name: str) -> bool:
+        return name not in self.hidden or name == self.current
 
     def set_current(self, name: str):
         self.current = name
@@ -186,7 +204,8 @@ class NavigationBar(QFrame):
         shortened = {name: self.actions_by_name[name].text() for name in SHORT_TEXT}
         for name in SHORT_TEXT:
             self.actions_by_name[name].setText(FULL_TEXT.get(name, name))
-        widgets = [self.buttons[name] for name in VIEW_SECTIONS + PLAN_SECTIONS + INBOX_SECTIONS + (SETTINGS_SECTION,)]
+        widgets = [self.buttons[name] for name in VIEW_SECTIONS + PLAN_SECTIONS + INBOX_SECTIONS + (SETTINGS_SECTION,)
+                   if name not in self.hidden]
         for widget in widgets + self._separators:
             widget.ensurePolished()
         widths = [widget.sizeHint().width() for widget in widgets] + [widget.sizeHint().width() for widget in self._separators]
@@ -199,9 +218,11 @@ class NavigationBar(QFrame):
     def _apply(self, compact: bool):
         self.compact = compact
         self.setProperty("compact", compact)
+        for name in self.actions_by_name:
+            self.actions_by_name[name].setVisible(self._shown(name))  # also drops/restores the compact-menu entry
         for sections, menu_button in ((VIEW_SECTIONS, self.view_menu), (PLAN_SECTIONS, self.plan_menu)):
             for name in sections:
-                self.buttons[name].setVisible(not compact or name == self.current)
+                self.buttons[name].setVisible(self._shown(name) and (not compact or name == self.current))
             menu_button.setVisible(compact)
         for name in SHORT_TEXT:
             self.actions_by_name[name].setText(SHORT_TEXT[name] if compact else FULL_TEXT.get(name, name))

@@ -660,6 +660,8 @@ class PreferencesPanel(QWidget):
             ("overlay_edge_rest", "가장자리로 비키기 평소 상태", None, EDGE_REST_LABELS[EDGE_RESTS.index(current_overlay.edge_rest)],
              EDGE_REST_LABELS[EDGE_RESTS.index(default_overlay.edge_rest)]),
             ("overlay_content", "패널에 표시할 업무", None, FILTERS[current_overlay.content], FILTERS[default_overlay.content]),
+            ("show_academic", "학사 일정 탭 표시", None,
+             "끔" if store.get_setting("show_academic") == "0" else "켬", "켬"),
             ("notification_grouping", "여러 업무 알림 방식", None,
              grouping.get(store.get_setting("notification_grouping", "mixed"), "혼합"), "혼합"),
             ("notification_group_minutes", "여러 업무 묶는 시간", None, f"{current_values.group_minutes}분", "5분"),
@@ -1314,6 +1316,21 @@ class PreferencesPanel(QWidget):
                lambda index: self._commit("panelEdgeRest", "평소 상태", {_OVERLAY_FIELDS["edge_rest"]: EDGE_RESTS[index]}),
                EDGE_REST_EFFECTS, gate=lambda: OverlaySettings.read(self.store).placement == 1)
         overlay_option("content", "패널에 표시할 업무", "panelContent", FILTERS, FILTER_EFFECTS)
+        academic = QCheckBox("학사 일정 탭 표시")
+        academic.setObjectName("prefs.showAcademic")
+        academic.setAccessibleName("학사 일정 탭 표시")
+        academic_hint = _hint("끄면 위쪽 탭에서 학사 일정을 숨깁니다. 달력의 학사 일정은 그대로 보입니다.")
+        academic.setAccessibleDescription(academic_hint.text())
+        form.addWidget(academic)
+        form.addWidget(academic_hint)
+        form.addWidget(self._error_line("academicTab", academic))
+        self._bind("academicTab", lambda: self.store.get_setting("show_academic") != "0", academic.setChecked)
+
+        def commit_academic(checked):
+            if not self._syncing:  # "1" is the default: showing the tab stores nothing
+                self._commit("academicTab", "학사 일정 탭 표시", {"show_academic": None if checked else "0"})
+
+        academic.toggled.connect(commit_academic)
         layout.addWidget(group)
 
     def screen_list(self) -> tuple[ScreenInfo, ...]:

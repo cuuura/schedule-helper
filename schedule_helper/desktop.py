@@ -1254,7 +1254,21 @@ class Workspace(QMainWindow):
             self._refresh_again = False
             QTimer.singleShot(0, self, self.refresh)
 
+    def _apply_academic_tab(self):
+        """설정 "show_academic" (missing = shown): hide or restore the 학사 일정 tab; the calendar and dashboard keep the events.
+
+        Only the switch itself moves the user: turning the tab off while on that page goes to 통합 현황.
+        A later explicit navigate("학사 일정") still opens the page (its tab shows while it is current)."""
+        hidden = self.store.get_setting("show_academic", "1") == "0"
+        if hidden == getattr(self, "_academic_tab_hidden", False):
+            return
+        self._academic_tab_hidden = hidden
+        if hidden and self.section == "학사 일정":
+            self.section = "통합 현황"
+        self.navbar.set_hidden("학사 일정", hidden)
+
     def _refresh_now(self):
+        self._apply_academic_tab()
         if self.dialog is not None and self.dialog.isVisible():
             self.dialog.sync_source_state()
         now = datetime.now(KST)
