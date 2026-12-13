@@ -36,11 +36,13 @@ class StartupSplashTests(unittest.TestCase):
     def setUp(self):
         self._edition = os.environ.get("SCHEDULEHELPER_EDITION")
         os.environ["SCHEDULEHELPER_EDITION"] = edition.CHORONG  # so the Chorong theme can be selected
+        os.environ["SCHEDULEHELPER_SPLASH_QT"] = "1"  # these check the Qt widget; Windows would draw a native window
         theme.select("standard", "light")
 
     def tearDown(self):
         qt_splash.dispose()
         os.environ.pop("SCHEDULEHELPER_NO_SPLASH", None)
+        os.environ.pop("SCHEDULEHELPER_SPLASH_QT", None)
         if self._edition is None:
             os.environ.pop("SCHEDULEHELPER_EDITION", None)
         else:
@@ -197,6 +199,7 @@ class NativeFrameThreadTests(unittest.TestCase):
     """The Windows loading window draws on its own thread: the ring keeps turning while the Qt thread is busy."""
 
     def setUp(self):
+        os.environ.pop("SCHEDULEHELPER_SPLASH_QT", None)
         theme.select("standard", "light")
         self.fake = _FakeWin32()
         patches = [mock.patch.object(qt_splash.sys, "platform", "win32"),
@@ -287,7 +290,7 @@ class MainIntegrationTests(unittest.TestCase):
             splash = qt_splash.start(edition.STANDARD)  # as _run would have started it before failing
             with self.assertRaises(Stop):
                 desktop.main([])
-            self.assertFalse(splash.isVisible())
+            self.assertFalse(splash.shown())
             self.assertIsNone(qt_splash.current())
         finally:
             desktop._run = original
