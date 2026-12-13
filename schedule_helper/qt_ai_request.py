@@ -96,9 +96,10 @@ def find_agent_guide_opener(widget: QWidget | None) -> Callable[[], Any] | None:
 
 def request_ai(store: Any, prompt: str, *, open_url: Callable[[str], bool] | None = None,
                open_guide: Callable[[], Any] | None = None,
-               registered: Callable[[str], bool] = protocol_registered) -> RequestResult:
+               registered: Callable[[str], bool] | None = None) -> RequestResult:
     """Open the connected AI with ``prompt`` prefilled. Not connected: the connection guide. Link missing or refused: the
     sentence is on the clipboard and the message says to paste it."""
+    registered = registered or protocol_registered  # looked up now, so a test can replace the registry check
     if open_url is None:
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices

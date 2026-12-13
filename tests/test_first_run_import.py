@@ -123,6 +123,12 @@ class FirstRunBase(unittest.TestCase):
         self.window = Workspace(self.store)
         self.addCleanup(self.window.close)
         self.window.clock.stop()
+        # Deterministic on any machine: no embedded AI connection page (its detection runs PowerShell and reads the profile), and no
+        # modal AI guide that would wait for a click when claude:// is not registered (the CI runner) or the AI is not connected.
+        for patch in (mock.patch.object(onboarding, "agent_connection_available", return_value=False),
+                      mock.patch.object(SetupWizard, "open_agent_guide")):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def wizard(self, *, reopened=False):
         wizard = SetupWizard(self.window, reopened=reopened)
