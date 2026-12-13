@@ -28,6 +28,7 @@ from . import theme
 from . import window_fit
 from .korean_text import josa
 from .window_fit import fit_to_available
+from .qt_common import set_shown
 
 # --- UI helper shim -----------------------------------------------------------------------------------------------
 # ``button`` and ``heading`` live in qt_input.py today and are being moved.  Update ONLY this block when they move.
@@ -1082,7 +1083,7 @@ class AgentConnectionPage(QWidget):
         inner.addWidget(_label("Claude나 ChatGPT 앱 대화창에서 \"업무 비서\"에게 일을 맡깁니다. 연결은 이 PC 안에서만 이루어지고 "
                                "업무 비서가 자료를 밖으로 보내지 않습니다.", "acMuted"))
         self.portable_note = _label(PORTABLE_NOTE, "acNote")
-        self.portable_note.setVisible(self._portable)
+        set_shown(self.portable_note, self._portable)
         inner.addWidget(self.portable_note)
         self.cards_layout = QBoxLayout(QBoxLayout.LeftToRight)
         self.cards_layout.setSpacing(12)

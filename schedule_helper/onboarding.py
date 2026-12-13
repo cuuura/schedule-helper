@@ -23,6 +23,7 @@ from .overlay_placement import OverlaySettings, PLACEMENTS, PLACEMENT_EFFECTS
 from . import role_presets, theme
 from .role_presets import RoutineChoice
 from .workspace_settings import write_setting
+from .qt_common import set_shown
 
 PAGE_INTRO, PAGE_AGENT, PAGE_VOICE, PAGE_IMPORT, PAGE_LAST, PAGE_ROLE, PAGE_BASIC, PAGE_ROUTINES = range(8)
 STEP_VALUES = tuple(str(page) for page in range(8))
@@ -277,7 +278,7 @@ class _RoutineRow(QFrame):
         else:
             note = routine.note
         self.note = _label(note, muted=True, size=11)
-        self.note.setVisible(bool(note))
+        set_shown(self.note, bool(note))
         layout.addWidget(self.note)
         self.hint = _label("첫 날짜를 지정해야 만들 수 있습니다.", size=11)
         theme.styled(self.hint, "color:@warning_ink@;")

@@ -44,6 +44,7 @@ from . import theme
 from .display_text import (soon_colors, current_day, is_overdue_label, schedule_date, schedule_from_iso,
                            split_overdue, unit_wrap)
 from .waiting import recheck_text
+from .qt_common import set_shown
 
 _PANEL_WIDTH = PANEL_WIDTH
 _PANEL_HEIGHT = PANEL_BODY_HEIGHT
@@ -2841,7 +2842,7 @@ class OverlayController(QObject):
         undo = _button("되돌리기", "completeAction", lambda: self._undo_done(entry))
         undo.setAccessibleName(f"{entry['title']} {verb} 되돌리기")
         undo.setProperty("role", "undo")
-        undo.setVisible(self._editing)
+        set_shown(undo, self._editing)
         row.addWidget(undo, 0, Qt.AlignmentFlag.AlignVCenter)
         return frame
 

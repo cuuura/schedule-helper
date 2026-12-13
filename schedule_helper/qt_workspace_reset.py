@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
 
 from . import theme
+from .qt_common import set_shown
 
 
 class WorkspaceResetDialog(QDialog):
@@ -31,7 +32,7 @@ class WorkspaceResetDialog(QDialog):
         if counts:
             self.count_table.setText("   ".join(f"{label} {counts.get(key, 0)}건" for key, label in self.COUNT_LABELS if key in counts))
         self.count_table.setWordWrap(True)
-        self.count_table.setVisible(bool(counts))
+        set_shown(self.count_table, bool(counts))
         layout.addWidget(self.count_table)
 
         width = min(440, available // 2)

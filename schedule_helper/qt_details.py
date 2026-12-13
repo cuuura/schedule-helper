@@ -14,7 +14,7 @@ from .attachments import FILE_TODO, export_for_open, file_label
 from . import theme
 from .korean_text import josa
 from .operations import FieldError, TaskChangedError, check_details, reminder_value, save_details, task_plan
-from .qt_common import button, fit_window_to_screen, heading
+from .qt_common import button, fit_window_to_screen, heading, set_shown
 from .waiting import WAIT_MODES, auto_return_enabled
 
 
@@ -347,7 +347,7 @@ def build_task_dialog(parent,store,task,focus=None):
     finish.setObjectName("task.detail.complete")
     finish.setAccessibleName("이 업무 완료")
     finish.setToolTip("저장하지 않고 이 업무를 끝난 것으로 표시합니다. 변경 취소로 되돌릴 수 있습니다.")
-    finish.setVisible(task["status"]!="끝남")
+    set_shown(finish, task["status"]!="끝남")
     top.addWidget(finish)
     header_box.addLayout(top)
     chips=QHBoxLayout()

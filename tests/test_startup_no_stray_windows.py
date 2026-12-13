@@ -35,8 +35,11 @@ class StartupStrayWindowTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_building_the_workspace_shows_no_window(self):
-        for startup_allowed in (True, False):  # the "Windows 로그인 시 실행" hint shows only when it is not allowed
-            with self.subTest(startup_allowed=startup_allowed), TemporaryDirectory() as directory:
+        # the "Windows 로그인 시 실행" hint shows only when it is not allowed; the AI page's portable note only in a
+        # portable (or relocated) frozen build, which a source run never is (found on tpl-win11 with a local build)
+        for startup_allowed, portable in ((True, False), (False, False), (True, True)):
+            with self.subTest(startup_allowed=startup_allowed, portable=portable), TemporaryDirectory() as directory, \
+                    patch("schedule_helper.agent_registration.is_portable_build", lambda *a, **k: portable):
                 store = DesktopStore(Path(directory) / "stray.db")
                 watcher = _ShownWindows()
                 self.app.installEventFilter(watcher)

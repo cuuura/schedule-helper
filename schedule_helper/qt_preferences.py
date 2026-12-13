@@ -1563,7 +1563,7 @@ class PreferencesPanel(QWidget):
             limit.setEnabled(useful)
             limit_reason.setText("" if useful else f"‘{FILTERS[content]}’에서는 건수와 상관없이 정해진 업무를 모두 보여 "
                                                     "이 설정이 쓰이지 않습니다.")
-            limit_reason.setVisible(not useful)
+            set_shown(limit_reason, not useful)
 
         self._bind("limitUse", lambda: OverlaySettings.read(store).content, show_limit_use)
         form.addRow(_LIMIT_TITLE, self._with_error("preparationLimit", limit, limit))
