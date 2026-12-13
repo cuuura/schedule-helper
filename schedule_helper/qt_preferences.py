@@ -1113,13 +1113,15 @@ class PreferencesPanel(QWidget):
         grid.setContentsMargins(9, 7, 9, 7)
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(4)
-        grid.setColumnStretch(3, 1)
+        grid.setColumnStretch(0, 1)  # the name column gives way first: nothing here may force a horizontal scrollbar
         self._shortcut_edits: dict[str, QKeySequenceEdit] = {}
+        for edit in (self._shortcut, self._quick_shortcut):
+            edit.setMinimumWidth(100)
         row = 0
 
         def span(widget):
             nonlocal row
-            grid.addWidget(widget, row, 0, 1, 4)
+            grid.addWidget(widget, row, 0, 1, 3)
             row += 1
 
         intro = QLabel("키 칸을 누른 뒤 새 키를 누르면 바로 저장되고, 설정 변경 기록에서 되돌릴 수 있습니다. "
@@ -1135,16 +1137,22 @@ class PreferencesPanel(QWidget):
 
         def add(item, field, default_button):
             nonlocal row
+            name = QWidget()
+            name_layout = QVBoxLayout(name)
+            name_layout.setContentsMargins(0, 0, 0, 0)
+            name_layout.setSpacing(0)
             caption = QLabel(item.label)
             caption.setWordWrap(True)
-            caption.setMinimumWidth(190)
             where = QLabel(item.where)
             where.setObjectName("presetHint")
-            grid.addWidget(caption, row, 0)
-            grid.addWidget(field, row, 1)
+            where.setWordWrap(True)
+            name_layout.addWidget(caption)
+            name_layout.addWidget(where)
+            name.setMinimumWidth(120)
+            grid.addWidget(name, row, 0)
+            grid.addWidget(field, row, 1, 1, 1 if default_button is not None else 2)
             if default_button is not None:
                 grid.addWidget(default_button, row, 2)
-            grid.addWidget(where, row, 3)
             row += 1
 
         def default_button(item, apply):
@@ -1172,6 +1180,7 @@ class PreferencesPanel(QWidget):
             edit = QKeySequenceEdit()
             edit.setObjectName(f"prefs.shortcut.{item.id}")
             edit.setMaximumSequenceLength(1)
+            edit.setMinimumWidth(100)
             edit.setAccessibleName(f"{item.label} 단축키")
             self._shortcut_edits[item.id] = edit
             field = f"shortcut.{item.id}"
@@ -1189,6 +1198,7 @@ class PreferencesPanel(QWidget):
                 continue
             key = QLabel(item.default)
             key.setObjectName(f"prefs.shortcutFixed.{item.id}")
+            key.setWordWrap(True)
             key.setAccessibleName(f"{item.label}: {item.default}")
             key.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             add(item, key, None)
