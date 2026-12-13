@@ -283,6 +283,17 @@ class SettingsListFollowsTests(unittest.TestCase):
                 self.assertEqual(panel.habit_rows.count(), 1)
                 self.assertIn("연말 정산", panel.habit_rows.item(0).text())
                 self.assertIs(panel.habit_rows.currentItem(), panel.habit_rows.item(0))  # the new rule is selected
+                store.apply_habit_changes(add=[{"kind": "default_clock", "match_text": "학습 안내", "effect": "09:00",
+                                                "priority": 0}], actor="manual")
+                first = store.work_habits()[0]
+                store.apply_habit_changes(disable=[first["id"]], actor="manual")
+                notify()
+                self.app.processEvents()
+                panel.habit_rows.setCurrentItem(panel.habit_rows.item(1))
+                store.apply_habit_changes(update=[{"id": first["id"], "enabled": True}], actor="manual")
+                notify()
+                self.app.processEvents()
+                self.assertIs(panel.habit_rows.currentItem(), panel.habit_rows.item(0))  # turned back on: selected again
             finally:
                 panel.close()
                 panel.deleteLater()

@@ -492,12 +492,13 @@ class WorkspaceMetadataPanel(QWidget):
         for row in rows:
             state = " · 보관" if row["archived"] else ""
             self._row(self.category_rows, row["name"] + state, row).setToolTip(f"표시 순서 {row['sort_order']} · {row['color']}")
-        known, self._habit_ids = getattr(self, "_habit_ids", None), {row["id"] for row in habits}
+        known = getattr(self, "_habit_ids", None)  # id -> enabled when last shown
+        self._habit_ids = {row["id"]: bool(row["enabled"]) for row in habits}
         newest = None
         for row in habits:
             item = self._row(self.habit_rows, habit_sentence(row, names), row)
-            if known is not None and row["id"] not in known:
-                newest = item  # added elsewhere (업무 상세, AI 앱) while this page was open: show it, not below the fold
+            if known is not None and row["enabled"] and not known.get(row["id"], False):
+                newest = item  # added or turned back on elsewhere (업무 상세, AI 앱) while open: show it, not below the fold
         if newest is not None:
             self.habit_rows.setCurrentItem(newest)
             self.habit_rows.scrollToItem(newest)
