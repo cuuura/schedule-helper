@@ -707,7 +707,7 @@ class _WindowsEvents(QAbstractNativeEventFilter):
 class OverlayController(QObject):
     """Own two top-level windows. complete_task receives the original task ID."""
 
-    recovery_available_changed = Signal(bool)
+    inbox_changed = Signal(int, bool)  # new alerts, a recovery summary is waiting
     quick_hotkey_changed = Signal()
 
     def __init__(self, open_dashboard: Callable[[], Any], open_quick: Callable[[], Any],
@@ -824,6 +824,8 @@ class OverlayController(QObject):
         self._recovery: tuple[int, int, int, int] = (0, 0, 0, 0)
         self._recovery_overdue = 0
         self._inactive_interval: tuple[datetime, datetime] | None = None
+        self._inbox_unread = 0
+        self._inbox_panel = None
         self._acknowledge: Callable[[], Any] | None = None
         self._press: tuple[QPoint, bool] | None = None  # header press: global point, on the 업무 비서 button
         self._drag: dict[str, Any] | None = None
@@ -907,9 +909,10 @@ class OverlayController(QObject):
         actions.addStretch()
         self._quick_button = _button("빠른 입력…", "footerAction", self._visit_quick)
         actions.addWidget(self._quick_button)
-        self._recovery_button = _button("복구 요약…", "footerAction", self.open_recovery)
-        self._recovery_button.hide()
-        actions.addWidget(self._recovery_button)
+        self._inbox_button = _button("알림", "footerAction", lambda: self.open_inbox(anchor=self._inbox_button))
+        self._inbox_button.setObjectName("panel.inbox")
+        self._inbox_button.setAccessibleName("알림함 열기")
+        actions.addWidget(self._inbox_button)
         footer_layout.addLayout(actions)
         self._hidden_button = _button("숨긴 업무 0건 · 다시 보기", "footerAction", self.show_hidden)
         self._hidden_button.setAccessibleName("숨긴 업무 다시 보기")
@@ -1656,7 +1659,7 @@ class OverlayController(QObject):
             if visible:
                 self.body.show()
         self._quick_button.setEnabled(editing)
-        self._recovery_button.setEnabled(editing)
+        self._inbox_button.setEnabled(editing)
         self._hidden_button.setEnabled(editing)
         self._academic_line.setEnabled(editing)
         self._layout_handles()
@@ -2878,83 +2881,139 @@ class OverlayController(QObject):
     def show_recovery(self, missed: int = 0, unknown: int = 0, rechecks: int = 0, occurrences: int = 0,
                       *, acknowledge: Callable[[], Any] | None = None,
                       inactive_interval: tuple[datetime, datetime] | None = None, newly_overdue: int = 0) -> None:
-        """Offer the recovery summary without opening an activating dialog automatically."""
-        available_before = self.recovery_available
+        """What the engine found after a stop. It opens no dialog: it is the top line of the 알림함."""
         self._recovery = missed, unknown, rechecks, occurrences
         self._recovery_overdue = newly_overdue
         self._acknowledge = acknowledge
         self._inactive_interval = inactive_interval
-        self._recovery_button.setVisible(self.recovery_available)
-        if available_before != self.recovery_available:
-            self.recovery_available_changed.emit(self.recovery_available)
+        self.refresh_inbox()
 
     def set_missed_items(self, items) -> None:
         self._missed_items = tuple(items)
 
-    def _open_missed_list(self, parent: QWidget | None) -> None:
-        from PySide6.QtWidgets import QDialog, QListWidget, QListWidgetItem
+    # -- 알림함 ------------------------------------------------------------------------------------------------------
+    def _inbox(self):
+        store = self._settings_store
+        if store is None or not hasattr(store, "_write") or not hasattr(store, "_connection"):
+            return None
+        from .alert_inbox import AlertInbox
 
-        from .desktop_timing import KST
-        dialog = QDialog(parent)
-        dialog.setWindowTitle(f"놓친 알림 {len(self._missed_items)}건")
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(_text("업무를 고르고 Enter(또는 더블클릭)를 누르면 상세가 열립니다.", "alertDetail", wrap=True))
-        rows = QListWidget()
-        rows.setObjectName("recoveryMissedList")
-        rows.setAccessibleName("놓친 알림 목록")
-        for task_id, title, at, count in self._missed_items:
-            when = at.astimezone(KST)
-            extra = f" · 알림 {count}개" if count > 1 else ""
-            item = QListWidgetItem(f"{title} · 원래 알림 {when.month}/{when.day} {when:%H:%M}{extra}", rows)
-            item.setData(Qt.ItemDataRole.UserRole, task_id)
-        rows.itemActivated.connect(lambda _: dialog.accept())
-        layout.addWidget(rows)
-        dialog.resize(480, 340)
-        if dialog.exec() and rows.currentItem() is not None and self._open_task is not None:
-            self._open_task(rows.currentItem().data(Qt.ItemDataRole.UserRole))
+        return AlertInbox(store)
 
     @property
-    def recovery_available(self) -> bool:
+    def summary_pending(self) -> bool:
         return any(self._recovery) or self._recovery_overdue > 0 or self._inactive_interval is not None
 
-    def open_recovery(self, *, parent: QWidget | None = None) -> None:
-        if not self.recovery_available:
-            return
-        missed, unknown, rechecks, occurrences = self._recovery
-        acknowledge = self._acknowledge
-        summary = (f"놓친 알림 {missed}건 · 표시 여부 미상 {unknown}건\n"
-                   f"새로 마감 초과 {self._recovery_overdue}건\n"
-                   f"대기 재확인 {rechecks}건 · 새 반복 회차 {occurrences}건")
-        if unknown:
-            summary += ("\n\n표시 여부 미상: Windows 알림이 떴지만 누르지 않아 보여 줬는지 확인하지 못한 알림입니다. "
-                        "알림 센터에서 확인하거나 요약을 확인해 지우세요.")
-        title = "알림 복구 요약"
-        if self._inactive_interval is not None:
-            from .desktop_timing import KST
+    @property
+    def inbox_unread(self) -> int:
+        return self._inbox_unread
 
+    def refresh_inbox(self) -> None:
+        """Recount the new alerts (the number on the bell, the panel chip and the tray) and tell whoever shows it."""
+        inbox = self._inbox()
+        try:
+            unread = inbox.unread() if inbox is not None else 0
+        except Exception:
+            unread = 0
+        self._inbox_unread = unread
+        self._inbox_button.setText(f"알림 {unread}" if unread else "알림")
+        self._inbox_button.setAccessibleName(f"알림함 열기, 새 알림 {unread}건" if unread else "알림함 열기")
+        self._inbox_button.setToolTip("알림함: 새 알림과 놓친 알림을 한곳에서 처리합니다." if self._editing
+                                      else "조작 모드에서 누르면 알림함이 열립니다. 메인 창 위쪽의 종 단추로도 열 수 있습니다.")
+        self.inbox_changed.emit(unread, self.summary_pending)
+
+    def inbox_summary(self) -> str:
+        """The top line of the 알림함: how long the app stood still and the counts that have no task of their own."""
+        from .desktop_timing import KST
+
+        pieces = []
+        if self._inactive_interval is not None:
             before, after = self._inactive_interval
             minutes = int((after - before).total_seconds()) // 60
             days, minute_of_day = divmod(minutes, 24 * 60)
             hours, remaining = divmod(minute_of_day, 60)
             elapsed = " ".join(f"{value}{unit}" for value, unit in ((days, "일"), (hours, "시간"), (remaining, "분")) if value) or "1분 미만"
-            title += f" · {elapsed} 중단"
-            summary = f"최근 중단 구간 {before.astimezone(KST):%Y-%m-%d %H:%M} ~ {after.astimezone(KST):%Y-%m-%d %H:%M}\n\n" + summary
-        box = QMessageBox(parent if parent is not None else self.body if self._editing else None)
-        box.setWindowTitle(title)
-        box.setTextFormat(Qt.TextFormat.PlainText)
-        box.setText(summary)
-        confirm = box.addButton("요약 확인", QMessageBox.ButtonRole.AcceptRole)
-        listing = box.addButton("놓친 알림 목록…", QMessageBox.ButtonRole.ActionRole) if self._missed_items else None
-        close = box.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(close)
-        box.exec()
-        if listing is not None and box.clickedButton() == listing:
-            self._open_missed_list(parent)
-        elif box.clickedButton() == confirm:
-            if acknowledge is not None:
-                acknowledge()
-            else:
-                self.show_recovery()
+            pieces.append(f"앱이 {elapsed} 멈춰 있었습니다 ({before.astimezone(KST):%m/%d %H:%M} ~ {after.astimezone(KST):%m/%d %H:%M})")
+        _, unknown, rechecks, occurrences = self._recovery
+        for count, text in ((self._recovery_overdue, "새로 마감 초과"), (rechecks, "대기 재확인"), (occurrences, "새 반복 회차")):
+            if count:
+                pieces.append(f"{text} {count}건")
+        text = " · ".join(pieces)
+        if unknown:
+            text += ("\n" if text else "") + f"Windows 알림이 떴는지 확인하지 못한 알림 {unknown}건이 아래에 섞여 있습니다. 알림 센터에서도 확인하세요."
+        return text
+
+    def open_inbox(self, *, anchor: QWidget | None = None, parent: QWidget | None = None) -> None:
+        """Open (or close, when it is already open) the 알림함 under `anchor`."""
+        inbox = self._inbox()
+        if inbox is None:
+            return
+        panel = self._inbox_panel
+        if panel is not None and panel.isVisible():
+            panel.hide()
+            return
+        if panel is None:
+            from .qt_alert_inbox import AlertInboxPanel
+
+            panel = self._inbox_panel = AlertInboxPanel(self, inbox, parent)
+        panel.present(anchor)
+
+    def inbox_complete(self, task_id):
+        return self._complete_task(task_id)
+
+    def inbox_can_undo(self) -> bool:
+        return self._undo_task is not None
+
+    def inbox_undo_complete(self, transaction) -> None:
+        if self._undo_task is not None:
+            self._undo_task(transaction)
+
+    def inbox_snooze(self, task_id, choice: str, ids, minutes: int) -> bool:
+        if self._snooze_task is not None:
+            self._snooze_task(task_id, choice)
+            return True
+        inbox = self._inbox()
+        if inbox is None:
+            return False
+        if choice == "morning":
+            from .desktop_timing import KST
+
+            now = datetime.now(KST)
+            target = datetime(now.year, now.month, now.day, 9, 0, tzinfo=KST) + timedelta(days=1)
+            minutes = max(1, int((target - now).total_seconds() // 60))
+        inbox.snooze(ids, minutes)
+        return True
+
+    def inbox_mute(self, task_id):
+        """The earlier choice (for 되돌리기), or False when alerts cannot be muted here."""
+        return self._mute_task(task_id) if self._settings_store is not None else False
+
+    def inbox_unmute(self, task_id, previous) -> None:
+        self._unmute_task(task_id, previous)
+
+    def inbox_open(self, task_id) -> None:
+        if self._open_task is not None:
+            self._open_task(task_id)
+        else:
+            self._visit_dashboard()
+
+    def inbox_acknowledge(self) -> None:
+        if self._acknowledge is not None:
+            self._acknowledge()
+        else:
+            self.show_recovery()
+
+    def _task_cards_seen(self, task_id, related=()) -> None:
+        """The reminder card was closed: what it announced stays in the 알림함 as 확인함."""
+        inbox = self._inbox()
+        ids = [task_id] if task_id is not None else []
+        ids += [ident for ident, _ in related]
+        if inbox is not None and ids:
+            try:
+                inbox.mark_task_seen(ids)
+            except Exception:
+                return
+            self.refresh_inbox()
 
     @staticmethod
     def reminder_channel(mode: str) -> str:
@@ -3145,8 +3204,12 @@ class OverlayController(QObject):
                 snooze()
                 alert.hide()
             actions.addWidget(_button("60분 연기" if mode == "normal" else "10분 연기", "footerAction", defer))
-        close = _button("알림 닫기", "footerAction", alert.hide)  # 완료 marks the task done; this only hides the card
-        close.setToolTip("업무는 그대로 두고 이 알림 카드만 닫습니다.")
+        def close_card() -> None:
+            self._task_cards_seen(task_id, related)
+            alert.hide()
+
+        close = _button("알림 닫기", "footerAction", close_card)  # 완료 marks the task done; this only hides the card
+        close.setToolTip("업무는 그대로 두고 이 알림 카드만 닫습니다. 닫아도 알림함에서 다시 볼 수 있습니다.")
         actions.addWidget(close)
         layout.addLayout(actions)
         alert.resize(_PANEL_WIDTH, max(115, layout.totalHeightForWidth(_PANEL_WIDTH)))

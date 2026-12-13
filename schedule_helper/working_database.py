@@ -170,6 +170,7 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
         for table, column in (
             ("reminder_checkpoint", "through_utc"), ("missed_reminders", "reminder_utc"),
             ("notification_dispatch", "intended_utc"), ("notification_snoozes", "due_utc"),
+            ("alert_inbox", "intended_utc"),
             ("command_batches", "created_utc"), ("command_receipts", "received_utc"),
             ("change_transactions", "occurred_utc"),
         ):

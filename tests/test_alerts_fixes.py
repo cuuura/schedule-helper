@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import QEvent, QObject, QTimer, Signal
     from PySide6.QtGui import QKeySequence
-    from PySide6.QtWidgets import (QApplication, QLabel, QListWidget, QMessageBox, QPushButton, QRadioButton, QSpinBox)
+    from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QListWidget, QMessageBox, QPushButton, QRadioButton, QSpinBox)
 except ModuleNotFoundError:
     QApplication = None
 
@@ -505,7 +505,7 @@ class AlertCardTests(QtCase):
         for button in overlay._alert.findChildren(QPushButton):
             self.assertTrue(button.accessibleName(), button.text())
         self.assertTrue(overlay._heading.accessibleName())
-        for button in (overlay._quick_button, overlay._recovery_button):
+        for button in (overlay._quick_button, overlay._inbox_button):
             self.assertTrue(button.accessibleName(), button.text())
         self.many(2)
         overlay.update(self.tick())
@@ -600,7 +600,7 @@ class RecoveryTests(QtCase):
         self.assertEqual((item[0], item[1]), (task, "적극 마감"))
         self.assertGreaterEqual(item[3], 3)  # how many alerts were folded into the line
 
-    def test_al16_the_summary_lists_the_missed_tasks_and_explains_unknown_display(self):
+    def test_al16_the_inbox_lists_the_missed_tasks_and_opens_one(self):
         self.now = self.at(12, 0)
         overlay = self.overlay()
         opened = []
@@ -610,48 +610,28 @@ class RecoveryTests(QtCase):
         self.reminder("둘째 업무", self.at(13, 0))
         self.tick()
         self.tick(120)
-        seen = {}
-
-        def inspect():
-            box = next(widget for widget in self.app.topLevelWidgets() if isinstance(widget, QMessageBox) and widget.isVisible())
-            seen["text"] = box.text()
-            seen["buttons"] = [b.text() for b in box.buttons()]
-            next(b for b in box.buttons() if b.text() == "놓친 알림 목록…").click()
-
-        def list_dialog():
-            for widget in self.app.topLevelWidgets():
-                rows = widget.findChild(QListWidget, "recoveryMissedList") if widget.isVisible() else None
-                if rows is not None:
-                    seen["rows"] = [rows.item(i).text() for i in range(rows.count())]
-                    rows.setCurrentRow(0)
-                    rows.itemActivated.emit(rows.item(0))
-                    return
-            QTimer.singleShot(50, list_dialog)
-
-        QTimer.singleShot(100, inspect)
-        QTimer.singleShot(400, list_dialog)
-        QTimer.singleShot(4000, lambda: [w.close() for w in self.app.topLevelWidgets() if w.isVisible()])
-        overlay.open_recovery()
-        self.assertIn("놓친 알림 2건", seen["text"])
-        self.assertEqual(len(seen["rows"]), 2)
-        self.assertIn("첫 업무", seen["rows"][0])
-        self.assertIn("12:30", seen["rows"][0])
+        self.assertEqual(overlay.inbox_unread, 2)
+        self.assertEqual(overlay._inbox_button.text(), "알림 2")
+        overlay.open_inbox()
+        panel = overlay._inbox_panel
+        rows = {row.property("taskId"): row for row in panel.findChildren(QFrame, "inboxRow")}
+        self.assertEqual(len(rows), 2)
+        text = " ".join(label.text() for label in rows[first].findChildren(QLabel))
+        self.assertIn("첫 업무", text)
+        self.assertIn("12:30", text)
+        self.assertIn("새 알림", text)
+        rows[first].findChild(QPushButton, "inbox.open").click()
         self.assertEqual(opened, [first])
+        self.assertFalse(panel.isVisible())
+        self.assertEqual(overlay.inbox_unread, 0)  # closing the list is "seen it"
 
-    def test_al16_unknown_display_has_an_explanation(self):
+    def test_al16_unknown_display_has_an_explanation_in_the_inbox_summary(self):
         overlay = self.overlay()
         overlay.show_recovery(0, 2, 0, 0, acknowledge=lambda: None)
-        seen = {}
-
-        def inspect():
-            box = next(widget for widget in self.app.topLevelWidgets() if isinstance(widget, QMessageBox) and widget.isVisible())
-            seen["text"] = box.text()
-            box.close()
-
-        QTimer.singleShot(100, inspect)
-        overlay.open_recovery()
-        self.assertIn("표시 여부 미상", seen["text"])
-        self.assertIn("확인하지 못한", seen["text"])
+        summary = overlay.inbox_summary()
+        self.assertIn("확인하지 못한", summary)
+        self.assertIn("2건", summary)
+        self.assertTrue(overlay.summary_pending)
 
 
 class SettingsPageTests(QtCase):

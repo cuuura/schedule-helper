@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS history_import_files (
 )
 """
 
+from .alert_inbox import INDEX_SQL as _ALERT_INBOX_INDEX, TABLE_SQL as _ALERT_INBOX_SQL
+
 SCHEMA = (
     ('table', 'tasks', 'CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL, reminder_at TEXT, completed_at TEXT, scheduled_utc TEXT)'),
     ('table', 'reminder_checkpoint', 'CREATE TABLE reminder_checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), through_utc TEXT NOT NULL)'),
@@ -108,6 +110,8 @@ SCHEMA = (
     ('trigger', 'task_id_floor_insert', 'CREATE TRIGGER task_id_floor_insert AFTER INSERT ON tasks BEGIN INSERT INTO task_id_floor(id,floor) VALUES(1,NEW.id) ON CONFLICT(id) DO UPDATE SET floor=MAX(floor,NEW.id); END'),
     ('table', 'habit_proposals', "CREATE TABLE habit_proposals (id INTEGER PRIMARY KEY, title TEXT NOT NULL, category TEXT NOT NULL, interval_days INTEGER NOT NULL CHECK(interval_days IN (1,7)), state TEXT NOT NULL CHECK(state IN ('pending','active','dismissed','stopped')), proposed_utc TEXT NOT NULL, first_local TEXT, CHECK((state IN ('active','stopped'))=(first_local IS NOT NULL)), UNIQUE(title,category,interval_days))"),
     ('table', 'habit_evidence', 'CREATE TABLE habit_evidence (proposal_id INTEGER NOT NULL REFERENCES habit_proposals(id), task_id INTEGER NOT NULL REFERENCES tasks(id), completed_utc TEXT NOT NULL, PRIMARY KEY(proposal_id,task_id))'),
+    ('table', 'alert_inbox', _ALERT_INBOX_SQL),
+    ('index', 'alert_inbox_state', _ALERT_INBOX_INDEX),
     ('table', 'habit_reminder_occurrences', 'CREATE TABLE habit_reminder_occurrences (proposal_id INTEGER NOT NULL REFERENCES habit_proposals(id), local_day TEXT NOT NULL, task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id), PRIMARY KEY(proposal_id,local_day))'),
 )
 
@@ -169,6 +173,8 @@ COLUMNS = {
     'annual_cancellation_checks': ('task_id', 'requested_utc', 'answered_utc', 'answer'),
     'notification_dispatch': ('id', 'task_id', 'intended_utc', 'state', 'acknowledged'),
     'notification_snoozes': ('task_id', 'due_utc'),
+    'alert_inbox': ('id', 'task_id', 'kind', 'title', 'detail', 'intended_utc', 'created_utc', 'state',
+                    'snooze_until_utc', 'source'),
     'source_document_keys': ('request_id', 'number', 'sender', 'issued'),
     'task_id_floor': ('id', 'floor'),
     'habit_proposals': ('id', 'title', 'category', 'interval_days', 'state', 'proposed_utc', 'first_local'),

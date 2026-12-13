@@ -39,7 +39,7 @@ class DeadlineAndRecoveryTests(TestCase):
         window.clock.stop()
         self.addCleanup(window.close)
         with mock.patch("schedule_helper.qt_overlay._WindowsInput", return_value=None):
-            overlay = OverlayController(window.open_dashboard, window.open_input, window.complete)
+            overlay = OverlayController(window.open_dashboard, window.open_input, window.complete, settings=self.store)
         self.addCleanup(overlay.close)
         window.attach_overlay(overlay)
         window.runtime = ReminderRuntime(self.store, overlay, clock=lambda: self.now)
@@ -98,36 +98,23 @@ class DeadlineAndRecoveryTests(TestCase):
         self.assertIn("마감 초과 · 근무 종료 지남 · 오늘 업무", days[self.now.date()].accessibleDescription())
         self.assertTrue(any(label.text() == "마감 초과" for label in overlay.body.findChildren(QLabel) if label.isVisible()))
 
-    def test_empty_recovery_is_user_opened_and_acknowledged_in_both_surfaces(self):
+    def test_recovery_summary_lives_in_the_inbox_and_is_acknowledged_there(self):
         window, overlay = self.workspace()
-        self.assertTrue(window.recovery_button.isHidden())
+        self.assertFalse(hasattr(window, "recovery_button"))
+        self.assertEqual(window.inbox_button.text(), "알림")
         self.now += timedelta(days=3)
         window.runtime = ReminderRuntime(self.store, overlay, clock=lambda: self.now)
         with mock.patch.object(QMessageBox, "exec") as automatic:
             window.refresh()
             automatic.assert_not_called()
-        self.assertFalse(overlay._recovery_button.isHidden())
-        self.assertFalse(window.recovery_button.isHidden())
-
-        def dismiss(box):
-            next(control for control in box.buttons() if control.text() == "닫기").click()
-            return box.result()
-
-        overlay._toggle_edit()
-        with mock.patch.object(QMessageBox, "exec", dismiss):
-            overlay._recovery_button.click()
-        self.assertTrue(overlay.recovery_available)
-        overlay._leave_edit(False)
-
-        def acknowledge(box):
-            self.assertIn("3일 중단", box.windowTitle())
-            self.assertIn("놓친 알림 0건", box.text())
-            self.assertIn("새로 마감 초과 0건", box.text())
-            next(control for control in box.buttons() if control.text() == "요약 확인").click()
-            return box.result()
-
-        with mock.patch.object(QMessageBox, "exec", acknowledge):
-            window.recovery_button.click()
-        self.assertTrue(window.recovery_button.isHidden())
-        self.assertTrue(overlay._recovery_button.isHidden())
-        self.assertFalse(overlay.recovery_available)
+        self.assertTrue(overlay.summary_pending)
+        self.assertTrue(window.inbox_button.property("pending"))
+        self.assertIn("확인하지 않은 복구 요약", window.inbox_button.accessibleName())
+        window.inbox_button.click()
+        panel = overlay._inbox_panel
+        self.assertTrue(panel.isVisible())
+        self.assertIn("3일 멈춰", panel.summary.text())
+        panel.acknowledge_button.click()
+        self.assertFalse(overlay.summary_pending)
+        self.assertFalse(window.inbox_button.property("pending"))
+        panel.hide()

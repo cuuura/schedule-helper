@@ -27,14 +27,14 @@ _CLEAR = (
     "recurrence_occurrences", "recurrence_rules", "work_group_sources", "task_work_groups", "work_groups",
     "ai_task_sources", "work_category_tasks", "task_recommendations", "task_deadline_data", "task_importance", "task_memo", "task_links",
     "waiting_recheck_times", "waiting_auto_returns", "notification_snoozes", "notification_dispatch",
-    "missed_reminders", "reminder_checkpoint", "workspace_cancelled", "task_archive", "task_history", "task_plan",
+    "alert_inbox", "missed_reminders", "reminder_checkpoint", "workspace_cancelled", "task_archive", "task_history", "task_plan",
     "task_board", "task_deadlines", "task_instances", "tasks", "ai_registration_requests", "task_change_versions",
     "command_entity_versions",
 )
 _KEEP = {"onboarding_state", "work_categories", "sample_settings", "workspace_settings", "attachment_storage_format",
          "task_id_floor"}
 _MIXED = {"reference_reminders", "attachment_objects"}
-_CLOCK_STATE = {"reminder_checkpoint", "notification_dispatch", "missed_reminders", "task_change_versions",
+_CLOCK_STATE = {"reminder_checkpoint", "notification_dispatch", "missed_reminders", "alert_inbox", "task_change_versions",
                 "command_entity_versions", "attachment_objects"}
 _CALLBACK_IDS = ("tasks", "workspace_chat", "ai_registration_requests", "history_import_drafts", "recurrence_rules",
                  "academic_event_ids", "academic_impact_reviews", "habit_proposals", "missed_reminders", "notification_dispatch")
@@ -182,7 +182,8 @@ def clear(db, snapshot, *, batch_id):
               for table in _CALLBACK_IDS if table in tables}
     if "task_id_floor" in tables and "tasks" in floors:
         floors["tasks"] = max(floors["tasks"], db.execute("SELECT COALESCE(MAX(floor),0) FROM task_id_floor").fetchone()[0])
-    for table in ("task_history", "workspace_chat", "missed_reminders", "notification_dispatch", "task_change_versions"):
+    for table in ("task_history", "workspace_chat", "missed_reminders", "notification_dispatch", "alert_inbox",
+                  "task_change_versions"):
         if table in tables:
             floors["tasks"] = max(floors["tasks"], db.execute(f'SELECT COALESCE(MAX(task_id),0) FROM "{table}"').fetchone()[0])
     if "command_batches" in tables and _ID_KEY.search(tables["tasks"]):

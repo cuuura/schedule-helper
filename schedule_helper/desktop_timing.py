@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
+from . import alert_inbox
 from .workspace_settings import settings_table
 from .korean_holidays import KOREAN_HOLIDAYS
 from .display_text import current_day, schedule_date, REASON_HOLIDAY, REASON_NO_WORK_END, REASON_WORK_END, overdue_label
@@ -26,6 +27,8 @@ _INACTIVE_KEY = "reminder_inactive_interval_v1"
 _INACTIVE_GAP = timedelta(minutes=2)
 _PREPARATION_NOTICE_TIME = time(9)
 QUIET_BATCH_TITLE = "조용한 시간 동안 챙길 업무"
+MISSED_OFF = "앱이 꺼져 있는 동안 놓침"
+MISSED_QUIET = "조용한 시간에 가려짐"
 DEFAULT_DATE_ONLY_ALERT_TIME = time(17)
 ANNUAL_SNOOZE_PREFIX = "annual_preparation_snooze:"
 
@@ -541,6 +544,8 @@ class ReminderRuntime:
                    AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=tasks.id)
                    ON CONFLICT(task_id) DO UPDATE SET due_utc=excluded.due_utc""", (due, task_id),
             ).rowcount
+            if changed:
+                alert_inbox.snooze_task(db, task_id, due)
             key = ANNUAL_SNOOZE_PREFIX + str(task_id)
             if changed and annual_preparation:
                 db.execute(f"INSERT OR REPLACE INTO {settings_table(db)}(key,value) VALUES (?,?)", (key, due))
@@ -617,12 +622,19 @@ class ReminderRuntime:
         if key is not None:
             db.execute(f"INSERT OR IGNORE INTO {settings_table(db)}(key,value) VALUES (?,?)", (key, _stamp(signal.at)))
 
+    @staticmethod
+    def _kind(signal: _Signal) -> str:
+        return DUE_BASED_LABEL if signal.detail == HABIT_SIGNAL else signal.detail
+
     @classmethod
-    def _missed(cls, db, signal: _Signal) -> int:
+    def _missed(cls, db, signal: _Signal, reason: str = MISSED_OFF) -> int:
+        note = " · ".join(filter(None, (reason, signal.due_label)))
         if signal.detail == "대기 재확인":
+            alert_inbox.add(db, signal.task_id, "대기 재확인", signal.title, note, _stamp(signal.at), "recheck")
             return 1
         db.execute("INSERT OR IGNORE INTO missed_reminders(task_id,title,reminder_utc) VALUES (?,?,?)",
                    (signal.task_id, signal.title, _stamp(signal.at)))
+        alert_inbox.add(db, signal.task_id, cls._kind(signal), signal.title, note, _stamp(signal.at), "missed")
         cls._mark_date_only(db, signal)
         return 0
 
@@ -649,10 +661,13 @@ class ReminderRuntime:
         with self.store._write() as db:
             checkpoint = db.execute("SELECT through_utc FROM reminder_checkpoint WHERE id=1").fetchone()
             previous = _utc(checkpoint[0]) if checkpoint is not None else None
+            if recovery:
+                alert_inbox.import_legacy(db, now)
             queued = self._load_queue(db, open_tasks, options, calendar)
             batch_ends = {release for signal, release, held in queued.values() if options.batchable(signal) and not held}
             fresh: list[_Signal] = []
             if recovery:
+                alert_inbox.mark_unknown(db, attempting=True)
                 newly_unknown = db.execute("UPDATE notification_dispatch SET state='unknown' WHERE state='attempting'").rowcount
                 lost = [signal for signal, _, held in queued.values() if not held]
                 recovered_alerts = bool(newly_unknown or lost)
@@ -667,17 +682,25 @@ class ReminderRuntime:
                     created = _utc(task.get("created_utc"))
                     if recovery and task.get("due") and (created is None or created <= previous):
                         day, _, cutoff = _deadline_parts(task, calendar)
-                        recovered_overdue += int(_overdue(day, cutoff, now) and not _overdue(day, cutoff, previous))
+                        newly_late = _overdue(day, cutoff, now) and not _overdue(day, cutoff, previous)
+                        recovered_overdue += int(newly_late)
+                        if newly_late:
+                            alert_inbox.add(db, task_id, "마감 초과", task["title"], _deadline_label(task, calendar),
+                                            _stamp(now), "overdue", now=now)
                     recheck = task.get("recheck_date")
                     if recovery and recheck:
                         at = recheck_moment(recheck, task.get("recheck_time"), KST)
-                        recovered_rechecks += int(previous < at <= now and (created is None or created <= at))
+                        due_again = previous < at <= now and (created is None or created <= at)
+                        recovered_rechecks += int(due_again)
+                        if due_again:
+                            alert_inbox.add(db, task_id, "대기 재확인", task["title"], MISSED_OFF, _stamp(at), "recheck", now=now)
                     signals = list(_signals(task, mode, calendar, options.aggressive_minutes, options.date_only_alert))
                     if task_id in snoozes:
                         snoozed, encoded = snoozes[task_id]
                         if snoozed and snoozed <= now:
                             db.execute("DELETE FROM notification_snoozes WHERE task_id=? AND due_utc=?", (task_id, encoded))
                             db.execute(f"DELETE FROM {settings_table(db)} WHERE key=?", (ANNUAL_SNOOZE_PREFIX + str(task_id),))
+                            alert_inbox.wake_task(db, task_id)
                             signals = [_Signal(task_id, snoozed, task["title"], "다시 확인할 업무", mode,
                                                snoozed=True, completion_check=task.get("completion_check") or "",
                                                due_label=_deadline_label(task, calendar))] if mode != "quiet" else []
@@ -709,6 +732,8 @@ class ReminderRuntime:
             ):
                 interval = json.dumps((_stamp(previous), _stamp(now)))
                 db.execute(f"INSERT OR REPLACE INTO {settings_table(db)}(key,value) VALUES (?,?)", (_INACTIVE_KEY, interval))
+            if recovery:
+                alert_inbox.purge(db, now)
             if previous is None or now > previous:
                 db.execute("INSERT OR REPLACE INTO reminder_checkpoint(id,through_utc) VALUES (1,?)", (_stamp(now),))
         self._previous = max(self._previous or now, now)
@@ -735,7 +760,7 @@ class ReminderRuntime:
             if options.quiet_at(release):
                 held, release = True, options.quiet_end_after(release)
         if held:
-            self._missed(db, signal)  # kept for the recovery summary as well
+            self._missed(db, signal, MISSED_QUIET)  # kept in the 알림함 as well
         queued[signal.task_id] = signal, release, held
 
     @staticmethod
@@ -746,7 +771,11 @@ class ReminderRuntime:
                AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_id=tasks.id)""",
             (_stamp(signal.at), signal.task_id),
         )
-        return claim.lastrowid if claim.rowcount else None
+        if not claim.rowcount:
+            return None
+        alert_inbox.add(db, signal.task_id, ReminderRuntime._kind(signal), signal.title, signal.due_label,
+                        _stamp(signal.at), "delivered")
+        return claim.lastrowid
 
     def _claim_released(self, db, queued, deliveries, held_ids, now, options):
         available = getattr(self.overlay, "can_show_reminder", lambda _: True)
@@ -813,6 +842,7 @@ class ReminderRuntime:
 
             def undelivered(ids: list[int] = ids) -> None:
                 with self.store._write() as db:
+                    alert_inbox.mark_unknown(db, ids)
                     db.executemany("UPDATE notification_dispatch SET state='unknown' WHERE id=? AND state='attempting'",
                                    ((identifier,) for identifier in ids))
                 self._offer_recovery()

@@ -229,7 +229,7 @@ class DesktopStore(WorkspaceMetadata):
         with self._write() as connection:
             existing, alterations, new_schema = workspace_schema_plan(connection)
             if existing and not product_profile:  # the C# sample file is read as it is: no never-reuse mark for it
-                new_schema = [sql for sql in new_schema if "task_id_floor" not in sql]
+                new_schema = [sql for sql in new_schema if "task_id_floor" not in sql and "alert_inbox" not in sql]
                 # nor the 학사 일정 columns: AcademicEvents adds them the first time that feature touches the file
                 alterations = [sql for sql in alterations if not sql.startswith('ALTER TABLE "academic_events"')]
             if require_existing and not existing:

@@ -125,6 +125,10 @@ QFrame#rail QPushButton[agentChip="true"] {background:transparent;color:@rail_su
 QFrame#rail QPushButton[agentChip="true"][connected="true"] {color:@rail_ink@;border-color:@success_line~primary_ink~55@;}
 QFrame#rail QPushButton[agentChip="true"]:hover,QFrame#rail QPushButton[agentChip="true"]:focus {background:@rail~primary_ink~8@;border-color:@rail_sub@;}
 QFrame#rail QPushButton[agentChip="true"]:pressed {background:@rail~primary_ink~3@;border-color:@rail_sub@;}
+QFrame#rail QPushButton[inboxBell="true"] {background:transparent;color:@rail_sub@;border:1px solid @rail_sub~rail~45@;border-radius:11px;padding:4px 10px;font-weight:600;min-height:0;}
+QFrame#rail QPushButton[inboxBell="true"][unread="true"] {color:@primary_ink@;background:@accent@;border-color:@accent@;}
+QFrame#rail QPushButton[inboxBell="true"][pending="true"] {border-color:@warning_line@;}
+QFrame#rail QPushButton[inboxBell="true"]:hover,QFrame#rail QPushButton[inboxBell="true"]:focus {border-color:@rail_sub@;}
 """ + NAVIGATION_STYLE + SETTINGS_NAV_STYLE
 
 
@@ -487,6 +491,18 @@ class Workspace(QMainWindow):
         split_layout.addWidget(arrow)
         masthead.addWidget(split)
         masthead.addSpacing(8)
+        from .qt_alert_inbox import bell_icon
+        self.inbox_button = button("알림", self.open_alert_inbox)
+        self.inbox_button.setObjectName("masthead.inbox")
+        self.inbox_button.setProperty("inboxBell", True)
+        self.inbox_button.setProperty("unread", False)
+        self.inbox_button.setProperty("pending", False)
+        self.inbox_button.setIcon(bell_icon(theme.hex_("rail_sub")))
+        self.inbox_button.setIconSize(QSize(16, 16))
+        self.inbox_button.setAccessibleName("알림함")
+        self.inbox_button.setToolTip("알림함: 새 알림과 놓친 알림을 한곳에서 처리합니다.")
+        masthead.addWidget(self.inbox_button)
+        masthead.addSpacing(6)
         self.agent_chip = button("AI 연결 안 됨", self.open_agent_settings)
         self.agent_chip.setObjectName("masthead.agent")
         self.agent_chip.setProperty("agentChip", True)
@@ -530,10 +546,6 @@ class Workspace(QMainWindow):
         self.reference_button.hide()
         self.reference_queue = []
         bar.addWidget(self.reference_button)
-        self.recovery_button = button("복구 요약…", self.open_reminder_recovery)
-        self.recovery_button.setProperty("notice", True)
-        self.recovery_button.hide()
-        bar.addWidget(self.recovery_button)
         layout.addLayout(bar)
         self.academic_line = button("", lambda: self.open_academic_screen())
         self.academic_line.setObjectName("academic.line")
@@ -908,7 +920,9 @@ class Workspace(QMainWindow):
 
     def tray_tooltip(self):
         review_count, pending_count = getattr(self, "_tray_counts", (0, 0))
-        return f"업무 비서 · 확인함 {review_count} · 미처리 {pending_count}"
+        text = f"업무 비서 · 확인함 {review_count} · 미처리 {pending_count}"
+        unread = getattr(self, "_inbox_unread", 0)
+        return text + f" · 알림 {unread}" if unread else text
 
     def check_agent_notices(self):
         """Tell the user once about every batch an AI app wrote since the last look (보기 · 되돌리기)."""
@@ -987,6 +1001,9 @@ class Workspace(QMainWindow):
         if self.runtime is None:
             return False
         now = datetime.now(KST)
+        if when == "10m":
+            self.runtime.snooze(ident, 10)
+            return True
         if when == "morning":
             tomorrow = now.date() + timedelta(days=1)
             target = datetime(tomorrow.year, tomorrow.month, tomorrow.day, 9, 0, tzinfo=KST)
@@ -2615,12 +2632,30 @@ class Workspace(QMainWindow):
         self._refresh_quick_hint()
         overlay.set_workspace(self)
         overlay.set_placement_committer(self.preferences_panel.commit_placement)
-        overlay.recovery_available_changed.connect(self.recovery_button.setVisible)
-        self.recovery_button.setVisible(overlay.recovery_available)
+        overlay.inbox_changed.connect(self.show_inbox_count)
+        overlay.refresh_inbox()
 
-    def open_reminder_recovery(self):
+    def show_inbox_count(self, unread, pending=False):
+        """The bell: 알림 N with the new alerts, a warm border while a recovery summary is waiting, the same count on the tray."""
+        self._inbox_unread = unread
+        button = self.inbox_button
+        button.setText(f"알림 {unread}" if unread else "알림")
+        pending_text = ", 확인하지 않은 복구 요약 있음" if pending else ""
+        name = f"알림함, 새 알림 {unread}건{pending_text}" if unread or pending else "알림함"
+        button.setAccessibleName(name)
+        for key, value in (("unread", unread > 0), ("pending", bool(pending))):
+            button.setProperty(key, value)
+        button.style().unpolish(button)
+        button.style().polish(button)
+        action = getattr(self, "tray_inbox_view_action", None)
+        if action is not None:
+            action.setText(f"알림함 ({unread})" if unread else "알림함")
+        if self.tray is not None:
+            self.tray.setToolTip(self.tray_tooltip())
+
+    def open_alert_inbox(self):
         if self.overlay:
-            self.overlay.open_recovery(parent=self if self.isVisible() else None)
+            self.overlay.open_inbox(anchor=self.inbox_button, parent=self)
 
 
 def default_path():
@@ -2724,9 +2759,8 @@ def install_tray(window, app):
     window._refresh_quick_hint()
     menu.addAction("상시 패널 표시 / 숨김",window.overlay._toggle_visible)
     window.overlay.add_tray_position_menu(menu)
-    recovery_action = menu.addAction("복구 요약…", window.open_reminder_recovery)
-    recovery_action.setVisible(window.overlay.recovery_available)
-    window.overlay.recovery_available_changed.connect(recovery_action.setVisible)
+    window.tray_inbox_view_action = menu.addAction("알림함", window.open_alert_inbox)
+    window.show_inbox_count(window.overlay.inbox_unread, window.overlay.summary_pending)
     menu.addAction("설정", lambda: window.open_queue("설정"))
     def quit_app():
         text = "종료하면 업무 알림이 멈춥니다. 종료할까요?"
