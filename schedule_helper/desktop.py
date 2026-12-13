@@ -2615,7 +2615,12 @@ def _run(argv):
         window.refresh()
         if abnormal_exit:
             window.show_crash_notice()
-        window.overlay.show()
+        first_setup = False
+        if not args.snapshot and args.db is None:
+            from .onboarding import setup_needed
+            first_setup = setup_needed(store)
+        if not first_setup:  # first run: the setup window covers the panel, which would show for a second and step aside
+            window.overlay.show()
         if not args.snapshot:
             import threading
             from . import agent_registration
@@ -2713,10 +2718,13 @@ def _run(argv):
                     traceback.print_exc()
                     app.exit(2)
             QTimer.singleShot(700,capture)
-        if not args.snapshot and args.db is None:
-            from .onboarding import setup_needed
-            if setup_needed(store):
-                qt_splash.when_closed(window.open_setup)
+        if first_setup:
+            def run_setup():
+                try:
+                    window.open_setup()
+                finally:
+                    window.overlay.show()  # the panel comes in once the setup window is done (or closed)
+            qt_splash.when_closed(run_setup)
         result = app.exec()
         if getattr(window,"voice",None):
             window.voice.close()
