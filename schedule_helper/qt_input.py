@@ -376,6 +376,7 @@ class QuickInput(QDialog):
         body = max(content.totalHeightForWidth(max(self.width(), 500)), content.sizeHint().height())
         needed = body + self._footer.sizeHint().height() + 24
         self.resize(self.width(), needed)
+        self._fit_to_screen()  # never taller than the work area; moves up if the bottom would leave it (the viewport scrolls)
 
     @staticmethod
     def _source_label(layout, name):
@@ -401,6 +402,14 @@ class QuickInput(QDialog):
         self.details_button.setText("자세히 닫기" if shown else "자세히")
         if hasattr(self, "_content"):
             self._fit_height()
+            if shown:
+                self._reveal_details()
+
+    def _reveal_details(self):
+        """Scroll the (possibly shorter than its content) viewport so the expanded details, memo first, are in view."""
+        target = self.memo if self.memo.isVisibleTo(self.details) else self.details
+        self.scroll.ensureWidgetVisible(target, 0, 24)
+        QTimer.singleShot(0, self, lambda: self.scroll.ensureWidgetVisible(target, 0, 24))
 
     def typed_changed(self):
         ready = bool(self.source_id or self.typed.text().strip() or self.memo.text().strip()) and not self._sent

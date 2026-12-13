@@ -186,3 +186,26 @@ class AiRequestTests(TestCase):
         dialog.details_button.click()
         self.assertFalse(dialog.details.isHidden())
         self.assertTrue(dialog.memo.isVisible())
+
+    def test_expanding_details_on_a_small_screen_keeps_the_window_inside_and_the_memo_in_view(self):
+        from PySide6.QtCore import QPoint, QRect
+
+        class Screen:
+            def availableGeometry(self):
+                return QRect(0, 0, 1024, 720)
+
+        with mock.patch.object(qt_input.QuickInput, "screen", return_value=Screen()):
+            dialog = qt_input.QuickInput(self.store)
+            self.addCleanup(dialog.deleteLater)
+            dialog.move(0, 10)
+            dialog.show()
+            self.app.processEvents()
+            dialog.details_button.click()
+            for _ in range(3):
+                self.app.processEvents()
+            area = QRect(0, 0, 1024, 720)
+            self.assertTrue(area.contains(dialog.geometry()), dialog.geometry())
+            viewport = dialog.scroll.viewport()
+            top_left = dialog.memo.mapTo(viewport, QPoint(0, 0))
+            memo = QRect(top_left, dialog.memo.size())
+            self.assertTrue(viewport.rect().contains(memo), (memo, viewport.rect()))
