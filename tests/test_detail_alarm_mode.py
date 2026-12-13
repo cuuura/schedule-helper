@@ -70,7 +70,8 @@ class AlarmModeTests(QtCase):
 
         def fixed_mode(dialog):
             self.alarm(dialog, "fixed").click()
-            self.field(dialog, "알림 (한국 시각)").setText("2099-05-06 07:08")
+            dialog.findChild(QLineEdit, "task.detail.alarm.date").setText("2099-05-06")
+            dialog.findChild(QLineEdit, "task.detail.alarm.time").setText("07:08")
         self.detail(ident, fixed_mode)
         self.assertEqual(self.row(ident)["reminder_utc"], reminder_value({}, "2099-05-06 07:08"))
         self.assertIsNone(self.defaults(ident))

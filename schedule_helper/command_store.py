@@ -685,3 +685,87 @@ def _restore(db, task_id, state):
                        (*[record[field] for field in mutable], task_id))
     timed = state.get("waiting_recheck_times")
     set_recheck_clock(db, task_id, timed["local_time"] if timed else None)
+
+
+# ---- sources attached to a live task (task detail 원본·근거 tab). Each change leaves a task_history line, like other edits.
+def _source_event(db, task_id, event):
+    db.execute("INSERT INTO task_history(task_id,title,event,at_utc) SELECT id,title,?,? FROM tasks WHERE id=?",
+               (event, _stamp(), task_id))
+
+
+def _source_label(db, source_id):
+    row = db.execute("SELECT number FROM source_document_keys WHERE request_id=?", (source_id,)).fetchone() \
+        if _exists(db, "source_document_keys") else None
+    return row[0] if row and row[0] else f"자료 {source_id}"
+
+
+def open_inbox_sources(store):
+    """Inbox items a task can take as its source: unprocessed or excluded, without proposals still waiting for review."""
+    return [row for row in store.sources(include_dismissed=True) if not row["proposal_count"]]
+
+
+def attach_source(store, task_id, *, source_id=None, text="", images=(), documents=(), attachment_paths=None):
+    """Link an inbox item (``source_id``) or a new source made from ``text``/files to the task; returns the source id."""
+    from .operations import link_source
+
+    if source_id is None:
+        source_id = store.create_source(text, images, documents=documents, attachment_paths=attachment_paths)
+        created = True
+    else:
+        created = False
+    try:
+        with store._write() as db:
+            row = db.execute("SELECT state FROM ai_registration_requests r WHERE id=? AND NOT EXISTS "
+                             "(SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=r.id)", (source_id,)).fetchone()
+            if row is None:
+                raise ValueError("입력함 항목을 찾을 수 없습니다.")
+            if row[0] == "dismissed":
+                db.execute("UPDATE ai_registration_requests SET state='pending',failed=0 WHERE id=?", (source_id,))
+            if store._proposals(db, source_id):
+                raise ValueError("검토할 제안이 남은 항목은 입력함에서 연결하세요.")
+        link_source(store, source_id, task_id, None)
+        with store._write() as db:
+            _source_event(db, task_id, f"원본 연결 · {_source_label(db, source_id)}")
+    except Exception:
+        if created:
+            store.dismiss_source(source_id)  # the new source never reached the task: keep it in the inbox, not lost
+        raise
+    return source_id
+
+
+def unlink_source(store, task_id, source_id):
+    """Detach a source from the task. A source no other task uses goes back to the inbox as an open item (nothing is deleted)."""
+    with store._write() as db:
+        if not db.execute("SELECT 1 FROM ai_task_sources WHERE task_id=? AND request_id=?", (task_id, source_id)).fetchone():
+            raise ValueError("이미 연결이 해제된 원본입니다.")
+        label = _source_label(db, source_id)
+        db.execute("DELETE FROM ai_task_sources WHERE task_id=? AND request_id=?", (task_id, source_id))
+        shared = db.execute("SELECT 1 FROM ai_task_sources WHERE request_id=?", (source_id,)).fetchone() is not None
+        if not shared:
+            db.execute("UPDATE ai_registration_requests SET state='pending',failed=0 WHERE id=? AND state='approved'",
+                       (source_id,))
+        _source_event(db, task_id, f"원본 연결 해제 · {label}" + ("" if shared else " (입력함으로 되돌림)"))
+    return not shared
+
+
+def update_source_text(store, source_id, text):
+    """Replace the text of a source (linked or not); attachments stay. History is written for every task that uses it."""
+    from .desktop_store import MAX_SOURCE_TEXT, _bounded
+
+    text = _bounded(text, MAX_SOURCE_TEXT, "원문")
+    with store._write() as db:
+        row = db.execute("""SELECT input,(SELECT COUNT(*) FROM ai_registration_images WHERE request_id=r.id),
+                (SELECT COUNT(*) FROM ai_registration_documents WHERE request_id=r.id)
+            FROM ai_registration_requests r WHERE id=? AND NOT EXISTS
+                (SELECT 1 FROM ai_deleted_sources d WHERE d.request_id=r.id)""", (source_id,)).fetchone()
+        if row is None:
+            raise ValueError("원본을 찾을 수 없습니다.")
+        if not text.strip() and not row[1] and not row[2]:
+            raise ValueError("원문을 비울 수 없습니다. 연결을 해제하세요.")
+        if text == row[0]:
+            return False
+        db.execute("UPDATE ai_registration_requests SET input=?,revision=revision+1 WHERE id=?", (text, source_id))
+        label = _source_label(db, source_id)
+        for (task_id,) in db.execute("SELECT task_id FROM ai_task_sources WHERE request_id=?", (source_id,)).fetchall():
+            _source_event(db, task_id, f"원본 글 수정 · {label}")
+    return True

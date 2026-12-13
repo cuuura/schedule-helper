@@ -5,11 +5,12 @@ from pathlib import Path
 
 from sqlite3 import DatabaseError
 
-from PySide6.QtCore import QIODevice, QSaveFile, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QPainter, QPixmap
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
-    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QTextEdit,
-    QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QDate, QIODevice, QSaveFile, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QPainter, QPixmap
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCalendarWidget, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
+    QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit,
+    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStyle, QStyleOption, QTabWidget, QTextEdit, QToolButton, QVBoxLayout,
+    QWidget, QWidgetAction)
 from .attachments import FILE_TODO, export_for_open, file_label
 from . import theme
 from .korean_text import josa
@@ -170,6 +171,8 @@ def _scrolling_tab(page):
     return area
 
 
+DATE_FIELD_WIDTH = 130  # a YYYY-MM-DD field is never narrower than this
+CARD_MIN_WIDTH = 340  # nor is either card of the two-column body
 TWO_COLUMN_WIDTH = 820  # the body is laid out in two columns from this width (px of the scrolling body), else in one
 
 DETAIL_STYLE = """
@@ -226,6 +229,11 @@ class _ElidedLabel(QLabel):
         self.setMinimumWidth(40)
         super().setText(text)
 
+    def setText(self, text):
+        self._full = text
+        super().setText(text)
+        self.updateGeometry()
+
     def paintEvent(self, _):
         painter = QPainter(self)
         painter.setPen(self.palette().color(self.foregroundRole()))
@@ -235,6 +243,34 @@ class _ElidedLabel(QLabel):
 
     def sizeHint(self):
         return QSize(self.fontMetrics().horizontalAdvance(self._full) + 4, super().sizeHint().height())
+
+
+class _ElidedChip(_ElidedLabel):
+    """A chip (``chip`` style: fill and rounded corners) whose text is cut with an ellipsis instead of widening its row."""
+
+    PAD = 10
+
+    def __init__(self, text="", tone=""):
+        super().__init__(text)
+        self.setProperty("chip", True)
+        self.setProperty("tone", tone)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(60)
+
+    def paintEvent(self, _):
+        painter = QPainter(self)
+        option = QStyleOption()
+        option.initFrom(self)
+        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, option, painter, self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.setFont(self.font())
+        area = self.rect().adjusted(self.PAD, 0, -self.PAD, 0)
+        painter.drawText(area, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                         self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, area.width()))
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        return QSize(hint.width() + 2 * self.PAD, max(hint.height(), self.fontMetrics().height() + 8))
 
 
 class TwoColumns(QWidget):
@@ -303,6 +339,61 @@ def _retone(label, text, tone):
     label.style().polish(label)
 
 
+def _source_caption(row):
+    """One line naming an inbox item: its first words, else its first file, else its captures."""
+    first = next((line.strip() for line in (row["input"] or "").splitlines() if line.strip()), "")
+    if not first:
+        first = row.get("first_document") or (f"캡처 {row['image_count']}장" if row.get("image_count") else "내용 없음")
+    return (first if len(first) <= 60 else first[:59] + "…") + f" · #{row['id']}"
+
+
+def choose_inbox_source(parent, rows):
+    """The id of the inbox item picked in a small list dialog, or None (tests replace this function)."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("입력함 항목 연결")
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(QLabel("이 업무의 원본으로 연결할 입력함 항목을 고르세요."))
+    choices = QListWidget()
+    choices.setObjectName("task.detail.sources.inboxList")
+    choices.setAccessibleName("입력함 항목")
+    for row in rows:
+        item = QListWidgetItem(_source_caption(row))
+        item.setData(Qt.ItemDataRole.UserRole, row["id"])
+        item.setToolTip((row["input"] or "")[:300])
+        choices.addItem(item)
+    choices.setCurrentRow(0)
+    choices.itemDoubleClicked.connect(lambda _: dialog.accept())
+    layout.addWidget(choices)
+    actions = QHBoxLayout()
+    actions.addStretch()
+    actions.addWidget(button("취소", dialog.reject))
+    actions.addWidget(button("연결", dialog.accept, True))
+    layout.addLayout(actions)
+    dialog.resize(480, 360)
+    if dialog.exec() != QDialog.Accepted or choices.currentItem() is None:
+        return None
+    return choices.currentItem().data(Qt.ItemDataRole.UserRole)
+
+
+def ask_source_text(parent, title, prompt, initial="", ok="저장"):
+    """Multi-line text from a small dialog, or None when cancelled (tests replace this function)."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle(title)
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(QLabel(prompt))
+    edit = QPlainTextEdit(initial)
+    edit.setObjectName("task.detail.sources.textEdit")
+    edit.setAccessibleName("원본 글")
+    layout.addWidget(edit)
+    actions = QHBoxLayout()
+    actions.addStretch()
+    actions.addWidget(button("취소", dialog.reject))
+    actions.addWidget(button(ok, dialog.accept, True))
+    layout.addLayout(actions)
+    dialog.resize(520, 360)
+    return edit.toPlainText() if dialog.exec() == QDialog.Accepted else None
+
+
 def show_task(parent,store,task,focus=None):
     dialog = build_task_dialog(parent, store, task, focus)
     fit_window_to_screen(dialog)
@@ -317,7 +408,12 @@ def build_task_dialog(parent,store,task,focus=None):
     dialog=QDialog(parent)
     dialog.setWindowTitle("업무 상세")
     theme.styled(dialog, DETAIL_STYLE)
-    dialog.resize(1000,700)
+    available=(parent.screen() if parent is not None and hasattr(parent,"screen") else None) or QGuiApplication.primaryScreen()
+    if available is not None:  # never taller/wider than the work area (1024x720 screens): the body scrolls instead
+        area=available.availableGeometry()
+        dialog.resize(min(1000,max(480,area.width()-30)),min(700,max(360,area.height()-60)))
+    else:
+        dialog.resize(1000,700)
     root=QVBoxLayout(dialog)
     root.setContentsMargins(16,12,16,12)
     root.setSpacing(10)
@@ -495,9 +591,66 @@ def build_task_dialog(parent,store,task,focus=None):
     when.addRow("마감 기준",alarm_due_box)
     when.addRow(error_note("alarm_due","마감 기준 알림",alarm_days))
     when.addRow(error_note("habit_clock","알림 시각",alarm_clock))
-    reminder=entry(when,"알림 (한국 시각)",None,"YYYY-MM-DD HH:MM","reminder")
+    # 날짜·시각 지정: a date field with a calendar button and a time field; the stored value is still one reminder_utc
+    reminder=QWidget()
+    reminder.setObjectName("task.detail.alarm.fixed")
+    reminder_layout=QHBoxLayout(reminder)
+    reminder_layout.setContentsMargins(0,0,0,0)
+    reminder_layout.setSpacing(6)
+    reminder_date=QLineEdit()
+    reminder_date.setObjectName("task.detail.alarm.date")
+    reminder_date.setAccessibleName("알림 날짜")
+    reminder_date.setPlaceholderText("YYYY-MM-DD")
+    reminder_date.setMinimumWidth(DATE_FIELD_WIDTH)
+    reminder_time=QLineEdit()
+    reminder_time.setObjectName("task.detail.alarm.time")
+    reminder_time.setAccessibleName("알림 지정 시각")
+    reminder_time.setPlaceholderText("HH:MM")
+    reminder_time.setMinimumWidth(70)
+    reminder_time.setMaximumWidth(100)
+    pick_day=QToolButton()
+    pick_day.setObjectName("task.detail.alarm.calendar")
+    pick_day.setText("달력")
+    pick_day.setAccessibleName("알림 날짜 달력 열기")
+    pick_day.setMinimumWidth(56)
+    pick_menu=QMenu(pick_day)
+    pick_calendar=QCalendarWidget()
+    pick_action=QWidgetAction(pick_menu)
+    pick_action.setDefaultWidget(pick_calendar)
+    pick_menu.addAction(pick_action)
+
+    def pick_chosen(chosen):
+        reminder_date.setText(chosen.toString("yyyy-MM-dd"))
+        pick_menu.close()
+
+    def pick_show():
+        typed=QDate.fromString(reminder_date.text().strip(),"yyyy-MM-dd")
+        pick_calendar.setSelectedDate(typed if typed.isValid() else QDate(today.year,today.month,today.day))
+    pick_calendar.clicked.connect(pick_chosen)
+    pick_calendar.activated.connect(pick_chosen)
+    pick_menu.aboutToShow.connect(pick_show)
+    pick_day.setMenu(pick_menu)
+    pick_day.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    reminder_layout.addWidget(reminder_date,1)
+    reminder_layout.addWidget(pick_day)
+    reminder_layout.addWidget(reminder_time)
+    when.addRow("알림 (한국 시각)",reminder)
+    when.addRow(error_note("reminder","알림",reminder_date))
     if task["reminder_utc"]:
-        reminder.setText(datetime.fromisoformat(task["reminder_utc"]).astimezone(kst).strftime("%Y-%m-%d %H:%M"))
+        moment=datetime.fromisoformat(task["reminder_utc"]).astimezone(kst)
+        reminder_date.setText(moment.strftime("%Y-%m-%d"))
+        reminder_time.setText(moment.strftime("%H:%M"))
+
+    def reminder_text():
+        """The two fields as the one ``YYYY-MM-DD HH:MM`` text the saving code validates; a half-filled pair says what is missing."""
+        day,clock=reminder_date.text().strip(),reminder_time.text().strip()
+        if not day and not clock:
+            return ""
+        if not day:
+            raise FieldError("reminder","알림 날짜를 입력하세요. 예: 2026-12-25")
+        if not clock:
+            raise FieldError("reminder","알림 시각을 입력하세요. 예: 09:00")
+        return f"{day} {clock}"
     alarm_preview=QLabel()
     alarm_preview.setObjectName("task.detail.alarm.preview")
     alarm_preview.setAccessibleName("알림 미리보기")
@@ -734,17 +887,19 @@ def build_task_dialog(parent,store,task,focus=None):
         render_links()
 
     group_row=QHBoxLayout()
-    group_chip=_chip(task.get("group_title") or "묶음 없음","" if task.get("group_id") else "muted")
+    group_chip=_ElidedChip(task.get("group_title") or "묶음 없음","" if task.get("group_id") else "muted")
     group_chip.setObjectName("task.detail.groupChip")
+    group_chip.setToolTip(task.get("group_title") or "")
+    group_chip.setAccessibleName("업무 묶음 "+(task.get("group_title") or "없음"))
     group_row.addWidget(group_chip)
-    if task.get("group_id"):
-        from .qt_workspace_metadata import show_work_groups
+    from .qt_workspace_metadata import show_work_groups
 
-        see_group=button("묶음 보기",lambda: show_work_groups(dialog, store, [task["group_id"]]))
-        see_group.setObjectName("task.detail.groupView")
-        see_group.setProperty("small",True)
-        group_row.addWidget(see_group)
-    group_row.addStretch()
+    see_group=button("묶음 보기",lambda: show_work_groups(dialog, store, [task["group_id"]]) if task.get("group_id") else None)
+    see_group.setObjectName("task.detail.groupView")
+    see_group.setProperty("small",True)
+    see_group.setVisible(bool(task.get("group_id")))
+    group_row.addWidget(see_group)
+    group_row.addStretch(1)
     content.addRow("업무 묶음",group_row)
 
     # ---- 더 보기 (collapsed): the rarely edited deadline fields
@@ -797,6 +952,11 @@ def build_task_dialog(parent,store,task,focus=None):
     body_layout=QVBoxLayout(body)
     body_layout.setContentsMargins(2,10,2,10)
     body_layout.setSpacing(12)
+    for wide_card in (when_card,content_card):
+        wide_card.setMinimumWidth(CARD_MIN_WIDTH)
+    for day_field in (due,recheck,internal):
+        day_field.setMinimumWidth(DATE_FIELD_WIDTH)
+    cutoff.setMinimumWidth(70)
     columns=TwoColumns(when_card,content_card)
     columns.setObjectName("task.detail.columns")
     body_layout.addWidget(columns)
@@ -805,11 +965,163 @@ def build_task_dialog(parent,store,task,focus=None):
     body_layout.addStretch()
     tabs.addTab(_scrolling_tab(body),"기본")
 
-    originals=QTabWidget()
-    for src in store.linked_sources(task["id"]):
-        record=store.source(src["id"])
-        if record: originals.addTab(source_view(record, store),src.get("number") or f"자료 {src['id']}")
-    tabs.addTab(originals if originals.count() else QLabel("연결된 원본이 없습니다."),"원본·근거")
+    # ---- 원본·근거: three ways to add a source (inbox item / file or capture / pasted text), 연결 해제 and 글 수정 per source
+    sources_page=QWidget()
+    sources_page.setObjectName("task.detail.sources")
+    sources_box=QVBoxLayout(sources_page)
+    sources_box.setContentsMargins(0,8,0,0)
+    sources_box.setSpacing(8)
+    sources_add=QHBoxLayout()
+    sources_body=QVBoxLayout()
+    sources_box.addLayout(sources_add)
+    sources_box.addLayout(sources_body,1)
+
+    def sync_task_group():
+        """Linking can bind the task to a work group; keep the form's copy of the task in step so 변경 저장 is not refused."""
+        fresh=next((item for item in store.tasks() if item["id"]==task["id"]),None)
+        if fresh is None:
+            return
+        for key in fresh:
+            if key.startswith("group") and task.get(key)!=fresh[key]:
+                task[key]=fresh[key]
+        group_chip.setText(task.get("group_title") or "묶음 없음")
+        group_chip.setToolTip(task.get("group_title") or "")
+        group_chip.setProperty("tone","" if task.get("group_id") else "muted")
+        group_chip.style().unpolish(group_chip)
+        group_chip.style().polish(group_chip)
+        see_group.setVisible(bool(task.get("group_id")))
+
+    def run_source_action(title,action):
+        try:
+            action()
+        except (ValueError,OSError,DatabaseError) as exc:
+            QMessageBox.information(dialog,title,str(exc))
+            return False
+        sync_task_group()
+        render_sources()
+        return True
+
+    def link_from_inbox():
+        from .command_store import attach_source, open_inbox_sources
+
+        rows=open_inbox_sources(store)
+        if not rows:
+            QMessageBox.information(dialog,"입력함 항목 연결","연결할 입력함 항목이 없습니다. 파일·캡처 추가… 또는 글 붙여넣기…로 새 원본을 더하세요.")
+            return
+        chosen=choose_inbox_source(dialog,rows)
+        if chosen is not None:
+            run_source_action("입력함 항목 연결",lambda: attach_source(store,task["id"],source_id=chosen))
+
+    def add_files():
+        from .command_store import attach_source
+        from .documents import DOCUMENT_SUFFIXES, read_document
+        from .qt_attachment_loader import IMAGE_SUFFIXES, read_image
+
+        names,_=QFileDialog.getOpenFileNames(dialog,"원본 파일·캡처 추가","","지원 파일 (*"+" *".join(sorted(DOCUMENT_SUFFIXES|set(IMAGE_SUFFIXES)))+")")
+        if not names:
+            return
+        images,documents,paths,failed=[],[],{},[]
+        for name in names:
+            path=Path(name)
+            is_image=path.suffix.lower() in IMAGE_SUFFIXES
+            try:
+                if is_image:
+                    images.append(read_image(path))
+                    paths[("image",len(images)-1)]=path
+                else:
+                    documents.append(read_document(path))
+                    paths[("document",len(documents)-1)]=path
+            except (ValueError,RuntimeError,OSError) as exc:
+                failed.append(f"{path.name} · {exc}")
+        if failed:
+            QMessageBox.information(dialog,"파일·캡처 추가","\n".join(failed))
+        if images or documents:
+            run_source_action("파일·캡처 추가",lambda: attach_source(store,task["id"],images=images,documents=documents,
+                                                                  attachment_paths=paths))
+
+    def paste_text():
+        from .command_store import attach_source
+
+        text=ask_source_text(dialog,"글 붙여넣기","이 업무의 원본·근거로 보관할 글을 붙여 넣으세요.",ok="연결")
+        if text is not None:
+            run_source_action("글 붙여넣기",lambda: attach_source(store,task["id"],text=text))
+
+    for key,caption,handler,tip in (
+            ("inbox","입력함 항목 연결…",link_from_inbox,"입력함에 있는 항목을 이 업무의 원본으로 연결합니다."),
+            ("file","파일·캡처 추가…",add_files,"문서나 캡처 파일을 새 원본으로 보관해 이 업무에 연결합니다."),
+            ("text","글 붙여넣기…",paste_text,"붙여 넣은 글을 새 원본으로 보관해 이 업무에 연결합니다.")):
+        add_button=button(caption,lambda _=False,run=handler: run())
+        add_button.setObjectName("task.detail.sources.add."+key)
+        add_button.setAccessibleName("원본 "+caption.rstrip("…"))
+        add_button.setToolTip(tip)
+        add_button.setAutoDefault(False)
+        sources_add.addWidget(add_button)
+    sources_add.addStretch()
+
+    def unlink(source_id,label):
+        from .command_store import unlink_source
+
+        shared=store._connection.execute("SELECT 1 FROM ai_task_sources WHERE request_id=? AND task_id<>?",
+                                         (source_id,task["id"])).fetchone() is not None
+        question=(f"‘{label}’의 연결을 해제할까요?\n다른 업무도 이 원본을 쓰고 있어 그대로 남고, 이 업무에서만 빠집니다." if shared else
+                  f"‘{label}’의 연결을 해제할까요?\n원본은 지워지지 않고 입력함으로 돌아가 다시 연결할 수 있습니다.")
+        if QMessageBox.question(dialog,"원본 연결 해제",question,QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+            return
+        run_source_action("원본 연결 해제",lambda: unlink_source(store,task["id"],source_id))
+
+    def edit_text(source_id,current):
+        from .command_store import update_source_text
+
+        text=ask_source_text(dialog,"원본 글 수정","원본 글을 고칩니다. 첨부한 파일·캡처는 그대로입니다.",current)
+        if text is not None and text!=current:
+            run_source_action("원본 글 수정",lambda: update_source_text(store,source_id,text))
+
+    def render_sources():
+        while sources_body.count():
+            item=sources_body.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        originals=QTabWidget()
+        originals.setObjectName("task.detail.sources.tabs")
+        for src in store.linked_sources(task["id"]):
+            record=store.source(src["id"])
+            if not record:
+                continue
+            label=src.get("number") or f"자료 {src['id']}"
+            page=QWidget()
+            page_box=QVBoxLayout(page)
+            page_box.setContentsMargins(0,6,0,0)
+            row=QHBoxLayout()
+            if (record["input"] or "").strip():
+                edit_button=button("글 수정…",lambda _=False,i=src["id"],text=record["input"]: edit_text(i,text))
+                edit_button.setObjectName("task.detail.sources.edit")
+                edit_button.setAccessibleName(f"{label} 글 수정")
+                edit_button.setProperty("small",True)
+                edit_button.setAutoDefault(False)
+                row.addWidget(edit_button)
+            unlink_button=button("연결 해제",lambda _=False,i=src["id"],name_=label: unlink(i,name_))
+            unlink_button.setObjectName("task.detail.sources.unlink")
+            unlink_button.setAccessibleName(f"{label} 연결 해제")
+            unlink_button.setToolTip("원본은 지워지지 않고 입력함으로 돌아갑니다.")
+            unlink_button.setProperty("small",True)
+            unlink_button.setAutoDefault(False)
+            row.addWidget(unlink_button)
+            row.addStretch()
+            page_box.addLayout(row)
+            page_box.addWidget(source_view(record,store,on_relink=render_sources),1)
+            originals.addTab(page,label)
+        if originals.count():
+            sources_body.addWidget(originals)
+        else:
+            originals.deleteLater()
+            empty=QLabel("연결된 원본이 없습니다. 위 단추로 입력함 항목, 파일·캡처, 글을 이 업무의 근거로 더할 수 있습니다.")
+            empty.setObjectName("task.detail.sources.empty")
+            empty.setWordWrap(True)
+            empty.setProperty("muted",True)
+            sources_body.addWidget(empty)
+            sources_body.addStretch()
+    render_sources()
+    tabs.addTab(sources_page,"원본·근거")
 
     # ---- live header: chips follow the fields
     tones={"할 일":"","하는 중":"doing","기다리는 중":"waiting","끝남":"done"}
@@ -881,7 +1193,7 @@ def build_task_dialog(parent,store,task,focus=None):
         reminder_instant=None
         if mode=="fixed":
             try:
-                reminder_instant=reminder_value(task,reminder.text())
+                reminder_instant=reminder_value(task,reminder_text())
             except (FieldError,ValueError):
                 reminder_instant=None
         draft=dict(task)
@@ -899,7 +1211,7 @@ def build_task_dialog(parent,store,task,focus=None):
     for widget in alarm_buttons.values():
         widget.toggled.connect(refresh_alarm_rows)
         widget.toggled.connect(refresh_alarm_preview)
-    for edit in (due,cutoff,reminder,alarm_clock):
+    for edit in (due,cutoff,reminder_date,reminder_time,alarm_clock):
         edit.textChanged.connect(refresh_alarm_preview)
     for spin in (alarm_days,days):
         spin.valueChanged.connect(refresh_alarm_preview)
@@ -909,7 +1221,7 @@ def build_task_dialog(parent,store,task,focus=None):
     refresh_memo_hint()
 
     def form_state():
-        return (name.text(),due.text(),cutoff.text(),internal.text(),condition.text(),completion.text(),reminder.text(),
+        return (name.text(),due.text(),cutoff.text(),internal.text(),condition.text(),completion.text(),reminder_date.text(),reminder_time.text(),
                 recheck.text(),check_clock.text(),memo.toPlainText(),category.currentData(),priority.currentIndex(),
                 anchor.currentIndex(),days.value(),status.currentText(),wait_mode.currentIndex(),
                 tuple((i["url"],i["label"]) for i in link_items),alarm_mode(),alarm_days.value(),alarm_clock.text())
@@ -922,7 +1234,7 @@ def build_task_dialog(parent,store,task,focus=None):
             if link_url.text().strip() and not add_link():  # an address typed but not added yet is not dropped silently
                 return
             mode=alarm_mode()
-            instant=reminder_value(task,reminder.text()) if mode=="fixed" else None
+            instant=reminder_value(task,reminder_text()) if mode=="fixed" else None
             habit_clock_value=None
             if mode=="due":
                 habit_clock_value=alarm_clock.text().strip() or None

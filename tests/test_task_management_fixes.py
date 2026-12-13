@@ -308,13 +308,17 @@ class DetailDialogTests(QtCase):
                  ("실제 마감", "2027-13-40", "due", "실제 마감 날짜가 달력에 없는 날짜입니다"),
                  ("명시 마감 시각", "9:00", "cutoff", "명시 마감 시각은 HH:MM(24시간)으로 입력하세요"),
                  ("내부 취합 마감", "내일", "internal", "내부 취합 마감 날짜는 YYYY-MM-DD로 입력하세요"),
-                 ("알림 (한국 시각)", "12/25 9시", "reminder", "알림은 YYYY-MM-DD HH:MM 형식(한국 시각)으로 입력하세요"))
+                 ("알림 (한국 시각)", "9시", "reminder", "알림은 YYYY-MM-DD HH:MM 형식(한국 시각)으로 입력하세요"))
         for label, value, key, message in cases:
             with self.subTest(value=value), mock.patch.object(QMessageBox, "warning") as warning:
                 def act(dialog, label=label, value=value, key=key):
                     if key == "reminder":
                         dialog.findChild(QPushButton, "task.detail.alarm.fixed").click()
-                    self.field(dialog, label).setText(value)
+                    if key == "reminder":
+                        dialog.findChild(QLineEdit, "task.detail.alarm.date").setText("2026-12-25")
+                        dialog.findChild(QLineEdit, "task.detail.alarm.time").setText(value)
+                    else:
+                        self.field(dialog, label).setText(value)
 
                 seen = self.detail(ident, act)
                 self.assertEqual(list(seen["errors"]), ["task.detail.error." + key])
