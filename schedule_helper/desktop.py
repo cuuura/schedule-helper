@@ -208,6 +208,37 @@ def _paint_theme(app):
     app.setStyleSheet(app._theme_css)
 
 
+class _WindowTrace(QObject):
+    """Diagnosis (``SCHEDULEHELPER_TRACE_WINDOWS=<log file>``): every top-level widget that gets a native window, shows
+    or hides, with the Python stack at that moment, so a window that blinks for a few ms on one PC can be traced."""
+
+    def __init__(self, path):
+        super().__init__()
+        self.path, self.started = path, time.perf_counter()
+
+    def eventFilter(self, obj, event):
+        kind = {QEvent.Type.Show: "show", QEvent.Type.Hide: "hide", QEvent.Type.WinIdChange: "native"}.get(event.type())
+        if kind and isinstance(obj, QWidget) and obj.isWindow():
+            import traceback
+
+            try:
+                with open(self.path, "a", encoding="utf-8") as log:
+                    log.write(f"{time.perf_counter() - self.started:8.3f} {kind} {type(obj).__module__}.{type(obj).__name__}"
+                              f" #{obj.objectName()} title={obj.windowTitle()!r} size={obj.width()}x{obj.height()}"
+                              f" parent={obj.parentWidget() is not None}\n")
+                    log.writelines("    " + line for line in traceback.format_stack(limit=25)[:-1])
+            except OSError:
+                pass
+        return False
+
+
+def _install_window_trace(app):
+    path = os.environ.get("SCHEDULEHELPER_TRACE_WINDOWS", "").strip()
+    if path:
+        app._window_trace = _WindowTrace(path)
+        app.installEventFilter(app._window_trace)
+
+
 class _TitleBars(QObject):
     """Dark or light caption for every top-level window, including ones shown later."""
 
@@ -2569,6 +2600,7 @@ def _run(argv):
         parser.error("--snapshot requires an explicit fixture --db and --output")
     app = QApplication(sys.argv[:1])
     app.setApplicationName("ScheduleHelper")
+    _install_window_trace(app)
     select_theme(*_start_preferences(None, args.snapshot), app=app)  # the stored look (QSettings mirror) before any window, so the loading window can follow it
     from . import crash_log
     if crash_log.is_installed():
