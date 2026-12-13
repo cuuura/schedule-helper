@@ -68,6 +68,13 @@ def build_review_menu(host, ident):
     elif kind == "habit":
         menu.addAction("확인…", actions._confirm_habit).setObjectName("review.menu.confirm")
         menu.addAction("제외", actions._dismiss_habit).setObjectName("review.menu.dismiss")
+    elif kind == "annual":
+        for text, name, choice in (("올해도 진행", "proceed", "올해도 진행"), ("날짜 바꿔 등록…", "dates", "날짜 바꿔 등록"),
+                                   ("나중에", "later", "아직 모름"), ("올해 해당 없음", "skip", "올해 해당 없음")):
+            menu.addAction(text, lambda choice=choice: actions._decide_annual(choice)).setObjectName("review.menu." + name)
+        menu.addSeparator()
+        opener = menu.addAction("연간 업무 탭에서 보기", lambda: host.open_row(item))
+        opener.setObjectName("review.menu.open")
     else:
         opener = menu.addAction("열기", lambda: host.open_row(item))
         opener.setObjectName("review.menu.open")

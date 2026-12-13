@@ -70,6 +70,27 @@ def _anniversary(day: date, year: int) -> date:
     return date(year, day.month, min(day.day, calendar.monthrange(year, day.month)[1]))
 
 
+def annual_start_choices(candidate: dict) -> list[tuple[str, date]]:
+    """Quick start-day choices of a forecast: (label, day). The same month and day as last time, the nearest day with the
+    same weekday, and (with a 학사 일정 anchor) the day that keeps the old distance to the schedule."""
+    observed = date.fromisoformat(candidate["observed"])
+    year = candidate["year"]
+    same_date = _anniversary(observed, year)
+    shift = (observed.weekday() - same_date.weekday() + 3) % 7 - 3  # -3..+3 days to the same weekday
+    choices = [("작년 같은 날짜", same_date)]
+    try:
+        choices.append(("작년 같은 요일", same_date + timedelta(days=shift)))
+    except OverflowError:
+        pass
+    if candidate.get("anchor") and candidate.get("anchor_offset") is not None and candidate.get("target_anchor"):
+        try:
+            choices.append((f"학사 기준 간격 ({candidate['anchor']} D{candidate['anchor_offset']:+d})",
+                            date.fromisoformat(candidate["target_anchor"]) + timedelta(days=candidate["anchor_offset"])))
+        except (ValueError, OverflowError):
+            pass
+    return choices
+
+
 def _review_time(as_of: date | datetime | None) -> datetime:
     if isinstance(as_of, datetime):
         return as_of.astimezone(KST) if as_of.utcoffset() is not None else as_of.replace(tzinfo=KST)
@@ -377,9 +398,18 @@ class PlanningStore:
             key=lambda item: (item["preparation"], item["title"]),
         )
 
-    def decide_annual(self, candidate: dict, choice: str) -> int | None:
+    def decide_annual(self, candidate: dict, choice: str, start: date | None = None, due: date | None = None) -> int | None:
+        """Record the answer to a yearly forecast. ``start`` / ``due`` (only for "올해도 진행") replace the forecast's
+        start day and give the new task a deadline; the forecast itself (and so the evidence check) stays as it was."""
         if choice not in ("올해도 진행", "아직 모름", "올해 해당 없음", "다시 올 수 있음"):
             raise ValueError("연간 업무 결정을 선택하세요.")
+        if (start is not None or due is not None) and choice != "올해도 진행":
+            raise ValueError("착수일과 마감일은 업무로 전환할 때만 정할 수 있습니다.")
+        for value in (start, due):
+            if value is not None and (type(value) is not date or not 1 <= value.year <= 9998):
+                raise ValueError("날짜를 확인하세요.")
+        if start is not None and due is not None and due < start:
+            raise ValueError("마감일은 착수일보다 빠를 수 없습니다.")
         key = candidate["title"], candidate["category"], candidate["year"]
         with self.store._write() as db:
             current = db.execute(
@@ -395,9 +425,9 @@ class PlanningStore:
                 raise ValueError("연간 업무 상태가 변경되었습니다.")
             task_id = None
             if choice == "올해도 진행":
-                task_id = self.store._insert_task(db, key[0], None)
+                task_id = self.store._insert_task(db, key[0], due.isoformat() if due is not None else None)
                 db.execute("INSERT INTO task_board(task_id,state,category) VALUES (?,'할 일',?)", (task_id, key[1]))
-                save_annual_preparation(db, task_id, _day(actual["preparation"]))
+                save_annual_preparation(db, task_id, start or _day(actual["preparation"]))
             db.execute(
                 "INSERT OR REPLACE INTO annual_decisions(title,category,year,state,task_id) VALUES (?,?,?,?,?)",
                 (*key, choice, task_id),

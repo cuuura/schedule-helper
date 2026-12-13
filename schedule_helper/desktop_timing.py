@@ -279,7 +279,8 @@ def _signals(task: Mapping[str, Any], mode: str, calendar: WorkdayCalendar,
     created = _utc(task.get("created_utc"))
     if nominal := task.get("annual_preparation"):
         annual_day = calendar.preparation_day(date.fromisoformat(nominal))
-        if annual_day is not None:
+        # A task converted after its preparation day gets no start cue (it would be in the past); the calendar still shows the day.
+        if annual_day is not None and not (created is not None and created.astimezone(KST).date() > annual_day):
             at = datetime.combine(annual_day, _PREPARATION_NOTICE_TIME, KST)
             # A task converted during its own preparation day may still receive the cue.
             if created is not None and created.astimezone(KST).date() == annual_day:

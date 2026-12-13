@@ -651,6 +651,7 @@ class Workspace(QMainWindow):
         from .qt_review_actions import ReviewActions
         self.review_actions = ReviewActions(store)
         self.review_actions.finished.connect(self._review_action_done)
+        self.review_actions.open_requested.connect(lambda: self.open_row(self.entries.currentItem()))
         self.entries.currentItemChanged.connect(lambda *_: self._sync_review_actions())
         self._review_fallback_row = None
         layout.addWidget(self.review_actions)

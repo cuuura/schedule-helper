@@ -414,12 +414,12 @@ class UiAuditDecisionTests(TestCase):
         panel = self.window.plan_panel
         page = panel.tabs.currentWidget()
         visible = [b.text() for b in page.findChildren(QPushButton) if b.text() in (
-            "업무일지 가져오기", "학사일정 가져오기", "TSV 양식 저장", "문서에서 일지 검토…", "저장한 초안…")]
+            "업무일지 가져오기", "학사일정 가져오기", "TSV 양식 저장", "문서에서 일지 가져오기(직접 확인하며)…", "저장한 초안…")]
         self.assertEqual(visible, ["업무일지 가져오기", "저장한 초안…"])
         menu_button = page.findChild(QToolButton, "plan.annual.transfer")
         self.assertEqual(menu_button.accessibleName(), "가져오기/내보내기")
         self.assertEqual([a.text() for a in menu_button.menu().actions()],
-                         ["학사일정 가져오기", "문서에서 일지 검토…", "TSV 양식 저장"])
+                         ["학사일정 가져오기", "문서에서 일지 가져오기(직접 확인하며)…", "TSV 양식 저장"])
         with mock.patch.object(panel, "_import") as imported:
             next(a for a in menu_button.menu().actions() if a.objectName() == "plan.annual.importAcademic").trigger()
         imported.assert_called_once_with(True)

@@ -26,6 +26,15 @@ from .waiting import recheck_text
 
 ARCHIVED_VIEW = "보관된 업무"
 
+# One wording for the yearly-forecast answers, shared by the 연간 업무 tab and the 확인함 action area.
+ANNUAL_HINTS = {
+    "올해도 진행": "실제 업무로 전환합니다. 마감일은 공문이 오면 정해집니다.",
+    "날짜 바꿔 등록": "착수일(필수)과 마감일(선택)을 직접 정해 업무로 전환합니다.",
+    "아직 모름": "지금은 정하지 않습니다. 예상 시기 2주 전(이미 지났으면 7일 뒤)에 확인함에 다시 나옵니다.",
+    "올해 해당 없음": "올해는 하지 않습니다. 다시 알리지 않고, 내년 예상 근거로만 씁니다.",
+}
+ANNUAL_PAST_NOTE = "착수일이 이미 지나 시작 알림은 보내지 않습니다."
+
 
 def _button(title, action, name=None):
     button = QPushButton(title)
@@ -133,6 +142,102 @@ def _fill(table, rows, columns):
 def _selected(table):
     item = table.item(table.currentRow(), 0)
     return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+
+def annual_registered_message(start, today_value=None):
+    """Feedback after converting a forecast whose start day was already past (no start reminder is scheduled for it)."""
+    today_value = today_value or _today()
+    return f"저장했습니다. {ANNUAL_PAST_NOTE}" if start is not None and start < today_value else "저장했습니다."
+
+
+def ask_annual_dates(parent, candidate):
+    """The 날짜 바꿔 등록 dialog: (start day, due day or None), or None when cancelled."""
+    from .planning import annual_start_choices
+
+    default = date.fromisoformat(candidate["preparation"])
+    dialog = QDialog(parent)
+    dialog.setObjectName("annual.dates")
+    dialog.setWindowTitle("날짜 바꿔 등록")
+    layout = QVBoxLayout(dialog)
+    form = QFormLayout()
+    name = QLabel(candidate["title"] + (f" · {candidate['category']}" if candidate["category"] else ""))
+    name.setWordWrap(True)
+    name.setAccessibleName("업무 이름")
+    form.addRow("업무", name)
+    start = _day_input(default)
+    start.setAccessibleName("착수일 (필수)")
+    start.setObjectName("annual.dates.start")
+    form.addRow("착수일 (필수)", start)
+    layout.addLayout(form)
+    quick = QHBoxLayout()
+    quick.addWidget(QLabel("빠른 선택"))
+    for label, day in annual_start_choices(candidate):
+        button = QPushButton(f"{label} · {schedule_date(day.isoformat(), _today())}")
+        button.setObjectName("annual.dates.quick")
+        button.clicked.connect(lambda _=False, day=day: start.setDate(QDate(day.year, day.month, day.day)))
+        quick.addWidget(button)
+    quick.addStretch()
+    layout.addLayout(quick)
+    due_on = QCheckBox("마감일도 정하기 (선택)")
+    due_on.setObjectName("annual.dates.dueOn")
+    due = _day_input(default)
+    due.setAccessibleName("마감일 (선택)")
+    due.setObjectName("annual.dates.due")
+    due.setEnabled(False)
+    due_on.toggled.connect(due.setEnabled)
+    layout.addLayout(_row(due_on, due))
+    layout.addWidget(QLabel("마감일을 비워 두면 공문이 올 때 정해집니다."))
+    note = QLabel()
+    note.setObjectName("muted")
+    note.setWordWrap(True)
+    note.setAccessibleName("날짜 안내")
+    layout.addWidget(note)
+
+    def current():
+        value = start.date()
+        return date(value.year(), value.month(), value.day())
+
+    def explain(*_):
+        day, lines = current(), []
+        if day < _today():
+            lines.append("이미 지난 날입니다. 등록하면 오늘부터 시작으로 바꿀지 묻습니다.")
+        elif day.weekday() >= 5:
+            lines.append("휴일(주말)이면 달력에는 직전 근무일로 표시됩니다.")
+        if candidate["anchor"] and day != default:
+            lines.append(f"학사 기준({candidate['anchor']})에서 벗어난 날짜입니다.")
+        note.setText("\n".join(lines))
+        note.setVisible(bool(lines))
+
+    start.dateChanged.connect(explain)
+    explain()
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+    buttons.button(QDialogButtonBox.StandardButton.Ok).setText("등록")
+    buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("취소")
+    layout.addWidget(buttons)
+    buttons.rejected.connect(dialog.reject)
+    result = {}
+
+    def accept():
+        first = current()
+        if first < _today():
+            if QMessageBox.question(dialog, "지난 날짜", "이미 지난 날입니다. 오늘부터 시작으로 등록할까요?",
+                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                    QMessageBox.StandardButton.Yes) != QMessageBox.StandardButton.Yes:
+                return
+            first = _today()
+        last = None
+        if due_on.isChecked():
+            picked = due.date()
+            last = date(picked.year(), picked.month(), picked.day())
+            if last < first:
+                note.setText("마감일은 착수일보다 빠를 수 없습니다.")
+                note.show()
+                return
+        result["value"] = (first, last)
+        dialog.accept()
+
+    buttons.accepted.connect(accept)
+    return result["value"] if dialog.exec() == QDialog.DialogCode.Accepted else None
 
 
 def ask_first_reminder(parent, title, evidence):
@@ -307,10 +412,18 @@ class PlanningPanel(QWidget):
         transfer.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         transfer_menu = QMenu(transfer)
         transfer_menu.setObjectName("plan.annual.transferMenu")
-        for caption, name, action in (("학사일정 가져오기", "importAcademic", lambda: self._import(True)),
-                                      ("문서에서 일지 검토…", "reviewDocument", self._import_mixed),
-                                      ("TSV 양식 저장", "saveTemplate", self._annual_template)):
-            transfer_menu.addAction(caption, action).setObjectName("plan.annual." + name)
+        transfer_menu.setToolTipsVisible(True)
+        for caption, name, action, tip in (
+                ("학사일정 가져오기", "importAcademic", lambda: self._import(True),
+                 "학교 학사 일정 표(CSV·TSV: 일정명, 날짜)를 학사 일정으로 가져옵니다."),
+                ("문서에서 일지 가져오기(직접 확인하며)…", "reviewDocument", self._import_mixed,
+                 "지난 업무일지가 한글·Word·PDF·엑셀 문서로만 있을 때, 원문을 보며 표에 옮겨 적어 가져옵니다."),
+                ("TSV 양식 저장", "saveTemplate", self._annual_template,
+                 "빈 업무일지 양식 파일을 저장합니다. 엑셀 등에서 채운 뒤 '업무일지 가져오기'로 가져옵니다.")):
+            entry = transfer_menu.addAction(caption, action)
+            entry.setObjectName("plan.annual." + name)
+            entry.setToolTip(tip)
+            entry.setStatusTip(tip)
         transfer.setMenu(transfer_menu)
         self.annual_transfer = transfer
         academic_link = _button("학사 일정은 학사 일정 탭에서 관리합니다 ›", lambda: self.open_academic and self.open_academic(),
@@ -330,14 +443,15 @@ class PlanningPanel(QWidget):
         self.annual_evidence.hide()
         self.annual.itemSelectionChanged.connect(self._show_annual_evidence)
         layout.addWidget(self.annual_evidence)
+        self.annual.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)  # several rows: 올해도 진행 in bulk
         decisions = []
-        for caption, choice, hint in (
-                ("올해도 진행", "올해도 진행", "실제 업무로 전환합니다. 마감일은 공문이 오면 정해집니다."),
-                ("나중에", "아직 모름", "지금은 정하지 않습니다. 예상 시기 2주 전(이미 지났으면 7일 뒤)에 확인함에 다시 나옵니다."),
-                ("올해 해당 없음", "올해 해당 없음", "올해는 하지 않습니다. 다시 알리지 않고, 내년 예상 근거로만 씁니다.")):
-            button = _button(caption, lambda _, action=choice: self._annual_decision(action))
-            button.setToolTip(hint)
+        for caption, choice in (("올해도 진행", "올해도 진행"), ("날짜 바꿔 등록…", "날짜 바꿔 등록"),
+                                ("나중에", "아직 모름"), ("올해 해당 없음", "올해 해당 없음")):
+            button = _button(caption, lambda _, action=choice: self._annual_decision(action),
+                             "plan.annual.dates" if choice == "날짜 바꿔 등록" else None)
+            button.setToolTip(ANNUAL_HINTS[choice])
             decisions.append(button)
+        self.annual_dates_button = decisions[1]
         layout.addLayout(_row(*decisions, _button("전환한 업무 취소…", self._cancel_annual)))
         self.cancellations = _table(["취소한 업무", "계획 연도", "확인 요청 시각 (한국 시각)"], "연간 업무 취소 확인", "취소한 업무가 없습니다.")
         self.cancellations.MIN_ROWS = 1  # usually empty: one row of room is enough for the message
@@ -608,7 +722,18 @@ class PlanningPanel(QWidget):
         day = schedule_with_relative(item["preparation"], _today())
         return day if offset is None else f"{day} · D{offset:+d}"
 
+    def _selected_annuals(self):
+        rows = sorted({index.row() for index in self.annual.selectionModel().selectedRows()})
+        return [self.annual.item(row, 0).data(Qt.ItemDataRole.UserRole) for row in rows]
+
     def _show_annual_evidence(self):
+        picked = self._selected_annuals()
+        self.annual_dates_button.setEnabled(len(picked) <= 1)
+        if len(picked) > 1:
+            self.annual_evidence.setText(f"{len(picked)}건을 선택했습니다. 올해도 진행만 한 번에 처리합니다. "
+                                         "날짜를 바꾸려면 한 건씩 선택하세요.")
+            self.annual_evidence.show()
+            return
         item = _selected(self.annual)
         self.annual_evidence.setVisible(bool(item))
         if not item:
@@ -646,11 +771,44 @@ class PlanningPanel(QWidget):
             self.annual.clearSelection()
 
     def _annual_decision(self, action):
+        picked = self._selected_annuals()
+        if len(picked) > 1:
+            return self._annual_bulk(picked, action)
         item = _selected(self.annual)
-        if item:
-            if action == "올해도 진행" and not self._confirm("연간 업무 전환", f"{item['title']}을 업무로 전환할까요?"):
-                return
-            self._run(lambda: self.planning.decide_annual(item, action))
+        if not item:
+            return
+        if action == "날짜 바꿔 등록":
+            dates = ask_annual_dates(self, item)
+            if dates is not None:
+                self._run(lambda: self.planning.decide_annual(item, "올해도 진행", *dates),
+                          annual_registered_message(dates[0]))
+            return
+        if action == "올해도 진행" and not self._confirm("연간 업무 전환", f"{item['title']}을 업무로 전환할까요?"):
+            return
+        message = annual_registered_message(date.fromisoformat(item["preparation"])) if action == "올해도 진행" else "저장했습니다."
+        self._run(lambda: self.planning.decide_annual(item, action), message)
+
+    def _annual_bulk(self, picked, action):
+        if action != "올해도 진행":
+            self.feedback.setText("여러 건을 선택했을 때는 올해도 진행만 한 번에 처리합니다. 한 건씩 선택해 주세요.")
+            return
+        todo = [item for item in picked if item["task_id"] is None and item["state"] != "올해 해당 없음"]
+        if not todo:
+            self.feedback.setText("선택한 항목은 모두 이미 처리되었습니다.")
+            return
+        if not self._confirm("연간 업무 전환", f"선택한 {len(todo)}건을 업무로 전환할까요? 날짜는 예상 착수일 그대로입니다."):
+            return
+        done = 0
+        for item in todo:
+            try:
+                self.planning.decide_annual(item, "올해도 진행")
+                done += 1
+            except (ValueError, OSError, DatabaseError):
+                pass
+        skipped = len(picked) - done
+        self.feedback.setText(f"{done}건 전환, {skipped}건 건너뜀." if skipped else f"{done}건 전환했습니다.")
+        self.refresh()
+        self.changed()
 
     def _load_year_start(self):
         basis = self.year_basis.currentData()
