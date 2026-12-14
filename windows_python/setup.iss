@@ -25,6 +25,14 @@ OutputBaseFilename={#SetupName}
 OutputDir=..\release
 Compression=lzma2
 SolidCompression=yes
+; The Chorong build sets SCHEDULEHELPER_SETUP_PASSWORD from a repository secret; the standard build leaves it empty.
+#define SetupPassword GetEnv("SCHEDULEHELPER_SETUP_PASSWORD")
+#if SetupPassword != ""
+Password={#SetupPassword}
+#if Ver >= EncodeVer(6,4,0)
+Encryption=yes
+#endif
+#endif
 WizardStyle=modern
 ; Close a running (old or current) ScheduleHelper, including the --mcp process, so the files can be replaced. No AppMutex:
 ; the --mcp process started by an AI app would block every install.

@@ -90,7 +90,10 @@ jobs:
           Compress-Archive -Path dist/ScheduleHelper -DestinationPath release/ScheduleHelper-Python-Portable.zip
           Compress-Archive -Path examples/field-quality/*,FIELD_QUALITY.md -DestinationPath release/ScheduleHelper-Quality-Notices.zip
       - name: Build the Chorong Edition (same code, different startup window)
+        env:
+          CHORONG_PASSWORD: ${{ secrets.CHORONG_ZIP_PASSWORD }}
         run: |
+          if (-not $env:CHORONG_PASSWORD) { throw 'Set the CHORONG_ZIP_PASSWORD repository secret: the Chorong setup and portable zip are released only with a password' }
           $marker = 'schedule_helper/assets/edition.txt'
           try {
             Set-Content -Path $marker -Value 'chorong' -Encoding ascii -NoNewline
@@ -105,9 +108,24 @@ jobs:
           python -m windows_python.licenses $licenses
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          & $iscc /DEdition=Chorong windows_python/setup.iss
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Compress-Archive -Path dist-chorong/ScheduleHelper -DestinationPath release/ScheduleHelper-Python-Portable-Chorong.zip
+          $env:SCHEDULEHELPER_SETUP_PASSWORD = $env:CHORONG_PASSWORD
+          try {
+            & $iscc /DEdition=Chorong windows_python/setup.iss
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item Env:SCHEDULEHELPER_SETUP_PASSWORD -ErrorAction SilentlyContinue
+          }
+          # ZipCrypto, not AES: Windows Explorer opens it with the password, no extra unzip tool needed.
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+          & $sevenZip a -tzip -mem=ZipCrypto "-p$env:CHORONG_PASSWORD" release/ScheduleHelper-Python-Portable-Chorong.zip ./dist-chorong/ScheduleHelper | Out-Null
+          if ($LASTEXITCODE) { throw "7-Zip failed with exit code $LASTEXITCODE" }
+          $listing = & $sevenZip l -slt "-p$env:CHORONG_PASSWORD" release/ScheduleHelper-Python-Portable-Chorong.zip
+          if ($LASTEXITCODE) { throw 'Cannot list the Chorong zip' }
+          $files = @((($listing -join "`n") -split "`n`n") | Where-Object { $_ -match '(?m)^Folder = -$' })
+          if ($files.Count -eq 0) { throw 'Chorong zip lists no files' }
+          if (@($files | Where-Object { $_ -notmatch '(?m)^Encrypted = \+$' }).Count -gt 0) { throw 'Chorong zip has an unencrypted file' }
+          & $sevenZip t "-p$env:CHORONG_PASSWORD" release/ScheduleHelper-Python-Portable-Chorong.zip | Out-Null
+          if ($LASTEXITCODE) { throw 'Chorong zip does not open with its password' }
           if (Test-Path $marker) { throw 'edition.txt leaked into the source tree' }
       - name: Verify the edition marker is only in the Chorong bundle
         run: |
