@@ -6,6 +6,10 @@
 
 Codex·Claude Code 연결 버튼, 진행 표시, 지원용 진단 복사와 공식 CLI 무자료 확인 범위는 [에이전트 연결 시험 기록](docs/qa/CLAUDE-21309-REGISTRATION.md)에 정리했다.
 
+## 동기화 1단계: 전역 ID·변경 기록·서버 없이 내보내기 (2026-12-15)
+
+서버 연동·모바일 확장 구상(사용자 승인 D1~D5)의 1단계. 업무 한 건(`tasks`와 1:1 하위 표, 업무별 알림 설정)을 동기화 단위로 전역 ID·변경 기록(`sync_*` 표)·필드 단위 LWW 적용을 구현했다. 화면 변화와 서버는 없다. **구현됨**: `schedule_helper/sync_journal.py`, DesktopStore 열기 시 설치, 업무 초기화 범위 등록, 복원 후 generation 갱신. **검증**: Linux Python 3.13에서 `tests/test_sync_journal.py` 19건 통과(S1~S14), 전체 시험의 실패 목록은 변경 전과 동일(Windows 전용 125건, 새 실패 0건). **미검증**: Windows 회귀(CI), tpl-win11 설치판에서 기존 업무 DB 열기(S13 실기). **1b로 미룸**: 반복·습관·학사·분류 표, 알림 예정 목록. [시나리오와 결과](docs/qa/SYNC-PHASE1.md)
+
 ## Windows RC25 Codex 등록과 배포 확인
 
 배포 커밋 `35ac80b`에서 Windows Python 3.12 회귀 시험 789건이 모두 통과했다. 공식 Windows Codex 0.174.0으로 로컬 합성 응답 8건을 시험해 7건은 등록 응답을 판독했고 표시 제한 1건은 차단했다. Windows 설치본·포터블 기동과 패키지 UI 시험을 통과했다. 공개한 설치 EXE·포터블 ZIP·음성 ZIP을 다시 다운로드해 세 파일 모두 배포 메타데이터의 바이트 수와 SHA-256에 일치함을 확인했다. 실제 로그인한 구독의 모델 응답과 사용자가 보고한 RC23 세션 경고 원문은 미확인이다. [Windows 실행 기록](https://github.com/cuuura/schedule-helper/actions/runs/47769661099) · [재현과 수정 근거](docs/qa/RC23-CODEX-RESPONSE.md) · [배포 파일](https://github.com/cuuura/schedule-helper/releases/tag/python-v1.0.0-rc25)

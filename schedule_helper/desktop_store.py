@@ -193,6 +193,10 @@ class DesktopStore(WorkspaceMetadata):
                                     require_existing=require_existing)
                 if product_profile and self._connection.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
                     self._connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                if product_profile:  # 전 업무에 변경 감시를 달아야 아래 이관·정리가 만든 변경도 기록된다
+                    from .sync_journal import install as install_sync
+
+                    install_sync(self._connection)
                 from .workspace_reset import collect_pending
 
                 collect_pending(self)

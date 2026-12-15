@@ -32,7 +32,7 @@ _CLEAR = (
     "command_entity_versions",
 )
 _KEEP = {"onboarding_state", "work_categories", "sample_settings", "workspace_settings", "attachment_storage_format",
-         "task_id_floor"}
+         "task_id_floor", "sync_meta", "sync_ids", "sync_dirty", "sync_shadow", "sync_outbox"}
 _MIXED = {"reference_reminders", "attachment_objects"}
 _CLOCK_STATE = {"reminder_checkpoint", "notification_dispatch", "missed_reminders", "alert_inbox", "task_change_versions",
                 "command_entity_versions", "attachment_objects"}

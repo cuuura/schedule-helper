@@ -118,7 +118,7 @@ def validate_workspace_snapshot(database: sqlite3.Connection, *, full: bool = Fa
     from .recurrence_schedule import validate_schema as validate_recurrences
     check_schema_version(database)
     pragma = "PRAGMA integrity_check" if full else "PRAGMA quick_check"
-    if database.execute(pragma).fetchall() != [("ok",)]:
+    if [tuple(row) for row in database.execute(pragma).fetchall()] != [("ok",)]:
         raise ValueError("SQLite 무결성을 확인하지 못했습니다.")
     if database.execute("PRAGMA foreign_key_check").fetchone():
         raise ValueError("복원 파일의 연결된 업무 정보가 올바르지 않습니다.")
@@ -329,6 +329,18 @@ def _stage_restore(candidate: Path, default: Path, pointer: Path) -> Path:
     return staged
 
 
+def _mark_restored(path: Path) -> None:
+    """복원 파일로 바꾼 뒤 동기화 generation을 새로 발급한다. 실패해도 복원 자체는 성공으로 둔다."""
+    from .sync_journal import mark_replaced
+
+    try:
+        with closing(sqlite3.connect(path, isolation_level=None, timeout=5)) as database:
+            database.execute("PRAGMA foreign_keys=ON")
+            mark_replaced(database, "restore")
+    except (OSError, sqlite3.Error):
+        pass
+
+
 def _apply_pending_restore(default: Path, pointer: Path) -> str:
     """At the start of an ordinary launch: keep the current workspace as a recovery copy, then use the restored file.
 
@@ -356,6 +368,7 @@ def _apply_pending_restore(default: Path, pointer: Path) -> str:
                 recovery = str(recovery_path)
             validate_existing_workspace(staged)
             os.replace(staged, default)
+            _mark_restored(default)
             _write_profile_state(pointer, {"database": str(default)})
     except (OSError, ValueError, sqlite3.Error) as error:
         return f"복원 파일로 바꾸지 못해 지금 업무 파일로 시작합니다. 다음 실행에서 다시 시도합니다. ({korean_error(error)})"
