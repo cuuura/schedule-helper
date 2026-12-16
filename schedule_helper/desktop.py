@@ -665,6 +665,7 @@ class Workspace(QMainWindow):
                 QKeySequence(self.shortcut_key(identifier)), self, activated=lambda step=step: self._step_day(step))
         self._day_escape = QShortcut(QKeySequence("Esc"), self, activated=lambda: self.navigate("달력"))
         self._day_escape.setEnabled(False)
+        self._install_key_hints()
         from .qt_review_actions import ReviewActions
         self.review_actions = ReviewActions(store)
         self.review_actions.finished.connect(self._review_action_done)
@@ -1232,6 +1233,23 @@ class Workspace(QMainWindow):
         from calendar import Calendar
         weeks = Calendar().monthdatescalendar(self.view_month.year, self.view_month.month)
         return weeks[0][0], weeks[-1][-1]
+
+    def _install_key_hints(self):
+        """Hold Ctrl, Alt or Ctrl+Alt: the controls on screen that such a key runs get a label with the key (qt_key_hints).
+
+        빠른 입력 already prints its key inside the button, so it gets no label."""
+        from .qt_key_hints import KeyHints
+
+        hints = KeyHints(self)
+        for name, control in self.navbar.buttons.items():
+            identifier = shortcuts.TAB_IDS.get(name) or (shortcuts.SETTINGS_ID if name == "설정" else None)
+            if identifier:
+                hints.add(control, lambda identifier=identifier: self.shortcut_key(identifier))
+        daily = lambda identifier: (lambda: self.shortcut_key(identifier) if self.section == "일자별 업무" else "")
+        hints.add(self.prev, daily(shortcuts.DAY_PREV))
+        hints.add(self.nxt, daily(shortcuts.DAY_NEXT))
+        hints.add(lambda: self.task_undo_button, lambda: "Ctrl+Z")
+        self.key_hints = hints
 
     def shortcut_key(self, identifier):
         """The key now in force for a shortcut of the registry (settings › 일반 › 단축키)."""
@@ -2628,6 +2646,10 @@ class Workspace(QMainWindow):
 
     def attach_overlay(self, overlay):
         self.overlay = overlay
+        if getattr(self, "key_hints", None) is not None and getattr(overlay, "header", None) is not None:
+            # The panel never takes focus, so its hide key is shown from here while the panel is on screen.
+            layer = self.key_hints.add_window(overlay.header)
+            layer.add(overlay._heading, lambda: overlay.hide_hotkey_active)
         overlay.quick_hotkey_changed.connect(self._refresh_quick_hint)
         self._refresh_quick_hint()
         overlay.set_workspace(self)
