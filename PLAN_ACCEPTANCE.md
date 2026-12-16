@@ -8,7 +8,7 @@ Codex·Claude Code 연결 버튼, 진행 표시, 지원용 진단 복사와 공�
 
 ## 동기화 1단계: 전역 ID·변경 기록·서버 없이 내보내기 (2026-12-15)
 
-서버 연동·모바일 확장 구상(사용자 승인 D1~D5)의 1단계. 업무 한 건(`tasks`와 1:1 하위 표, 업무별 알림 설정)을 동기화 단위로 전역 ID·변경 기록(`sync_*` 표)·필드 단위 LWW 적용을 구현했다. 화면 변화와 서버는 없다. **구현됨**: `schedule_helper/sync_journal.py`, DesktopStore 열기 시 설치, 업무 초기화 범위 등록, 복원 후 generation 갱신. **검증**: Linux Python 3.13에서 `tests/test_sync_journal.py` 19건 통과(S1~S14), 전체 시험의 실패 목록은 변경 전과 동일(Windows 전용 125건, 새 실패 0건). **미검증**: Windows 회귀(CI), tpl-win11 설치판에서 기존 업무 DB 열기(S13 실기). **1b(2026-12-16) 구현됨**: 분류·묶음·학사·반복·습관·알림함·허용 설정·PC가 계산한 14일 알림 예정 목록(`sync_alert_plan.py`), 시험 27건 추가 통과. [시나리오와 결과](docs/qa/SYNC-PHASE1.md)
+서버 연동·모바일 확장 구상(사용자 승인 D1~D5)의 1단계. 업무 한 건(`tasks`와 1:1 하위 표, 업무별 알림 설정)을 동기화 단위로 전역 ID·변경 기록(`sync_*` 표)·필드 단위 LWW 적용을 구현했다. 화면 변화와 서버는 없다. **구현됨**: `schedule_helper/sync_journal.py`, DesktopStore 열기 시 설치, 업무 초기화 범위 등록, 복원 후 generation 갱신. **검증**: Linux Python 3.13에서 `tests/test_sync_journal.py` 19건 통과(S1~S14), 전체 시험의 실패 목록은 변경 전과 동일(Windows 전용 125건, 새 실패 0건). **Windows 확인(2026-12-16, tpl-win11)**: 동기화 시험 46건 통과, 전체 회귀의 실패 2건은 동기화 전 커밋과 같은 단축키 표시 문제, 실제 업무 DB 사본 이관·앱 표시 정상. **1b(2026-12-16) 구현됨**: 분류·묶음·학사·반복·습관·알림함·허용 설정·PC가 계산한 14일 알림 예정 목록(`sync_alert_plan.py`), 시험 27건 추가 통과. [시나리오와 결과](docs/qa/SYNC-PHASE1.md)
 
 ## Windows RC25 Codex 등록과 배포 확인
 
