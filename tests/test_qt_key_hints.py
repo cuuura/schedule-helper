@@ -80,6 +80,7 @@ class KeyHintTests(TestCase):
         hints = self.window.key_hints
         held = {"value": Qt.KeyboardModifier.ControlModifier}
         hints.modifiers = lambda: held["value"]
+        hints.watch(True)  # what activating the window does
         with mock.patch.object(type(hints), "_ours", return_value=True):
             self.app.sendEvent(self.window, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Control, Qt.KeyboardModifier.ControlModifier))
             self.assertFalse(hints.layer.isVisible())  # not yet: a quick Ctrl+C must not flash the labels
@@ -98,6 +99,16 @@ class KeyHintTests(TestCase):
             held["value"] = Qt.KeyboardModifier.NoModifier
             self.app.sendEvent(self.window, QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Control, held["value"]))
             self.assertFalse(hints.layer.isVisible())
+
+    def test_the_app_wide_key_watch_runs_only_while_the_window_is_active(self):
+        hints = self.window.key_hints
+        hints.watch(True)
+        self.app.sendEvent(self.window, QEvent(QEvent.Type.WindowDeactivate))
+        self.assertFalse(hints._watching)
+        self.app.sendEvent(self.window, QEvent(QEvent.Type.WindowActivate))
+        self.assertTrue(hints._watching)
+        self.window.hide()
+        self.assertFalse(hints._watching)
 
     def test_shift_in_the_chord_shows_nothing(self):
         from schedule_helper.qt_key_hints import held

@@ -134,12 +134,28 @@ class KeyHintLayer(QWidget):
             pill = QRectF(max(2, x), y, width, height)
             path = QPainterPath()
             path.addRoundedRect(pill, height / 2, height / 2)
-            painter.setPen(QPen(QColor("#ffffff"), 1.5))
+            painter.setPen(QPen(QColor(theme.hex_("surface")), 1.5))
             painter.setBrush(accent)
             painter.drawPath(path)
             painter.setPen(QColor(theme.hex_("primary_ink")))
             painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
         painter.end()
+
+
+class _ActivationWatch(QObject):
+    """Turns the app-wide key watch of :class:`KeyHints` on while its window is active."""
+
+    def __init__(self, hints: "KeyHints"):
+        super().__init__(hints)
+        self._hints = hints
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind == QEvent.Type.WindowActivate:
+            self._hints.watch(True)
+        elif kind in (QEvent.Type.WindowDeactivate, QEvent.Type.Hide, QEvent.Type.Close):
+            self._hints.watch(False)
+        return False
 
 
 class KeyHints(QObject):
@@ -156,7 +172,24 @@ class KeyHints(QObject):
         self._timer.setSingleShot(True)
         self._timer.setInterval(delay_ms)
         self._timer.timeout.connect(self._show_pending)
-        QApplication.instance().installEventFilter(self)
+        # The app-wide filter (key events go to the focused child, shortcuts never reach the window) runs only while this
+        # window is the active one: every app event passes through it, so idle or closed windows must not keep one.
+        self._watching = False
+        self._activation = _ActivationWatch(self)
+        window.installEventFilter(self._activation)
+        if window.isActiveWindow():
+            self.watch(True)
+
+    def watch(self, on: bool):
+        if on == self._watching:
+            return
+        self._watching = on
+        app = QApplication.instance()
+        if on:
+            app.installEventFilter(self)
+        else:
+            app.removeEventFilter(self)
+            self.hide()
 
     def add(self, widget, key: Callable[[], str]):
         self.layer.add(widget, key)
