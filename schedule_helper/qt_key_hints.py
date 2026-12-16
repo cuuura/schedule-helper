@@ -124,9 +124,13 @@ class KeyHintLayer(QWidget):
         for rect, text in self.shown:
             width = metrics.horizontalAdvance(text) + 10
             height = metrics.height() + 2
-            # Top-right corner of the control, hanging a little outside it like a tag; kept inside the window.
+            # Above the control's top-right corner, touching it like a tag, so the control's own text stays readable
+            # (low tab buttons). With no room above (the top of the window), inside the control at its right end.
             x = min(rect.right() - width + 6, self.width() - width - 2)
-            y = max(2, rect.top() - height // 2)
+            y = rect.top() - height + 3
+            if y < 1:
+                x = min(rect.right() - width - 3, self.width() - width - 2)
+                y = rect.top() + (rect.height() - height) // 2
             pill = QRectF(max(2, x), y, width, height)
             path = QPainterPath()
             path.addRoundedRect(pill, height / 2, height / 2)
