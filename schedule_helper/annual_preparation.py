@@ -9,12 +9,16 @@ def has_annual_preparations(database) -> bool:
     ).fetchone() is not None
 
 
-def save_annual_preparation(database, task_id: int, nominal: date) -> None:
+def ensure_annual_preparations(database) -> None:
     database.execute("""
         CREATE TABLE IF NOT EXISTS annual_preparations (
             task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
             preparation_date TEXT NOT NULL
         )
     """)
+
+
+def save_annual_preparation(database, task_id: int, nominal: date) -> None:
+    ensure_annual_preparations(database)
     database.execute("INSERT INTO annual_preparations(task_id,preparation_date) VALUES (?,?)",
                      (task_id, nominal.isoformat()))

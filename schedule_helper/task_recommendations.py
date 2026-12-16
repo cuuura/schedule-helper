@@ -200,6 +200,18 @@ def read_proposal_schedules(db, source_id, proposals):
                     proposal.update(due_date=schedule['period_end'], date_status='inferred', date_evidence=evidence)
 
 
+def ensure_task_recommendations(db):
+    db.execute(f'''CREATE TABLE IF NOT EXISTS task_recommendations (
+        task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+        source_id INTEGER REFERENCES ai_registration_requests(id), {_COLUMNS})''')
+    db.execute('''CREATE TRIGGER IF NOT EXISTS discard_task_schedule_quotes AFTER INSERT ON ai_deleted_sources
+        BEGIN UPDATE task_recommendations SET period_evidence=NULL,source_id=NULL WHERE source_id=NEW.request_id; END''')
+    db.execute('''CREATE TRIGGER IF NOT EXISTS redact_extracted_task_schedule_quotes AFTER UPDATE OF input ON ai_registration_requests
+        WHEN NEW.input='[원본 미보관 · 추출 결과만 저장]' AND NEW.state IN ('approved','dismissed')
+        BEGIN UPDATE task_recommendations SET period_evidence=NULL,source_id=NULL WHERE source_id=NEW.id; END''')
+    _ensure_time_columns(db, 'task_recommendations')
+
+
 def adopt_schedule(db, task_id, source_id, proposal, actual_due):
     if not (schedule := proposal.get('schedule')):
         return
@@ -211,15 +223,7 @@ def adopt_schedule(db, task_id, source_id, proposal, actual_due):
             schedule.pop('recommended_start', None)
     if not schedule:
         return
-    db.execute(f'''CREATE TABLE IF NOT EXISTS task_recommendations (
-        task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
-        source_id INTEGER REFERENCES ai_registration_requests(id), {_COLUMNS})''')
-    db.execute('''CREATE TRIGGER IF NOT EXISTS discard_task_schedule_quotes AFTER INSERT ON ai_deleted_sources
-        BEGIN UPDATE task_recommendations SET period_evidence=NULL,source_id=NULL WHERE source_id=NEW.request_id; END''')
-    db.execute('''CREATE TRIGGER IF NOT EXISTS redact_extracted_task_schedule_quotes AFTER UPDATE OF input ON ai_registration_requests
-        WHEN NEW.input='[원본 미보관 · 추출 결과만 저장]' AND NEW.state IN ('approved','dismissed')
-        BEGIN UPDATE task_recommendations SET period_evidence=NULL,source_id=NULL WHERE source_id=NEW.id; END''')
-    _ensure_time_columns(db, 'task_recommendations')
+    ensure_task_recommendations(db)
     updates = ','.join(f'{field}=excluded.{field}' for field in ('source_id', *_FIELDS))
     db.execute(f'''INSERT INTO task_recommendations VALUES (?,?,{",".join("?" * len(_FIELDS))})
         ON CONFLICT(task_id) DO UPDATE SET {updates}''', (task_id, source_id, *(schedule.get(field) for field in _FIELDS)))

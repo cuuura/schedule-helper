@@ -507,7 +507,9 @@ class S13Migration(SyncCase):
             ids = raw_tasks(db)
             self.assertTrue(ids)
             made, records = flush_new(db)
-            self.assertEqual(made, len(ids))
+            # 1b adds other entities (categories, groups, ...) a migrated file may carry; S13 is about the tasks.
+            records = [item for item in records if item["entity"] == "task"]
+            self.assertEqual(len(records), len(ids))
             self.assertEqual({item["op"] for item in records}, {"upsert"})
             self.assertEqual({item["gid"] for item in records},
                              {sync_journal.gid_for_task(db, ident) for ident in ids})

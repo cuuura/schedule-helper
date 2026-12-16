@@ -97,3 +97,72 @@ PC에만 남는 것: AI 등록·대화·명령 기록, 원본 BLOB, `task_instan
 - 논리 시각은 flush(내보내기) 시점에 찍힌다. 오프라인으로 오래 있던 기기의 먼저 한 편집이 나중 편집을 이길 수 있으므로, 트리거가 변경 시각을 함께 남기도록 바꿀지 정한다.
 - `tasks.scheduled_utc`가 기기별 알림 예약 표식이면 동기화에서 뺀다.
 - 삭제를 받을 때 그 업무를 가리키는 PC 전용 행(이력 등)을 풀거나 지운다. 예상 밖 외래 키 표가 생기면 함께 지워질 수 있다.
+
+## 1b: 반복·습관·학사·분류·알림함·설정·알림 예정 목록 (2026-12-16 착수)
+
+1단계 후반. 휴대폰에 '같은 정보'를 띄우는 데 필요한 나머지를 같은 저장 구조(`sync_ids`, `sync_dirty`, `sync_shadow`, `sync_outbox`)에 entity를 늘려 담는다. 구상 문서 D5에 따라 이 entity들은 휴대폰에서 고치지 않는다(PC → 다른 기기 한 방향). 그래도 `apply_bundle`은 PC DB에도 적용할 수 있어야 한다(왕복 시험과 PC 두 대).
+
+### entity와 필드
+
+| entity | 로컬 키 | 필드 | 참조(전역 ID로 변환) |
+| --- | --- | --- | --- |
+| `task`(확장) | tasks.id | 1단계 필드 + `work_category_tasks.*`, `task_work_groups.*`, `annual_preparations.*`, `task_recommendations.*`(source_id 제외), `notification_snoozes.*`, `task_academic_anchors.*` | category_id→category, group_id→group, event_id→academic |
+| `category` | work_categories.id | name, color, sort_order, show_calendar, show_board, archived | |
+| `group` | work_groups.id | title | |
+| `academic` | academic_event_ids.id (이름·날짜가 바뀌어도 유지) | academic_events의 열 전부(name, day 포함) | |
+| `repeat` | recurrence_rules.id | 규칙 열 + `recurrence_schedules.*` + 묶음 필드 `slots`, `overrides`, `occurrences`(행 목록 JSON, 키 순 정렬) | 묶음 안의 task_id→task |
+| `habit` | habit_proposals.id | 제안 열 + 묶음 필드 `reminder_occurrences`, `evidence` | 묶음 안의 task_id→task |
+| `alert` | alert_inbox.id | 알림함 행 전부 | task_id→task |
+| `setting` | 설정 키 | `value` | |
+| `alert_plan` | 기기당 1개(`device_id`) | `items`: PC가 계산한 앞으로 14일 알림 목록 | 각 항목 task_id→task |
+
+- 묶음 필드는 행 단위가 아니라 목록 전체를 한 값으로 비교·LWW 한다(이 entity들은 PC만 고치므로 충분).
+- `setting` 허용 목록: `work_end`, `workday_override:*`, `notification_mode`, `notification_quiet_hours`, `notification_grouping`, `notification_group_minutes`, `notification_date_only_time`, `notification_aggressive_minutes`, `reminder_channel`, `annual_preparation_snooze:*`, `academic_edge:*`. 업무별 `notification_task:*`는 계속 task 필드. 그 밖의 키(대화 세션·큐·창 위치 등)는 PC에만.
+- PC에만: `recurrence_schedule_history`, `academic_impact_reviews`, `annual_decisions`, `annual_observations`, `ai_registration_schedules`, `reference_reminders`, `work_group_sources`, 기기별 알림 표시 기록.
+- 받는 쪽 적용 순서: category·group·academic → repeat·habit → task → alert·alert_plan. 같은 묶음 안에서 아직 모르는 전역 ID를 가리키면 끝에서 다시 풀고, 그래도 없으면 skipped.
+- 삭제: category·group·academic·repeat·habit·alert도 로컬 행이 없어지면 delete. 받는 쪽에서 다른 행이 아직 가리키면(FK) conflicts로 남기고 건너뛴다.
+
+### 알림 예정 목록 (`schedule_helper/sync_alert_plan.py`)
+
+`compute_alert_plan(db, now_utc, days=14) -> list[dict]` 각 항목 `{"task_id": 로컬 id, "at_utc": ISO(Z), "kind", "title", "detail", "urgent": bool}`을 at_utc 순으로 돌려준다. `desktop_timing`의 `_signals`, `NotificationPreferences`(조용한 시간·모드), `WorkdayCalendar`(공휴일·근무일), 스누즈를 그대로 써서 PC가 실제로 울릴 시각과 같게 만든다. 묶음 알림(grouping)은 휴대폰이 각각 보여 주므로 풀어서 낸다. 완료·보관·알림 꺼짐 업무는 빼고, now 이전은 빼고, 업무당 최대 20건. `flush`가 이 목록을 계산해 바뀌었을 때만 `alert_plan` 기록을 만든다. 시각을 바꿔 다시 계산할 때 지난 항목만 빠지는 변화는 기록하지 않는다(휴대폰이 지난 항목을 스스로 버림). 
+
+### 1b 시나리오
+
+| ID | 조작 | 합격 기준 |
+| --- | --- | --- |
+| B1 | 분류 2개 만들고 업무 하나를 분류에 넣음 → A export → 빈 B apply | B에 분류 2개(이름·색·순서 같음), 업무의 분류가 B의 해당 분류 id. B flush 0건 |
+| B2 | 학사 일정 추가, 업무를 그 일정에 연결(task_academic_anchors) → A→B | B에 일정과 연결 존재. A에서 일정 이름을 바꿔도 같은 gid로 update 1건, B에서 이름만 바뀜 |
+| B3 | 반복 규칙 생성 → 회차 업무 생성(앱 경로) → A→B | B에 규칙·일정·회차, 회차 업무가 B 업무와 연결 |
+| B4 | 습관 제안 활성화, 습관 알림 회차 업무 → A→B | B에 습관과 회차 연결 |
+| B5 | 허용 목록 설정(work_end, notification_quiet_hours)과 허용 밖 키(예: chat_session) 변경 → flush | 허용 키만 `setting` 기록 |
+| B6 | 알림함 행 생성 → flush → A→B | B에 알림함 행, task 연결 |
+| B7 | 마감 내일 17:00 업무, 조용한 시간 설정 → `compute_alert_plan` | PC의 `next_signal`과 첫 항목 시각이 같다. 조용한 시간 안 항목은 끝난 뒤로 밀림 |
+| B8 | 완료한 업무, 알림 꺼진 업무 | 목록에 없음 |
+| B9 | flush 두 번(사이에 변화 없음) / 마감 변경 후 flush | 첫 번째 뒤 0건, 마감 변경 뒤 `alert_plan` 1건 |
+| B10 | 분류 삭제(업무 연결 없는 것) → A→B | B에서도 삭제 |
+| B11 | B1~B6 상태에서 업무 데이터 초기화 | 초기화 막히지 않음, 초기화가 지운 entity는 delete로 나감 |
+| B12 | 1단계 시험 19건 | 그대로 통과 |
+
+### 1b 결과 (2026-12-16)
+
+| 항목 | 결과 |
+| --- | --- |
+| `tests/test_sync_journal_1b.py` (명세만 보고 별도 에이전트 작성) | 19건 통과 |
+| `tests/test_sync_alert_plan.py` (B7·B8 등) | 8건 통과. 첫 항목 시각과 종류가 PC `next_signal`과 일치, 조용한 시간 밀림 일치 |
+| `tests/test_sync_journal.py` | 19건 통과 |
+| 전체 시험 | 950건, 실패·오류 목록은 1단계 전과 같음(Windows 전용 125건), 새 실패 0건 |
+| Windows 회귀·실기 | 미실행. 다음 RC 태그의 CI와 tpl-win11에서 확인 |
+
+검증 중 고친 시험 두 건: S13은 1b부터 이관된 파일의 분류·묶음도 함께 나가므로 업무 기록만 세도록 좁혔다. B6은 업무 기록을 확인 처리(acknowledge)한 뒤 묶음을 보내 받는 쪽에 업무가 없던 시험 쪽 실수를 고쳤다.
+
+구현에서 명세와 다르게 정한 점:
+
+- 단일 표 entity의 필드는 `열` 이름만 쓴다(`name`, `title`). repeat은 규칙 열 + `recurrence_schedules.*` + 묶음 필드, habit은 제안 열 + 묶음 필드.
+- `setting`의 전역 ID는 키에서 정해지는 uuid5이고 필드 이름은 `<키>.value`다. 받는 쪽이 전역 ID만으로 키를 알 수 없기 때문이다.
+- 설치 때 만들어지는 기본 분류 3개만 있는 동안에는 분류를 내보내지 않는다(업무가 가리키면 그 분류는 나간다). 분류를 하나라도 바꾸면 목록 전체가 나가고, 받는 쪽은 이름으로 같은 분류를 찾아 전역 ID를 맞춘다. 학사 일정(이름+날짜), 습관(제목+분류+간격), 알림함(업무+시각+종류)도 같은 방식으로 자연 키로 맞춘다.
+- 다른 기기에서 받은 알림 예정 목록과 자기 목록이 같으면 내보내지 않는다(받은 직후 메아리 0건).
+- `annual_preparation.ensure_annual_preparations`, `task_recommendations.ensure_task_recommendations`를 표 생성 부분만 떼어 낸 함수로 추가(동작 동일).
+
+알림 예정 목록이 PC 실제 알림과 다를 수 있는 점: 묶음 알림을 풀어 각 신호 시각으로 내므로 묶음 창만큼(기본 몇 분) 이를 수 있다. 이미 띄운 알림 기록(`notification_dispatch`)은 보지 않는다. 시각은 초 단위.
+
+남은 위험: 두 기기가 이미 서로 다른 전역 ID로 같은 기본 분류를 서버에 보낸 뒤라면 이름 맞추기로도 고칠 수 없다(2단계 서버에서 첫 연결 때 한 기기를 기준으로 맞추는 절차 필요). flush마다 알림 목록을 계산하므로 비용은 2단계에서 측정한다.
