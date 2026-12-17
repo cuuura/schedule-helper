@@ -172,3 +172,16 @@ PC에만 남는 것: AI 등록·대화·명령 기록, 원본 BLOB, `task_instan
 - `test_sync_*` 46건 통과.
 - 전체 Windows 회귀 144개 모듈 중 142개 통과. 실패 2개(`test_theme`의 `qt_key_hints.py` 직접 색 1건, `test_views_calendar`의 단축키 도움말 시험 시간 초과)는 동기화 전 커밋 5eea6cc에서도 같게 실패하는 단축키 표시 작업의 문제로, 동기화와 무관.
 - S13 실기: 실제 업무 DB를 복사한 사본(업무 2건)을 열어 첫 flush 2건(task), 다시 flush 0건. 같은 사본으로 소스 앱(`schedule_helper_app.py --db`)을 띄워 달력과 진행판에 업무 2건이 정상 표시됨. 원본 DB는 수정 시각 그대로.
+
+## 2단계 전 결정 반영 (2026-12-17)
+
+위 "2단계 전에 정할 것" 4건을 사용자가 권장안으로 확정했고 `schedule_helper/sync_journal.py`에 반영했다. 시험은 먼저 `tests/test_sync_decisions.py`(11건)로 추가했다.
+
+| 결정 | 반영 |
+| --- | --- |
+| 1. 복원 시 기기 ID 재발급 | `mark_replaced`가 새 `generation`과 함께 새 `device_id`도 발급하고 hlc의 기기 부분을 바꾼다. 미전송 outbox는 그대로 두어 새 기기 ID의 묶음으로 나가며, shadow 비교로 차이만 나간다. 옛 ID로 보낸 자기 묶음은 '다른 기기' 묶음으로 LWW 처리된다 |
+| 2. 논리 시각은 실제 수정 시각 | `sync_dirty.changed_ms`(트리거가 `julianday('now')`에서 구한 ms, 다시 바뀌면 최신 시각으로 갱신). flush의 hlc는 `max(changed_ms, 마지막 hlc+1)`이고 수정 시각 순으로 처리한다. 열이 없는 옛 DB는 `install`이 `ALTER`로 열을 더하고 트리거를 다시 단다(그때는 전체 dirty 재표시 없음) |
+| 3. `tasks.scheduled_utc` 제외 | `_LOCAL_COLUMNS`로 내보내기·적용 양쪽에서 뺀다. 그 열만 바뀌면 flush 0건 |
+| 4. 삭제 받을 때 PC 전용 기록 보존 | 행을 지우지 않는다. NULL 가능한 외래 키 열은 NULL로 풀고, NOT NULL이라 풀 수 없는 표(예: `ai_task_sources`, `work_habit_edits`)에 행이 있으면 그 업무 삭제를 `conflicts`로 두고 건너뛴다. 외래 키가 없는 `task_history`·`task_change_versions`는 지우지 않는다(업무 번호는 재사용되지 않음). `task_instances`는 앱 자체 트리거(`chat_task_delete`)가 지우므로 이번에 바꾸지 않았다 |
+
+결과(Linux, Python 3.13): `test_sync_decisions` 11건, 기존 `test_sync_journal` 19건·`test_sync_journal_1b` 19건·`test_sync_alert_plan` 8건 모두 통과(기존 시험 수정 0건). 전체 회귀는 변경 전 목록과 비교해 이번 변경에 의한 새 실패 0건(pull로 들어온 `qt_key_hints` import 시험 1건은 변경 없이도 실패하는 기존 문제). Windows 회귀는 미실행.

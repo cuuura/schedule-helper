@@ -53,6 +53,10 @@ _SETTING_KEYS = ("work_end", "notification_mode", "notification_quiet_hours", "n
                  "notification_group_minutes", "notification_date_only_time", "notification_aggressive_minutes",
                  "reminder_channel")
 _SETTING_PREFIXES = ("workday_override:", "annual_preparation_snooze:", "academic_edge:")
+# 트리거가 dirty에 남기는 변경 시각(유닉스 밀리초). 같은 행이 다시 바뀌면 가장 최근 시각으로 갱신한다
+_NOW_MS = "CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)"
+# 이 기기에서만 뜻이 있어 동기화하지 않는 열(기기별 알림 예약 표식)
+_LOCAL_COLUMNS = {("tasks", "scheduled_utc")}
 ROW = "@row"
 DELETED = "@deleted"
 NOTIFICATION = "settings.notification_task"
@@ -60,7 +64,8 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS sync_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS sync_ids(entity TEXT NOT NULL, local_key INTEGER NOT NULL, gid TEXT NOT NULL UNIQUE,
         PRIMARY KEY(entity,local_key))""",
-    "CREATE TABLE IF NOT EXISTS sync_dirty(entity TEXT NOT NULL, local_key INTEGER NOT NULL, PRIMARY KEY(entity,local_key))",
+    """CREATE TABLE IF NOT EXISTS sync_dirty(entity TEXT NOT NULL, local_key INTEGER NOT NULL, changed_ms INTEGER,
+        PRIMARY KEY(entity,local_key))""",
     """CREATE TABLE IF NOT EXISTS sync_shadow(gid TEXT NOT NULL, field TEXT NOT NULL, value TEXT, hlc TEXT NOT NULL,
         PRIMARY KEY(gid,field))""",
     """CREATE TABLE IF NOT EXISTS sync_outbox(seq INTEGER PRIMARY KEY AUTOINCREMENT, generation TEXT NOT NULL,
@@ -120,10 +125,11 @@ def _parse(hlc):
     return int(hlc[:13]), int(hlc[14:18])
 
 
-def _tick(db):
+def _tick(db, at_ms=None):
+    """다음 논리 시각. at_ms(실제 수정 시각)가 있으면 max(at_ms, 마지막 시각+1)이다."""
     device = _meta(db, "device_id")
     ms, counter = _parse(_meta(db, "hlc"))
-    now = int(time.time() * 1000)
+    now = int(time.time() * 1000) if at_ms is None else int(at_ms)
     if now > ms:
         ms, counter = now, 0
     else:
@@ -158,7 +164,7 @@ def _tspec(db, table, key):
     for (name, column), entity in _EXPLICIT_REFS.items():
         if name == table:
             refs[column] = entity
-    columns = [row[1] for row in info if row[1] != key and row[1] not in local]
+    columns = [row[1] for row in info if row[1] != key and row[1] not in local and (table, row[1]) not in _LOCAL_COLUMNS]
     required = [row[1] for row in info if row[3] and row[4] is None and not row[5] and row[1] != key]
     return dict(key=key, columns=columns, refs=refs, required=required, insertable=all(name in columns for name in required),
                 pk=[row[1] for row in sorted(info, key=lambda row: row[5]) if row[5]])
@@ -200,7 +206,7 @@ def _sources(db):
 
     def plain(table, entity, column):
         found.append(dict(name=table, table=table, backfill=f"SELECT '{entity}',{column} FROM {table}",
-                          tail=lambda event, row: f"SELECT '{entity}',{row}.{column} WHERE 1"))
+                          tail=lambda event, row: f"SELECT '{entity}',{row}.{column},{_NOW_MS} WHERE 1"))
 
     for table, key in _TASK_SYNC.items():
         if _exists(db, table):
@@ -211,11 +217,11 @@ def _sources(db):
         found.append(dict(
             name=settings, table=settings, when=lambda row: f"{row}.key GLOB '{TASK_NOTIFICATION_PREFIX}*'",
             backfill=f"SELECT '{ENTITY}',CAST(substr(key,{offset}) AS INTEGER) FROM {settings} WHERE key GLOB '{TASK_NOTIFICATION_PREFIX}*'",
-            tail=lambda event, row: f"SELECT '{ENTITY}',CAST(substr({row}.key,{offset}) AS INTEGER) WHERE 1"))
+            tail=lambda event, row: f"SELECT '{ENTITY}',CAST(substr({row}.key,{offset}) AS INTEGER),{_NOW_MS} WHERE 1"))
         found.append(dict(
             name=f"{settings}_set", table=settings, when=lambda row: _allowed_sql(f"{row}.key"),
             backfill=f"SELECT 'setting',key FROM {settings} WHERE {_allowed_sql('key')}",
-            tail=lambda event, row: f"SELECT 'setting',{row}.key WHERE 1"))
+            tail=lambda event, row: f"SELECT 'setting',{row}.key,{_NOW_MS} WHERE 1"))
     for entity, row in _ROWS.items():
         if entity == "academic":
             if _exists(db, "academic_event_ids"):
@@ -225,7 +231,7 @@ def _sources(db):
                     match = f"(name={row}.name AND day={row}.day)"
                     if event == "update":
                         match += " OR (name=OLD.name AND day=OLD.day)"
-                    return f"SELECT 'academic',id FROM academic_event_ids WHERE {match}"
+                    return f"SELECT 'academic',id,{_NOW_MS} FROM academic_event_ids WHERE {match}"
 
                 found.append(dict(name="academic_events", table="academic_events", tail=tail,
                                   backfill="SELECT 'academic',id FROM academic_event_ids"))
@@ -251,19 +257,35 @@ def _missing_triggers(db):
     return [source for source in _sources(db) if any(name not in have for name, _, _, _ in _trigger_names(source))]
 
 
-def _attach(db):
+def _dirty_has_time(db):
+    return any(row[1] == "changed_ms" for row in db.execute("PRAGMA table_info(sync_dirty)"))
+
+
+def _migrate_dirty(db):
+    """changed_ms 열이 없는 옛 sync_dirty에 열을 더하고, 옛 형식의 트리거를 지워 _attach가 다시 달게 한다."""
+    if _exists(db, "sync_dirty") and not _dirty_has_time(db):
+        db.execute("ALTER TABLE sync_dirty ADD COLUMN changed_ms INTEGER")
+        for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'sync_dirty_*'").fetchall():
+            db.execute(f'DROP TRIGGER "{name}"')
+        return True
+    return False
+
+
+def _attach(db, backfill=True):
     """빠진 트리거를 달고(바깥 문장이 ON CONFLICT를 쓰면 트리거 안의 OR IGNORE가 무시되므로 DO NOTHING을 쓴다), 새로 단 표의 기존 행을 모두 dirty로 표시한다."""
     for source in _missing_triggers(db):
         for name, event_name, event, row in _trigger_names(source):
             when = f" WHEN {source['when'](row)}" if "when" in source else ""
             db.execute(f"""CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON {source['table']}{when} BEGIN
-                INSERT INTO sync_dirty(entity,local_key) {source['tail'](event_name, row)} ON CONFLICT DO NOTHING; END""")
-        db.execute("INSERT OR IGNORE INTO sync_dirty(entity,local_key) " + source["backfill"])
+                INSERT INTO sync_dirty(entity,local_key,changed_ms) {source['tail'](event_name, row)}
+                ON CONFLICT(entity,local_key) DO UPDATE SET changed_ms=excluded.changed_ms; END""")
+        if backfill:
+            db.execute("INSERT OR IGNORE INTO sync_dirty(entity,local_key) " + source["backfill"])
 
 
 def _installed(db):
     return all(_exists(db, name) for name in ("sync_meta", "sync_ids", "sync_dirty", "sync_shadow", "sync_outbox")) \
-        and _meta(db, "device_id") is not None and not _missing_triggers(db)
+        and _dirty_has_time(db) and _meta(db, "device_id") is not None and not _missing_triggers(db)
 
 
 def install(db):
@@ -278,7 +300,8 @@ def install(db):
         device = _meta(db, "device_id")
         db.execute("INSERT OR IGNORE INTO sync_meta VALUES ('generation',?)", (uuid4().hex,))
         db.execute("INSERT OR IGNORE INTO sync_meta VALUES ('hlc',?)", (_stamp(0, 0, device),))
-        _attach(db)
+        migrated = _migrate_dirty(db)
+        _attach(db, backfill=not migrated)  # 옛 DB는 트리거만 다시 단다(이미 dirty였거나 shadow가 같은 값을 안다)
 
 
 # ---- 전역 ID ----
@@ -434,7 +457,7 @@ def _record(db, gid, op, fields, hlc, entity=ENTITY):
                 datetime.now(timezone.utc).isoformat(timespec="microseconds")))
 
 
-def _flush_one(db, entity, key, exists, state):
+def _flush_one(db, entity, key, exists, state, at_ms=None):
     """entity 한 건: 행이 없어졌으면 delete, 있으면 shadow와 비교해 바뀐 필드만 upsert. state(known)는 현재 필드 값이다."""
     mapped = db.execute("SELECT gid FROM sync_ids WHERE entity=? AND local_key=?", (entity, key)).fetchone()
     if not exists:
@@ -442,7 +465,7 @@ def _flush_one(db, entity, key, exists, state):
         known = _shadow(db, gid) if gid else {}
         if not known or DELETED in known:
             return 0
-        hlc = _tick(db)
+        hlc = _tick(db, at_ms)
         _record(db, gid, "delete", {}, hlc, entity)
         db.execute("DELETE FROM sync_shadow WHERE gid=?", (gid,))
         _write_shadow(db, gid, {DELETED: True}, hlc)
@@ -462,7 +485,7 @@ def _flush_one(db, entity, key, exists, state):
             changed[field] = value
     if not changed:
         return 0
-    hlc = _tick(db)
+    hlc = _tick(db, at_ms)
     _record(db, gid, "upsert", changed, hlc, entity)
     _write_shadow(db, gid, changed, hlc)
     return 1
@@ -484,7 +507,7 @@ def _default_catalog(db):
     return all(_is_seed(dict(zip(names, row))) for row in cursor.fetchall())
 
 
-def _flush_setting(db, key):
+def _flush_setting(db, key, at_ms=None):
     if not _allowed(key):
         return 0
     table = settings_table(db)
@@ -495,7 +518,7 @@ def _flush_setting(db, key):
     field = f"{key}{_VALUE}"
     if (field in known and known[field][0] == _json(value)) or (field not in known and value is None):
         return 0
-    hlc = _tick(db)
+    hlc = _tick(db, at_ms)
     fields = {f"{key}{_VALUE}": value}  # 필드 이름에 설정 키를 싣는다: 받는 쪽이 전역 ID만으로는 설정 이름을 알 수 없다
     _record(db, gid, "upsert", fields, hlc, "setting")
     _write_shadow(db, gid, fields, hlc)
@@ -550,20 +573,23 @@ def _flush(db, now_utc=None, plan=False):
         for entity in _ORDER:
             if entity == PLAN or (entity not in specs and entity not in (ENTITY, "setting")):
                 continue  # 이 DB에 표가 없는 entity의 dirty는 표가 생길 때까지 남긴다
-            keys = [row[0] for row in db.execute("SELECT local_key FROM sync_dirty WHERE entity=? ORDER BY local_key", (entity,))]
-            for key in keys:
+            # 실제 수정 시각 순으로 처리해 논리 시각이 수정 순서를 따르게 한다(시각 없는 표시는 지금으로 본다)
+            dirty = db.execute("SELECT local_key,changed_ms FROM sync_dirty WHERE entity=? "
+                               "ORDER BY changed_ms IS NULL, changed_ms, local_key", (entity,)).fetchall()
+            keys = [row[0] for row in dirty]
+            for key, at_ms in dirty:
                 if entity == ENTITY:
                     exists = db.execute("SELECT 1 FROM tasks WHERE id=?", (key,)).fetchone() is not None
                     made += _flush_one(db, entity, key, exists, lambda known: _state(
-                        db, layout, key, bool(known) and known.get(f"task_board.{ROW}", ("false",))[0] != "true"))
+                        db, layout, key, bool(known) and known.get(f"task_board.{ROW}", ("false",))[0] != "true"), at_ms)
                 elif entity == "setting":
-                    made += _flush_setting(db, key)
+                    made += _flush_setting(db, key, at_ms)
                 else:
                     row = _load(db, entity, key)
                     if not (entity == "category" and row is not None and default_catalog and _is_seed(row) and db.execute(
                             "SELECT 1 FROM sync_ids WHERE entity='category' AND local_key=?", (key,)).fetchone() is None):
                         made += _flush_one(db, entity, key, row is not None,
-                                           lambda known: _entity_state(db, specs, entity, key, row))
+                                           lambda known: _entity_state(db, specs, entity, key, row), at_ms)
             db.executemany("DELETE FROM sync_dirty WHERE entity=? AND local_key=?", ((entity, key) for key in keys))
             worked = worked or bool(keys)
         if not worked:
@@ -747,6 +773,8 @@ def _apply_delete(db, gid, hlc):
                     for table, column in _DEPENDENTS.items()):
         return "conflicts", {}  # 반복·연간·습관 규칙이나 다른 업무가 쓰는 업무는 지우지 않는다
     if live:
+        if _blocking_references(db, key):
+            return "conflicts", {}  # NOT NULL이라 연결을 풀 수 없는 PC 전용 기록이 있으면 지우지 않는다
         _release_references(db, key)
         _delete_local(db, key)
     db.execute("DELETE FROM sync_shadow WHERE gid=?", (gid,))
@@ -757,9 +785,7 @@ def _apply_delete(db, gid, hlc):
 def _delete_local(db, key):
     for table, spec in reversed(list(_layout(db).items())):
         db.execute(f'DELETE FROM "{table}" WHERE "{spec["key"]}"=?', (key,))
-    for table in ("task_instances", "task_change_versions"):
-        if _exists(db, table):
-            db.execute(f'DELETE FROM "{table}" WHERE task_id=?', (key,))
+    # PC 전용 기록(task_history, task_instances, task_change_versions 등)은 지우지 않는다. 업무 번호는 다시 쓰이지 않는다
     db.execute(f"DELETE FROM {settings_table(db)} WHERE key=?", (TASK_NOTIFICATION_PREFIX + str(key),))
 
 
@@ -775,12 +801,16 @@ def _references(db):
     return found
 
 
+def _blocking_references(db, key):
+    """연결을 NULL로 풀 수 없는(NOT NULL) 참조 열을 가진 PC 전용 표 중 이 업무를 가리키는 행이 있는 표."""
+    return [table for table, column, required in _references(db) if required and
+            db.execute(f'SELECT 1 FROM "{table}" WHERE "{column}"=? LIMIT 1', (key,)).fetchone()]
+
+
 def _release_references(db, key):
-    """남은 PC 전용 기록(이력 등)이 지운 업무를 붙잡지 않게 NULL로 풀거나 행을 지운다."""
+    """남은 PC 전용 기록이 지운 업무를 붙잡지 않게 참조 열을 NULL로 푼다(행은 지우지 않는다). 풀 수 없는 표는 먼저 막았다."""
     for table, column, required in _references(db):
-        if required:
-            db.execute(f'DELETE FROM "{table}" WHERE "{column}"=?', (key,))
-        else:
+        if not required:
             db.execute(f'UPDATE "{table}" SET "{column}"=NULL WHERE "{column}"=?', (key,))
 
 
@@ -1034,11 +1064,16 @@ def mark_replaced(db, reason):
     install(db)
     with _atomic(db):
         generation = uuid4().hex
+        # 복원된 파일은 다른 PC나 옛 시점의 것일 수 있어 기기 ID도 새로 받는다. 옛 ID로 보낸 묶음은 '다른 기기'의 것이 된다.
+        # 미전송 outbox는 그대로 두고, 내보낼 때 새 기기 ID로 나간다. shadow가 남으므로 차이만 다시 보낸다
+        device = uuid4().hex
+        _set_meta(db, "device_id", device)
+        _set_meta(db, "hlc", _stamp(*_parse(_meta(db, "hlc")), device))
         _set_meta(db, "generation", generation)
         _set_meta(db, "replaced", reason)
         for source in _sources(db):
             db.execute("INSERT OR IGNORE INTO sync_dirty(entity,local_key) " + source["backfill"])
-        db.execute("INSERT OR IGNORE INTO sync_dirty SELECT entity,local_key FROM sync_ids WHERE entity<>?", (PLAN,))
+        db.execute("INSERT OR IGNORE INTO sync_dirty(entity,local_key) SELECT entity,local_key FROM sync_ids WHERE entity<>?", (PLAN,))
         _tick(db)
     return generation
 
