@@ -454,9 +454,10 @@ class SyncSettings(QWidget):
         self._device_buttons.clear()
         while self.devices_box.count():
             item = self.devices_box.takeAt(0)
-            if item.widget() is not None:
-                item.widget().setParent(None)  # gone from the page at once, not after the next event loop pass
-                item.widget().deleteLater()
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)  # gone from the page at once, not after the next event loop pass
+                widget.deleteLater()
         for device in devices:
             row = QWidget()
             row.setObjectName(f"sync.device.{device['id']}")
