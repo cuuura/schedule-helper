@@ -455,6 +455,7 @@ class SyncSettings(QWidget):
         while self.devices_box.count():
             item = self.devices_box.takeAt(0)
             if item.widget() is not None:
+                item.widget().setParent(None)  # gone from the page at once, not after the next event loop pass
                 item.widget().deleteLater()
         for device in devices:
             row = QWidget()
@@ -462,8 +463,12 @@ class SyncSettings(QWidget):
             line = QHBoxLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
             kind = {"mcp": "AI 연결", "pc": "PC", "phone": "휴대폰"}.get(str(device.get("kind")), str(device.get("kind") or "기기"))
-            name = str(device.get("name") or kind)
-            label = QLabel(f"{name} · {kind}" + (" · 이 PC" if device["current"] else ""))
+            name = str(device.get("name") or "").strip()
+            parts = [name] if name and name != kind else []
+            parts.append(kind)
+            if device["current"]:
+                parts.append("이 기기")
+            label = QLabel(" · ".join(parts))
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setObjectName(f"sync.deviceName.{device['id']}")
             line.addWidget(label, 1)

@@ -65,7 +65,7 @@ class SyncSettingsScreenTests(unittest.TestCase):
         self.window.sync_controller.transport = self.server
         self.screen = self.window.sync_settings
         self.screen._now = lambda: NOW
-        nav_action(self.window, "설정").trigger()
+        nav_action(self.window, "settings").trigger()
         show_settings_category(self.window, "sync")
         self.app.processEvents()
 
@@ -186,7 +186,9 @@ class SyncSettingsScreenTests(unittest.TestCase):
         pixmap = qr_pixmap("schedulehelper://pair?server=http%3A%2F%2Fx&code=ABC")
         self.assertEqual(pixmap.width(), pixmap.height())
         image = pixmap.toImage()
-        self.assertNotEqual(image.pixelColor(0, 0), image.pixelColor(image.width() // 2, 6 * 4 + 3))
+        module = image.width() / 41  # version 4 (33 modules) + 4-module quiet zone on each side
+        corner = int(module * 4.5)  # inside the top-left finder pattern, always dark
+        self.assertNotEqual(image.pixelColor(0, 0), image.pixelColor(corner, corner))
 
     def wait_idle(self, seconds=5):
         controller = self.window.sync_controller

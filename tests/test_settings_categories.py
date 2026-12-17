@@ -131,6 +131,8 @@ class SettingsCategoryTests(unittest.TestCase):
         general.setFocus()
         self.assertIs(self.app.focusWidget(), general)
         QTest.keyClick(general, Qt.Key_Down)
+        self.assertEqual(settings_category(window), "sync")
+        QTest.keyClick(self.app.focusWidget(), Qt.Key_Down)
         self.assertEqual(settings_category(window), "categories")
         self.assertIs(self.app.focusWidget(), self.find(window, "settingsCat.categories", QAbstractButton))
         for expected in ("habits", "academic", "ai", "backup", "troubleshoot", "troubleshoot"):
