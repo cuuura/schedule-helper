@@ -69,3 +69,14 @@ PC 클라이언트(`schedule_helper/sync_client.py`, 표준 라이브러리 `url
 - MCP 토큰은 `POST /v1/devices {"name","kind":"mcp"}`(PC 토큰만). mcp 토큰은 `/mcp`에만, PC·휴대폰 토큰은 `/mcp`에서 403. 휴대폰 토큰은 연결 코드 발급·기기 해제 불가.
 - `GET /v1/changes` → `{bundles, server_seq, more}`; `more`면 이어서 받는다.
 - PC 클라이언트에 `pair(store, url, code)` 추가(두 번째 PC나 시험용 기기 합류, 첫 sync에서 snapshot).
+
+## 결과 (2026-12-17)
+
+| 항목 | 결과 |
+| --- | --- |
+| 클라우드(Linux) | `test_sync_server` 10건, `test_sync_client` 4건, 동기화 시험 57건 통과. 서버만 담은 폴더에서 `uvicorn server.app:app` 기동, `/v1/health` 200, PySide6 없이 import |
+| tpl-win11 Windows 회귀 | 148개 모듈. 처음 실패 2개(새 설정 쪽 시험의 키 이름·QR 검사 위치, 설정 분류 순서)는 시험 수정, 기기 목록 두 번째 갱신 때 줄이 사라지던 결함은 제품 코드 수정(d04bcfe). 재실행 `test_qt_sync_settings` 7건 등 모두 통과 |
+| tpl-win11 실제 화면 | 로컬 서버(127.0.0.1:8080) 연결, 휴대폰 연결 QR·코드·10분, 지금 동기화, AI 토큰 생성 정상 |
+| Docker 이미지 빌드 | 미검증(클라우드에 docker 데몬 없음). 사용자 Linux 서버에서 첫 설치 때 확인 |
+
+남은 작은 점: 휴대폰 연결 카드에서 QR을 만들기 전 빈 공간이 크다.
