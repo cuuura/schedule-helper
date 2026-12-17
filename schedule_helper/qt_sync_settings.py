@@ -1,0 +1,490 @@
+"""설정 › 서버·휴대폰 연결 (docs/qa/SYNC-PHASE2.md): 본인 서버와의 연결, 휴대폰 연결 QR, AI 연결용 토큰, 기기 목록.
+
+``SyncController``는 백그라운드 동기화를 맡는다(시작 때, 업무 변경 10초 뒤, 5분마다). 실패는 설정에 기록만 하고 앱 밖으로
+내보내지 않는다. 같은 업무 DB를 따로 연 연결로 다른 스레드에서 실행하며, 끝나면 신호로 화면을 새로 고친다.
+"""
+from __future__ import annotations
+
+import threading
+from datetime import datetime, timezone
+
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
+)
+
+from . import sync_client, theme
+from .qt_common import set_shown
+
+DEBOUNCE_MS = 10_000
+PERIOD_MS = 5 * 60_000
+QR_MODULE = 6
+QR_BORDER = 4
+INTRO = "내 서버에 업무를 맞춰 두면 휴대폰과 AI 앱에서도 같은 업무를 볼 수 있습니다. 연결하기 전에는 아무것도 보내지 않습니다."
+
+
+class SyncController(QObject):
+    """백그라운드 동기화. ``transport``를 넣으면(시험) 기본 urllib 대신 쓴다."""
+
+    done = Signal(object)  # sync_client.sync_once의 결과 dict (스레드에서 보내도 화면 스레드에서 받는다)
+
+    def __init__(self, store, refresh=None, parent=None, transport=None):
+        super().__init__(parent)
+        self.store, self.refresh, self.transport = store, refresh, transport
+        self.last_result: dict | None = None
+        self._running = False
+        self._again = False
+        self._stopped = False
+        self._seen = self._changes()
+        self.done.connect(self._finished)
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.setInterval(DEBOUNCE_MS)
+        self._debounce.timeout.connect(self.sync_now)
+        self._periodic = QTimer(self)
+        self._periodic.setInterval(PERIOD_MS)
+        self._periodic.timeout.connect(self.sync_now)
+
+    def _changes(self) -> int:
+        try:
+            return self.store._connection.total_changes
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def start(self) -> None:
+        """연결돼 있으면 곧바로 한 번 동기화하고 5분 주기를 시작한다."""
+        self._stopped = False
+        self._periodic.start()
+        if self.connected():
+            QTimer.singleShot(0, self.sync_now)
+
+    def stop(self) -> None:
+        self._stopped = True
+        self._debounce.stop()
+        self._periodic.stop()
+
+    def connected(self) -> bool:
+        try:
+            return not self.store.closed and sync_client.is_connected(self.store)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def note_refresh(self) -> None:
+        """화면을 새로 그릴 때마다 부른다. 이 연결에서 쓰기가 있었으면 10초 묶음 뒤 동기화한다."""
+        changes = self._changes()
+        if changes == self._seen:
+            return
+        self._seen = changes
+        if self.connected() and not self._stopped and not self._debounce.isActive():
+            self._debounce.start()
+
+    def sync_now(self) -> bool:
+        """이미 돌고 있으면 끝난 뒤 한 번 더 하도록 표시만 하고 False."""
+        if self._stopped or not self.connected():
+            return False
+        if self._running:
+            self._again = True
+            return False
+        self._running = True
+        path, transport = self.store.path, self.transport
+
+        def work():
+            try:
+                result = sync_client.sync_path(path, transport=transport)
+            except Exception as error:  # noqa: BLE001
+                result = dict(ok=False, sent=0, received=0, applied=0, error=str(error))
+            try:
+                self.done.emit(result)
+            except RuntimeError:  # 창이 이미 닫혔다
+                pass
+
+        threading.Thread(target=work, name="sync-once", daemon=True).start()
+        return True
+
+    @property
+    def running(self) -> bool:
+        return self._running
+
+    def _finished(self, result) -> None:
+        self._running = False
+        self.last_result = result
+        try:
+            if result.get("applied") and self.refresh is not None and not self.store.closed:
+                self.refresh()
+                self._seen = self._changes()
+        except Exception:  # noqa: BLE001
+            pass
+        if self._again and not self._stopped:
+            self._again = False
+            QTimer.singleShot(0, self.sync_now)
+
+
+def qr_pixmap(text: str) -> QPixmap:
+    """segno 행렬을 QPixmap으로 그린다. 스캔이 되도록 밝은 테마 색(어두운 점·밝은 바탕)을 고정해 쓴다."""
+    import segno
+
+    rows = [list(row) for row in segno.make(text, error="m", micro=False).matrix]
+    size = len(rows) + 2 * QR_BORDER
+    look = theme.TABLES[theme.current_key()]["light"]
+    image = QImage(size * QR_MODULE, size * QR_MODULE, QImage.Format.Format_RGB32)
+    image.fill(QColor(look["surface"]))
+    painter = QPainter(image)
+    dark = QColor(look["ink_strong"])
+    for y, row in enumerate(rows):
+        for x, bit in enumerate(row):
+            if bit:
+                painter.fillRect((x + QR_BORDER) * QR_MODULE, (y + QR_BORDER) * QR_MODULE, QR_MODULE, QR_MODULE, dark)
+    painter.end()
+    return QPixmap.fromImage(image)
+
+
+def _card(title: str, name: str):
+    card = QGroupBox(title)
+    card.setObjectName("settingsCard")
+    layout = QVBoxLayout(card)
+    layout.setSpacing(6)
+    return card, layout
+
+
+def _hint(text: str, name: str = "") -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setAccessibleName(text[:30])
+    if name:
+        label.setObjectName(name)
+    theme.styled(label, "color:@ink_muted@;font-size:9pt;")
+    return label
+
+
+def _row(*widgets) -> QHBoxLayout:
+    row = QHBoxLayout()
+    for widget in widgets:
+        row.addWidget(widget)
+    row.addStretch()
+    return row
+
+
+class SyncSettings(QWidget):
+    """설정 쪽 본체. 연결 전/후 두 카드를 번갈아 보인다."""
+
+    status_changed = Signal()
+
+    def __init__(self, store, controller: SyncController, log=None, parent=None, now=None):
+        super().__init__(parent)
+        self.store, self.controller, self.log = store, controller, log
+        self._now = now or (lambda: datetime.now(timezone.utc))
+        self._expires: datetime | None = None
+        self._device_buttons: dict[str, QPushButton] = {}
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        self.message = QLabel()
+        self.message.setObjectName("sync.message")
+        self.message.setWordWrap(True)
+        self.message.setTextFormat(Qt.TextFormat.PlainText)
+        self.message.setAccessibleName("연결 결과")
+        self.message.hide()
+        self._build_disconnected(root)
+        self._build_connected(root)
+        root.addWidget(self.message)
+        root.addStretch()
+        self._tick = QTimer(self)
+        self._tick.setInterval(1000)
+        self._tick.timeout.connect(self._update_remaining)
+        controller.done.connect(lambda *_: self.refresh_status())
+        self.refresh_status()
+
+    # -- layout ------------------------------------------------------------------------------------------------
+    def _field(self, name: str, label: str, secret: bool = False) -> QLineEdit:
+        edit = QLineEdit()
+        edit.setObjectName(name)
+        edit.setAccessibleName(label)
+        edit.setPlaceholderText(label)
+        edit.setMinimumWidth(320)
+        if secret:
+            edit.setEchoMode(QLineEdit.EchoMode.Password)
+        return edit
+
+    def _build_disconnected(self, root) -> None:
+        self.before, layout = _card("서버 연결", "sync.before")
+        self.before.setObjectName("settingsCard")
+        self.before_card = self.before
+        layout.addWidget(_hint(INTRO, "sync.intro"))
+        self.url_edit = self._field("sync.serverUrl", "서버 주소 (예: https://내서버.example)")
+        self.token_edit = self._field("sync.setupToken", "설치 토큰", secret=True)
+        layout.addWidget(self.url_edit)
+        layout.addWidget(self.token_edit)
+        self.url_warning = _hint("", "sync.urlWarning")
+        theme.styled(self.url_warning, "color:@warning_ink@;font-size:9pt;")
+        self.url_warning.hide()
+        layout.addWidget(self.url_warning)
+        self.url_edit.textChanged.connect(self._update_warning)
+        self.connect_button = QPushButton("연결")
+        self.connect_button.setObjectName("sync.connect")
+        self.connect_button.clicked.connect(lambda *_: self.connect_server())
+        layout.addLayout(_row(self.connect_button))
+        root.addWidget(self.before)
+
+    def _build_connected(self, root) -> None:
+        self.after = QWidget()
+        outer = QVBoxLayout(self.after)
+        outer.setContentsMargins(0, 0, 0, 0)
+        state, layout = _card("연결 상태", "sync.state")
+        self.server_label = QLabel()
+        self.server_label.setObjectName("sync.server")
+        self.server_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.server_label.setWordWrap(True)
+        self.last_label = QLabel()
+        self.last_label.setObjectName("sync.lastSync")
+        self.last_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.state_label = QLabel()
+        self.state_label.setObjectName("sync.state")
+        self.state_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.state_label.setWordWrap(True)
+        for label in (self.server_label, self.last_label, self.state_label):
+            label.setAccessibleName(label.objectName())
+            layout.addWidget(label)
+        self.sync_button = QPushButton("지금 동기화")
+        self.sync_button.setObjectName("sync.syncNow")
+        self.sync_button.clicked.connect(lambda *_: self.sync_now())
+        layout.addLayout(_row(self.sync_button))
+        outer.addWidget(state)
+
+        phone, layout = _card("휴대폰 연결", "sync.phone")
+        self.pair_button = QPushButton("휴대폰 연결")
+        self.pair_button.setObjectName("sync.pair")
+        self.pair_button.clicked.connect(lambda *_: self.make_pairing())
+        layout.addLayout(_row(self.pair_button))
+        self.qr_label = QLabel()
+        self.qr_label.setObjectName("sync.qr")
+        self.qr_label.setAccessibleName("휴대폰 연결 QR 코드")
+        self.code_label = QLabel()
+        self.code_label.setObjectName("sync.code")
+        self.code_label.setAccessibleName("연결 코드")
+        self.code_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        theme.styled(self.code_label, "font-size:16pt;font-weight:700;letter-spacing:2px;")
+        self.remaining_label = QLabel()
+        self.remaining_label.setObjectName("sync.remaining")
+        self.remaining_label.setAccessibleName("연결 코드 남은 시간")
+        layout.addWidget(self.qr_label)
+        layout.addWidget(self.code_label)
+        layout.addWidget(self.remaining_label)
+        layout.addWidget(_hint("휴대폰 앱에서 QR을 읽거나 코드를 입력하세요. 코드는 10분 동안 한 번만 쓸 수 있습니다."))
+        outer.addWidget(phone)
+
+        ai, layout = _card("AI 연결", "sync.ai")
+        self.mcp_button = QPushButton("AI 연결용 토큰 만들기")
+        self.mcp_button.setObjectName("sync.mcp")
+        self.mcp_button.clicked.connect(lambda *_: self.make_mcp_token())
+        layout.addLayout(_row(self.mcp_button))
+        self.mcp_token = QLineEdit()
+        self.mcp_token.setObjectName("sync.mcpToken")
+        self.mcp_token.setReadOnly(True)
+        self.mcp_token.setAccessibleName("AI 연결용 토큰")
+        self.mcp_url = QLineEdit()
+        self.mcp_url.setObjectName("sync.mcpUrl")
+        self.mcp_url.setReadOnly(True)
+        self.mcp_url.setAccessibleName("AI 연결용 주소")
+        self.mcp_copy = QPushButton("토큰 복사")
+        self.mcp_copy.setObjectName("sync.mcpCopy")
+        self.mcp_copy.clicked.connect(lambda *_: QApplication.clipboard().setText(self.mcp_token.text()))
+        self.mcp_note = _hint("이 토큰은 지금 한 번만 보입니다. 복사해 AI 앱에 넣으세요. 잃어버리면 새로 만들고 기기 목록에서 이전 것을 연결 해제하세요.",
+                              "sync.mcpNote")
+        for widget in (self.mcp_url, self.mcp_token, self.mcp_note):
+            layout.addWidget(widget)
+        layout.addLayout(_row(self.mcp_copy))
+        for widget in (self.mcp_url, self.mcp_token, self.mcp_copy, self.mcp_note):
+            widget.hide()
+        outer.addWidget(ai)
+
+        devices, layout = _card("연결된 기기", "sync.devices")
+        self.devices_box = QVBoxLayout()
+        self.devices_box.setObjectName("sync.deviceList")
+        self.devices_widget = QWidget()
+        self.devices_widget.setObjectName("sync.deviceList")
+        self.devices_widget.setLayout(self.devices_box)
+        layout.addWidget(self.devices_widget)
+        self.devices_refresh = QPushButton("목록 새로 고침")
+        self.devices_refresh.setObjectName("sync.devicesRefresh")
+        self.devices_refresh.clicked.connect(lambda *_: self.load_devices())
+        layout.addLayout(_row(self.devices_refresh))
+        outer.addWidget(devices)
+
+        self.disconnect_button = QPushButton("이 PC 연결 끊기")
+        self.disconnect_button.setObjectName("sync.disconnect")
+        self.disconnect_button.clicked.connect(lambda *_: self.disconnect_server())
+        outer.addLayout(_row(self.disconnect_button))
+        outer.addWidget(_hint("연결을 끊어도 이 PC의 업무는 그대로 남고, 서버의 사본도 지워지지 않습니다."))
+        root.addWidget(self.after)
+
+    # -- state -------------------------------------------------------------------------------------------------
+    def _say(self, text: str, error: bool = False) -> None:
+        self.message.setText(text)
+        theme.styled(self.message, "color:@danger_ink@;" if error else "color:@success_ink@;")
+        set_shown(self.message, bool(text))
+
+    def _update_warning(self, *_) -> None:
+        warning = sync_client.insecure_warning(self.url_edit.text())
+        self.url_warning.setText(warning or "")
+        set_shown(self.url_warning, bool(warning))
+
+    def status_summary(self) -> str:
+        info = sync_client.status(self.store)
+        if not info["connected"]:
+            return "연결 안 됨"
+        return "오류" if info["error"] else "연결됨"
+
+    def refresh_status(self) -> None:
+        info = sync_client.status(self.store)
+        connected = info["connected"]
+        set_shown(self.before, not connected)
+        set_shown(self.after, connected)
+        if connected:
+            self.server_label.setText(f"서버: {info['url']}")
+            moment = info["last_ok"]
+            self.last_label.setText("마지막 동기화: " + (
+                moment.astimezone().strftime("%Y-%m-%d %H:%M:%S") if moment else "아직 없음"))
+            if self.controller.running:
+                self.state_label.setText("상태: 동기화 중")
+            elif info["error"]:
+                self.state_label.setText(f"상태: 오류 · {info['error']}")
+            else:
+                self.state_label.setText("상태: 정상" if moment else "상태: 대기 중")
+            self.sync_button.setEnabled(not self.controller.running)
+        else:
+            self._clear_pairing()
+            self._clear_token()
+            self._fill_devices([])
+        self._update_warning()
+        self.status_changed.emit()
+
+    def _busy(self, on: bool) -> None:
+        if on:
+            QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        else:
+            QGuiApplication.restoreOverrideCursor()
+
+    def _call(self, action, *args, **kwargs):
+        """서버 요청 하나. 실패 문구를 화면에 보이고 None(실패)을 돌려준다."""
+        self._busy(True)
+        try:
+            return True, action(self.store, *args, transport=self.controller.transport, **kwargs)
+        except sync_client.SyncError as error:
+            self._say(str(error), True)
+        except Exception as error:  # noqa: BLE001
+            self._say(f"요청 중 오류가 났습니다: {error}", True)
+        finally:
+            self._busy(False)
+        return False, None
+
+    # -- actions -----------------------------------------------------------------------------------------------
+    def connect_server(self) -> None:
+        self._say("")
+        ok, _ = self._call(lambda store, **kw: sync_client.connect(store, self.url_edit.text(), self.token_edit.text(), **kw))
+        if not ok:
+            return
+        self.token_edit.clear()
+        self._say("서버에 연결했습니다.")
+        self.refresh_status()
+        self.controller.start()
+        self.load_devices()
+
+    def sync_now(self) -> None:
+        self._say("")
+        if not self.controller.sync_now() and not self.controller.running:
+            self._say("동기화를 시작할 수 없습니다.", True)
+        self.refresh_status()
+
+    def make_pairing(self) -> None:
+        self._say("")
+        ok, value = self._call(lambda store, **kw: sync_client.create_pairing(store, now=self._now(), **kw))
+        if not ok:
+            return
+        uri, code, expires = value
+        self._expires = expires
+        self.qr_label.setPixmap(qr_pixmap(uri))
+        self.qr_label.setToolTip(uri)
+        self.code_label.setText(code)
+        self._update_remaining()
+        self._tick.start()
+
+    def _update_remaining(self) -> None:
+        if self._expires is None:
+            return
+        seconds = int((self._expires - self._now()).total_seconds())
+        if seconds <= 0:
+            self._clear_pairing()
+            self.remaining_label.setText("코드가 만료되었습니다. 다시 만드세요.")
+            return
+        self.remaining_label.setText(f"남은 시간 {seconds // 60}분 {seconds % 60:02d}초")
+
+    def _clear_pairing(self) -> None:
+        self._expires = None
+        self._tick.stop()
+        self.qr_label.clear()
+        self.qr_label.setToolTip("")
+        self.code_label.clear()
+        self.remaining_label.clear()
+
+    def make_mcp_token(self) -> None:
+        self._say("")
+        ok, value = self._call(sync_client.create_mcp_token)
+        if not ok:
+            return
+        token, url = value
+        self.mcp_token.setText(token)
+        self.mcp_url.setText(url)
+        for widget in (self.mcp_url, self.mcp_token, self.mcp_copy, self.mcp_note):
+            widget.show()
+        self.load_devices()
+
+    def _clear_token(self) -> None:
+        self.mcp_token.clear()
+        self.mcp_url.clear()
+        for widget in (self.mcp_url, self.mcp_token, self.mcp_copy, self.mcp_note):
+            widget.hide()
+
+    def load_devices(self) -> None:
+        ok, devices = self._call(sync_client.list_devices)
+        if ok:
+            self._fill_devices(devices)
+
+    def _fill_devices(self, devices: list[dict]) -> None:
+        self._device_buttons.clear()
+        while self.devices_box.count():
+            item = self.devices_box.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        for device in devices:
+            row = QWidget()
+            row.setObjectName(f"sync.device.{device['id']}")
+            line = QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, 0)
+            kind = {"mcp": "AI 연결", "pc": "PC", "phone": "휴대폰"}.get(str(device.get("kind")), str(device.get("kind") or "기기"))
+            name = str(device.get("name") or kind)
+            label = QLabel(f"{name} · {kind}" + (" · 이 PC" if device["current"] else ""))
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setObjectName(f"sync.deviceName.{device['id']}")
+            line.addWidget(label, 1)
+            if not device["current"]:
+                button = QPushButton("연결 해제")
+                button.setObjectName(f"sync.remove.{device['id']}")
+                button.setAccessibleName(f"{name} 연결 해제")
+                button.clicked.connect(lambda *_, identifier=device["id"]: self.remove(identifier))
+                line.addWidget(button)
+                self._device_buttons[device["id"]] = button
+            self.devices_box.addWidget(row)
+
+    def remove(self, device_id: str) -> None:
+        self._say("")
+        ok, _ = self._call(sync_client.remove_device, device_id)
+        if ok:
+            self._say("기기 연결을 해제했습니다. 그 기기의 토큰은 바로 무효가 됩니다.")
+            self.load_devices()
+
+    def disconnect_server(self) -> None:
+        self.controller.stop()
+        sync_client.disconnect(self.store)
+        self._say("이 PC의 서버 연결을 끊었습니다.")
+        self.refresh_status()

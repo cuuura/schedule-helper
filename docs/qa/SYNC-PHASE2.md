@@ -1,0 +1,71 @@
+# 동기화 2단계: 본인 서버의 중계·MCP와 PC 연결
+
+근거: [서버 연동·모바일 앱 확장 구상](https://claude.ai/artifact/SVMhx1xALQHNiZXjeiJ26Z), 1단계 [SYNC-PHASE1.md](SYNC-PHASE1.md). 사용자 결정(2026-12-17): 서버는 사용자 본인의 Linux + Docker에서 운영, **서버 MCP가 업무 내용을 읽는다**(D1 종단간 암호화 대신 HTTPS와 서버 디스크 보호). 따라서 서버는 "기기 하나"처럼 업무 DB 사본을 갖는다.
+
+## 구조
+
+- 새 최상위 폴더 `server/`: `schedule_helper` 패키지를 그대로 import하는 FastAPI 앱(`server/app.py`), `Dockerfile`, `docker-compose.yml`, `requirements.txt`(fastapi, uvicorn), `README.md`(설치 3단계). 컨테이너는 저장소 루트를 빌드 문맥으로 `schedule_helper/`와 `server/`만 복사한다. PySide6는 넣지 않는다(서버 경로에서 Qt를 import하지 않아야 함).
+- 데이터: 볼륨 `/data` 아래 `server.sqlite3`(계정·기기·변경 로그)와 계정별 업무 DB 사본 `workspaces/<account>.sqlite3`(`DesktopStore(product_profile=True)`로 생성).
+- 서버도 `sync_journal` 기준 한 기기다. 계정 사본 DB에는 자기 `device_id`가 있고, 받은 묶음을 `apply_bundle`로 사본에 적용한다. MCP가 사본을 고치면 `flush`로 나온 변경을 서버 기기의 묶음으로 로그에 넣어 다른 기기에 보낸다.
+- 1인 사용 기준(D3): 계정은 여러 개 만들 수 있지만 기본 사용은 1개.
+
+## 인증과 기기 연결
+
+| 단계 | 동작 |
+| --- | --- |
+| 서버 설치 | 환경변수 `SH_SETUP_TOKEN`(관리자가 정한 긴 문자열) 필수. 없으면 서버가 시작하지 않음 |
+| PC 첫 연결 | PC 설정에서 서버 주소 + 설치 토큰 입력 → `POST /v1/accounts` → 계정 ID + PC 기기 토큰. 토큰은 Windows DPAPI로 설정에 저장 |
+| 다른 기기 연결 | PC가 `POST /v1/pairings`로 1회용 연결 코드(10분, 1회) 발급 → QR(`schedulehelper://pair?server=<URL>&code=<코드>`)과 코드 글자 표시 → 휴대폰이 `POST /v1/pairings/claim`으로 기기 토큰 받음 |
+| 기기 관리 | `GET /v1/devices`, `DELETE /v1/devices/{id}`(PC에서 연결 해제) → 그 토큰 즉시 무효 |
+| MCP 토큰 | PC 설정에서 'AI 연결용 토큰 만들기' → 종류가 `mcp`인 기기 토큰. 원격 AI 클라이언트에 이 토큰과 `<URL>/mcp`를 넣는다 |
+
+토큰은 32바이트 무작위, 서버에는 SHA-256만 저장. 모든 요청은 `Authorization: Bearer`. 서버는 HTTP로 듣고 HTTPS는 사용자의 리버스 프록시(예: Caddy) 담당이라고 README에 적는다. PC 클라이언트는 `http://`이면서 사설망·localhost가 아닌 주소에는 경고를 띄운다.
+
+## 동기화 API
+
+| 요청 | 동작 |
+| --- | --- |
+| `POST /v1/changes` 본문 = `export_bundle` 결과 | 기기·계정 확인 → 서버 로그에 변경마다 `server_seq` 부여해 저장 → 계정 사본에 `apply_bundle` → `{"accepted_through": <묶음의 마지막 seq>, "server_seq": N}`. 같은 기기의 같은 seq를 다시 보내면 중복 저장하지 않음(멱등) |
+| `GET /v1/changes?after=N` | 계정 로그에서 `server_seq > N`이고 요청 기기가 보낸 것이 아닌 변경을 기기별 묶음 형식(`format,device,generation,changes`)의 목록으로, 최대 500건, `{"bundles":[...], "server_seq": 마지막}` |
+| `GET /v1/snapshot` | 새 기기 첫 연결용. 계정 사본 DB의 전체 상태를 서버 기기 묶음 하나로(`flush` 전 shadow를 비운 임시 사본에서 export). 휴대폰은 이것을 적용한 뒤 `after=server_seq`로 이어 받는다 |
+| `GET /v1/health` | 버전과 상태 |
+
+PC 클라이언트(`schedule_helper/sync_client.py`, 표준 라이브러리 `urllib`만): `sync_once(db, settings)` = flush → 미확인 outbox export → POST → acknowledge → GET after(마지막으로 받은 server_seq) → apply_bundle → 받은 위치 저장. 앱은 연결돼 있으면 시작 때, 업무 변경 후 10초 뒤(묶어서), 그리고 5분마다 백그라운드 스레드로 실행. 실패는 조용히 재시도하고 설정 화면에 마지막 성공 시각과 오류를 보인다. 서버가 없거나 끊겨도 앱 동작에 영향 없음.
+
+## 서버 MCP
+
+`POST /mcp`(Streamable HTTP, JSON 응답만, SSE 없음)에 `mcp` 토큰으로 접근. 요청마다 기존 `schedule_helper.mcp_server.McpServer(계정 사본 경로, notify=lambda: None).handle(message)`를 호출. 쓰기 도구가 사본을 바꾸면 처리 끝에 `flush`해서 서버 기기 묶음으로 로그에 넣는다. PC 전용 자료(공문 원본, AI 등록 요청)가 필요한 도구는 사본에 그 자료가 없으므로 기존 오류 문구 그대로 돌아가도 된다.
+
+## PC 화면 (설정 › 일반 아래 새 쪽 '서버·휴대폰 연결')
+
+- 연결 전: 서버 주소, 설치 토큰, [연결] 버튼, 설명 한 줄.
+- 연결 후: 서버 주소·마지막 동기화 시각·상태, [지금 동기화], [휴대폰 연결](QR + 코드 + 남은 시간), [AI 연결용 토큰 만들기](한 번만 보여 주고 복사), 연결된 기기 목록과 [연결 해제], [이 PC 연결 끊기].
+- 색은 `theme.py` 토큰만(시험이 직접 색을 막음). QR은 `segno`(순수 파이썬)로 만들어 QPixmap으로 그림. `windows_python/requirements.txt`와 PyInstaller 설정에 segno 추가.
+
+## 시나리오
+
+서버 시험은 `fastapi.testclient.TestClient`와 임시 폴더(`tests/test_sync_server.py`), PC 클라이언트 시험은 시험용 서버를 같은 프로세스에서 띄우거나 `TestClient`를 감싼 전송 함수 주입(`tests/test_sync_client.py`). fastapi가 없는 환경(Windows 앱 회귀)에서는 서버 시험을 건너뛴다.
+
+| ID | 조작 | 합격 기준 |
+| --- | --- | --- |
+| T1 | `SH_SETUP_TOKEN` 없이 앱 생성 | 시작 거부 |
+| T2 | 잘못된 설치 토큰으로 계정 생성 / 토큰 없이 `/v1/changes` | 401 |
+| T3 | PC A 계정 생성 → 업무 2건 → `sync_once` | 서버 사본에 업무 2건, 두 번째 `sync_once`는 보낸 것 0건 |
+| T4 | 연결 코드 발급 → claim → 같은 코드 재사용, 10분 지난 코드 | 첫 claim 성공, 재사용·만료 401/410 |
+| T5 | 새 기기 B(빈 DB)가 snapshot 적용 후 이어 받기 | B 업무 상태가 A와 같고 B flush 0건 |
+| T6 | A에서 제목, B에서 메모 수정 → 각자 sync | 서버 사본·A·B 모두 같은 최종 상태 |
+| T7 | 같은 묶음 두 번 POST | 로그 중복 없음 |
+| T8 | 기기 B 연결 해제 → B 토큰으로 요청 | 401 |
+| T9 | MCP: `initialize`·`tools/list`·업무 조회 도구 | 사본 업무가 응답에 보임 |
+| T10 | MCP 쓰기 도구로 업무 추가 → A가 sync | A에 새 업무 |
+| T11 | 서버 끊김(연결 거부) 중 A `sync_once` | 예외가 앱 밖으로 새지 않고 상태에 오류 기록, outbox 유지 |
+| T12 | `docker build`(가능한 환경에서) | 이미지 빌드 성공, `/v1/health` 200 |
+| T13 | PC 설정 화면: 연결 → QR 표시 → 기기 목록 → 연결 해제 (offscreen Qt) | 각 단계 위젯 상태와 저장된 설정 확인 |
+
+## 구현에서 정한 API 세부 (2026-12-17)
+
+- `POST /v1/accounts`: 설치 토큰은 `Authorization: Bearer`. 응답 `{account_id, device_id, token}`.
+- `POST /v1/pairings` → `{code(8자), expires_in, expires_utc, expires_ts}`. QR 주소는 PC가 조립. claim 실패: 없는 코드 401, 사용·만료 410, 분당 20회 넘으면 429.
+- MCP 토큰은 `POST /v1/devices {"name","kind":"mcp"}`(PC 토큰만). mcp 토큰은 `/mcp`에만, PC·휴대폰 토큰은 `/mcp`에서 403. 휴대폰 토큰은 연결 코드 발급·기기 해제 불가.
+- `GET /v1/changes` → `{bundles, server_seq, more}`; `more`면 이어서 받는다.
+- PC 클라이언트에 `pair(store, url, code)` 추가(두 번째 PC나 시험용 기기 합류, 첫 sync에서 snapshot).

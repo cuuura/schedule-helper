@@ -5,7 +5,7 @@ expected to change. Every identifier below is an ``objectName`` set in product c
 (see docs/qa/SETTINGS-NAV-REDESIGN.md, SN-00).
 """
 NAV = ("dashboard", "calendar", "board", "daily", "briefing", "annual", "records", "academic", "review", "materials", "settings")
-SETTINGS_CATEGORIES = ("general", "categories", "habits", "academic", "ai", "backup", "troubleshoot")
+SETTINGS_CATEGORIES = ("general", "sync", "categories", "habits", "academic", "ai", "backup", "troubleshoot")
 PLAN_TABS = ("annual", "repeat", "records")
 
 

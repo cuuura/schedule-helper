@@ -1,0 +1,204 @@
+"""T13 (docs/qa/SYNC-PHASE2.md): 설정 › 서버·휴대폰 연결 화면 — 연결 → QR → 기기 목록 → 연결 해제 (offscreen Qt, 가짜 전송)."""
+import os
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton
+from schedule_helper import sync_client
+from schedule_helper.desktop import Workspace
+from schedule_helper.desktop_store import DesktopStore
+from schedule_helper.qt_sync_settings import SyncController, SyncSettings, qr_pixmap
+
+from ui_ids import nav_action, settings_category, show_settings_category
+
+NOW = datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc)
+
+
+class FakeServer:
+    def __init__(self):
+        self.calls = []
+        self.devices = [dict(id="d-pc", name="PC", kind="pc", current=True), dict(id="d-ph", name="내 휴대폰", kind="phone")]
+
+    def __call__(self, method, url, headers, body):
+        path = url.split("://", 1)[1].partition("/")[2]
+        self.calls.append((method, "/" + path, headers.get("Authorization"), body))
+        if method == "POST" and path == "v1/accounts":
+            if body.get("setup_token") != "good-setup":
+                return 401, {"detail": "bad token"}
+            return 200, {"account_id": "acc1", "device_id": "d-pc", "token": "pc-token"}
+        if headers.get("Authorization") != "Bearer pc-token":
+            return 401, {"detail": "no"}
+        if method == "POST" and path == "v1/pairings":
+            return 200, {"code": "ABCD-2345", "expires_utc": (NOW + timedelta(minutes=10)).isoformat()}
+        if method == "POST" and path == "v1/devices":
+            return 200, {"token": "mcp-secret-token", "device_id": "d-mcp"}
+        if method == "GET" and path == "v1/devices":
+            return 200, {"devices": self.devices}
+        if method == "DELETE" and path.startswith("v1/devices/"):
+            gone = path.rsplit("/", 1)[1]
+            self.devices = [item for item in self.devices if item["id"] != gone]
+            return 200, {}
+        if method == "POST" and path == "v1/changes":
+            return 200, {"accepted_through": max([c["seq"] for c in body["changes"]] or [0]), "server_seq": 1}
+        if method == "GET" and path.startswith("v1/changes"):
+            return 200, {"bundles": [], "server_seq": 0}
+        return 404, None
+
+
+class SyncSettingsScreenTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = DesktopStore(Path(directory.name) / "work.db", product_profile=True)
+        self.addCleanup(self.store.close)
+        self.server = FakeServer()
+        self.window = Workspace(self.store)
+        self.addCleanup(self.window.close)
+        self.window.sync_controller.transport = self.server
+        self.screen = self.window.sync_settings
+        self.screen._now = lambda: NOW
+        nav_action(self.window, "설정").trigger()
+        show_settings_category(self.window, "sync")
+        self.app.processEvents()
+
+    def child(self, name, kind=QPushButton):
+        found = self.window.findChildren(kind, name)
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def connect(self):
+        self.child("sync.serverUrl", QLineEdit).setText("http://192.168.0.5:8080/")
+        self.child("sync.setupToken", QLineEdit).setText("good-setup")
+        self.child("sync.connect").click()
+
+    def test_page_is_second_category_and_starts_unconnected(self):
+        self.assertEqual(settings_category(self.window), "sync")
+        self.assertEqual(self.window.settings_bar.keys[:2], ("general", "sync"))
+        self.assertEqual(self.window.settings_bar.buttons["sync"].text(), "서버·휴대폰 연결")
+        self.assertEqual(self.window.settings_bar.buttons["sync"].status_label.text(), "연결 안 됨")
+        self.assertTrue(self.child("sync.connect").isVisibleTo(self.screen))
+        self.assertFalse(self.child("sync.pair").isVisibleTo(self.screen))
+        self.assertFalse(sync_client.is_connected(self.store))
+
+    def test_private_http_has_no_warning_but_public_http_does(self):
+        edit, warning = self.child("sync.serverUrl", QLineEdit), self.child("sync.urlWarning", QLabel)
+        for text, shown in (("http://192.168.0.5:8080", False), ("http://localhost:8000", False),
+                            ("http://my-server.example.com", True), ("https://my-server.example.com", False)):
+            edit.setText(text)
+            self.assertEqual(warning.isVisibleTo(self.screen), shown, text)
+
+    def test_wrong_setup_token_shows_error_and_saves_nothing(self):
+        self.child("sync.serverUrl", QLineEdit).setText("http://127.0.0.1:8000")
+        self.child("sync.setupToken", QLineEdit).setText("wrong")
+        self.child("sync.connect").click()
+        self.assertTrue(self.child("sync.message", QLabel).isVisibleTo(self.screen))
+        self.assertIn("거부", self.child("sync.message", QLabel).text())
+        self.assertIsNone(self.store.get_setting("sync_token"))
+        self.assertTrue(self.child("sync.connect").isVisibleTo(self.screen))
+
+    def test_connect_pair_token_devices_and_disconnect(self):
+        self.connect()
+        self.assertTrue(sync_client.is_connected(self.store))
+        stored = self.store.get_setting("sync_token")
+        self.assertNotIn("pc-token", stored)  # 보호된 형태로 저장
+        self.assertEqual(sync_client.unprotect_token(stored), "pc-token")
+        self.assertEqual(self.store.get_setting("sync_server_url"), "http://192.168.0.5:8080")
+        self.assertFalse(self.child("sync.connect").isVisibleTo(self.screen))
+        self.assertEqual(self.window.settings_bar.buttons["sync"].status_label.text(), "연결됨")
+        self.assertIn("http://192.168.0.5:8080", self.child("sync.server", QLabel).text())
+        self.assertIn("아직 없음", self.child("sync.lastSync", QLabel).text())
+        # 이 키들은 PC 전용: 동기화 변경 기록에 오르지 않는다
+        from schedule_helper import sync_journal
+        keys = {key for change in sync_journal.export_bundle(self.store._connection)["changes"] for key in change["fields"]}
+        self.assertFalse([key for key in keys if "sync_" in str(key)])
+        self.wait_idle()
+
+        # 휴대폰 연결: QR + 코드 + 남은 시간
+        self.child("sync.pair").click()
+        qr = self.child("sync.qr", QLabel)
+        self.assertFalse(qr.pixmap().isNull())
+        self.assertGreater(qr.pixmap().width(), 100)
+        self.assertEqual(self.child("sync.code", QLabel).text(), "ABCD-2345")
+        self.assertEqual(self.child("sync.remaining", QLabel).text(), "남은 시간 10분 00초")
+        self.assertIn("schedulehelper://pair?server=http%3A%2F%2F192.168.0.5%3A8080&code=ABCD-2345", qr.toolTip())
+        self.screen._now = lambda: NOW + timedelta(minutes=10, seconds=1)
+        self.screen._update_remaining()
+        self.assertEqual(self.child("sync.code", QLabel).text(), "")
+        self.assertTrue(qr.pixmap() is None or qr.pixmap().isNull())
+        self.assertIn("만료", self.child("sync.remaining", QLabel).text())
+
+        # AI 연결용 토큰: 한 번 보임, 연결 해제하면 사라짐
+        self.assertFalse(self.child("sync.mcpToken", QLineEdit).isVisibleTo(self.screen))
+        self.child("sync.mcp").click()
+        self.assertEqual(self.child("sync.mcpToken", QLineEdit).text(), "mcp-secret-token")
+        self.assertEqual(self.child("sync.mcpUrl", QLineEdit).text(), "http://192.168.0.5:8080/mcp")
+        self.assertIsNone(self.store.get_setting("mcp_token"))
+
+        # 기기 목록: 이 PC에는 해제 버튼이 없고, 휴대폰은 해제할 수 있다
+        self.app.processEvents()
+        self.assertEqual(len(self.window.findChildren(QLabel, "sync.deviceName.d-pc")), 1)
+        self.assertEqual(self.window.findChildren(QPushButton, "sync.remove.d-pc"), [])
+        self.child("sync.remove.d-ph").click()
+        self.app.processEvents()
+        self.assertEqual(self.window.findChildren(QPushButton, "sync.remove.d-ph"), [])
+        self.assertIn(("DELETE", "/v1/devices/d-ph", "Bearer pc-token", None), self.server.calls)
+
+        # 이 PC 연결 끊기: 설정이 모두 지워지고 처음 화면으로
+        self.child("sync.disconnect").click()
+        for key in ("sync_server_url", "sync_token", "sync_account_id", "sync_last_server_seq"):
+            self.assertIsNone(self.store.get_setting(key), key)
+        self.assertTrue(self.child("sync.connect").isVisibleTo(self.screen))
+        self.assertEqual(self.child("sync.mcpToken", QLineEdit).text(), "")
+        self.assertEqual(self.window.settings_bar.buttons["sync"].status_label.text(), "연결 안 됨")
+
+    def test_server_down_records_error_without_raising(self):
+        self.connect()
+        self.wait_idle()
+
+        def refuse(*_):
+            raise sync_client.SyncError("서버에 연결할 수 없습니다. 주소와 네트워크를 확인하세요.")
+
+        self.window.sync_controller.transport = refuse
+        self.child("sync.syncNow").click()
+        self.wait_idle()
+        self.assertIn("서버에 연결할 수 없습니다", self.child("sync.state", QLabel).text())
+        self.assertEqual(self.window.settings_bar.buttons["sync"].status_label.text(), "오류")
+        self.assertIn("서버에 연결할 수 없습니다", self.store.get_setting("sync_last_error"))
+
+    def test_sync_now_records_last_success(self):
+        self.connect()
+        self.wait_idle()
+        self.child("sync.syncNow").click()
+        self.wait_idle()
+        self.assertIsNotNone(self.store.get_setting("sync_last_ok_utc"))
+        self.assertNotIn("아직 없음", self.child("sync.lastSync", QLabel).text())
+        self.assertIn("정상", self.child("sync.state", QLabel).text())
+
+    def test_qr_pixmap_is_square_and_nonblank(self):
+        pixmap = qr_pixmap("schedulehelper://pair?server=http%3A%2F%2Fx&code=ABC")
+        self.assertEqual(pixmap.width(), pixmap.height())
+        image = pixmap.toImage()
+        self.assertNotEqual(image.pixelColor(0, 0), image.pixelColor(image.width() // 2, 6 * 4 + 3))
+
+    def wait_idle(self, seconds=5):
+        controller = self.window.sync_controller
+        end = time.time() + seconds
+        while time.time() < end:
+            self.app.processEvents()
+            if not controller.running:
+                break
+            time.sleep(0.01)
+        self.app.processEvents()
+        self.assertFalse(controller.running)
+
+
+if __name__ == "__main__":
+    unittest.main()

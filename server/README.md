@@ -1,0 +1,64 @@
+# ScheduleHelper 동기화 서버
+
+본인의 Linux + Docker에서 운영하는 중계 서버입니다. PC 앱과 휴대폰의 변경을 모으고, 업무 DB 사본을 갖고 있으며(`/data/workspaces/`), 원격 AI 클라이언트가 `/mcp`로 업무를 읽고 고칠 수 있게 합니다.
+서버는 업무 내용을 읽을 수 있습니다(종단간 암호화 아님). 그래서 HTTPS와 서버 디스크 보호가 필수입니다.
+
+## 설치 3단계
+
+1. 저장소를 받고 설치 토큰을 정합니다. 설치 토큰은 계정을 만들 때만 쓰는 긴 무작위 문자열입니다.
+
+   ```sh
+   git clone <저장소 주소> schedule-helper && cd schedule-helper
+   echo "SH_SETUP_TOKEN=$(openssl rand -hex 32)" > .env
+   chmod 600 .env
+   ```
+
+   `SH_SETUP_TOKEN`이 없거나 8자 미만이면 서버가 시작하지 않습니다.
+
+2. 시작합니다.
+
+   ```sh
+   docker compose up -d --build
+   curl http://127.0.0.1:8080/v1/health
+   ```
+
+   `{"status":"ok",...}`가 나오면 됩니다. 데이터는 도커 볼륨 `schedulehelper-data`(컨테이너의 `/data`)에 저장됩니다. 이 볼륨을 백업하세요(`server.sqlite3`와 `workspaces/`).
+
+3. 리버스 프록시로 HTTPS를 붙입니다(아래). 그다음 PC 앱 설정 › 서버·휴대폰 연결에서 서버 주소(`https://...`)와 설치 토큰을 입력하고 [연결]을 누릅니다.
+
+## 리버스 프록시 HTTPS
+
+컨테이너는 HTTP 8080만 듣고, compose는 기본으로 `127.0.0.1:8080`에만 엽니다. 인터넷에는 프록시의 443만 여세요. Caddy 예(인증서 자동 발급):
+
+```
+sync.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+nginx를 쓰면 `proxy_pass http://127.0.0.1:8080;`과 `client_max_body_size 8m;`를 두고 인증서는 직접 설정합니다. 프록시가 다른 호스트에 있으면 compose의 `ports`를 그 호스트가 닿는 주소로 바꾸되, HTTPS 없이 인터넷에 직접 열지 마세요. PC 앱은 사설망·localhost가 아닌 `http://` 주소에 경고를 띄웁니다.
+
+## 토큰
+
+| 토큰 | 만드는 곳 | 용도 |
+| --- | --- | --- |
+| 설치 토큰 (`SH_SETUP_TOKEN`) | 관리자가 `.env`에 지정 | 계정 만들기(`POST /v1/accounts`)에만 사용 |
+| PC 기기 토큰 | 계정 만들 때 발급 | 동기화, 기기 관리, 연결 코드·AI 토큰 발급 |
+| 휴대폰 기기 토큰 | 연결 코드(10분, 1회)로 발급 | 동기화(`/v1/changes`, `/v1/snapshot`, `/v1/devices` 조회) |
+| AI 연결용 토큰 (`mcp`) | PC 설정에서 만들기 | `<서버 주소>/mcp` 전용. 동기화 API에는 쓸 수 없음 |
+
+- 토큰은 32바이트 무작위이고 서버에는 SHA-256만 저장합니다. 발급 응답에서 한 번만 보이므로 잃어버리면 다시 만들어야 합니다.
+- 모든 요청은 `Authorization: Bearer <토큰>`.
+- 기기를 연결 해제하면 그 토큰은 즉시 무효가 됩니다. AI 토큰이 새면 PC 설정에서 해당 기기를 해제하세요.
+- 설치 토큰이 노출되면 `.env`를 바꾸고 `docker compose up -d`로 다시 시작하세요. 이미 발급된 기기 토큰은 그대로 유지됩니다.
+
+## 원격 AI 클라이언트 연결
+
+MCP 서버 주소에 `https://sync.example.com/mcp`, 인증 헤더에 `Authorization: Bearer <AI 연결용 토큰>`을 넣습니다(Streamable HTTP, JSON 응답).
+
+## 운영 메모
+
+- 백업: 컨테이너를 멈추거나 `sqlite3 .backup`으로 `/data`를 복사합니다.
+- 갱신: `git pull && docker compose up -d --build`.
+- 로그: `docker compose logs -f`.
+- 1인 사용 기준입니다. 계정은 여러 개 만들 수 있지만 사용자 간 격리 시험은 하지 않았습니다.

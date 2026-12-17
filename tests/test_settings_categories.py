@@ -18,7 +18,7 @@ from schedule_helper.desktop_store import DesktopStore
 from ui_ids import SETTINGS_CATEGORIES, expand_section, nav_action, settings_category, show_settings_category
 
 ROOT = Path(__file__).resolve().parent.parent
-NAMES = {"general": "일반", "categories": "업무 구분", "habits": "업무 습관", "academic": "학사 일정", "ai": "AI 연결", "backup": "백업·복원",
+NAMES = {"general": "일반", "sync": "서버·휴대폰 연결", "categories": "업무 구분", "habits": "업무 습관", "academic": "학사 일정", "ai": "AI 연결", "backup": "백업·복원",
          "troubleshoot": "문제 해결"}
 ENGINES = {"none": None, "claude": "claude-code", "codex": "codex"}
 

@@ -748,6 +748,11 @@ class Workspace(QMainWindow):
         general_layout.addWidget(general, 1)
         general_layout.addWidget(notice)
         add_page("general", general_page, lambda: self.preferences_panel.reset_defaults())
+        from .qt_sync_settings import SyncController, SyncSettings
+        self.sync_controller = SyncController(store, self.refresh, self)
+        self.sync_settings = SyncSettings(store, self.sync_controller, self.settings_log)
+        self.sync_settings.status_changed.connect(self._refresh_settings_status)
+        add_page("sync", scrolled(self.sync_settings))
         from .qt_workspace_metadata import WorkspaceMetadataPanel
         self.metadata_settings = WorkspaceMetadataPanel(store, self.refresh)
         self.metadata_settings.log = self.settings_log  # footer messages such as "이미 기본값입니다" (ES-23)
@@ -807,6 +812,7 @@ class Workspace(QMainWindow):
         self.clock = QTimer(self, interval=30000)
         self.clock.timeout.connect(self.refresh)
         self.clock.start()
+        self.sync_controller.start()  # 서버에 연결돼 있으면 시작 때·변경 10초 뒤·5분마다 백그라운드 동기화
 
     def select_task(self, ident):
         if not isinstance(ident, int):
@@ -833,6 +839,7 @@ class Workspace(QMainWindow):
         enabled = sum(1 for habit in self.store.work_habits() if habit["enabled"])
         for key, text in (
             ("general", self.preferences_panel.status_summary()),
+            ("sync", self.sync_settings.status_summary()),
             ("categories", f"구분 {len(self.store.categories())}개"),
             ("habits", f"습관 {enabled}개"),
             ("academic", self.academic_settings.summary()),
@@ -1371,6 +1378,9 @@ class Workspace(QMainWindow):
             self._refresh_now()
         finally:
             self._refreshing = False
+        controller = getattr(self, "sync_controller", None)
+        if controller is not None:
+            controller.note_refresh()
         if getattr(self, "_refresh_again", False):
             self._refresh_again = False
             QTimer.singleShot(0, self, self.refresh)

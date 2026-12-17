@@ -1,0 +1,363 @@
+"""동기화 2단계 PC 클라이언트 (docs/qa/SYNC-PHASE2.md): 본인 서버와 업무 변경을 주고받는다.
+
+표준 라이브러리 ``urllib``만 쓴다. 전송은 ``transport(method, url, headers, body) -> (status, json)`` 함수로 바꿔 끼울 수 있다
+(``body``는 JSON으로 보낼 dict 또는 None, 돌려주는 json은 해석된 값 또는 None). 연결 거부 같은 전송 실패는 ``SyncError``로 올린다.
+설정은 ``DesktopStore.set_setting``에 ``sync_*`` 키로 저장한다. 이 키들은 ``sync_journal``의 설정 허용 목록에 없어 PC에만 남는다.
+"""
+from __future__ import annotations
+
+import base64
+import ipaddress
+import json
+import sys
+import threading
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+from urllib.parse import quote, urlsplit
+
+TIMEOUT = 10.0
+PAGE_LIMIT = 40  # 한 번의 동기화에서 받는 최대 쪽 수(쪽당 최대 500건): 끝없이 도는 것을 막는다
+
+K_URL, K_TOKEN, K_ACCOUNT, K_DEVICE = "sync_server_url", "sync_token", "sync_account_id", "sync_device_id"
+K_SEQ, K_OK, K_ERROR = "sync_last_server_seq", "sync_last_ok_utc", "sync_last_error"
+K_SNAPSHOT = "sync_snapshot_pending"  # 연결 코드로 새로 붙은 기기: 첫 동기화에서 전체 상태를 먼저 받는다
+_KEYS = (K_URL, K_TOKEN, K_ACCOUNT, K_DEVICE, K_SEQ, K_OK, K_ERROR, K_SNAPSHOT)
+
+Transport = Callable[[str, str, dict, Any], "tuple[int, Any]"]
+_lock = threading.Lock()
+
+
+class SyncError(Exception):
+    """사용자에게 그대로 보여 줄 수 있는 한국어 오류 문구를 담는다."""
+
+
+def default_transport(method: str, url: str, headers: dict, body: Any) -> tuple[int, Any]:
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(url, data=data, method=method, headers={"Accept": "application/json", **headers})
+    if data is not None:
+        request.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            status, raw = response.status, response.read()
+    except urllib.error.HTTPError as error:
+        status, raw = error.code, error.read()
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        raise SyncError("서버에 연결할 수 없습니다. 주소와 네트워크를 확인하세요.") from error
+    try:
+        return status, (json.loads(raw.decode("utf-8")) if raw else None)
+    except ValueError:
+        return status, None
+
+
+# ---- 토큰 보호 -------------------------------------------------------------------------------------------------
+
+def _dpapi(data: bytes, protect: bool) -> bytes:
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    source = Blob(len(data), ctypes.cast(ctypes.create_string_buffer(data, len(data)), ctypes.POINTER(ctypes.c_char)))
+    target = Blob()
+    function = ctypes.windll.crypt32.CryptProtectData if protect else ctypes.windll.crypt32.CryptUnprotectData
+    if not function(ctypes.byref(source), None, None, None, None, 0, ctypes.byref(target)):
+        raise SyncError("저장된 연결 정보를 풀 수 없습니다. 다시 연결하세요.")
+    try:
+        return ctypes.string_at(target.pbData, target.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(target.pbData)
+
+
+def protect_token(token: str) -> str:
+    """Windows는 DPAPI(현재 사용자만 풀 수 있음), 그 밖의 OS는 base64(시험용)."""
+    raw = token.encode("utf-8")
+    if sys.platform == "win32":
+        return "dpapi:" + base64.b64encode(_dpapi(raw, True)).decode("ascii")
+    return "b64:" + base64.b64encode(raw).decode("ascii")
+
+
+def unprotect_token(value: str | None) -> str | None:
+    if not value:
+        return None
+    kind, _, body = value.partition(":")
+    try:
+        raw = base64.b64decode(body.encode("ascii"), validate=True)
+    except ValueError:
+        raise SyncError("저장된 연결 정보가 올바르지 않습니다. 다시 연결하세요.") from None
+    if kind == "dpapi":
+        if sys.platform != "win32":
+            raise SyncError("이 컴퓨터에서는 저장된 연결 정보를 풀 수 없습니다. 다시 연결하세요.")
+        raw = _dpapi(raw, False)
+    elif kind != "b64":
+        raise SyncError("저장된 연결 정보가 올바르지 않습니다. 다시 연결하세요.")
+    return raw.decode("utf-8")
+
+
+# ---- 설정 ------------------------------------------------------------------------------------------------------
+
+def normalize_url(server_url: str) -> str:
+    text = (server_url or "").strip().rstrip("/")
+    parts = urlsplit(text)
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment:
+        raise SyncError("서버 주소를 http:// 또는 https://로 시작해 입력하세요.")
+    return text
+
+
+def insecure_warning(server_url: str) -> str | None:
+    """HTTP이면서 사설망·localhost가 아닌 주소에는 경고 문구를 돌려준다."""
+    parts = urlsplit((server_url or "").strip())
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "http" or not host:
+        return None
+    if host == "localhost" or host.endswith((".localhost", ".local", ".lan", ".internal", ".home.arpa")) or "." not in host and ":" not in host:
+        return None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if address.is_private or address.is_loopback or address.is_link_local:
+            return None
+    return "암호화되지 않은 http:// 주소입니다. 인터넷을 거치면 업무 내용과 토큰이 그대로 노출됩니다. https:// 주소를 쓰세요."
+
+
+def is_connected(store) -> bool:
+    return bool(store.get_setting(K_URL) and store.get_setting(K_TOKEN))
+
+
+def server_url(store) -> str | None:
+    return store.get_setting(K_URL) or None
+
+
+def status(store) -> dict:
+    """설정 화면용 상태: 연결 여부, 서버 주소, 마지막 성공 시각(UTC datetime 또는 None), 마지막 오류."""
+    ok = store.get_setting(K_OK)
+    try:
+        moment = datetime.fromisoformat(ok) if ok else None
+    except ValueError:
+        moment = None
+    return dict(connected=is_connected(store), url=server_url(store), account=store.get_setting(K_ACCOUNT),
+                device=store.get_setting(K_DEVICE), last_ok=moment, error=store.get_setting(K_ERROR) or None,
+                last_seq=_int(store.get_setting(K_SEQ)))
+
+
+def _int(value) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+# ---- 요청 ------------------------------------------------------------------------------------------------------
+
+def _error_text(status: int, payload: Any) -> str:
+    detail = payload.get("detail") if isinstance(payload, dict) else None
+    if status in (401, 403):
+        return "서버가 이 PC의 연결을 거부했습니다. 설치 토큰이나 연결 상태를 확인하세요."
+    if status == 404:
+        return "서버에서 찾을 수 없습니다."
+    if status == 410:
+        return "만료되었거나 이미 쓴 코드입니다."
+    if status >= 500:
+        return f"서버 오류({status})입니다. 잠시 뒤 다시 시도하세요."
+    return f"서버가 요청을 받지 않았습니다({status})." + (f" {detail}" if isinstance(detail, str) else "")
+
+
+def _call(base: str, token: str | None, method: str, path: str, body: Any = None, transport: Transport | None = None):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    status_code, payload = (transport or default_transport)(method, base + path, headers, body)
+    if not 200 <= status_code < 300:
+        raise SyncError(_error_text(status_code, payload))
+    return payload
+
+
+def _session(store, transport):
+    base, token = server_url(store), unprotect_token(store.get_setting(K_TOKEN))
+    if not base or not token:
+        raise SyncError("서버에 연결되어 있지 않습니다.")
+    return lambda method, path, body=None: _call(base, token, method, path, body, transport)
+
+
+def _dict(payload) -> dict:
+    if not isinstance(payload, dict):
+        raise SyncError("서버 응답을 해석할 수 없습니다.")
+    return payload
+
+
+def connect(store, server_url_text: str, setup_token: str, *, transport: Transport | None = None,
+            name: str = "PC") -> dict:
+    """서버에 계정을 만들고 이 PC의 기기 토큰을 저장한다. 실패하면 설정을 바꾸지 않는다."""
+    base = normalize_url(server_url_text)
+    if not (setup_token or "").strip():
+        raise SyncError("설치 토큰을 입력하세요.")
+    payload = _dict(_call(base, None, "POST", "/v1/accounts", {"setup_token": setup_token.strip(), "name": name}, transport))
+    token = payload.get("token") or payload.get("device_token")
+    if not isinstance(token, str) or not token:
+        raise SyncError("서버 응답에 기기 토큰이 없습니다.")
+    for key, value in ((K_URL, base), (K_TOKEN, protect_token(token)),
+                       (K_ACCOUNT, str(payload.get("account_id") or payload.get("account") or "") or None),
+                       (K_DEVICE, str(payload.get("device_id") or "") or None),
+                       (K_SEQ, "0"), (K_OK, None), (K_ERROR, None)):
+        store.set_setting(key, value)
+    return dict(account=store.get_setting(K_ACCOUNT), device=store.get_setting(K_DEVICE), url=base)
+
+
+def pair(store, server_url_text: str, code: str, *, transport: Transport | None = None, name: str = "PC") -> dict:
+    """다른 기기(두 번째 PC 등)가 연결 코드로 같은 계정에 붙는다. 첫 ``sync_once``가 서버 전체 상태(snapshot)를 먼저 받는다."""
+    base = normalize_url(server_url_text)
+    if not (code or "").strip():
+        raise SyncError("연결 코드를 입력하세요.")
+    payload = _dict(_call(base, None, "POST", "/v1/pairings/claim", {"code": code.strip(), "name": name}, transport))
+    token = payload.get("token")
+    if not isinstance(token, str) or not token:
+        raise SyncError("서버 응답에 기기 토큰이 없습니다.")
+    for key, value in ((K_URL, base), (K_TOKEN, protect_token(token)), (K_ACCOUNT, str(payload.get("account_id") or "") or None),
+                       (K_DEVICE, str(payload.get("device_id") or "") or None), (K_SEQ, "0"), (K_OK, None), (K_ERROR, None),
+                       (K_SNAPSHOT, "1")):
+        store.set_setting(key, value)
+    return dict(account=store.get_setting(K_ACCOUNT), device=store.get_setting(K_DEVICE), url=base)
+
+
+def disconnect(store) -> None:
+    """이 PC의 연결 정보만 지운다(업무와 서버 쪽 기록은 그대로)."""
+    for key in _KEYS:
+        store.set_setting(key, None)
+
+
+# ---- 동기화 ----------------------------------------------------------------------------------------------------
+
+def _record(store, error: str | None, *, now: datetime | None = None) -> None:
+    store.set_setting(K_ERROR, error)
+    if error is None:
+        store.set_setting(K_OK, (now or datetime.now(timezone.utc)).replace(microsecond=0).isoformat())
+
+
+def sync_once(store, *, transport: Transport | None = None) -> dict:
+    """flush → 미확인 변경 보내기 → 확인 처리 → 마지막 위치 이후 받기 → 적용. 예외는 밖으로 내지 않고 ``error``에 담는다.
+
+    돌려주는 값: ``{"ok", "sent", "received", "applied", "error"}``. 실패하면 outbox와 받은 위치는 그대로다."""
+    result = dict(ok=False, sent=0, received=0, applied=0, error=None)
+    if not is_connected(store):
+        result["error"] = "서버에 연결되어 있지 않습니다."
+        return result
+    if not _lock.acquire(blocking=False):
+        result["error"] = "이미 동기화 중입니다."
+        return result
+    try:
+        from . import sync_journal
+
+        call = _session(store, transport)
+        db = store._connection
+        if store.get_setting(K_SNAPSHOT):
+            reply = _dict(call("GET", "/v1/snapshot"))
+            whole = reply.get("bundle") if isinstance(reply.get("bundle"), dict) else reply
+            outcome = sync_journal.apply_bundle(db, whole)
+            result["received"] += len(whole.get("changes") or ())
+            result["applied"] += outcome.get("applied", 0)
+            store.set_setting(K_SEQ, str(_int(reply.get("server_seq"))))
+            store.set_setting(K_SNAPSHOT, None)
+        bundle = sync_journal.export_bundle(db)
+        if bundle["changes"]:
+            reply = _dict(call("POST", "/v1/changes", bundle))
+            through = reply.get("accepted_through")
+            if not isinstance(through, int) or through < 0:
+                raise SyncError("서버 응답을 해석할 수 없습니다.")
+            sync_journal.acknowledge(db, through)
+            result["sent"] = len([change for change in bundle["changes"] if change["seq"] <= through])
+        after = _int(store.get_setting(K_SEQ))
+        for _ in range(PAGE_LIMIT):
+            reply = _dict(call("GET", f"/v1/changes?after={after}"))
+            bundles = reply.get("bundles") or []
+            last = reply.get("server_seq")
+            for item in bundles:
+                outcome = sync_journal.apply_bundle(db, item)
+                result["received"] += len(item.get("changes") or ())
+                result["applied"] += outcome.get("applied", 0)
+            if isinstance(last, int) and last > after:
+                after = last
+                store.set_setting(K_SEQ, str(after))
+            if not bundles:
+                break
+        _record(store, None)
+        result["ok"] = True
+    except SyncError as error:
+        result["error"] = str(error)
+    except Exception as error:  # noqa: BLE001 - 동기화 실패가 앱을 멈추게 하면 안 된다
+        result["error"] = f"동기화 중 오류가 났습니다: {error}"
+    finally:
+        _lock.release()
+    if result["error"] is not None:
+        try:
+            _record(store, result["error"])
+        except Exception:  # noqa: BLE001
+            pass
+    return result
+
+
+def sync_path(path, *, transport: Transport | None = None) -> dict:
+    """다른 스레드용: 같은 업무 DB를 따로 열어 ``sync_once``를 실행한다(SQLite 연결은 스레드 사이에서 공유하지 않는다)."""
+    from .desktop_store import DesktopStore
+
+    try:
+        store = DesktopStore(path, product_profile=True)
+    except Exception as error:  # noqa: BLE001
+        return dict(ok=False, sent=0, received=0, applied=0, error=f"업무 저장소를 열 수 없습니다: {error}")
+    try:
+        return sync_once(store, transport=transport)
+    finally:
+        store.close()
+
+
+# ---- 기기 연결과 관리 ------------------------------------------------------------------------------------------
+
+def _expiry(payload: dict, now: datetime) -> datetime:
+    for key in ("expires_utc", "expires_at", "expires"):
+        value = payload.get(key)
+        if isinstance(value, str):
+            try:
+                moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    seconds = payload.get("expires_in")
+    return now + timedelta(seconds=seconds if isinstance(seconds, (int, float)) else 600)
+
+
+def create_pairing(store, *, transport: Transport | None = None, now: datetime | None = None) -> tuple[str, str, datetime]:
+    """휴대폰 연결용 1회용 코드(10분)를 만든다. ``(QR에 넣을 주소, 코드 글자, 만료 시각 UTC)``."""
+    payload = _dict(_session(store, transport)("POST", "/v1/pairings", {}))
+    code = payload.get("code")
+    if not isinstance(code, str) or not code:
+        raise SyncError("서버 응답에 연결 코드가 없습니다.")
+    uri = f"schedulehelper://pair?server={quote(server_url(store) or '', safe='')}&code={quote(code, safe='')}"
+    return uri, code, _expiry(payload, now or datetime.now(timezone.utc))
+
+
+def create_mcp_token(store, *, transport: Transport | None = None) -> tuple[str, str]:
+    """AI 연결용(``mcp`` 종류) 토큰. ``(토큰, MCP 주소)``. 토큰은 이때 한 번만 받는다."""
+    payload = _dict(_session(store, transport)("POST", "/v1/devices", {"kind": "mcp", "name": "AI 연결"}))
+    token = payload.get("token") or payload.get("device_token")
+    if not isinstance(token, str) or not token:
+        raise SyncError("서버 응답에 토큰이 없습니다.")
+    return token, f"{server_url(store)}/mcp"
+
+
+def list_devices(store, *, transport: Transport | None = None) -> list[dict]:
+    payload = _session(store, transport)("GET", "/v1/devices")
+    items = payload.get("devices") if isinstance(payload, dict) else payload
+    if not isinstance(items, list):
+        raise SyncError("서버 응답을 해석할 수 없습니다.")
+    own = store.get_setting(K_DEVICE)
+    devices = []
+    for item in items:
+        if isinstance(item, dict) and item.get("id") is not None:
+            identifier = str(item["id"])
+            devices.append(dict(item, id=identifier, current=bool(item.get("current")) or identifier == own))
+    return devices
+
+
+def remove_device(store, device_id: str, *, transport: Transport | None = None) -> None:
+    _session(store, transport)("DELETE", f"/v1/devices/{quote(str(device_id), safe='')}")

@@ -17,7 +17,7 @@ from .qt_common import set_shown
 from .settings_changes import SettingsChangeLog
 
 # key, visible name. The order is the contract of README section 4.
-CATEGORIES = (("general", "일반"), ("categories", "업무 구분"), ("habits", "업무 습관"), ("academic", "학사 일정"),
+CATEGORIES = (("general", "일반"), ("sync", "서버·휴대폰 연결"), ("categories", "업무 구분"), ("habits", "업무 습관"), ("academic", "학사 일정"),
               ("ai", "AI 연결"), ("backup", "백업·복원"), ("troubleshoot", "문제 해결"))
 
 SETTINGS_NAV_STYLE = """

@@ -1,6 +1,6 @@
 # Third-party notices
 
-The packaged local document reader uses [olefile 0.47](https://pypi.org/project/olefile/0.47/) for compound-file streams and [xlrd 2.0.2](https://pypi.org/project/xlrd/2.0.2/) for BIFF spreadsheets. Their distribution license files are included in the Windows application's `licenses` directory.
+The packaged local document reader uses [olefile 0.47](https://pypi.org/project/olefile/0.47/) for compound-file streams and [xlrd 2.0.2](https://pypi.org/project/xlrd/2.0.2/) for BIFF spreadsheets. Their distribution license files are included in the Windows application's `licenses` directory. The server and phone connection page draws its QR code with [segno 1.6.6](https://pypi.org/project/segno/1.6.6/) (BSD-3-Clause); its license file is included in the same directory.
 
 `windows_sample/KoreanHolidayTable.cs` was generated from the PUBLIC category of [holidays 0.110](https://pypi.org/project/holidays/0.110/) for South Korea, using Korean labels and observed dates for 2025–2030. The published wheel's SHA-256 is `9ba73c050a080ba9987b493973f6c1e8cd549963734638078ba47623db4d52fc`. The Python desktop calendar uses the same release and PUBLIC category for 1948–2100. The schedule reflects that release. Add newly declared temporary holidays in the app's workday settings.
 
