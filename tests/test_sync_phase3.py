@@ -230,6 +230,15 @@ class DeviceKindTests(ServerCase):
         self.assertEqual(self.http.post("/v1/pairings/claim", json={"code": code, "kind": "tablet"}).status_code, 422)
         self.assertEqual(self.http.post("/v1/pairings/claim", json={"code": code, "kind": "phone"}).status_code, 200)  # 코드는 소모되지 않았다
 
+    def test_kind_fixed_by_the_code_wins_over_the_claim(self):
+        code = self.http.post("/v1/pairings", json={"kind": "phone"}, headers=auth(self.pc_token)).json()["code"]
+        self.assertEqual(self.http.post("/v1/pairings/claim", json={"code": code, "name": "폰인 척 PC", "kind": "pc"}).status_code, 200)
+        self.assertEqual(self.devices()["폰인 척 PC"]["kind"], "mobile")
+        code = self.http.post("/v1/pairings", json={"kind": "pc"}, headers=auth(self.pc_token)).json()["code"]
+        self.http.post("/v1/pairings/claim", json={"code": code, "name": "새 PC"})
+        self.assertEqual(self.devices()["새 PC"]["kind"], "pc")
+        self.assertEqual(self.http.post("/v1/pairings", json={"kind": "tablet"}, headers=auth(self.pc_token)).status_code, 422)
+
 
 class PlanWriteTests(ServerCase):
     def plan(self, gid="plan-gid"):

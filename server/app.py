@@ -103,8 +103,12 @@ def create_app(data_dir, setup_token):
         return {"account_id": account_id, "device_id": device_id, "token": token}
 
     @app.post("/v1/pairings")
-    def create_pairing(device=Depends(pc_device)):
-        code, expires = store.create_pairing(device["account"], device["id"])
+    async def create_pairing(request: Request, device=Depends(pc_device)):
+        kind = (await body_json(request)).get("kind")
+        if kind not in (None, "pc", "phone"):
+            raise HTTPException(422, "kind는 'pc' 또는 'phone'이어야 합니다.")
+        code, expires = store.create_pairing(device["account"], device["id"],
+                                             None if kind is None else (PHONE_KINDS[0] if kind == "phone" else "pc"))
         return {"code": code, "expires_in": 600, "expires_ts": int(expires),
                 "expires_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expires))}
 

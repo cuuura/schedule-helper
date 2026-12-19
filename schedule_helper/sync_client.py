@@ -358,9 +358,11 @@ def _expiry(payload: dict, now: datetime) -> datetime:
     return now + timedelta(seconds=seconds if isinstance(seconds, (int, float)) else 600)
 
 
-def create_pairing(store, *, transport: Transport | None = None, now: datetime | None = None) -> tuple[str, str, datetime]:
-    """휴대폰 연결용 1회용 코드(10분)를 만든다. ``(QR에 넣을 주소, 코드 글자, 만료 시각 UTC)``."""
-    payload = _dict(_session(store, transport)("POST", "/v1/pairings", {}))
+def create_pairing(store, *, transport: Transport | None = None, now: datetime | None = None,
+                   kind: str = "phone") -> tuple[str, str, datetime]:
+    """1회용 연결 코드(10분)를 만든다. ``(QR에 넣을 주소, 코드 글자, 만료 시각 UTC)``.
+    kind('phone' 또는 'pc')는 서버가 코드에 박아 두므로, 휴대폰 코드로는 쓰기 제한 없는 PC 기기를 만들 수 없다."""
+    payload = _dict(_session(store, transport)("POST", "/v1/pairings", {"kind": kind}))
     code = payload.get("code")
     if not isinstance(code, str) or not code:
         raise SyncError("서버 응답에 연결 코드가 없습니다.")

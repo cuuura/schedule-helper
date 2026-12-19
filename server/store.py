@@ -60,6 +60,8 @@ class ServerStore:
                 db.execute(statement)
             if "last_seen_utc" not in {row[1] for row in db.execute("PRAGMA table_info(devices)")}:  # 이 열이 없던 옛 DB
                 db.execute("ALTER TABLE devices ADD COLUMN last_seen_utc TEXT")
+            if "kind" not in {row[1] for row in db.execute("PRAGMA table_info(pairings)")}:  # 코드에 기기 종류를 박기 전 DB
+                db.execute("ALTER TABLE pairings ADD COLUMN kind TEXT")
 
     def workspace_path(self, account_id):
         return self.root / "workspaces" / f"{account_id}.sqlite3"
@@ -120,20 +122,21 @@ class ServerStore:
             return db.execute("DELETE FROM devices WHERE id=? AND account_id=?", (device_id, account_id)).rowcount > 0
 
     # 연결 코드
-    def create_pairing(self, account_id, device_id):
+    def create_pairing(self, account_id, device_id, kind=None):
+        """kind('pc'·'mobile')를 정하면 코드를 받는 쪽이 고를 수 없다. None은 옛 PC 클라이언트(받는 쪽이 정함)."""
         alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         code = "".join(secrets.choice(alphabet) for _ in range(8))
         expires = time.time() + PAIRING_SECONDS
         with self.connect() as db:
             db.execute("DELETE FROM pairings WHERE expires_ts<?", (time.time() - 86400,))
-            db.execute("INSERT INTO pairings(code_hash,account_id,created_by,expires_ts) VALUES(?,?,?,?)",
-                       (hash_secret(code), account_id, device_id, expires))
+            db.execute("INSERT INTO pairings(code_hash,account_id,created_by,expires_ts,kind) VALUES(?,?,?,?,?)",
+                       (hash_secret(code), account_id, device_id, expires, kind))
         return code, expires
 
     def claim_pairing(self, code, name, kind="mobile"):
         """(상태, 결과). 상태: ok, unknown, used, expired. kind는 저장되는 기기 종류('pc' 또는 'mobile')."""
         with self.transaction() as db:
-            row = db.execute("SELECT account_id,expires_ts,used FROM pairings WHERE code_hash=?",
+            row = db.execute("SELECT account_id,expires_ts,used,kind FROM pairings WHERE code_hash=?",
                              (hash_secret(normalize_code(code)),)).fetchone()
             if row is None:
                 return "unknown", None
@@ -142,7 +145,7 @@ class ServerStore:
             if row[1] < time.time():
                 return "expired", None
             db.execute("UPDATE pairings SET used=1 WHERE code_hash=?", (hash_secret(normalize_code(code)),))
-            device_id, token = self.add_device(db, row[0], name, kind)
+            device_id, token = self.add_device(db, row[0], name, row[3] or kind)  # 코드를 만든 PC가 정한 종류가 우선
             return "ok", (row[0], device_id, token)
 
     # 변경 로그
