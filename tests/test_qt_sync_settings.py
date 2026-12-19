@@ -124,9 +124,13 @@ class SyncSettingsScreenTests(unittest.TestCase):
         self.assertFalse([key for key in keys if "sync_" in str(key)])
         self.wait_idle()
 
-        # 휴대폰 연결: QR + 코드 + 남은 시간
+        # 휴대폰 연결: 코드를 만들기 전에는 빈 QR 자리·빈 줄이 없다, 만든 뒤 QR + 코드 + 남은 시간
+        for name in ("sync.qr", "sync.code", "sync.remaining"):
+            self.assertFalse(self.child(name, QLabel).isVisibleTo(self.screen), name)
         self.child("sync.pair").click()
         qr = self.child("sync.qr", QLabel)
+        for name in ("sync.qr", "sync.code", "sync.remaining"):
+            self.assertTrue(self.child(name, QLabel).isVisibleTo(self.screen), name)
         self.assertFalse(qr.pixmap().isNull())
         self.assertGreater(qr.pixmap().width(), 100)
         self.assertEqual(self.child("sync.code", QLabel).text(), "ABCD-2345")
@@ -137,6 +141,8 @@ class SyncSettingsScreenTests(unittest.TestCase):
         self.assertEqual(self.child("sync.code", QLabel).text(), "")
         self.assertTrue(qr.pixmap() is None or qr.pixmap().isNull())
         self.assertIn("만료", self.child("sync.remaining", QLabel).text())
+        self.assertTrue(self.child("sync.remaining", QLabel).isVisibleTo(self.screen))
+        self.assertFalse(qr.isVisibleTo(self.screen))
 
         # AI 연결 토큰 관리는 AI 연결 카테고리로 옮겼다: 안내 한 줄과 이동 버튼만 남는다
         self.assertEqual(self.window.findChildren(QPushButton, "sync.mcp"), [])
@@ -206,10 +212,10 @@ class SyncSettingsScreenTests(unittest.TestCase):
 
     def wait_card(self, seconds=5):
         end = time.time() + seconds
-        while self.card.busy and time.time() < end:
+        while (self.card.busy or self.screen.devices_busy) and time.time() < end:
             self.app.processEvents()
             time.sleep(0.01)
-        self.assertFalse(self.card.busy)
+        self.assertFalse(self.card.busy or self.screen.devices_busy)
 
 
 if __name__ == "__main__":

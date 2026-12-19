@@ -171,6 +171,7 @@ class SyncSettings(QWidget):
 
     status_changed = Signal()
     open_ai = Signal()  # 'AI 연결에서 관리' (설정 › AI 연결로 이동)
+    _devices_ready = Signal(object)  # 스레드에서 받은 기기 목록(실패면 None) → 화면 스레드
 
     def __init__(self, store, controller: SyncController, log=None, parent=None, now=None):
         super().__init__(parent)
@@ -179,6 +180,8 @@ class SyncSettings(QWidget):
         self._expires: datetime | None = None
         self._device_buttons: dict[str, QPushButton] = {}
         self._devices_loaded = False  # the list fills itself the first time the page is shown while connected
+        self._devices_pending = 0
+        self._devices_ready.connect(self._devices_arrived)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         self.message = QLabel()
@@ -269,7 +272,9 @@ class SyncSettings(QWidget):
         self.remaining_label = QLabel()
         self.remaining_label.setObjectName("sync.remaining")
         self.remaining_label.setAccessibleName("연결 코드 남은 시간")
-        self.qr_label.setVisible(False)  # no empty square before a code exists
+        self.qr_label.setVisible(False)  # no empty square or blank lines before a code exists
+        self.code_label.setVisible(False)
+        self.remaining_label.setVisible(False)
         layout.addWidget(self.qr_label)
         layout.addWidget(self.code_label)
         layout.addWidget(self.remaining_label)
@@ -390,6 +395,8 @@ class SyncSettings(QWidget):
         self._expires = expires
         self.qr_label.setPixmap(qr_pixmap(uri))
         self.qr_label.setVisible(True)
+        self.code_label.setVisible(True)
+        self.remaining_label.setVisible(True)
         self.qr_label.setToolTip(uri)
         self.code_label.setText(code)
         self._update_remaining()
@@ -402,6 +409,7 @@ class SyncSettings(QWidget):
         if seconds <= 0:
             self._clear_pairing()
             self.remaining_label.setText("코드가 만료되었습니다. 다시 만드세요.")
+            self.remaining_label.setVisible(True)
             return
         self.remaining_label.setText(f"남은 시간 {seconds // 60}분 {seconds % 60:02d}초")
 
@@ -410,15 +418,55 @@ class SyncSettings(QWidget):
         self._tick.stop()
         self.qr_label.clear()
         self.qr_label.setVisible(False)
+        self.code_label.setVisible(False)
         self.qr_label.setToolTip("")
         self.code_label.clear()
         self.remaining_label.clear()
+        self.remaining_label.setVisible(False)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if not self._devices_loaded and sync_client.status(self.store)["connected"]:
+        if not self._devices_loaded and not self._devices_pending and sync_client.status(self.store)["connected"]:
+            self._load_devices_in_background()
+
+    def _load_devices_in_background(self) -> None:
+        """처음 열 때의 목록은 스레드에서 받는다(서버가 느리거나 꺼져 있어도 화면이 멈추지 않게). 실패하면 다음에 열 때 다시."""
+        path, transport = getattr(self.store, "path", None), self.controller.transport
+        self._devices_pending += 1
+
+        def work():
+            store = None
+            try:
+                if path is None:
+                    devices = sync_client.list_devices(self.store, transport=transport)
+                else:
+                    from .desktop_store import DesktopStore
+                    store = DesktopStore(path, product_profile=True)
+                    devices = sync_client.list_devices(store, transport=transport)
+            except Exception:  # noqa: BLE001  — 자동 불러오기는 조용히 실패한다('목록 새로 고침'은 오류를 보인다)
+                devices = None
+            finally:
+                if store is not None:
+                    try:
+                        store.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+            try:
+                self._devices_ready.emit(devices)
+            except RuntimeError:  # 창이 이미 닫혔다
+                pass
+
+        threading.Thread(target=work, name="sync-devices", daemon=True).start()
+
+    def _devices_arrived(self, devices) -> None:
+        self._devices_pending = max(0, self._devices_pending - 1)
+        if devices is not None and sync_client.status(self.store)["connected"]:
             self._devices_loaded = True
-            QTimer.singleShot(0, self.load_devices)  # after the page is painted, not during the switch
+            self._fill_devices(devices)
+
+    @property
+    def devices_busy(self) -> bool:
+        return self._devices_pending > 0
 
     def load_devices(self) -> None:
         ok, devices = self._call(sync_client.list_devices)
