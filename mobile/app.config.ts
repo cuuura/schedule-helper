@@ -45,6 +45,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       adaptiveIcon: { foregroundImage: './assets/android-icon-foreground.png', monochromeImage: './assets/android-icon-monochrome.png', backgroundColor: e.splash },
       // POST_NOTIFICATIONS(Android 13+ 런타임), 정확한 알람: 12는 SCHEDULE_EXACT_ALARM, 13+는 USE_EXACT_ALARM(자동 허용), 부팅 후 재예약은 expo-notifications가 RECEIVE_BOOT_COMPLETED로 처리.
       permissions: ['android.permission.POST_NOTIFICATIONS', 'android.permission.SCHEDULE_EXACT_ALARM', 'android.permission.USE_EXACT_ALARM', 'android.permission.RECEIVE_BOOT_COMPLETED'],
+      // 개발용 오버레이 권한이 릴리스 APK에 딸려 들어온다. 앱은 다른 앱 위에 그리지 않으므로 뺀다.
+      blockedPermissions: ['android.permission.SYSTEM_ALERT_WINDOW'],
     },
     plugins: [
       'expo-router',
