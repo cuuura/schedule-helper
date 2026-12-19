@@ -1020,7 +1020,7 @@ def apply_bundle(db, bundle):
     if not isinstance(bundle, dict) or bundle.get("format") != FORMAT or not isinstance(bundle.get("changes"), list):
         raise ValueError("지원하지 않는 동기화 묶음 형식입니다.")
     install(db)
-    result = dict(applied=0, skipped=0, conflicts=0)
+    result = dict(applied=0, skipped=0, conflicts=0, created=[])  # created: 이 묶음이 새로 만든 업무의 로컬 번호
     if bundle.get("device") == _meta(db, "device_id"):
         return result
     changes = sorted(bundle["changes"], key=lambda change: (_RANK.get(change["entity"], 9), change["seq"]))
@@ -1056,6 +1056,7 @@ def apply_bundle(db, bundle):
         _attach(db)  # 받으면서 새로 생긴 표에도 변경 감시를 단다
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise sqlite3.IntegrityError("받은 변경이 연결된 업무 정보와 맞지 않아 적용하지 않았습니다.")
+        result["created"] = sorted(key for key in (task_for_gid(db, gid) for gid in created) if key is not None)
     return result
 
 

@@ -210,7 +210,8 @@ def pair(store, server_url_text: str, code: str, *, transport: Transport | None 
     base = normalize_url(server_url_text)
     if not (code or "").strip():
         raise SyncError("연결 코드를 입력하세요.")
-    payload = _dict(_call(base, None, "POST", "/v1/pairings/claim", {"code": code.strip(), "name": name}, transport))
+    payload = _dict(_call(base, None, "POST", "/v1/pairings/claim",
+                         {"code": code.strip(), "name": name, "kind": "pc"}, transport))
     token = payload.get("token")
     if not isinstance(token, str) or not token:
         raise SyncError("서버 응답에 기기 토큰이 없습니다.")
@@ -235,6 +236,35 @@ def _record(store, error: str | None, *, now: datetime | None = None) -> None:
         store.set_setting(K_OK, (now or datetime.now(timezone.utc)).replace(microsecond=0).isoformat())
 
 
+DUPLICATE_DETAIL = "같은 제목·마감 업무가 이미 있습니다. 하나를 정리해 주세요."
+
+
+def flag_duplicates(db, created, now: datetime | None = None) -> int:
+    """받은 묶음이 새로 만든 업무 중 제목·마감일(·마감 시각)이 같은 다른 미완료 업무가 있는 것에 알림함 '중복 의심' 줄을 남긴다.
+    업무는 지우거나 합치지 않는다. 같은 묶음이 만든 두 업무가 서로 같으면 번호가 큰 쪽만 알린다. 만든 줄 수를 돌려준다."""
+    from . import alert_inbox
+
+    created = sorted(set(created or ()))
+    if not created:
+        return 0
+    moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    added = 0
+    for task in created:
+        row = db.execute("""SELECT t.title,d.due_date,COALESCE(p.due_time,'') FROM tasks t
+            JOIN task_deadlines d ON d.task_id=t.id LEFT JOIN task_plan p ON p.task_id=t.id
+            WHERE t.id=? AND t.completed_at IS NULL AND d.due_date IS NOT NULL""", (task,)).fetchone()
+        if row is None:
+            continue
+        same = db.execute("""SELECT t.id FROM tasks t JOIN task_deadlines d ON d.task_id=t.id LEFT JOIN task_plan p ON p.task_id=t.id
+            WHERE t.id<>? AND t.completed_at IS NULL AND t.title=? AND d.due_date=? AND COALESCE(p.due_time,'')=?""",
+                          (task, *row)).fetchall()
+        if any(other not in created or other < task for (other,) in same):
+            alert_inbox.add(db, task, alert_inbox.KIND_DUPLICATE, row[0], DUPLICATE_DETAIL, alert_inbox.stamp(moment),
+                            "delivered", now=moment)
+            added += 1
+    return added
+
+
 def sync_once(store, *, transport: Transport | None = None) -> dict:
     """flush → 미확인 변경 보내기 → 확인 처리 → 마지막 위치 이후 받기 → 적용. 예외는 밖으로 내지 않고 ``error``에 담는다.
 
@@ -255,6 +285,7 @@ def sync_once(store, *, transport: Transport | None = None) -> dict:
             reply = _dict(call("GET", "/v1/snapshot"))
             whole = reply.get("bundle") if isinstance(reply.get("bundle"), dict) else reply
             outcome = sync_journal.apply_bundle(db, whole)
+            flag_duplicates(db, outcome.get("created"))
             result["received"] += len(whole.get("changes") or ())
             result["applied"] += outcome.get("applied", 0)
             store.set_setting(K_SEQ, str(_int(reply.get("server_seq"))))
@@ -274,6 +305,7 @@ def sync_once(store, *, transport: Transport | None = None) -> dict:
             last = reply.get("server_seq")
             for item in bundles:
                 outcome = sync_journal.apply_bundle(db, item)
+                flag_duplicates(db, outcome.get("created"))
                 result["received"] += len(item.get("changes") or ())
                 result["applied"] += outcome.get("applied", 0)
             if isinstance(last, int) and last > after:

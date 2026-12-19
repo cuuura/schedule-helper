@@ -1,6 +1,7 @@
 """server.sqlite3: 계정, 기기, 토큰, 연결 코드, 변경 로그. 업무 내용은 계정별 사본 DB(workspaces/)에 있다."""
 from __future__ import annotations
 
+import calendar
 from contextlib import contextmanager
 import hashlib
 import json
@@ -11,6 +12,8 @@ import time
 from uuid import uuid4
 
 PAIRING_SECONDS = 600
+LAST_SEEN_INTERVAL = 60  # 기기당 last_seen_utc는 이 초 안에 두 번 쓰지 않는다
+PHONE_KINDS = ("mobile",)  # 휴대폰 기기 종류(claim 본문의 kind 'phone'이 저장되는 값)
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY, created_utc TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
@@ -30,6 +33,14 @@ def now_utc():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def _seconds_between(earlier, later):
+    """두 UTC 글자 사이의 초. 앞의 것이 없거나 읽을 수 없으면 무한대(=써야 함)."""
+    try:
+        return calendar.timegm(time.strptime(later, "%Y-%m-%dT%H:%M:%SZ")) - calendar.timegm(time.strptime(earlier, "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        return float("inf")
+
+
 def hash_secret(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
@@ -47,6 +58,8 @@ class ServerStore:
             db.execute("PRAGMA journal_mode=WAL")
             for statement in _SCHEMA:
                 db.execute(statement)
+            if "last_seen_utc" not in {row[1] for row in db.execute("PRAGMA table_info(devices)")}:  # 이 열이 없던 옛 DB
+                db.execute("ALTER TABLE devices ADD COLUMN last_seen_utc TEXT")
 
     def workspace_path(self, account_id):
         return self.root / "workspaces" / f"{account_id}.sqlite3"
@@ -88,9 +101,12 @@ class ServerStore:
 
     def authenticate(self, token):
         with self.connect() as db:
-            row = db.execute("SELECT id,account_id,kind,name FROM devices WHERE token_hash=?", (hash_secret(token),)).fetchone()
+            row = db.execute("SELECT id,account_id,kind,name,last_seen_utc FROM devices WHERE token_hash=?",
+                             (hash_secret(token),)).fetchone()
             if row:
-                db.execute("UPDATE devices SET last_seen_utc=? WHERE id=?", (now_utc(), row[0]))
+                stamp = now_utc()
+                if _seconds_between(row[4], stamp) >= LAST_SEEN_INTERVAL:  # 요청마다 쓰지 않는다(디스크 쓰기 절감)
+                    db.execute("UPDATE devices SET last_seen_utc=? WHERE id=?", (stamp, row[0]))
         return dict(id=row[0], account=row[1], kind=row[2], name=row[3]) if row else None
 
     def devices(self, account_id):
@@ -114,8 +130,8 @@ class ServerStore:
                        (hash_secret(code), account_id, device_id, expires))
         return code, expires
 
-    def claim_pairing(self, code, name):
-        """(상태, 결과). 상태: ok, unknown, used, expired."""
+    def claim_pairing(self, code, name, kind="mobile"):
+        """(상태, 결과). 상태: ok, unknown, used, expired. kind는 저장되는 기기 종류('pc' 또는 'mobile')."""
         with self.transaction() as db:
             row = db.execute("SELECT account_id,expires_ts,used FROM pairings WHERE code_hash=?",
                              (hash_secret(normalize_code(code)),)).fetchone()
@@ -126,7 +142,7 @@ class ServerStore:
             if row[1] < time.time():
                 return "expired", None
             db.execute("UPDATE pairings SET used=1 WHERE code_hash=?", (hash_secret(normalize_code(code)),))
-            device_id, token = self.add_device(db, row[0], name, "mobile")
+            device_id, token = self.add_device(db, row[0], name, kind)
             return "ok", (row[0], device_id, token)
 
     # 변경 로그

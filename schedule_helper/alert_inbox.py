@@ -24,6 +24,8 @@ RETENTION_DAYS = 30        # seen / done rows are dropped this long after they w
 OPEN_RETENTION_DAYS = 90   # new / snoozed rows are never kept longer than this
 MAX_ROWS = 500
 LEGACY_KEY = "alert_inbox_legacy_v1"
+KIND_DUPLICATE = "duplicate"  # 동기화로 받은 업무가 이미 있는 업무와 제목·마감이 같을 때
+KIND_LABELS = {KIND_DUPLICATE: "중복 의심"}  # 저장된 kind 중 보여 줄 글자가 따로 있는 것(나머지는 저장된 글자 그대로)
 
 TABLE_SQL = (
     "CREATE TABLE alert_inbox (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, kind TEXT NOT NULL, "
@@ -188,7 +190,7 @@ def entries(db, now: datetime | None = None) -> list[dict]:
         key = (row["task_id"], row["state"] == "done")
         line = folded.get(key)
         if line is None:
-            line = folded[key] = dict(ids=[], task_id=row["task_id"], title=row["title"], kind=row["kind"],
+            line = folded[key] = dict(ids=[], task_id=row["task_id"], title=row["title"], kind=KIND_LABELS.get(row["kind"], row["kind"]),
                                       detail=row["detail"], at=parse(row["intended"]), state=row["state"],
                                       source=row["source"], count=0, snooze_until=parse(row["snooze"]))
         line["ids"].append(row["id"])

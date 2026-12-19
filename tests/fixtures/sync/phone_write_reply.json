@@ -1,0 +1,30 @@
+{
+ "accepted_through": 5,
+ "applied": 2,
+ "conflicts": 0,
+ "rejected": {
+  "count": 3,
+  "items": [
+   {
+    "entity": "task",
+    "field": "tasks.title",
+    "gid": "00000000000000000000000000000006",
+    "reason": "휴대폰이 바꿀 수 없는 항목입니다."
+   },
+   {
+    "entity": "task",
+    "field": null,
+    "gid": "0000000000000000000000000000000c",
+    "reason": "휴대폰은 새 업무나 알림을 만들 수 없습니다."
+   },
+   {
+    "entity": "task",
+    "field": null,
+    "gid": "00000000000000000000000000000006",
+    "reason": "휴대폰은 업무나 알림을 삭제할 수 없습니다."
+   }
+  ]
+ },
+ "server_seq": 6,
+ "skipped": 0
+}
