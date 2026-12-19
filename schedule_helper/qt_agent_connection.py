@@ -19,7 +19,7 @@ from urllib.parse import quote
 from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+    QApplication, QBoxLayout, QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
     QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -728,6 +728,32 @@ def make_detection(claude: dict | None = None, codex: dict | None = None, claude
 # ==================================================================================================================
 # small widgets
 # ==================================================================================================================
+LOCAL_MCP_SETTING = "agent.local_mcp_enabled"
+LOCAL_OFF_NOTE = "꺼져 있으면 이 PC의 AI 앱이 업무 비서 도구를 쓸 수 없습니다. 등록은 그대로 남습니다."
+
+
+def local_mcp_enabled(store: Any) -> bool:
+    """PC 직접 연결 사용 여부(설정 ``agent.local_mcp_enabled``, 없으면 켜짐). mcp_server의 도우미가 있으면 그것을 쓴다."""
+    try:
+        from .mcp_server import local_enabled
+        return bool(local_enabled(store))
+    except ImportError:
+        pass
+    try:
+        return store.get_setting(LOCAL_MCP_SETTING) != "0"
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def set_local_mcp_enabled(store: Any, enabled: bool) -> None:
+    try:
+        from .mcp_server import set_local_enabled
+    except ImportError:
+        store.set_setting(LOCAL_MCP_SETTING, "1" if enabled else "0")
+        return
+    set_local_enabled(store, enabled)
+
+
 def _label(text: str = "", name: str | None = None, wrap: bool = True) -> QLabel:
     label = QLabel(text)
     label.setWordWrap(wrap)
@@ -924,7 +950,7 @@ class _AgentCard(QFrame):
         self.confirm.hide()
         outer.addWidget(self.confirm)
 
-    def apply(self, state: CardState, recommended: bool, busy: bool = False) -> None:
+    def apply(self, state: CardState, recommended: bool, busy: bool = False, local_on: bool = True) -> None:
         self.state = state
         self.chip.setText(state.chip)
         _set_prop(self.chip, "kind", state.kind)
@@ -948,6 +974,8 @@ class _AgentCard(QFrame):
         self.actions.setVisible(has_primary or registered)
         for widget in (self.primary, self.reregister, self.guide, self.disconnect_button):
             widget.setEnabled(not busy)
+        for widget in (self.primary, self.reregister, self.guide):  # 꺼져 있으면 등록 쪽만 막는다(해제는 계속 가능)
+            widget.setEnabled(not busy and local_on)
         self.confirm.hide()
         self.actions.setVisible((has_primary or registered))
 
@@ -1084,10 +1112,11 @@ class AgentConnectionPage(QWidget):
     connection_changed = Signal()      # a registration was added, repaired or removed
     summary_changed = Signal(str)      # new text for the settings category button
     wizard_opened = Signal(str)        # target
+    open_sync = Signal()               # '서버 연결 열기': 설정 › 서버·휴대폰 연결로 이동
 
     def __init__(self, store: Any, explicit_db: str | os.PathLike | None = None, *, backend: Backend | None = None,
                  runner: Any = None, wizard_factory: Callable[..., QDialog] | None = None, parent: QWidget | None = None,
-                 auto_refresh: bool = True, portable: bool | None = None):
+                 auto_refresh: bool = True, portable: bool | None = None, sync_transport: Callable | None = None):
         super().__init__(parent)
         self.setObjectName("agentConnectionPage")
         self._portable = reg.is_portable_build() if portable is None else portable
@@ -1102,6 +1131,7 @@ class AgentConnectionPage(QWidget):
         self._again = False
         self._busy = False
         self._alive = True
+        self._local_on = local_mcp_enabled(store)
         self.wizard: QDialog | None = None
         theme.styled(self, STYLE)
         root = QVBoxLayout(self)
@@ -1113,8 +1143,28 @@ class AgentConnectionPage(QWidget):
         layout.setSpacing(12)
         root.addWidget(_scrolling(content))
 
+        # --- server path (main) first, then the PC direct section
+        from .qt_server_connection import ServerConnectionCard
+        self.server_card = ServerConnectionCard(store, sync_transport)
+        self.server_card.open_sync.connect(self.open_sync)
+        layout.addWidget(self.server_card)
+        heading = _label("PC 직접 연결", "acTitle", wrap=False)
+        heading.setObjectName("localConn.heading")
+        theme.styled(heading, "font-size:12pt;font-weight:700;color:@ink_strong@;")
+        layout.addWidget(heading)
+
         # --- connection panel
         panel, inner = self._panel()
+        self.local_toggle = QCheckBox("PC 직접 연결 사용")
+        self.local_toggle.setObjectName("localConn.enabled")
+        self.local_toggle.setChecked(self._local_on)
+        self.local_toggle.toggled.connect(self.set_local_on)
+        inner.addWidget(self.local_toggle)
+        self.local_note = _label(LOCAL_OFF_NOTE, "acNote")
+        self.local_note.setObjectName("localConn.offNote")
+        theme.styled(self.local_note, "color:@nav_active@;font-size:9pt;")
+        set_shown(self.local_note, not self._local_on)
+        inner.addWidget(self.local_note)
         head = QHBoxLayout()
         head.addWidget(_label("AI 앱과 연결", "acTitle", wrap=False))
         head.addStretch(1)
@@ -1211,11 +1261,13 @@ class AgentConnectionPage(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        self.server_card.refresh()
         if self._auto_refresh:
             self.refresh()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._alive = False
+        self.server_card.close()
         super().closeEvent(event)
 
     def _guard(self, callback: Callable[[Any, Any], None]) -> Callable[[Any, Any], None]:
@@ -1263,7 +1315,7 @@ class AgentConnectionPage(QWidget):
         recommended = recommended_target(det)
         self.states = {t: card_state(t, getattr(det, t), last, loaded=loaded) for t in (CLAUDE, CODEX)}
         for target, card in self.cards.items():
-            card.apply(self.states[target], target == recommended, self._busy)
+            card.apply(self.states[target], target == recommended, self._busy, self._local_on)
             card.set_note(RESTART_NOTE if target == CLAUDE and self.states[target].stale and reg.claude_restart_pending() else "")
             card.show()
         codex = self.states[CODEX]
@@ -1338,11 +1390,35 @@ class AgentConnectionPage(QWidget):
                 self.refresh()
         self.runner.run(fn, self._guard(done))
 
+    def set_local_on(self, enabled: bool) -> None:
+        """PC 직접 연결 켜고 끄기. 설정에 쓰고 등록 버튼을 막거나 푼다(AI 앱의 등록 자체는 그대로)."""
+        enabled = bool(enabled)
+        try:
+            set_local_mcp_enabled(self.store, enabled)
+        except Exception:  # noqa: BLE001
+            self.local_toggle.blockSignals(True)
+            self.local_toggle.setChecked(self._local_on)
+            self.local_toggle.blockSignals(False)
+            self._show_message("설정을 저장하지 못했습니다.")
+            return
+        self._local_on = enabled
+        if self.local_toggle.isChecked() != enabled:
+            self.local_toggle.blockSignals(True)
+            self.local_toggle.setChecked(enabled)
+            self.local_toggle.blockSignals(False)
+        set_shown(self.local_note, not enabled)
+        for card in self.cards.values():
+            if card.state is not None:
+                card.apply(card.state, card.property("recommended") is True, self._busy, enabled)
+
+    def refresh_server_card(self) -> None:
+        self.server_card.status_changed()
+
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         for card in self.cards.values():
             if card.state is not None:
-                card.apply(card.state, card.property("recommended") is True, busy)
+                card.apply(card.state, card.property("recommended") is True, busy, self._local_on)
 
     def _show_message(self, text: str) -> None:
         self.message.setText(text)

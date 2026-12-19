@@ -1,4 +1,4 @@
-"""설정 › 서버·휴대폰 연결 (docs/qa/SYNC-PHASE2.md): 본인 서버와의 연결, 휴대폰 연결 QR, AI 연결용 토큰, 기기 목록.
+"""설정 › 서버·휴대폰 연결 (docs/qa/SYNC-PHASE2.md): 본인 서버와의 연결, 휴대폰 연결 QR, AI 연결 안내, 기기 목록.
 
 ``SyncController``는 백그라운드 동기화를 맡는다(시작 때, 업무 변경 10초 뒤, 5분마다). 실패는 설정에 기록만 하고 앱 밖으로
 내보내지 않는다. 같은 업무 DB를 따로 연 연결로 다른 스레드에서 실행하며, 끝나면 신호로 화면을 새로 고친다.
@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
+    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from . import sync_client, theme
@@ -170,6 +170,7 @@ class SyncSettings(QWidget):
     """설정 쪽 본체. 연결 전/후 두 카드를 번갈아 보인다."""
 
     status_changed = Signal()
+    open_ai = Signal()  # 'AI 연결에서 관리' (설정 › AI 연결로 이동)
 
     def __init__(self, store, controller: SyncController, log=None, parent=None, now=None):
         super().__init__(parent)
@@ -274,28 +275,11 @@ class SyncSettings(QWidget):
         outer.addWidget(phone)
 
         ai, layout = _card("AI 연결", "sync.ai")
-        self.mcp_button = QPushButton("AI 연결용 토큰 만들기")
-        self.mcp_button.setObjectName("sync.mcp")
-        self.mcp_button.clicked.connect(lambda *_: self.make_mcp_token())
-        layout.addLayout(_row(self.mcp_button))
-        self.mcp_token = QLineEdit()
-        self.mcp_token.setObjectName("sync.mcpToken")
-        self.mcp_token.setReadOnly(True)
-        self.mcp_token.setAccessibleName("AI 연결용 토큰")
-        self.mcp_url = QLineEdit()
-        self.mcp_url.setObjectName("sync.mcpUrl")
-        self.mcp_url.setReadOnly(True)
-        self.mcp_url.setAccessibleName("AI 연결용 주소")
-        self.mcp_copy = QPushButton("토큰 복사")
-        self.mcp_copy.setObjectName("sync.mcpCopy")
-        self.mcp_copy.clicked.connect(lambda *_: QApplication.clipboard().setText(self.mcp_token.text()))
-        self.mcp_note = _hint("이 토큰은 지금 한 번만 보입니다. 복사해 AI 앱에 넣으세요. 잃어버리면 새로 만들고 기기 목록에서 이전 것을 연결 해제하세요.",
-                              "sync.mcpNote")
-        for widget in (self.mcp_url, self.mcp_token, self.mcp_note):
-            layout.addWidget(widget)
-        layout.addLayout(_row(self.mcp_copy))
-        for widget in (self.mcp_url, self.mcp_token, self.mcp_copy, self.mcp_note):
-            widget.hide()
+        layout.addWidget(_hint("AI 앱 연결(토큰 만들기·해제)은 AI 연결에서 관리합니다.", "sync.aiNote"))
+        self.ai_button = QPushButton("AI 연결에서 관리")
+        self.ai_button.setObjectName("sync.openAi")
+        self.ai_button.clicked.connect(lambda *_: self.open_ai.emit())
+        layout.addLayout(_row(self.ai_button))
         outer.addWidget(ai)
 
         devices, layout = _card("연결된 기기", "sync.devices")
@@ -354,7 +338,6 @@ class SyncSettings(QWidget):
             self.sync_button.setEnabled(not self.controller.running)
         else:
             self._clear_pairing()
-            self._clear_token()
             self._fill_devices([])
         self._update_warning()
         self.status_changed.emit()
@@ -426,24 +409,6 @@ class SyncSettings(QWidget):
         self.qr_label.setToolTip("")
         self.code_label.clear()
         self.remaining_label.clear()
-
-    def make_mcp_token(self) -> None:
-        self._say("")
-        ok, value = self._call(sync_client.create_mcp_token)
-        if not ok:
-            return
-        token, url = value
-        self.mcp_token.setText(token)
-        self.mcp_url.setText(url)
-        for widget in (self.mcp_url, self.mcp_token, self.mcp_copy, self.mcp_note):
-            widget.show()
-        self.load_devices()
-
-    def _clear_token(self) -> None:
-        self.mcp_token.clear()
-        self.mcp_url.clear()
-        for widget in (self.mcp_url, self.mcp_token, self.mcp_copy, self.mcp_note):
-            widget.hide()
 
     def load_devices(self) -> None:
         ok, devices = self._call(sync_client.list_devices)

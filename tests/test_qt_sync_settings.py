@@ -135,11 +135,12 @@ class SyncSettingsScreenTests(unittest.TestCase):
         self.assertTrue(qr.pixmap() is None or qr.pixmap().isNull())
         self.assertIn("만료", self.child("sync.remaining", QLabel).text())
 
-        # AI 연결용 토큰: 한 번 보임, 연결 해제하면 사라짐
-        self.assertFalse(self.child("sync.mcpToken", QLineEdit).isVisibleTo(self.screen))
-        self.child("sync.mcp").click()
-        self.assertEqual(self.child("sync.mcpToken", QLineEdit).text(), "mcp-secret-token")
-        self.assertEqual(self.child("sync.mcpUrl", QLineEdit).text(), "http://192.168.0.5:8080/mcp")
+        # AI 연결 토큰 관리는 AI 연결 카테고리로 옮겼다: 안내 한 줄과 이동 버튼만 남는다
+        self.assertEqual(self.window.findChildren(QPushButton, "sync.mcp"), [])
+        self.assertEqual(self.window.findChildren(QLineEdit, "sync.mcpToken"), [])
+        self.child("sync.openAi").click()
+        self.assertEqual(settings_category(self.window), "ai")
+        show_settings_category(self.window, "sync")
         self.assertIsNone(self.store.get_setting("mcp_token"))
 
         # 기기 목록: 이 PC에는 해제 버튼이 없고, 휴대폰은 해제할 수 있다
@@ -156,7 +157,6 @@ class SyncSettingsScreenTests(unittest.TestCase):
         for key in ("sync_server_url", "sync_token", "sync_account_id", "sync_last_server_seq"):
             self.assertIsNone(self.store.get_setting(key), key)
         self.assertTrue(self.child("sync.connect").isVisibleTo(self.screen))
-        self.assertEqual(self.child("sync.mcpToken", QLineEdit).text(), "")
         self.assertEqual(self.window.settings_bar.buttons["sync"].status_label.text(), "연결 안 됨")
 
     def test_server_down_records_error_without_raising(self):

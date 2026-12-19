@@ -752,6 +752,7 @@ class Workspace(QMainWindow):
         self.sync_controller = SyncController(store, self.refresh, self)
         self.sync_settings = SyncSettings(store, self.sync_controller, self.settings_log)
         self.sync_settings.status_changed.connect(self._refresh_settings_status)
+        self.sync_settings.open_ai.connect(lambda: self.show_settings_category("ai"))
         add_page("sync", scrolled(self.sync_settings))
         from .qt_workspace_metadata import WorkspaceMetadataPanel
         self.metadata_settings = WorkspaceMetadataPanel(store, self.refresh)
@@ -765,6 +766,10 @@ class Workspace(QMainWindow):
         self.agent_page = make_agent_page(store, self)
         if hasattr(self.agent_page, "summary_changed"):
             self.agent_page.summary_changed.connect(lambda _summary: self._refresh_settings_status())
+        if hasattr(self.agent_page, "open_sync"):
+            self.agent_page.open_sync.connect(lambda: self.show_settings_category("sync"))
+        if hasattr(self.agent_page, "refresh_server_card"):
+            self.sync_settings.status_changed.connect(self.agent_page.refresh_server_card)
         if hasattr(self.agent_page, "connection_changed"):
             self.agent_page.connection_changed.connect(lambda: self.refresh_agent_chip())
         if isinstance(self.agent_page, QLabel):  # the placeholder: a short text at the top of a scrollable page
