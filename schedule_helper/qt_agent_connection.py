@@ -1159,6 +1159,9 @@ class AgentConnectionPage(QWidget):
         self.local_toggle.setObjectName("localConn.enabled")
         self.local_toggle.setChecked(self._local_on)
         self.local_toggle.toggled.connect(self.set_local_on)
+        # the default unchecked box nearly vanishes on dark surfaces; the checked state keeps the native look
+        theme.styled(self.local_toggle, "QCheckBox::indicator:unchecked{width:14px;height:14px;border:1px solid @ink_muted@;"
+                                        "border-radius:3px;background:@surface@;}")
         inner.addWidget(self.local_toggle)
         self.local_note = _label(LOCAL_OFF_NOTE, "acNote")
         self.local_note.setObjectName("localConn.offNote")

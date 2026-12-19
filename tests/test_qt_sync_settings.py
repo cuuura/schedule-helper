@@ -63,6 +63,9 @@ class SyncSettingsScreenTests(unittest.TestCase):
         self.window = Workspace(self.store)
         self.addCleanup(self.window.close)
         self.window.sync_controller.transport = self.server
+        self.card = self.window.agent_page.server_card  # 연결되면 AI 연결 카드도 스레드에서 서버를 부른다
+        self.card.transport = self.server
+        self.addCleanup(self.wait_card)  # 그 스레드가 업무 DB를 닫은 뒤에 임시 폴더를 지운다
         self.screen = self.window.sync_settings
         self.screen._now = lambda: NOW
         nav_action(self.window, "settings").trigger()
@@ -200,6 +203,13 @@ class SyncSettingsScreenTests(unittest.TestCase):
             time.sleep(0.01)
         self.app.processEvents()
         self.assertFalse(controller.running)
+
+    def wait_card(self, seconds=5):
+        end = time.time() + seconds
+        while self.card.busy and time.time() < end:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertFalse(self.card.busy)
 
 
 if __name__ == "__main__":

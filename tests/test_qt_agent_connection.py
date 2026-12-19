@@ -255,6 +255,9 @@ class PageTests(Base):
         opened = []
         class FakeDialog(self.m.QDialog):
             connection_changed = self.m.Signal()
+
+            def open(self_inner):
+                pass  # a real open() would leave a modal window behind for the next test files
         page, backend, _ = self.page(self.det(claude=dict(installed=True, registered=True, running=True)),
                                      wizard_factory=lambda t, **kw: opened.append((t, kw)) or FakeDialog())
         page.cards[self.m.CLAUDE].reregister.click()
@@ -266,6 +269,9 @@ class PageTests(Base):
 
         class FakeDialog(self.m.QDialog):
             connection_changed = self.m.Signal()
+
+            def open(self_inner):
+                pass  # a real open() would leave a modal window behind for the next test files
         page, backend, _ = self.page(self.det(codex=dict(installed=True, logged_in=True, registered=True, running=True)),
                                      wizard_factory=lambda t, **kw: opened.append((t, kw)) or FakeDialog())
         page.cards[self.m.CODEX].reregister.click()

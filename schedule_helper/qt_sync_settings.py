@@ -178,6 +178,7 @@ class SyncSettings(QWidget):
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._expires: datetime | None = None
         self._device_buttons: dict[str, QPushButton] = {}
+        self._devices_loaded = False  # the list fills itself the first time the page is shown while connected
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         self.message = QLabel()
@@ -268,6 +269,7 @@ class SyncSettings(QWidget):
         self.remaining_label = QLabel()
         self.remaining_label.setObjectName("sync.remaining")
         self.remaining_label.setAccessibleName("연결 코드 남은 시간")
+        self.qr_label.setVisible(False)  # no empty square before a code exists
         layout.addWidget(self.qr_label)
         layout.addWidget(self.code_label)
         layout.addWidget(self.remaining_label)
@@ -387,6 +389,7 @@ class SyncSettings(QWidget):
         uri, code, expires = value
         self._expires = expires
         self.qr_label.setPixmap(qr_pixmap(uri))
+        self.qr_label.setVisible(True)
         self.qr_label.setToolTip(uri)
         self.code_label.setText(code)
         self._update_remaining()
@@ -406,13 +409,21 @@ class SyncSettings(QWidget):
         self._expires = None
         self._tick.stop()
         self.qr_label.clear()
+        self.qr_label.setVisible(False)
         self.qr_label.setToolTip("")
         self.code_label.clear()
         self.remaining_label.clear()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._devices_loaded and sync_client.status(self.store)["connected"]:
+            self._devices_loaded = True
+            QTimer.singleShot(0, self.load_devices)  # after the page is painted, not during the switch
+
     def load_devices(self) -> None:
         ok, devices = self._call(sync_client.list_devices)
         if ok:
+            self._devices_loaded = True
             self._fill_devices(devices)
 
     def _fill_devices(self, devices: list[dict]) -> None:
@@ -428,7 +439,7 @@ class SyncSettings(QWidget):
             row.setObjectName(f"sync.device.{device['id']}")
             line = QHBoxLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
-            kind = {"mcp": "AI 연결", "pc": "PC", "phone": "휴대폰"}.get(str(device.get("kind")), str(device.get("kind") or "기기"))
+            kind = {"mcp": "AI 연결", "pc": "PC", "phone": "휴대폰", "mobile": "휴대폰"}.get(str(device.get("kind")), str(device.get("kind") or "기기"))
             name = str(device.get("name") or "").strip()
             parts = [name] if name and name != kind else []
             parts.append(kind)
