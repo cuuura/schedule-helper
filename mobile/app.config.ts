@@ -3,13 +3,14 @@ import type { ConfigContext, ExpoConfig } from 'expo/config';
 // EDITION=standard|chorong 로 빌드마다 앱 이름·패키지·색을 바꾼다. PC의 schedule_helper/edition.py와 같은 두 판이다.
 export type Edition = 'standard' | 'chorong';
 
-const EDITIONS: Record<Edition, { name: string; slug: string; pkg: string; scheme: string; splash: string }> = {
+const EDITIONS: Record<Edition, { name: string; slug: string; pkg: string; scheme: string; splash: string; primary: string }> = {
   standard: {
     name: '업무 비서',
     slug: 'schedulehelper',
     pkg: 'com.cuuura.schedulehelper',
     scheme: 'schedulehelper',
     splash: '#f3f6fa',
+    primary: '#2563a6', // theme.ts standard light primary (알림 아이콘 색)
   },
   chorong: {
     name: '업무 비서 초롱',
@@ -17,6 +18,7 @@ const EDITIONS: Record<Edition, { name: string; slug: string; pkg: string; schem
     pkg: 'com.cuuura.schedulehelper.chorong',
     scheme: 'schedulehelper',
     splash: '#faf5fc',
+    primary: '#a8448f', // theme.ts chorong light primary
   },
 };
 
@@ -41,12 +43,15 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       package: e.pkg,
       versionCode: 1,
       adaptiveIcon: { foregroundImage: './assets/android-icon-foreground.png', monochromeImage: './assets/android-icon-monochrome.png', backgroundColor: e.splash },
-      permissions: [],
+      // POST_NOTIFICATIONS(Android 13+ 런타임), 정확한 알람: 12는 SCHEDULE_EXACT_ALARM, 13+는 USE_EXACT_ALARM(자동 허용), 부팅 후 재예약은 expo-notifications가 RECEIVE_BOOT_COMPLETED로 처리.
+      permissions: ['android.permission.POST_NOTIFICATIONS', 'android.permission.SCHEDULE_EXACT_ALARM', 'android.permission.USE_EXACT_ALARM', 'android.permission.RECEIVE_BOOT_COMPLETED'],
     },
     plugins: [
       'expo-router',
       'expo-secure-store',
       'expo-sqlite',
+      ['expo-notifications', { icon: './assets/android-icon-monochrome.png', color: e.primary, defaultChannel: 'general' }],
+      'expo-background-task',
       ['expo-build-properties', { android: { minSdkVersion: 29 } }], // Android 10+
     ],
     experiments: { typedRoutes: true },

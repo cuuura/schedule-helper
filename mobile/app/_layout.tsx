@@ -1,11 +1,13 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useAutoSync } from '@/data';
+import { useNotificationsSetup } from '@/notifications';
 import { useTheme } from '@/theme';
 
 export default function RootLayout() {
   const { colors, scheme } = useTheme();
   useAutoSync();
+  useNotificationsSetup();
   return (
     <>
       <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
