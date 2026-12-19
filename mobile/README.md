@@ -29,13 +29,16 @@ npx tsc --noEmit && npx jest        # 시험
 ```
 mobile/
   app.config.ts          판별 이름·패키지·minSdk 29 (EDITION)
-  app/                   expo-router 화면 (지금은 자리표시 Text)
+  app/                   expo-router 화면 (오늘·달력·알림함·설정·업무 상세·처음 연결, pair=딥링크 진입)
     _layout.tsx          루트(스택) + useAutoSync
     (tabs)/              index=오늘, calendar=달력, alerts=알림함, settings=설정
     task/[gid].tsx       업무 상세
     connect.tsx          서버 연결(모달)
   src/
-    theme.ts             색 토큰 + useTheme()
+    theme.ts             색 토큰 + useTheme() (설정의 밝기 반영)
+    settings.ts          화면 설정(밝기·완료한 업무 보이기). expo-sqlite/kv-store에 저장, data 계층 meta와 별개
+    notifications/       알림 모듈(다른 담당; 지금은 STUB)
+    ui/ format.ts        공통 부품(아이콘·카드·단추·미루기 시트)과 한국어 날짜 글자
     edition.ts           현재 판
     data/                데이터 계층(아래)
   __tests__/             jest(jest-expo). helpers.ts에 FakeServer

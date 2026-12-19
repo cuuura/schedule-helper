@@ -47,6 +47,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       'expo-router',
       'expo-secure-store',
       'expo-sqlite',
+      ['expo-camera', { cameraPermission: '업무 비서 연결 QR을 읽기 위해 카메라를 사용합니다.', recordAudioAndroid: false }],
       ['expo-build-properties', { android: { minSdkVersion: 29 } }], // Android 10+
     ],
     experiments: { typedRoutes: true },
