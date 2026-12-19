@@ -1,0 +1,106 @@
+{
+ "bundles": [
+  {
+   "changes": [
+    {
+     "entity": "task",
+     "fields": {
+      "task_deadline_data.@row": true,
+      "task_deadline_data.source_kind": "user",
+      "task_deadlines.@row": true,
+      "task_deadlines.due_date": "2026-12-17",
+      "task_plan.@row": true,
+      "task_plan.completion_check": "‘보고서 제출’ 업무를 완료하셨나요?",
+      "task_plan.condition": "",
+      "task_plan.due_time": "17:00",
+      "task_plan.lead_days": 0,
+      "task_plan.priority": 0,
+      "tasks.created_at": "2026-12-15T00:00:00.000000+00:00",
+      "tasks.title": "보고서 제출"
+     },
+     "gid": "00000000000000000000000000000005",
+     "hlc": "1797382800004-0000-0000000000000000000000000000000a",
+     "op": "upsert",
+     "seq": 1
+    },
+    {
+     "entity": "task",
+     "fields": {
+      "task_deadline_data.@row": true,
+      "task_deadline_data.source_kind": "user",
+      "task_deadlines.@row": true,
+      "task_deadlines.due_date": "2026-12-18",
+      "task_plan.@row": true,
+      "task_plan.completion_check": "‘자료 정리’ 업무를 완료하셨나요?",
+      "task_plan.condition": "",
+      "task_plan.lead_days": 0,
+      "task_plan.priority": 0,
+      "tasks.created_at": "2026-12-15T00:00:00.000000+00:00",
+      "tasks.title": "자료 정리"
+     },
+     "gid": "00000000000000000000000000000006",
+     "hlc": "1797382800005-0000-0000000000000000000000000000000a",
+     "op": "upsert",
+     "seq": 2
+    },
+    {
+     "entity": "alert",
+     "fields": {
+      "created_utc": "2026-12-16T01:00:00.0000000Z",
+      "detail": "마감이 지났습니다",
+      "intended_utc": "2026-12-15T08:00:00.0000000Z",
+      "kind": "마감 초과",
+      "source": "missed",
+      "state": "new",
+      "task_id": "00000000000000000000000000000005",
+      "title": "보고서 제출"
+     },
+     "gid": "00000000000000000000000000000007",
+     "hlc": "1797382800005-0001-0000000000000000000000000000000a",
+     "op": "upsert",
+     "seq": 3
+    },
+    {
+     "entity": "alert_plan",
+     "fields": {
+      "items": [
+       {
+        "at_utc": "2026-12-17T08:00:00Z",
+        "detail": "기한 12/17(목) 17:00",
+        "kind": "마감 시각 도달",
+        "task_id": "00000000000000000000000000000005",
+        "title": "보고서 제출",
+        "urgent": true
+       },
+       {
+        "at_utc": "2026-12-17T08:00:00Z",
+        "detail": "기한 12/18(금) · 시각 미명시",
+        "kind": "내일 마감 · 시각 미명시",
+        "task_id": "00000000000000000000000000000006",
+        "title": "자료 정리",
+        "urgent": false
+       },
+       {
+        "at_utc": "2026-12-18T08:00:00Z",
+        "detail": "기한 12/18(금) · 시각 미명시",
+        "kind": "오늘 마감 · 시각 미명시",
+        "task_id": "00000000000000000000000000000006",
+        "title": "자료 정리",
+        "urgent": false
+       }
+      ]
+     },
+     "gid": "185fda3735ea5616ae5f36d2b5c58b47",
+     "hlc": "1797382800005-0002-0000000000000000000000000000000a",
+     "op": "upsert",
+     "seq": 4
+    }
+   ],
+   "device": "0000000000000000000000000000000a",
+   "format": 1,
+   "generation": "fixture-generation"
+  }
+ ],
+ "more": false,
+ "server_seq": 4
+}

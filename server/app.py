@@ -18,7 +18,8 @@ from schedule_helper import __version__, sync_journal
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.mcp_server import McpServer
 
-from .store import ServerStore
+from .policy import filter_changes
+from .store import PHONE_KINDS, ServerStore
 
 SERVER = "server"
 _MAX_BODY = 8 * 1024 * 1024
@@ -111,11 +112,15 @@ def create_app(data_dir, setup_token):
     async def claim_pairing(request: Request):
         body = await body_json(request)
         body = body if isinstance(body, dict) else {}
+        kind = body.get("kind")
+        if kind not in (None, "pc", "phone"):
+            raise HTTPException(422, "kind는 'pc' 또는 'phone'이어야 합니다.")
         now = time.time()
         failures[:] = [t for t in failures if now - t < 60]
         if len(failures) >= 20:
             raise HTTPException(429, "시도가 너무 많습니다. 잠시 뒤 다시 시도해 주세요.")
-        status, result = store.claim_pairing(str(body.get("code") or ""), str(body.get("name") or "휴대폰"))
+        status, result = store.claim_pairing(str(body.get("code") or ""), str(body.get("name") or "휴대폰"),
+                                              PHONE_KINDS[0] if kind == "phone" else "pc")  # kind 없음 = 옛 클라이언트 = PC
         if status != "ok":
             failures.append(now)
             raise HTTPException(410 if status in ("used", "expired") else 401,
@@ -161,17 +166,19 @@ def create_app(data_dir, setup_token):
                 if bundle["device"] == sync_journal._meta(work, "device_id"):
                     raise HTTPException(422, "서버 기기와 같은 기기 ID입니다.")
                 result = dict(applied=0, skipped=0, conflicts=0)
+                allowed, rejected = filter_changes(work, device["kind"], bundle["changes"])
                 with store.transaction() as db:
-                    fresh = store.log_changes(db, account, device["id"], bundle)
+                    fresh = store.log_changes(db, account, device["id"], dict(bundle, changes=allowed))
                     if fresh:
                         try:
                             result = sync_journal.apply_bundle(work, dict(bundle, changes=fresh))
+                            result.pop("created", None)
                         except (ValueError, sqlite3.DatabaseError) as error:
                             raise HTTPException(422, f"변경을 적용하지 못했습니다: {error}")
                     relay_server_changes(db, account, work)
                     seq = store.last_seq(db, account)
         last = max((change["seq"] for change in bundle["changes"]), default=0)
-        return {"accepted_through": last, "server_seq": seq, **result}
+        return {"accepted_through": last, "server_seq": seq, **result, "rejected": rejected.as_dict()}
 
     @app.get("/v1/changes")
     def get_changes(after: int = 0, device=Depends(sync_device)):

@@ -80,3 +80,19 @@ PC 클라이언트(`schedule_helper/sync_client.py`, 표준 라이브러리 `url
 | Docker 이미지 빌드 | 미검증(클라우드에 docker 데몬 없음). 사용자 Linux 서버에서 첫 설치 때 확인 |
 
 남은 작은 점: 휴대폰 연결 카드에서 QR을 만들기 전 빈 공간이 크다.
+
+## 3단계 서버 보완 (2026-12-19)
+
+휴대폰 앱과 서버 AI 연결을 앞두고 서버와 PC 클라이언트를 보완했다. 시험은 `tests/test_sync_phase3.py`, `tests/test_sync_fixtures.py`.
+
+| 항목 | 동작 |
+| --- | --- |
+| 중복 의심 알림(PC) | PC가 서버에서 받은 묶음이 **새로 만든** 미완료 업무의 제목·마감일·마감 시각이 이미 있는 다른 미완료 업무와 같으면 업무를 지우거나 합치지 않고 알림함에 한 줄을 남긴다(kind `duplicate`, 화면 글자 '중복 의심', 안내 '같은 제목·마감 업무가 이미 있습니다. 하나를 정리해 주세요.'). 같은 묶음이 만든 두 업무가 서로 같으면 번호가 큰 쪽만 알린다. `apply_bundle` 결과에 `created`(새 업무의 로컬 번호) 키를 추가했고 알림은 `sync_client.sync_once`(`flag_duplicates`)에서만 만든다. 서버는 만들지 않는다. 알림함 `source` 열의 CHECK 때문에 `delivered`로 기록한다 |
+| `last_seen_utc` | 인증된 요청마다 기기의 마지막 접속 시각을 갱신하되 기기당 60초에 한 번만 쓴다. `GET /v1/devices`에 포함. `last_seen_utc` 열이 없는 옛 서버 DB는 시작할 때 `ALTER TABLE`로 보강 |
+| `alert_plan` | `pc` 기기만 쓸 수 있다. 다른 종류가 보낸 것은 버리고 `rejected`로 센다(요청은 성공) |
+| 기기 종류 | `POST /v1/pairings/claim` 본문에 선택 항목 `kind`: `pc`(기본, 옛 클라이언트·두 번째 PC) 또는 `phone`(저장값 `mobile`). 그 밖의 값은 422(코드는 소모되지 않음). PC 클라이언트 `pair()`는 `pc`를 보낸다 |
+| 휴대폰 쓰기 제한 | `mobile` 기기는 기존 업무(`task`)의 `tasks.completed_at`, `task_board.@row/state/recheck_date/waiting_prior_state/waiting_revision`, `notification_snoozes.@row/due_utc`와 기존 알림함 행(`alert`)의 `state`, `snooze_until_utc`만 바꿀 수 있다. 새 전역 ID, 삭제(tombstone), 다른 entity, 위 밖의 필드는 버린다. 허용된 필드는 평소처럼 적용·중계 |
+| `POST /v1/changes` 응답 | 기존 키에 `rejected: {count, items:[{gid, entity, field, reason}]}` 추가(items 최대 20, 기록 전체를 버리면 `field`는 null). 버린 변경은 서버 로그에 남지 않으며 `accepted_through`는 그대로라 휴대폰은 보낸 묶음을 확인 처리할 수 있다 |
+| 공유 시험 자료 | `tests/fixtures/sync/`: `bundle.json`(PC `export_bundle`), `changes_reply.json`(`GET /v1/changes`), `alert_plan_record.json`, `phone_write_bundle.json`, `phone_write_reply.json`. 시각·기기 ID·전역 ID를 고정해 코드로 만들며 `test_sync_fixtures.py`가 다시 만들어 비교한다. 의도한 형식 변경 뒤에는 `REGENERATE=1`로 다시 쓴다 |
+
+미검증: Windows 실기와 Qt 화면(알림함 줄의 '중복 의심' 표시는 `alert_inbox.entries`가 글자를 바꿔 주므로 Qt 코드는 수정하지 않음).
