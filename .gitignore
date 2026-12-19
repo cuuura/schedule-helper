@@ -5,3 +5,11 @@ __pycache__/
 
 # Local edition marker (written only by the Chorong build)
 schedule_helper/assets/edition.txt
+
+# Android phone app (mobile/)
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/android/
+mobile/ios/
+mobile/expo-env.d.ts
