@@ -4,6 +4,7 @@
  */
 import { useColorScheme } from 'react-native';
 import { currentEdition, type Edition } from './edition';
+import { useSettings } from './settings';
 
 export type Scheme = 'light' | 'dark';
 
@@ -74,9 +75,11 @@ export interface Theme {
   colors: ThemeColors;
 }
 
-/** 휴대폰의 밝게/어둡게 설정과 빌드 판(Standard·Chorong)을 따른다. */
+/** 설정의 밝기(휴대폰 따르기/밝게/어둡게)와 빌드 판(Standard·Chorong)을 따른다. */
 export function useTheme(): Theme {
-  const scheme: Scheme = useColorScheme() === 'dark' ? 'dark' : 'light';
+  const system = useColorScheme();
+  const [{ themeMode }] = useSettings();
+  const scheme: Scheme = themeMode === 'system' ? (system === 'dark' ? 'dark' : 'light') : themeMode;
   const edition = currentEdition();
   return { edition, scheme, colors: themeColors(edition, scheme) };
 }

@@ -52,6 +52,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       'expo-sqlite',
       ['expo-notifications', { icon: './assets/android-icon-monochrome.png', color: e.primary, defaultChannel: 'general' }],
       'expo-background-task',
+      ['expo-camera', { cameraPermission: '업무 비서 연결 QR을 읽기 위해 카메라를 사용합니다.', recordAudioAndroid: false }],
       ['expo-build-properties', { android: { minSdkVersion: 29 } }], // Android 10+
     ],
     experiments: { typedRoutes: true },
