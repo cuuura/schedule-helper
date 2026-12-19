@@ -205,7 +205,7 @@ def create_app(data_dir, setup_token):
 
         def run():
             with account_lock(account):
-                server = McpServer(workspace(account), notify=lambda: None)
+                server = McpServer(workspace(account), notify=lambda: None, remote=True)
                 batch = message if isinstance(message, list) else [message]
                 replies = [reply for item in batch if (reply := server.handle(item)) is not None]
                 if any(isinstance(item, dict) and item.get("method") == "tools/call" for item in batch):
