@@ -26,6 +26,32 @@
 
 3. 리버스 프록시로 HTTPS를 붙입니다(아래). 그다음 PC 앱 설정 › 서버·휴대폰 연결에서 서버 주소(`https://...`)와 설치 토큰을 입력하고 [연결]을 누릅니다.
 
+## Komodo 스택으로 올리기
+
+Komodo에서 Git 저장소를 원본으로 하는 Stack을 만들면 위 1~2단계를 대신합니다.
+
+| 항목 | 값 |
+| --- | --- |
+| Server | 컨테이너를 돌릴 호스트(Periphery) |
+| 원본 | Git Repo, `https://github.com/cuuura/schedule-helper`, 브랜치 `main` |
+| Run Directory | 비움(저장소 최상위) |
+| File Paths | `docker-compose.yml` (Komodo 기본값은 `compose.yaml`이라 꼭 지정) |
+| Run Build | 켬. 꺼 두면 처음 한 번만 빌드되고, 저장소가 바뀌어도 새 이미지가 만들어지지 않습니다 |
+| Environment | 아래 |
+
+```
+SH_SETUP_TOKEN=<openssl rand -hex 32 결과>
+# 리버스 프록시가 다른 VM·호스트에 있을 때만:
+# SH_BIND=<이 호스트의 사설 IP>
+# SH_PORT=8080
+```
+
+- Komodo는 Environment를 실행 폴더의 `.env`로 써서 compose에 넘깁니다. 설치 토큰은 Komodo Variables의 비밀값(`[[SH_SETUP_TOKEN]]`)으로 둬도 됩니다.
+- 이미지는 호스트에서 빌드하므로 Komodo의 Pull 단계는 "No image to be pulled"로 건너뜁니다. 정상입니다.
+- 볼륨 이름은 `<스택 이름>_schedulehelper-data`가 됩니다(compose 프로젝트 이름 = 스택 이름). 이것을 백업하세요.
+- 갱신: Komodo에서 Deploy(또는 저장소 웹훅). Run Build가 켜져 있어야 새 코드가 반영됩니다.
+- 상태: 컨테이너에 헬스체크가 있어 Komodo에 healthy/unhealthy로 보입니다.
+
 ## 리버스 프록시 HTTPS
 
 컨테이너는 HTTP 8080만 듣고, compose는 기본으로 `127.0.0.1:8080`에만 엽니다. 인터넷에는 프록시의 443만 여세요. Caddy 예(인증서 자동 발급):
@@ -36,7 +62,7 @@ sync.example.com {
 }
 ```
 
-nginx를 쓰면 `proxy_pass http://127.0.0.1:8080;`과 `client_max_body_size 8m;`를 두고 인증서는 직접 설정합니다. 프록시가 다른 호스트에 있으면 compose의 `ports`를 그 호스트가 닿는 주소로 바꾸되, HTTPS 없이 인터넷에 직접 열지 마세요. PC 앱은 사설망·localhost가 아닌 `http://` 주소에 경고를 띄웁니다.
+nginx를 쓰면 `proxy_pass http://127.0.0.1:8080;`과 `client_max_body_size 8m;`를 두고 인증서는 직접 설정합니다. 프록시가 다른 호스트에 있으면 `SH_BIND`(와 필요하면 `SH_PORT`)를 그 호스트가 닿는 주소로 정하되, HTTPS 없이 인터넷에 직접 열지 마세요. PC 앱은 사설망·localhost가 아닌 `http://` 주소에 경고를 띄웁니다.
 
 ## 토큰
 
