@@ -41,6 +41,8 @@ Komodo에서 Git 저장소를 원본으로 하는 Stack을 만들면 위 1~2단�
 
 ```
 SH_SETUP_TOKEN=<openssl rand -hex 32 결과>
+# 데이터를 호스트 폴더에 둘 때만(아래 "데이터 위치"):
+# SH_DATA_PATH=/srv/schedulehelper
 # 리버스 프록시가 다른 VM·호스트에 있을 때만:
 # SH_BIND=<이 호스트의 사설 IP>
 # SH_PORT=8080
@@ -48,9 +50,32 @@ SH_SETUP_TOKEN=<openssl rand -hex 32 결과>
 
 - Komodo는 Environment를 실행 폴더의 `.env`로 써서 compose에 넘깁니다. 설치 토큰은 Komodo Variables의 비밀값(`[[SH_SETUP_TOKEN]]`)으로 둬도 됩니다.
 - 이미지는 호스트에서 빌드하므로 Komodo의 Pull 단계는 "No image to be pulled"로 건너뜁니다. 정상입니다.
-- 볼륨 이름은 `<스택 이름>_schedulehelper-data`가 됩니다(compose 프로젝트 이름 = 스택 이름). 이것을 백업하세요.
+- `SH_DATA_PATH`를 비워 두면 볼륨 이름은 `<스택 이름>_schedulehelper-data`가 됩니다(compose 프로젝트 이름 = 스택 이름). 이것을 백업하세요.
+- `SH_DATA_PATH`에 상대 경로를 쓰지 마세요. Komodo가 저장소를 다시 받을 때 그 폴더가 지워질 수 있습니다.
 - 갱신: Komodo에서 Deploy(또는 저장소 웹훅). Run Build가 켜져 있어야 새 코드가 반영됩니다.
 - 상태: 컨테이너에 헬스체크가 있어 Komodo에 healthy/unhealthy로 보입니다.
+
+## 환경 변수
+
+| 이름 | 필수 | 기본값 | 설명 |
+| --- | --- | --- | --- |
+| `SH_SETUP_TOKEN` | 필수 | 없음 | 계정 만들기에 쓰는 설치 토큰. 없거나 8자 미만이면 시작하지 않습니다 |
+| `SH_DATA_PATH` | 선택 | 도커 볼륨 `schedulehelper-data` | 데이터를 둘 호스트 폴더의 절대 경로 |
+| `SH_BIND` | 선택 | `127.0.0.1` | 호스트에서 포트를 열 주소 |
+| `SH_PORT` | 선택 | `8080` | 호스트에서 열 포트(컨테이너 안은 항상 8080) |
+
+`SH_DATA_PATH`·`SH_BIND`·`SH_PORT`는 compose가 읽는 값입니다. 컨테이너 안의 `SH_DATA_DIR`(`/data`)은 이미지에 고정되어 있으니 바꾸지 마세요.
+
+## 데이터 위치(호스트 폴더)
+
+기본은 도커 볼륨입니다. 호스트 폴더에 두려면 폴더를 먼저 만들고 컨테이너 사용자(UID 10001)에게 넘긴 뒤 `SH_DATA_PATH`를 지정합니다.
+
+```sh
+sudo mkdir -p /srv/schedulehelper
+sudo chown 10001:10001 /srv/schedulehelper
+```
+
+소유자를 바꾸지 않으면 도커가 root 소유로 폴더를 만들어 서버가 `PermissionError: '/data/workspaces'`로 계속 재시작합니다. 이미 볼륨에 데이터가 있다면 스택을 멈추고 볼륨 내용(`server.sqlite3`, `workspaces/`)을 그 폴더로 복사한 다음(`chown -R 10001:10001`) 다시 올리세요.
 
 ## 리버스 프록시 HTTPS
 

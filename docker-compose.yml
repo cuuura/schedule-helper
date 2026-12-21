@@ -11,6 +11,8 @@ services:
       # 프록시가 다른 VM·호스트에 있으면 SH_BIND에 이 호스트의 사설 IP를 넣는다(.env 또는 Komodo 환경 변수).
       - "${SH_BIND:-127.0.0.1}:${SH_PORT:-8080}:8080"
     volumes:
-      - schedulehelper-data:/data
+      # 기본은 도커 볼륨. 호스트 폴더에 두려면 SH_DATA_PATH에 절대 경로를 넣는다.
+      # 그 폴더는 미리 만들고 컨테이너 사용자(UID 10001)가 쓸 수 있게 한다: sudo chown 10001:10001 <경로>
+      - ${SH_DATA_PATH:-schedulehelper-data}:/data
 volumes:
   schedulehelper-data:
