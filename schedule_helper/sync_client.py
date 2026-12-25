@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import ipaddress
 import json
+import sqlite3
 import sys
 import threading
 import urllib.error
@@ -18,13 +19,19 @@ from typing import Any, Callable
 from urllib.parse import quote, urlsplit
 
 TIMEOUT = 10.0
+BULK_TIMEOUT = 60.0  # 변경 보내기·받기와 전체 상태: 첫 이관은 서버가 처리하는 데 오래 걸릴 수 있다
+BATCH_BYTES = 1_000_000  # 한 번에 보내는 본문 크기(리버스 프록시 기본 한도 안쪽)
+BATCH_CHANGES = 500
+SERVER_MAX_BYTES = 8 * 1024 * 1024 - 4096  # server/app.py의 _MAX_BODY에서 묶음 머리말 몫을 뺀 값
 PAGE_LIMIT = 40  # 한 번의 동기화에서 받는 최대 쪽 수(쪽당 최대 500건): 끝없이 도는 것을 막는다
 
 K_URL, K_TOKEN, K_ACCOUNT, K_DEVICE = "sync_server_url", "sync_token", "sync_account_id", "sync_device_id"
 K_SEQ, K_OK, K_ERROR = "sync_last_server_seq", "sync_last_ok_utc", "sync_last_error"
 K_SNAPSHOT = "sync_snapshot_pending"  # 연결 코드로 새로 붙은 기기: 첫 동기화에서 전체 상태를 먼저 받는다
 K_USERNAME = "sync_username"  # 로그인 아이디(화면 표시용). 비밀번호는 저장하지 않는다
-_KEYS = (K_URL, K_TOKEN, K_ACCOUNT, K_DEVICE, K_SEQ, K_OK, K_ERROR, K_SNAPSHOT, K_USERNAME)
+K_UPLOAD = "sync_upload_total"  # 새 연결 뒤 첫 전체 올리기의 건수. "0"은 아직 세기 전
+K_UPLOADED = "sync_upload_done"  # 첫 전체 올리기를 마쳤다(다음 성공한 동기화까지 화면에 알린다)
+_KEYS = (K_URL, K_TOKEN, K_ACCOUNT, K_DEVICE, K_SEQ, K_OK, K_ERROR, K_SNAPSHOT, K_USERNAME, K_UPLOAD, K_UPLOADED)
 
 Transport = Callable[[str, str, dict, Any], "tuple[int, Any]"]
 _lock = threading.Lock()
@@ -40,7 +47,8 @@ def default_transport(method: str, url: str, headers: dict, body: Any) -> tuple[
     if data is not None:
         request.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        bulk = urlsplit(url).path.endswith(("/v1/changes", "/v1/snapshot"))
+        with urllib.request.urlopen(request, timeout=BULK_TIMEOUT if bulk else TIMEOUT) as response:
             status, raw = response.status, response.read()
     except urllib.error.HTTPError as error:
         status, raw = error.code, error.read()
@@ -142,7 +150,25 @@ def status(store) -> dict:
         moment = None
     return dict(connected=is_connected(store), url=server_url(store), account=store.get_setting(K_ACCOUNT),
                 device=store.get_setting(K_DEVICE), username=store.get_setting(K_USERNAME) or None, last_ok=moment, error=store.get_setting(K_ERROR) or None,
-                last_seq=_int(store.get_setting(K_SEQ)))
+                last_seq=_int(store.get_setting(K_SEQ)), pending=_pending(store),
+                upload_total=_int(store.get_setting(K_UPLOAD)), upload_done=bool(store.get_setting(K_UPLOADED)))
+
+
+def _pending(store) -> int:
+    """서버가 아직 확인하지 않은 변경 건수."""
+    try:
+        return store._connection.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0]
+    except sqlite3.Error:
+        return 0
+
+
+def _on_new_connection(store) -> None:
+    """새 서버·계정에 붙은 직후(연결 설정을 저장한 뒤)에 부른다: 이 PC의 모든 항목을 다시 올리게 하고 진행 표시를 처음으로."""
+    from . import sync_journal
+
+    sync_journal.resend_all(store._connection)
+    store.set_setting(K_UPLOADED, None)
+    store.set_setting(K_UPLOAD, "0")
 
 
 def _int(value) -> int:
@@ -203,6 +229,7 @@ def connect(store, server_url_text: str, setup_token: str, *, transport: Transpo
                        (K_DEVICE, str(payload.get("device_id") or "") or None),
                        (K_SEQ, "0"), (K_OK, None), (K_ERROR, None), (K_USERNAME, None)):
         store.set_setting(key, value)
+    _on_new_connection(store)
     return dict(account=store.get_setting(K_ACCOUNT), device=store.get_setting(K_DEVICE), url=base)
 
 
@@ -220,14 +247,11 @@ def pair(store, server_url_text: str, code: str, *, transport: Transport | None 
                        (K_DEVICE, str(payload.get("device_id") or "") or None), (K_SEQ, "0"), (K_OK, None), (K_ERROR, None),
                        (K_SNAPSHOT, "1"), (K_USERNAME, None)):
         store.set_setting(key, value)
+    _on_new_connection(store)
     return dict(account=store.get_setting(K_ACCOUNT), device=store.get_setting(K_DEVICE), url=base)
 
 
 # ---- 아이디·비밀번호 --------------------------------------------------------------------------------------------
-
-def _on_new_connection(store) -> None:
-    """``signup``·``login``이 연결 정보를 저장한 직후 부르는 자리(지금은 하는 일이 없다)."""
-
 
 def _account_call(base: str, token: str | None, method: str, path: str, body: Any, transport: Transport | None) -> dict:
     """계정 요청: 서버가 알려 준 이유(아이디 중복, 비밀번호 틀림 등)를 그대로 보여 준다."""
@@ -362,6 +386,38 @@ def flag_duplicates(db, created, now: datetime | None = None) -> int:
     return added
 
 
+def _size(change) -> int:
+    return len(json.dumps(change, ensure_ascii=False).encode("utf-8")) + 2  # 목록의 ", " 몫
+
+
+def split_batches(changes: list) -> list[list]:
+    """seq 순서를 지키며 크기(BATCH_BYTES)와 건수(BATCH_CHANGES) 안으로 나눈다. 한도보다 큰 한 건은 혼자 담는다."""
+    batches: list[list] = []
+    used = 0
+    for change in changes:
+        size = _size(change)
+        if not batches or used + size > BATCH_BYTES or len(batches[-1]) >= BATCH_CHANGES:
+            batches.append([])
+            used = 0
+        batches[-1].append(change)
+        used += size
+    return batches
+
+
+def _too_big(db, change) -> str:
+    from . import sync_journal
+
+    names = dict(task="업무", category="분류", group="업무 묶음", academic="학사 일정", repeat="반복 규칙", habit="습관",
+                 alert="알림", setting="설정", alert_plan="알림 예정 목록")
+    title = change["fields"].get("tasks.title")
+    if change["entity"] == "task" and title is None:
+        key = sync_journal.task_for_gid(db, change["gid"])
+        row = db.execute("SELECT title FROM tasks WHERE id=?", (key,)).fetchone()
+        title = row[0] if row else None
+    label = names.get(change["entity"], change["entity"]) + (f" '{str(title)[:40]}'" if title else "")
+    return f"{label} 한 건이 서버가 받는 크기(8MB)를 넘어 올릴 수 없습니다. 내용을 줄인 뒤 다시 동기화하세요."
+
+
 def sync_once(store, *, transport: Transport | None = None) -> dict:
     """flush → 미확인 변경 보내기 → 확인 처리 → 마지막 위치 이후 받기 → 적용. 예외는 밖으로 내지 않고 ``error``에 담는다.
 
@@ -377,24 +433,43 @@ def sync_once(store, *, transport: Transport | None = None) -> dict:
         from . import sync_journal
 
         call = _session(store, transport)
+        token = store.get_setting(K_TOKEN)
+        first_done = store.get_setting(K_UPLOADED)
         db = store._connection
         if store.get_setting(K_SNAPSHOT):
             reply = _dict(call("GET", "/v1/snapshot"))
             whole = reply.get("bundle") if isinstance(reply.get("bundle"), dict) else reply
             outcome = sync_journal.apply_bundle(db, whole)
             flag_duplicates(db, outcome.get("created"))
+            sync_journal.drop_superseded(db)  # 서버 값이 이긴 필드는 옛 값을 올리지 않는다
             result["received"] += len(whole.get("changes") or ())
             result["applied"] += outcome.get("applied", 0)
             store.set_setting(K_SEQ, str(_int(reply.get("server_seq"))))
             store.set_setting(K_SNAPSHOT, None)
         bundle = sync_journal.export_bundle(db)
-        if bundle["changes"]:
-            reply = _dict(call("POST", "/v1/changes", bundle))
+        batches = split_batches(bundle["changes"])
+        if len(batches) > 1:
+            sync_journal.order_outbox(db)
+            bundle = sync_journal.export_bundle(db)
+            batches = split_batches(bundle["changes"])
+        if store.get_setting(K_UPLOAD) == "0":
+            store.set_setting(K_UPLOAD, str(len(bundle["changes"])) if bundle["changes"] else None)
+        for batch in batches:
+            if store.get_setting(K_TOKEN) != token:  # 보내는 도중에 연결이 바뀌면 옛 서버로 더 보내지 않는다
+                raise SyncError("동기화 중에 서버 연결이 바뀌었습니다.")
+            if len(batch) == 1 and _size(batch[0]) > SERVER_MAX_BYTES:
+                raise SyncError(_too_big(db, batch[0]))
+            reply = _dict(call("POST", "/v1/changes", dict(bundle, changes=batch)))
             through = reply.get("accepted_through")
-            if not isinstance(through, int) or through < 0:
+            if not isinstance(through, int) or through < batch[-1]["seq"]:
                 raise SyncError("서버 응답을 해석할 수 없습니다.")
-            sync_journal.acknowledge(db, through)
-            result["sent"] = len([change for change in bundle["changes"] if change["seq"] <= through])
+            sync_journal.acknowledge(db, batch[-1]["seq"])
+            result["sent"] += len(batch)
+        if first_done:  # 완료 안내는 다음 성공한 동기화까지만
+            store.set_setting(K_UPLOADED, None)
+            store.set_setting(K_UPLOAD, None)
+        elif _int(store.get_setting(K_UPLOAD)):
+            store.set_setting(K_UPLOADED, "1")
         after = _int(store.get_setting(K_SEQ))
         for _ in range(PAGE_LIMIT):
             reply = _dict(call("GET", f"/v1/changes?after={after}"))
