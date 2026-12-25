@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
+    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton, QVBoxLayout, QWidget,
 )
 
 from . import sync_client, theme
@@ -22,6 +22,9 @@ PERIOD_MS = 5 * 60_000
 QR_MODULE = 6
 QR_BORDER = 4
 INTRO = "내 서버에 업무를 맞춰 두면 휴대폰과 AI 앱에서도 같은 업무를 볼 수 있습니다. 연결하기 전에는 아무것도 보내지 않습니다."
+LOGIN_HINT = "다른 PC에서 만든 계정으로 이어 쓰기"
+SIGNUP_HINT = "서버 관리자에게 받은 초대 코드가 필요합니다"
+CRED_HINT = "만들어 두면 다른 PC나 이 PC를 다시 설치한 뒤에도 같은 계정으로 이어 쓸 수 있습니다."
 
 
 class SyncController(QObject):
@@ -181,6 +184,8 @@ class SyncSettings(QWidget):
         self._device_buttons: dict[str, QPushButton] = {}
         self._devices_loaded = False  # the list fills itself the first time the page is shown while connected
         self._devices_pending = 0
+        self._account_checked = False  # 서버에 아이디를 물어 답을 받았는가
+        self._legacy_account = False  # 답이 '로그인 정보 없음'이었다
         self._devices_ready.connect(self._devices_arrived)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -217,18 +222,58 @@ class SyncSettings(QWidget):
         self.before_card = self.before
         layout.addWidget(_hint(INTRO, "sync.intro"))
         self.url_edit = self._field("sync.serverUrl", "서버 주소 (예: https://내서버.example)")
-        self.token_edit = self._field("sync.setupToken", "설치 토큰", secret=True)
         layout.addWidget(self.url_edit)
-        layout.addWidget(self.token_edit)
         self.url_warning = _hint("", "sync.urlWarning")
         theme.styled(self.url_warning, "color:@warning_ink@;font-size:9pt;")
         self.url_warning.hide()
         layout.addWidget(self.url_warning)
         self.url_edit.textChanged.connect(self._update_warning)
+
+        self.login_mode = QRadioButton("로그인")
+        self.login_mode.setObjectName("sync.mode.login")
+        self.signup_mode = QRadioButton("새 계정 만들기")
+        self.signup_mode.setObjectName("sync.mode.signup")
+        self.login_mode.setChecked(True)
+        layout.addLayout(_row(self.login_mode, self.signup_mode))
+        self.mode_hint = _hint(LOGIN_HINT, "sync.modeHint")
+        layout.addWidget(self.mode_hint)
+        self.invite_edit = self._field("sync.invite", "초대 코드")
+        self.username_edit = self._field("sync.username", "아이디")
+        self.password_edit = self._field("sync.password", "비밀번호", secret=True)
+        self.password2_edit = self._field("sync.password2", "비밀번호 확인", secret=True)
+        for edit in (self.invite_edit, self.username_edit, self.password_edit, self.password2_edit):
+            layout.addWidget(edit)
+        self.login_button = QPushButton("로그인")
+        self.login_button.setObjectName("sync.loginButton")
+        self.login_button.clicked.connect(lambda *_: self.log_in())
+        self.signup_button = QPushButton("계정 만들기")
+        self.signup_button.setObjectName("sync.signupButton")
+        self.signup_button.clicked.connect(lambda *_: self.sign_up())
+        layout.addLayout(_row(self.login_button, self.signup_button))
+        self.signup_mode.toggled.connect(self._show_mode)
+        self.password_edit.returnPressed.connect(lambda: None if self.signup_mode.isChecked() else self.log_in())
+        self.password2_edit.returnPressed.connect(self.sign_up)
+        self._show_mode(False)
+
+        self.legacy_toggle = QPushButton("설치 토큰으로 연결(예전 방식)")
+        self.legacy_toggle.setObjectName("sync.legacyToggle")
+        self.legacy_toggle.setCheckable(True)
+        self.legacy_toggle.setFlat(True)
+        theme.styled(self.legacy_toggle, "color:@ink_muted@;font-size:9pt;text-decoration:underline;")
+        layout.addLayout(_row(self.legacy_toggle))
+        self.legacy_box = QWidget()
+        self.legacy_box.setObjectName("sync.legacyBox")
+        legacy = QVBoxLayout(self.legacy_box)
+        legacy.setContentsMargins(0, 0, 0, 0)
+        self.token_edit = self._field("sync.setupToken", "설치 토큰", secret=True)
+        legacy.addWidget(self.token_edit)
         self.connect_button = QPushButton("연결")
         self.connect_button.setObjectName("sync.connect")
         self.connect_button.clicked.connect(lambda *_: self.connect_server())
-        layout.addLayout(_row(self.connect_button))
+        legacy.addLayout(_row(self.connect_button))
+        self.legacy_box.setVisible(False)
+        self.legacy_toggle.toggled.connect(self.legacy_box.setVisible)
+        layout.addWidget(self.legacy_box)
         root.addWidget(self.before)
 
     def _build_connected(self, root) -> None:
@@ -247,7 +292,10 @@ class SyncSettings(QWidget):
         self.state_label.setObjectName("sync.state")
         self.state_label.setTextFormat(Qt.TextFormat.PlainText)
         self.state_label.setWordWrap(True)
-        for label in (self.server_label, self.last_label, self.state_label):
+        self.account_label = QLabel()
+        self.account_label.setObjectName("sync.account")
+        self.account_label.setTextFormat(Qt.TextFormat.PlainText)
+        for label in (self.server_label, self.account_label, self.last_label, self.state_label):
             label.setAccessibleName(label.objectName())
             layout.addWidget(label)
         self.sync_button = QPushButton("지금 동기화")
@@ -255,6 +303,22 @@ class SyncSettings(QWidget):
         self.sync_button.clicked.connect(lambda *_: self.sync_now())
         layout.addLayout(_row(self.sync_button))
         outer.addWidget(state)
+
+        self.cred_form, layout = _card("로그인 정보 만들기", "sync.credForm")
+        self.cred_form.setAccessibleName("로그인 정보 만들기")
+        layout.addWidget(_hint(CRED_HINT, "sync.credHint"))
+        self.new_username_edit = self._field("sync.newUsername", "아이디")
+        self.new_password_edit = self._field("sync.newPassword", "비밀번호", secret=True)
+        self.new_password2_edit = self._field("sync.newPassword2", "비밀번호 확인", secret=True)
+        for edit in (self.new_username_edit, self.new_password_edit, self.new_password2_edit):
+            layout.addWidget(edit)
+        self.cred_button = QPushButton("로그인 정보 만들기")
+        self.cred_button.setObjectName("sync.credButton")
+        self.cred_button.clicked.connect(lambda *_: self.create_credentials())
+        self.new_password2_edit.returnPressed.connect(self.create_credentials)
+        layout.addLayout(_row(self.cred_button))
+        self.cred_form.setVisible(False)
+        outer.addWidget(self.cred_form)
 
         phone, layout = _card("휴대폰 연결", "sync.phone")
         self.pair_button = QPushButton("휴대폰 연결")
@@ -320,6 +384,19 @@ class SyncSettings(QWidget):
         self.url_warning.setText(warning or "")
         set_shown(self.url_warning, bool(warning))
 
+    def _show_mode(self, signup: bool) -> None:
+        self.mode_hint.setText(SIGNUP_HINT if signup else LOGIN_HINT)
+        self.invite_edit.setVisible(signup)
+        self.password2_edit.setVisible(signup)
+        self.signup_button.setVisible(signup)
+        self.login_button.setVisible(not signup)
+
+    def _show_account(self, username: str | None) -> None:
+        no_login = not username and self._legacy_account
+        self.account_label.setText(f"계정: {username}" if username else
+                                   "계정: 로그인 정보 없음" if no_login else "계정: 확인 전")
+        set_shown(self.cred_form, no_login)
+
     def status_summary(self) -> str:
         info = sync_client.status(self.store)
         if not info["connected"]:
@@ -333,6 +410,7 @@ class SyncSettings(QWidget):
         set_shown(self.after, connected)
         if connected:
             self.server_label.setText(f"서버: {info['url']}")
+            self._show_account(info["username"])
             moment = info["last_ok"]
             self.last_label.setText("마지막 동기화: " + (
                 moment.astimezone().strftime("%Y-%m-%d %H:%M:%S") if moment else "아직 없음"))
@@ -344,6 +422,9 @@ class SyncSettings(QWidget):
                 self.state_label.setText("상태: 정상" if moment else "상태: 대기 중")
             self.sync_button.setEnabled(not self.controller.running)
         else:
+            self._account_checked = self._legacy_account = False
+            for edit in (self.new_username_edit, self.new_password_edit, self.new_password2_edit):
+                edit.clear()
             self._clear_pairing()
             self._fill_devices([])
         self._update_warning()
@@ -375,10 +456,70 @@ class SyncSettings(QWidget):
         if not ok:
             return
         self.token_edit.clear()
-        self._say("서버에 연결했습니다.")
+        self.legacy_toggle.setChecked(False)
+        self._connected("서버에 연결했습니다.")
+
+    def _connected(self, text: str) -> None:
+        self._account_checked = self._legacy_account = False
+        self._say(text)
         self.refresh_status()
         self.controller.start()
         self.load_devices()
+        self.load_account()
+
+    def log_in(self) -> None:
+        self._say("")
+        ok, _ = self._call(lambda store, **kw: sync_client.login(
+            store, self.url_edit.text(), self.username_edit.text(), self.password_edit.text(), **kw))
+        if ok:
+            self._clear_login_fields()
+            self._connected("로그인했습니다. 서버의 업무를 받아 옵니다.")
+
+    def sign_up(self) -> None:
+        self._say("")
+        if self.password_edit.text() != self.password2_edit.text():
+            self._say("비밀번호 확인이 다릅니다.", True)
+            return
+        ok, _ = self._call(lambda store, **kw: sync_client.signup(
+            store, self.url_edit.text(), self.invite_edit.text(), self.username_edit.text(),
+            self.password_edit.text(), **kw))
+        if ok:
+            self._clear_login_fields()
+            self.login_mode.setChecked(True)
+            self._connected("계정을 만들고 서버에 연결했습니다.")
+
+    def _clear_login_fields(self) -> None:
+        for edit in (self.invite_edit, self.password_edit, self.password2_edit):
+            edit.clear()
+
+    def create_credentials(self) -> None:
+        self._say("")
+        if self.new_password_edit.text() != self.new_password2_edit.text():
+            self._say("비밀번호 확인이 다릅니다.", True)
+            return
+        ok, _ = self._call(lambda store, **kw: sync_client.set_credentials(
+            store, self.new_username_edit.text(), self.new_password_edit.text(), **kw))
+        if not ok:
+            self.load_account()  # 다른 곳에서 먼저 만든 경우 아이디가 보이게
+            return
+        self._account_checked, self._legacy_account = True, False
+        for edit in (self.new_username_edit, self.new_password_edit, self.new_password2_edit):
+            edit.clear()
+        self._say("로그인 정보를 만들었습니다.")
+        self.refresh_status()
+
+    def load_account(self) -> None:
+        """아이디를 조용히 확인한다(옛 서버나 끊긴 상태면 '확인 전'으로 둔다)."""
+        try:
+            info = sync_client.account_info(self.store, transport=self.controller.transport)
+        except Exception:  # noqa: BLE001
+            return
+        self._apply_account(info)
+
+    def _apply_account(self, info: dict) -> None:
+        self._account_checked, self._legacy_account = True, not info["username"]
+        sync_client.remember_username(self.store, info["username"])
+        self._show_account(info["username"])
 
     def sync_now(self) -> None:
         self._say("")
@@ -426,25 +567,32 @@ class SyncSettings(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if not self._devices_loaded and not self._devices_pending and sync_client.status(self.store)["connected"]:
+        if ((not self._devices_loaded or not self._account_checked) and not self._devices_pending
+                and sync_client.status(self.store)["connected"]):
             self._load_devices_in_background()
 
     def _load_devices_in_background(self) -> None:
         """처음 열 때의 목록은 스레드에서 받는다(서버가 느리거나 꺼져 있어도 화면이 멈추지 않게). 실패하면 다음에 열 때 다시."""
         path, transport = getattr(self.store, "path", None), self.controller.transport
+        token = self.store.get_setting(sync_client.K_TOKEN)
         self._devices_pending += 1
 
         def work():
             store = None
+            devices = account = None
             try:
                 if path is None:
-                    devices = sync_client.list_devices(self.store, transport=transport)
+                    source = self.store
                 else:
                     from .desktop_store import DesktopStore
-                    store = DesktopStore(path, product_profile=True)
-                    devices = sync_client.list_devices(store, transport=transport)
+                    source = store = DesktopStore(path, product_profile=True)
+                try:
+                    account = sync_client.account_info(source, transport=transport)
+                except Exception:  # noqa: BLE001  — 옛 서버는 아이디를 모른다. 기기 목록은 계속 받는다
+                    pass
+                devices = sync_client.list_devices(source, transport=transport)
             except Exception:  # noqa: BLE001  — 자동 불러오기는 조용히 실패한다('목록 새로 고침'은 오류를 보인다)
-                devices = None
+                pass
             finally:
                 if store is not None:
                     try:
@@ -452,15 +600,20 @@ class SyncSettings(QWidget):
                     except Exception:  # noqa: BLE001
                         pass
             try:
-                self._devices_ready.emit(devices)
+                self._devices_ready.emit((token, devices, account))
             except RuntimeError:  # 창이 이미 닫혔다
                 pass
 
         threading.Thread(target=work, name="sync-devices", daemon=True).start()
 
-    def _devices_arrived(self, devices) -> None:
+    def _devices_arrived(self, result) -> None:
+        token, devices, account = result
         self._devices_pending = max(0, self._devices_pending - 1)
-        if devices is not None and sync_client.status(self.store)["connected"]:
+        if not sync_client.status(self.store)["connected"] or self.store.get_setting(sync_client.K_TOKEN) != token:
+            return  # 그사이 연결을 끊었거나 다시 연결했다
+        if account is not None:
+            self._apply_account(account)
+        if devices is not None:
             self._devices_loaded = True
             self._fill_devices(devices)
 

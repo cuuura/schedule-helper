@@ -23,7 +23,8 @@ PAGE_LIMIT = 40  # 한 번의 동기화에서 받는 최대 쪽 수(쪽당 최�
 K_URL, K_TOKEN, K_ACCOUNT, K_DEVICE = "sync_server_url", "sync_token", "sync_account_id", "sync_device_id"
 K_SEQ, K_OK, K_ERROR = "sync_last_server_seq", "sync_last_ok_utc", "sync_last_error"
 K_SNAPSHOT = "sync_snapshot_pending"  # 연결 코드로 새로 붙은 기기: 첫 동기화에서 전체 상태를 먼저 받는다
-_KEYS = (K_URL, K_TOKEN, K_ACCOUNT, K_DEVICE, K_SEQ, K_OK, K_ERROR, K_SNAPSHOT)
+K_USERNAME = "sync_username"  # 로그인 아이디(화면 표시용). 비밀번호는 저장하지 않는다
+_KEYS = (K_URL, K_TOKEN, K_ACCOUNT, K_DEVICE, K_SEQ, K_OK, K_ERROR, K_SNAPSHOT, K_USERNAME)
 
 Transport = Callable[[str, str, dict, Any], "tuple[int, Any]"]
 _lock = threading.Lock()
@@ -140,7 +141,7 @@ def status(store) -> dict:
     except ValueError:
         moment = None
     return dict(connected=is_connected(store), url=server_url(store), account=store.get_setting(K_ACCOUNT),
-                device=store.get_setting(K_DEVICE), last_ok=moment, error=store.get_setting(K_ERROR) or None,
+                device=store.get_setting(K_DEVICE), username=store.get_setting(K_USERNAME) or None, last_ok=moment, error=store.get_setting(K_ERROR) or None,
                 last_seq=_int(store.get_setting(K_SEQ)))
 
 
@@ -200,7 +201,7 @@ def connect(store, server_url_text: str, setup_token: str, *, transport: Transpo
     for key, value in ((K_URL, base), (K_TOKEN, protect_token(token)),
                        (K_ACCOUNT, str(payload.get("account_id") or payload.get("account") or "") or None),
                        (K_DEVICE, str(payload.get("device_id") or "") or None),
-                       (K_SEQ, "0"), (K_OK, None), (K_ERROR, None)):
+                       (K_SEQ, "0"), (K_OK, None), (K_ERROR, None), (K_USERNAME, None)):
         store.set_setting(key, value)
     return dict(account=store.get_setting(K_ACCOUNT), device=store.get_setting(K_DEVICE), url=base)
 
@@ -217,9 +218,105 @@ def pair(store, server_url_text: str, code: str, *, transport: Transport | None 
         raise SyncError("서버 응답에 기기 토큰이 없습니다.")
     for key, value in ((K_URL, base), (K_TOKEN, protect_token(token)), (K_ACCOUNT, str(payload.get("account_id") or "") or None),
                        (K_DEVICE, str(payload.get("device_id") or "") or None), (K_SEQ, "0"), (K_OK, None), (K_ERROR, None),
-                       (K_SNAPSHOT, "1")):
+                       (K_SNAPSHOT, "1"), (K_USERNAME, None)):
         store.set_setting(key, value)
     return dict(account=store.get_setting(K_ACCOUNT), device=store.get_setting(K_DEVICE), url=base)
+
+
+# ---- 아이디·비밀번호 --------------------------------------------------------------------------------------------
+
+def _on_new_connection(store) -> None:
+    """``signup``·``login``이 연결 정보를 저장한 직후 부르는 자리(지금은 하는 일이 없다)."""
+
+
+def _account_call(base: str, token: str | None, method: str, path: str, body: Any, transport: Transport | None) -> dict:
+    """계정 요청: 서버가 알려 준 이유(아이디 중복, 비밀번호 틀림 등)를 그대로 보여 준다."""
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    status_code, payload = (transport or default_transport)(method, base + path, headers, body)
+    if 200 <= status_code < 300:
+        return _dict(payload)
+    detail = payload.get("detail") if isinstance(payload, dict) else None
+    if status_code == 404:
+        raise SyncError("서버가 로그인을 지원하지 않습니다. 서버를 새 버전으로 업데이트하세요.")
+    if isinstance(detail, str) and status_code < 500 and not (token and status_code == 401):
+        raise SyncError(detail)
+    raise SyncError(_error_text(status_code, payload))
+
+
+def _require_login(username: str, password: str) -> str:
+    name = (username or "").strip()
+    if not name:
+        raise SyncError("아이디를 입력하세요.")
+    if not password:
+        raise SyncError("비밀번호를 입력하세요.")
+    return name
+
+
+def _save_login(store, base: str, payload: dict, username: str, snapshot: bool) -> dict:
+    token = payload.get("token")
+    if not isinstance(token, str) or not token:
+        raise SyncError("서버 응답에 기기 토큰이 없습니다.")
+    for key, value in ((K_URL, base), (K_TOKEN, protect_token(token)), (K_ACCOUNT, str(payload.get("account_id") or "") or None),
+                       (K_DEVICE, str(payload.get("device_id") or "") or None), (K_SEQ, "0"), (K_OK, None), (K_ERROR, None),
+                       (K_SNAPSHOT, "1" if snapshot else None), (K_USERNAME, str(payload.get("username") or username))):
+        store.set_setting(key, value)
+    _on_new_connection(store)
+    return dict(account=store.get_setting(K_ACCOUNT), device=store.get_setting(K_DEVICE), url=base,
+                username=store.get_setting(K_USERNAME))
+
+
+def signup(store, server_url_text: str, invite: str, username: str, password: str, *,
+           transport: Transport | None = None, name: str = "PC") -> dict:
+    """초대 코드로 새 계정을 만들고 이 PC를 연결한다. 실패하면 설정을 바꾸지 않는다."""
+    base = normalize_url(server_url_text)
+    if not (invite or "").strip():
+        raise SyncError("초대 코드를 입력하세요.")
+    username = _require_login(username, password)
+    payload = _account_call(base, None, "POST", "/v1/signup", {"invite": invite.strip(), "username": username,
+                                                              "password": password, "device_name": name}, transport)
+    return _save_login(store, base, payload, username, snapshot=False)
+
+
+def login(store, server_url_text: str, username: str, password: str, *, transport: Transport | None = None,
+          name: str = "PC") -> dict:
+    """이미 있는 계정에 이 PC를 붙인다. 첫 ``sync_once``가 서버 전체 상태(snapshot)를 먼저 받는다."""
+    base = normalize_url(server_url_text)
+    username = _require_login(username, password)
+    payload = _account_call(base, None, "POST", "/v1/login",
+                            {"username": username, "password": password, "device_name": name}, transport)
+    return _save_login(store, base, payload, username, snapshot=True)
+
+
+def _credentials_of(store) -> tuple[str, str]:
+    base, token = server_url(store), unprotect_token(store.get_setting(K_TOKEN))
+    if not base or not token:
+        raise SyncError("서버에 연결되어 있지 않습니다.")
+    return base, token
+
+
+def set_credentials(store, username: str, password: str, current_password: str | None = None, *,
+                    transport: Transport | None = None) -> dict:
+    """연결된 계정의 아이디·비밀번호를 만들거나(예전 방식 계정) 바꾼다(지금 비밀번호 필요)."""
+    base, token = _credentials_of(store)
+    username = _require_login(username, password)
+    body = {"username": username, "password": password}
+    if current_password:
+        body["current_password"] = current_password
+    payload = _account_call(base, token, "POST", "/v1/account/credentials", body, transport)
+    remember_username(store, str(payload.get("username") or username))
+    return payload
+
+
+def account_info(store, *, transport: Transport | None = None) -> dict:
+    """``{"account_id", "username"}``. 로그인 정보가 없는 계정은 username이 None. 설정은 바꾸지 않는다."""
+    base, token = _credentials_of(store)
+    payload = _account_call(base, token, "GET", "/v1/account", None, transport)
+    return dict(account_id=payload.get("account_id"), username=payload.get("username") or None)
+
+
+def remember_username(store, username: str | None) -> None:
+    if (store.get_setting(K_USERNAME) or None) != username:
+        store.set_setting(K_USERNAME, username)
 
 
 def disconnect(store) -> None:

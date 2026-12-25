@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton, QRadioButton
 from schedule_helper import sync_client
 from schedule_helper.desktop import Workspace
 from schedule_helper.desktop_store import DesktopStore
@@ -20,6 +20,7 @@ NOW = datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc)
 
 class FakeServer:
     def __init__(self):
+        self.username = None  # 설치 토큰으로 만든 계정은 로그인 정보가 없다
         self.calls = []
         self.devices = [dict(id="d-pc", name="PC", kind="pc", current=True), dict(id="d-ph", name="내 휴대폰", kind="phone")]
 
@@ -30,8 +31,26 @@ class FakeServer:
             if body.get("setup_token") != "good-setup":
                 return 401, {"detail": "bad token"}
             return 200, {"account_id": "acc1", "device_id": "d-pc", "token": "pc-token"}
+        if method == "POST" and path == "v1/signup":
+            if body.get("invite") != "INVITE2345":
+                return 403, {"detail": "초대 코드가 맞지 않습니다."}
+            self.username = body["username"]
+            return 200, {"account_id": "acc1", "device_id": "d-pc", "token": "pc-token", "username": self.username}
+        if method == "POST" and path == "v1/login":
+            if (body.get("username"), body.get("password")) != ("hong", "password-1"):
+                return 401, {"detail": "아이디 또는 비밀번호가 맞지 않습니다."}
+            self.username = "hong"
+            return 200, {"account_id": "acc1", "device_id": "d-pc", "token": "pc-token", "username": "hong",
+                         "new_device": True}
         if headers.get("Authorization") != "Bearer pc-token":
             return 401, {"detail": "no"}
+        if method == "GET" and path == "v1/account":
+            return 200, {"account_id": "acc1", "username": self.username}
+        if method == "POST" and path == "v1/account/credentials":
+            self.username = body["username"]
+            return 200, {"account_id": "acc1", "username": self.username}
+        if method == "GET" and path == "v1/snapshot":
+            return 200, {"bundle": {"format": 1, "device": "server", "generation": "g", "changes": []}, "server_seq": 0}
         if method == "POST" and path == "v1/pairings":
             return 200, {"code": "ABCD-2345", "expires_utc": (NOW + timedelta(minutes=10)).isoformat()}
         if method == "POST" and path == "v1/devices":
@@ -77,9 +96,16 @@ class SyncSettingsScreenTests(unittest.TestCase):
         self.assertEqual(len(found), 1, name)
         return found[0]
 
+    def type(self, name, text):
+        self.child(name, QLineEdit).setText(text)
+
+    def open_legacy(self):
+        self.child("sync.legacyToggle").click()
+
     def connect(self):
-        self.child("sync.serverUrl", QLineEdit).setText("http://192.168.0.5:8080/")
-        self.child("sync.setupToken", QLineEdit).setText("good-setup")
+        self.type("sync.serverUrl", "http://192.168.0.5:8080/")
+        self.open_legacy()
+        self.type("sync.setupToken", "good-setup")
         self.child("sync.connect").click()
 
     def test_page_is_second_category_and_starts_unconnected(self):
@@ -87,7 +113,9 @@ class SyncSettingsScreenTests(unittest.TestCase):
         self.assertEqual(self.window.settings_bar.keys[:2], ("general", "sync"))
         self.assertEqual(self.window.settings_bar.buttons["sync"].text(), "서버·휴대폰 연결")
         self.assertEqual(self.window.settings_bar.buttons["sync"].status_label.text(), "연결 안 됨")
-        self.assertTrue(self.child("sync.connect").isVisibleTo(self.screen))
+        self.assertTrue(self.child("sync.loginButton").isVisibleTo(self.screen))
+        self.assertFalse(self.child("sync.connect").isVisibleTo(self.screen))
+        self.assertFalse(self.child("sync.setupToken", QLineEdit).isVisibleTo(self.screen))
         self.assertFalse(self.child("sync.pair").isVisibleTo(self.screen))
         self.assertFalse(sync_client.is_connected(self.store))
 
@@ -100,6 +128,7 @@ class SyncSettingsScreenTests(unittest.TestCase):
 
     def test_wrong_setup_token_shows_error_and_saves_nothing(self):
         self.child("sync.serverUrl", QLineEdit).setText("http://127.0.0.1:8000")
+        self.open_legacy()
         self.child("sync.setupToken", QLineEdit).setText("wrong")
         self.child("sync.connect").click()
         self.assertTrue(self.child("sync.message", QLabel).isVisibleTo(self.screen))
@@ -165,8 +194,73 @@ class SyncSettingsScreenTests(unittest.TestCase):
         self.child("sync.disconnect").click()
         for key in ("sync_server_url", "sync_token", "sync_account_id", "sync_last_server_seq"):
             self.assertIsNone(self.store.get_setting(key), key)
-        self.assertTrue(self.child("sync.connect").isVisibleTo(self.screen))
+        self.assertTrue(self.child("sync.loginButton").isVisibleTo(self.screen))
         self.assertEqual(self.window.settings_bar.buttons["sync"].status_label.text(), "연결 안 됨")
+
+    def test_modes_show_their_own_fields(self):
+        only_signup = ("sync.invite", "sync.password2")
+        self.assertTrue(self.child("sync.mode.login", QRadioButton).isChecked())
+        self.assertEqual(self.child("sync.modeHint", QLabel).text(), "다른 PC에서 만든 계정으로 이어 쓰기")
+        for name in only_signup:
+            self.assertFalse(self.child(name, QLineEdit).isVisibleTo(self.screen), name)
+        self.assertFalse(self.child("sync.signupButton").isVisibleTo(self.screen))
+        self.child("sync.mode.signup", QRadioButton).click()
+        self.assertEqual(self.child("sync.modeHint", QLabel).text(), "서버 관리자에게 받은 초대 코드가 필요합니다")
+        for name in only_signup:
+            self.assertTrue(self.child(name, QLineEdit).isVisibleTo(self.screen), name)
+        self.assertTrue(self.child("sync.signupButton").isVisibleTo(self.screen))
+        self.assertFalse(self.child("sync.loginButton").isVisibleTo(self.screen))
+        for name in ("sync.password", "sync.password2", "sync.setupToken", "sync.newPassword", "sync.newPassword2"):
+            self.assertEqual(self.child(name, QLineEdit).echoMode(), QLineEdit.EchoMode.Password, name)
+
+    def test_signup_checks_confirmation_then_connects(self):
+        self.type("sync.serverUrl", "http://192.168.0.5:8080")
+        self.child("sync.mode.signup", QRadioButton).click()
+        self.type("sync.invite", "INVITE2345")
+        self.type("sync.username", "hong")
+        self.type("sync.password", "password-1")
+        self.type("sync.password2", "password-2")
+        self.child("sync.signupButton").click()
+        self.assertIn("확인이 다릅니다", self.child("sync.message", QLabel).text())
+        self.assertEqual(self.server.calls, [])
+        self.type("sync.password2", "password-1")
+        self.child("sync.signupButton").click()
+        self.wait_idle()
+        self.assertTrue(sync_client.is_connected(self.store))
+        self.assertEqual(self.child("sync.account", QLabel).text(), "계정: hong")
+        self.assertFalse(self.child("sync.credButton").isVisibleTo(self.screen))
+        self.assertEqual(self.child("sync.password", QLineEdit).text(), "")
+        self.assertNoPasswordStored()
+
+    def test_wrong_password_then_login(self):
+        self.type("sync.serverUrl", "http://192.168.0.5:8080")
+        self.type("sync.username", "hong")
+        self.type("sync.password", "wrong-password")
+        self.child("sync.loginButton").click()
+        self.assertIn("아이디 또는 비밀번호", self.child("sync.message", QLabel).text())
+        self.assertFalse(sync_client.is_connected(self.store))
+        self.type("sync.password", "password-1")
+        self.child("sync.loginButton").click()
+        self.wait_idle()
+        self.assertEqual(self.child("sync.account", QLabel).text(), "계정: hong")
+        self.assertIn(("GET", "/v1/snapshot", "Bearer pc-token", None), self.server.calls)
+        self.assertNoPasswordStored()
+
+    def test_legacy_account_makes_login_information(self):
+        self.connect()
+        self.wait_idle()
+        self.assertEqual(self.child("sync.account", QLabel).text(), "계정: 로그인 정보 없음")
+        self.assertTrue(self.child("sync.credButton").isVisibleTo(self.screen))
+        self.type("sync.newUsername", "hong")
+        self.type("sync.newPassword", "password-1")
+        self.type("sync.newPassword2", "password-1")
+        self.child("sync.credButton").click()
+        self.assertEqual(self.child("sync.account", QLabel).text(), "계정: hong")
+        self.assertFalse(self.child("sync.credButton").isVisibleTo(self.screen))
+        self.assertNoPasswordStored()
+
+    def assertNoPasswordStored(self):
+        self.assertNotIn("password-1", "\n".join(self.store._connection.iterdump()))
 
     def test_server_down_records_error_without_raising(self):
         self.connect()

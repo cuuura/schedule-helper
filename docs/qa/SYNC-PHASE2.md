@@ -96,3 +96,20 @@ PC 클라이언트(`schedule_helper/sync_client.py`, 표준 라이브러리 `url
 | 공유 시험 자료 | `tests/fixtures/sync/`: `bundle.json`(PC `export_bundle`), `changes_reply.json`(`GET /v1/changes`), `alert_plan_record.json`, `phone_write_bundle.json`, `phone_write_reply.json`. 시각·기기 ID·전역 ID를 고정해 코드로 만들며 `test_sync_fixtures.py`가 다시 만들어 비교한다. 의도한 형식 변경 뒤에는 `REGENERATE=1`로 다시 쓴다 |
 
 미검증: Windows 실기와 Qt 화면(알림함 줄의 '중복 의심' 표시는 `alert_inbox.entries`가 글자를 바꿔 주므로 Qt 코드는 수정하지 않음).
+
+## 로그인 (2026-12-25)
+
+설치 토큰으로 연결할 때마다 새 계정이 생기던 방식을 아이디·비밀번호 계정으로 바꿨다. 새 계정은 1회용 초대 코드가 필요하다. 사용법과 관리 명령은 `server/README.md`의 '계정과 로그인'. 시험은 `tests/test_sync_accounts.py`(서버·CLI·PC 클라이언트), `tests/test_qt_sync_settings.py`(화면).
+
+| ID | 조작 | 합격 기준 |
+| --- | --- | --- |
+| L1 | 초대 코드 → 새 계정 → 같은 코드 재사용, 만료 코드, 틀린 코드 | 첫 번째만 성공, 410/410/403. 아이디 중복 409, 약한 입력 422(코드 유지) |
+| L2 | 다른 PC에서 로그인 → 첫 동기화 | 같은 계정의 새 `pc` 기기, snapshot을 먼저 받음. 틀린 아이디·비밀번호는 같은 401 문구 |
+| L3 | 실패 10번 뒤 다시 로그인 | 429, 10분 뒤 다시 가능 |
+| L4 | 설치 토큰으로 만든 계정 → 로그인 정보 만들기 → 다른 PC 로그인 | 같은 계정. 이후 변경은 지금 비밀번호 필요 |
+| L5 | 사용자 표가 없는 옛 서버 DB로 시작 | 표만 추가되고 기존 기기 토큰 유지 |
+| L6 | 설정 화면: 새 계정/로그인 모드, 예전 방식 링크, 계정 표시와 로그인 정보 만들기 (offscreen Qt) | 모드별 입력칸, 비밀번호 가림, 저장 설정에 비밀번호 없음 |
+
+API: `POST /v1/invites`(설치 토큰), `POST /v1/signup`, `POST /v1/login`, `GET /v1/account`·`POST /v1/account/credentials`(PC 토큰). `ServerStore.verify_password`·`account_username`은 이후 인가 화면에서도 쓴다. `POST /v1/accounts`는 호환용으로 남긴다(사용 중단 예정).
+
+L6의 Qt 시험은 클라우드(Linux, offscreen)에서 통과. 미검증: Windows 실제 화면, Docker 컨테이너에서의 관리 명령.

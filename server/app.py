@@ -13,16 +13,47 @@ import time
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from schedule_helper import __version__, sync_journal
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.mcp_server import McpServer
 
 from .policy import filter_changes
-from .store import PHONE_KINDS, ServerStore
+from .store import INVITE_DAYS, PHONE_KINDS, AccountError, ServerStore, normalize_code
 
 SERVER = "server"
 _MAX_BODY = 8 * 1024 * 1024
+ATTEMPT_WINDOW = 600  # 로그인·초대 코드 실패를 세는 시간(초)
+NAME_LIMIT, ADDRESS_LIMIT = 10, 30  # 아이디(계정)별, 접속 주소별 실패 한도. 프록시 뒤에서는 주소가 하나로 보일 수 있다
+LOGIN_FAILED = "아이디 또는 비밀번호가 맞지 않습니다."
+
+
+class AttemptLimit:
+    """실패 횟수 제한(메모리). 확인 전에 자리를 먼저 잡아 동시 요청이 한도를 넘지 못하게 하고, 성공하면 돌려놓는다."""
+
+    def __init__(self):
+        self.failures = {}
+
+    def reserve(self, limits):
+        """``limits``는 (키, 한도) 목록. 하나라도 찼으면 429. 돌려주는 함수를 부르면 이번 시도를 실패에서 뺀다."""
+        now = time.time()
+        if len(self.failures) > 1000:
+            self.failures = {key: times for key, times in self.failures.items() if times and now - times[-1] < ATTEMPT_WINDOW}
+        for key, limit in limits:
+            recent = [t for t in self.failures.get(key, ()) if now - t < ATTEMPT_WINDOW]
+            self.failures[key] = recent
+            if len(recent) >= limit:
+                raise HTTPException(429, "시도가 너무 많습니다. 10분 뒤 다시 시도해 주세요.")
+        for key, _ in limits:
+            self.failures[key].append(now)
+
+        def release():
+            for key, _ in limits:
+                if now in self.failures.get(key, ()):
+                    self.failures[key].remove(now)
+
+        return release
 
 
 def _open(path):
@@ -39,6 +70,7 @@ def create_app(data_dir, setup_token):
     app = FastAPI(title="ScheduleHelper Sync Server", version=__version__)
     locks, guard = {}, threading.Lock()
     failures = []  # 연결 코드 대입 공격을 늦추기 위한 최근 실패 시각
+    attempts = AttemptLimit()
 
     def account_lock(account_id):
         with guard:
@@ -101,6 +133,87 @@ def create_app(data_dir, setup_token):
         account_id, device_id, token = store.create_account(str(body.get("name") or "PC"))
         workspace(account_id)
         return {"account_id": account_id, "device_id": device_id, "token": token}
+
+    async def body_object(request: Request):
+        body = await body_json(request)
+        return body if isinstance(body, dict) else {}
+
+    def address(request: Request):
+        return request.client.host if request.client else "?"
+
+    async def account_call(function, *args):
+        """비밀번호 계산은 느리므로 스레드에서 돌리고, 거절 이유는 HTTP 오류로 바꾼다."""
+        try:
+            return await run_in_threadpool(function, *args)
+        except AccountError as error:
+            raise HTTPException(error.status, str(error))
+
+    @app.post("/v1/invites")
+    async def create_invite(request: Request):
+        header = request.headers.get("authorization", "")
+        given = header[7:].strip() if header.lower().startswith("bearer ") else ""
+        if not hmac.compare_digest(given.encode("utf-8"), setup_token.encode("utf-8")):
+            raise HTTPException(401, "설치 토큰이 맞지 않습니다.")
+        body = await body_object(request)
+        days, note = body.get("days", INVITE_DAYS), body.get("note")
+        if type(days) is not int or not 1 <= days <= 365:
+            raise HTTPException(422, "days는 1~365 사이의 정수여야 합니다.")
+        if note is not None and not isinstance(note, str):
+            raise HTTPException(422, "note는 글자여야 합니다.")
+        code, expires = store.create_invite(days, note)
+        return {"code": code, "expires_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expires))}
+
+    @app.post("/v1/signup")
+    async def signup(request: Request):
+        body = await body_object(request)
+        invite = normalize_code(body.get("invite") or "")
+        release = attempts.reserve([(("invite", address(request)), ADDRESS_LIMIT)])
+        try:
+            account_id, device_id, token = await account_call(
+                store.signup, invite, body.get("username"), body.get("password"), str(body.get("device_name") or "PC"))
+        except HTTPException as error:
+            if error.status_code not in (403, 410):  # 코드를 맞히려는 시도만 센다
+                release()
+            raise
+        release()
+        workspace(account_id)
+        return {"account_id": account_id, "device_id": device_id, "token": token,
+                "username": store.account_username(account_id)}
+
+    @app.post("/v1/login")
+    async def login(request: Request):
+        body = await body_object(request)
+        username, password = body.get("username"), body.get("password")
+        if not isinstance(username, str) or not isinstance(password, str) or not username or not password:
+            raise HTTPException(401, LOGIN_FAILED)
+        release = attempts.reserve([(("name", username[:64].lower()), NAME_LIMIT),
+                                    (("login", address(request)), ADDRESS_LIMIT)])
+        account_id = await account_call(store.verify_password, username, password)
+        if account_id is None:
+            raise HTTPException(401, LOGIN_FAILED)
+        release()
+        device_id, token = store.login_device(account_id, str(body.get("device_name") or "PC"))
+        workspace(account_id)
+        return {"account_id": account_id, "device_id": device_id, "token": token,
+                "username": store.account_username(account_id), "new_device": True}
+
+    @app.get("/v1/account")
+    def get_account(device=Depends(pc_device)):
+        return {"account_id": device["account"], "username": store.account_username(device["account"])}
+
+    @app.post("/v1/account/credentials")
+    async def set_credentials(request: Request, device=Depends(pc_device)):
+        body = await body_object(request)
+        release = attempts.reserve([(("account", device["account"]), NAME_LIMIT)])
+        try:
+            await account_call(store.set_credentials, device["account"], body.get("username"), body.get("password"),
+                               body.get("current_password"))
+        except HTTPException as error:
+            if error.status_code != 403:  # 지금 비밀번호를 틀린 것만 센다
+                release()
+            raise
+        release()
+        return {"account_id": device["account"], "username": store.account_username(device["account"])}
 
     @app.post("/v1/pairings")
     async def create_pairing(request: Request, device=Depends(pc_device)):
@@ -224,7 +337,6 @@ def create_app(data_dir, setup_token):
                         relay_server_changes(db, account, work)
                 return replies
 
-        from starlette.concurrency import run_in_threadpool
         replies = await run_in_threadpool(run)
         if not replies:
             return Response(status_code=202)

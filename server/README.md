@@ -5,7 +5,7 @@
 
 ## 설치 3단계
 
-1. 저장소를 받고 설치 토큰을 정합니다. 설치 토큰은 계정을 만들 때만 쓰는 긴 무작위 문자열입니다.
+1. 저장소를 받고 설치 토큰을 정합니다. 설치 토큰은 관리자만 쓰는 긴 무작위 문자열입니다(초대 코드 만들기).
 
    ```sh
    git clone <저장소 주소> schedule-helper && cd schedule-helper
@@ -24,7 +24,7 @@
 
    `{"status":"ok",...}`가 나오면 됩니다. 데이터는 도커 볼륨 `schedulehelper-data`(컨테이너의 `/data`)에 저장됩니다. 이 볼륨을 백업하세요(`server.sqlite3`와 `workspaces/`).
 
-3. 리버스 프록시로 HTTPS를 붙입니다(아래). 그다음 PC 앱 설정 › 서버·휴대폰 연결에서 서버 주소(`https://...`)와 설치 토큰을 입력하고 [연결]을 누릅니다.
+3. 리버스 프록시로 HTTPS를 붙입니다(아래). 그다음 초대 코드를 만들고(아래 "계정과 로그인"), PC 앱 설정 › 서버·휴대폰 연결에서 서버 주소(`https://...`)를 입력한 뒤 [새 계정 만들기]로 초대 코드·아이디·비밀번호를 넣습니다.
 
 ## Komodo 스택으로 올리기
 
@@ -59,7 +59,7 @@ SH_SETUP_TOKEN=<openssl rand -hex 32 결과>
 
 | 이름 | 필수 | 기본값 | 설명 |
 | --- | --- | --- | --- |
-| `SH_SETUP_TOKEN` | 필수 | 없음 | 계정 만들기에 쓰는 설치 토큰. 없거나 8자 미만이면 시작하지 않습니다 |
+| `SH_SETUP_TOKEN` | 필수 | 없음 | 초대 코드 만들기에 쓰는 설치 토큰. 없거나 8자 미만이면 시작하지 않습니다 |
 | `SH_DATA_PATH` | 선택 | 도커 볼륨 `schedulehelper-data` | 데이터를 둘 호스트 폴더의 절대 경로 |
 | `SH_BIND` | 선택 | `127.0.0.1` | 호스트에서 포트를 열 주소 |
 | `SH_PORT` | 선택 | `8080` | 호스트에서 열 포트(컨테이너 안은 항상 8080) |
@@ -89,12 +89,51 @@ sync.example.com {
 
 nginx를 쓰면 `proxy_pass http://127.0.0.1:8080;`과 `client_max_body_size 8m;`를 두고 인증서는 직접 설정합니다. 프록시가 다른 호스트에 있으면 `SH_BIND`(와 필요하면 `SH_PORT`)를 그 호스트가 닿는 주소로 정하되, HTTPS 없이 인터넷에 직접 열지 마세요. PC 앱은 사설망·localhost가 아닌 `http://` 주소에 경고를 띄웁니다.
 
+## 계정과 로그인
+
+계정은 아이디와 비밀번호로 씁니다. 새 계정은 관리자가 만든 1회용 초대 코드(10자, 기본 7일)가 있어야 만들 수 있습니다.
+
+| 하는 일 | PC 앱에서 |
+| --- | --- |
+| 처음 계정 만들기 | [새 계정 만들기]: 초대 코드, 아이디, 비밀번호 |
+| 다른 PC, 다시 설치한 PC | [로그인]: 아이디, 비밀번호 |
+| 설치 토큰으로 이미 연결해 쓰던 PC | 연결 상태 아래 [로그인 정보 만들기]. 계정과 업무는 그대로입니다 |
+
+- 아이디: 3~32자의 영문, 숫자, `.` `_` `-`. 대소문자를 가리지 않습니다.
+- 비밀번호: 8자 이상. 서버에는 scrypt 해시만 저장합니다. PC 앱은 비밀번호를 저장하지 않습니다.
+- 로그인할 때마다 PC 기기가 하나 새로 등록됩니다. 쓰지 않는 기기는 PC 앱의 '연결된 기기'에서 해제하세요.
+- 로그인 실패는 10분에 아이디별 10번, 접속 주소별 30번까지입니다. 넘으면 429이며 서버를 다시 시작하면 초기화됩니다. 리버스 프록시 뒤에서는 모든 접속이 한 주소로 보일 수 있습니다.
+
+### 관리 명령
+
+컨테이너 안에서 실행합니다(`SH_DATA_DIR`의 데이터를 읽고 씁니다).
+
+```sh
+docker compose exec schedulehelper python -m server.admin invite --days 7 --note "홍길동"
+docker compose exec schedulehelper python -m server.admin users
+docker compose exec schedulehelper python -m server.admin reset-password <아이디>
+```
+
+Komodo 등으로 올려 compose 파일이 없는 곳에서는 `docker ps`로 컨테이너 이름을 확인하고 `docker exec -it <컨테이너> python -m server.admin invite`처럼 씁니다.
+비밀번호를 새로 정해도 이미 연결된 기기는 그대로 연결되어 있습니다.
+
+초대 코드는 API로도 만들 수 있습니다.
+
+```sh
+curl -X POST https://sync.example.com/v1/invites -H "Authorization: Bearer $SH_SETUP_TOKEN" \
+  -H "Content-Type: application/json" -d '{"note":"홍길동","days":7}'
+```
+
+### 예전 방식(사용 중단 예정)
+
+`POST /v1/accounts`(설치 토큰으로 바로 계정 만들기)는 예전 PC 앱을 위해 남겨 둡니다. 부를 때마다 **새 계정**이 생기므로 새로 설치할 때는 쓰지 마세요. 앱에서는 '설치 토큰으로 연결(예전 방식)' 링크에 있습니다.
+
 ## 토큰
 
 | 토큰 | 만드는 곳 | 용도 |
 | --- | --- | --- |
-| 설치 토큰 (`SH_SETUP_TOKEN`) | 관리자가 `.env`에 지정 | 계정 만들기(`POST /v1/accounts`)에만 사용 |
-| PC 기기 토큰 | 계정 만들 때 발급 | 동기화, 기기 관리, 연결 코드·AI 토큰 발급 |
+| 설치 토큰 (`SH_SETUP_TOKEN`) | 관리자가 `.env`에 지정 | 초대 코드 만들기(`POST /v1/invites`), 예전 방식 계정 만들기(`POST /v1/accounts`, 사용 중단 예정) |
+| PC 기기 토큰 | 계정 만들기·로그인 때 발급 | 동기화, 기기 관리, 연결 코드·AI 토큰 발급 |
 | 휴대폰 기기 토큰 | 연결 코드(10분, 1회)로 발급 | 동기화(`/v1/changes`, `/v1/snapshot`, `/v1/devices` 조회) |
 | AI 연결용 토큰 (`mcp`) | PC 설정에서 만들기 | `<서버 주소>/mcp` 전용. 동기화 API에는 쓸 수 없음 |
 
