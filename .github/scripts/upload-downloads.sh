@@ -4,6 +4,7 @@
 # 환경 변수 SERVER(https://주소), TOKEN(SH_SETUP_TOKEN). 둘 중 하나가 없으면 경고만 하고 건너뛴다.
 set -euo pipefail
 CHUNK=$((4 * 1024 * 1024))
+AGENT="ScheduleHelper-Upload/1"
 if [ -z "${SERVER:-}" ] || [ -z "${TOKEN:-}" ]; then
   echo "::warning::저장소 Secret SH_SERVER_URL과 SH_SETUP_TOKEN이 없어 서버에 올리지 않았습니다."
   exit 0
@@ -19,9 +20,10 @@ for file in "$@"; do
   offset=0
   for part in "$parts"/p*; do
     curl --fail-with-body --silent --show-error --retry 3 --retry-all-errors -X PUT \
-      -A "ScheduleHelper-Upload/1" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/octet-stream" \
+      -A "$AGENT" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/octet-stream" \
       -H "X-Upload-Offset: $offset" -H "X-Upload-Total: $total" \
-      --data-binary "@$part" "${SERVER%/}/v1/admin/downloads/$name" > "$parts/reply"
+      --data-binary "@$part" "${SERVER%/}/v1/admin/downloads/$name" > "$parts/reply" \
+      || { echo "응답: $(head -c 500 "$parts/reply")"; curl -s -A "$AGENT" "${SERVER%/}/v1/health" | head -c 300; echo; exit 1; }
     offset=$((offset + $(stat -c %s "$part")))
   done
   cat "$parts/reply"; echo
