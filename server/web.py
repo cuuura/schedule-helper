@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -263,6 +264,8 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
         return FileResponse(match, media_type=TYPES[match.suffix.lower()], filename=match.name,
                             headers={"Cache-Control": "private, no-cache"})
 
+    upload_guard = asyncio.Lock()  # 나눠 보내기 조각이 동시에 오지 않게
+
     def admin(request):
         header = request.headers.get("authorization", "")
         given = header[7:].strip() if header.lower().startswith("bearer ") else ""
@@ -274,26 +277,50 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
             raise HTTPException(422, "파일 이름은 영문·숫자·.-_만 쓰고 .exe·.zip·.apk로 끝나야 합니다.")
         return folder / name
 
-    async def upload(request: Request, name: str):
-        """관리자(설치 토큰)가 내려받을 파일을 올린다. 같은 이름은 바꿔 쓴다. 본문은 파일 바이트 그대로."""
+    async def upload(request: Request, name: str, offset: int | None = None, total: int | None = None):
+        """관리자(설치 토큰)가 내려받을 파일을 올린다. 같은 이름은 바꿔 쓴다. 본문은 파일 바이트 그대로.
+
+        리버스 프록시의 본문 크기 한도(흔히 수 MB)를 넘지 않게 ``?offset=<이미 보낸 바이트>&total=<전체 크기>``로
+        나눠 보낼 수 있다. offset 0이 새로 시작하고, 받은 크기가 total이 되면 파일이 바뀐다."""
         admin(request)
         target = upload_name(name)
         folder.mkdir(exist_ok=True)
-        partial = folder / f".{name}.{secrets.token_hex(4)}.part"
-        size = 0
-        try:
-            with open(partial, "wb") as handle:
+        if offset is None and total is None:
+            partial = folder / f".{name}.{secrets.token_hex(4)}.part"
+            size = 0
+            try:
+                with open(partial, "wb") as handle:
+                    async for chunk in request.stream():
+                        size += len(chunk)
+                        if size > MAX_UPLOAD:
+                            raise HTTPException(413, "파일이 너무 큽니다.")
+                        handle.write(chunk)
+                if size == 0:
+                    raise HTTPException(422, "빈 파일입니다.")
+                os.replace(partial, target)
+            finally:
+                partial.unlink(missing_ok=True)
+            return {"name": name, "bytes": size, "complete": True}
+        if offset is None or total is None or not 0 <= offset < total <= MAX_UPLOAD:
+            raise HTTPException(422, "offset과 total을 함께, 0 <= offset < total로 보내야 합니다.")
+        partial = folder / f".{name}.upload"
+        async with upload_guard:
+            have = partial.stat().st_size if offset and partial.is_file() else 0
+            if offset != have:
+                raise HTTPException(409, f"서버가 받은 크기는 {have}바이트입니다. offset을 맞춰 다시 보내세요.")
+            size = offset
+            with open(partial, "ab" if offset else "wb") as handle:
                 async for chunk in request.stream():
                     size += len(chunk)
-                    if size > MAX_UPLOAD:
-                        raise HTTPException(413, "파일이 너무 큽니다.")
+                    if size > total:
+                        handle.truncate(offset)
+                        raise HTTPException(413, "total보다 많이 보냈습니다.")
                     handle.write(chunk)
-            if size == 0:
-                raise HTTPException(422, "빈 파일입니다.")
-            os.replace(partial, target)
-        finally:
-            partial.unlink(missing_ok=True)
-        return {"name": name, "bytes": size}
+            if size == offset:
+                raise HTTPException(422, "빈 조각입니다.")
+            if size == total:
+                os.replace(partial, target)
+        return {"name": name, "bytes": size, "complete": size == total}
 
     def remove(request: Request, name: str):
         admin(request)

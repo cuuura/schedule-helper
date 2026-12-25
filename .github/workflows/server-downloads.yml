@@ -1,0 +1,41 @@
+name: Server downloads
+# 이미 만든 PC 릴리즈의 설치 파일을 회원 전용 내려받기 페이지(서버 /download)에 다시 올린다(수동 실행).
+# 평소에는 Python desktop for Windows의 publish 단계가 빌드 직후 올린다.
+# 저장소 Secret SH_SERVER_URL, SH_SETUP_TOKEN이 필요하다.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '올릴 릴리즈 태그(예: python-v1.0.0-rc90, 비우면 Latest)'
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: server-downloads
+  cancel-in-progress: false
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - name: Download the PC packages from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then TAG="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"; fi
+          echo "Release: $TAG"
+          mkdir release
+          for name in ScheduleHelper-Python-Setup.exe ScheduleHelper-Python-Portable.zip \
+                      ScheduleHelper-Python-Setup-Chorong.exe ScheduleHelper-Python-Portable-Chorong.zip; do
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir release
+          done
+      - name: Upload to the sync server
+        env:
+          SERVER: ${{ secrets.SH_SERVER_URL }}
+          TOKEN: ${{ secrets.SH_SETUP_TOKEN }}
+        run: bash .github/scripts/upload-downloads.sh release/*

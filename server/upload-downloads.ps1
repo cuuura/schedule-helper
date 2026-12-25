@@ -23,7 +23,18 @@ foreach ($file in $Path) {
     if ($item.Name -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.(exe|zip|apk)$') { throw "파일 이름은 영문·숫자·.-_만 쓰고 .exe/.zip/.apk로 끝나야 합니다: $($item.Name)" }
     $uri = "$($Server.TrimEnd('/'))/v1/admin/downloads/$($item.Name)"
     Write-Host "올리는 중: $($item.Name) ($([math]::Round($item.Length / 1MB, 1))MB)"
-    $reply = Invoke-RestMethod -Method Put -Uri $uri -InFile $item.FullName -ContentType 'application/octet-stream' `
-        -Headers @{ Authorization = "Bearer $Token" }
+    # 리버스 프록시 본문 한도에 걸리지 않게 4MB씩 나눠 보낸다
+    $stream = [IO.File]::OpenRead($item.FullName)
+    try {
+        $buffer = New-Object byte[] (4MB)
+        $offset = 0
+        while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $part = if ($read -eq $buffer.Length) { $buffer } else { $buffer[0..($read - 1)] }
+            $reply = Invoke-RestMethod -Method Put -Uri "$($uri)?offset=$offset&total=$($item.Length)" -Body ([byte[]]$part) `
+                -ContentType 'application/octet-stream' -Headers @{ Authorization = "Bearer $Token" }
+            $offset += $read
+        }
+    } finally { $stream.Dispose() }
+    if (-not $reply.complete) { throw "$($item.Name) 업로드가 끝나지 않았습니다." }
     Write-Host "  완료: $($reply.bytes) bytes"
 }

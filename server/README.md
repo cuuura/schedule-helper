@@ -124,9 +124,9 @@ sudo chown 10001:10001 /srv/schedulehelper
 
 - **PC**: `python-v*` 태그 빌드(Python desktop for Windows)의 publish 단계가 설치 EXE·포터블 zip 4개를 올립니다.
 - **안드로이드**: main에서 `mobile/`이 바뀌면 Android APK 워크플로가 두 판 APK를 빌드해 올립니다. Actions에서 수동 실행도 됩니다. 빌드 번호(versionCode)는 실행 번호라 휴대폰에서 업데이트로 설치됩니다.
-- Secret이 없으면 업로드만 건너뛰고(경고) 빌드는 성공합니다. 서버 앞에 해외 IP나 curl 차단 규칙이 있으면 `/v1/admin/downloads/` 경로를 GitHub Actions에서 받도록 예외를 두세요(User-Agent `ScheduleHelper-Upload/1`). 리버스 프록시의 업로드 크기 한도는 100MB 이상이어야 합니다.
+- Secret이 없으면 업로드만 건너뛰고(경고) 빌드는 성공합니다. 서버 앞에 해외 IP나 curl 차단 규칙이 있으면 `/v1/admin/downloads/` 경로를 GitHub Actions에서 받도록 예외를 두세요(User-Agent `ScheduleHelper-Upload/1`). 업로드는 4MB씩 나눠 보내므로 프록시 본문 한도가 그보다 크면 됩니다.
 
-손으로 올릴 때(Windows): `.\server\upload-downloads.ps1 -Server https://sync.example.com -Path <파일들>`. API는 설치 토큰(Bearer)으로 `PUT /v1/admin/downloads/<이름>`(본문은 파일 바이트, 같은 이름은 바꿔 씀), `GET /v1/admin/downloads`(목록), `DELETE /v1/admin/downloads/<이름>`입니다.
+손으로 올릴 때(Windows): `.\server\upload-downloads.ps1 -Server https://sync.example.com -Path <파일들>`. API는 설치 토큰(Bearer)으로 `PUT /v1/admin/downloads/<이름>`(본문은 파일 바이트, 같은 이름은 바꿔 씀. 프록시 본문 한도를 피하려면 `?offset=<보낸 바이트>&total=<전체 크기>`로 나눠 보냄, 자동 업로드는 4MB씩), `GET /v1/admin/downloads`(목록), `DELETE /v1/admin/downloads/<이름>`입니다.
 
 ## 리버스 프록시 HTTPS
 

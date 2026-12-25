@@ -145,7 +145,7 @@ class WebTest(unittest.TestCase):
             self.assertIn(self.client.put(f"/v1/admin/downloads/{bad}", content=b"x", headers=auth).status_code, (404, 422), bad)
         self.assertEqual(self.client.put("/v1/admin/downloads/empty.apk", content=b"", headers=auth).status_code, 422)
         reply = self.client.put("/v1/admin/downloads/ScheduleHelper-Android-Chorong.apk", content=b"PK-new" * 1000, headers=auth)
-        self.assertEqual(reply.json(), {"name": "ScheduleHelper-Android-Chorong.apk", "bytes": 6000})
+        self.assertEqual(reply.json(), {"name": "ScheduleHelper-Android-Chorong.apk", "bytes": 6000, "complete": True})
         self.client.put("/v1/admin/downloads/ScheduleHelper-Android.apk", content=b"PK-v2", headers=auth)
         names = [f["name"] for f in self.client.get("/v1/admin/downloads", headers=auth).json()["files"]]
         self.assertIn("ScheduleHelper-Android-Chorong.apk", names)
@@ -154,6 +154,24 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.client.get("/download/ScheduleHelper-Android.apk").content, b"PK-v2")
         self.assertEqual(self.client.delete("/v1/admin/downloads/ScheduleHelper-Android.apk", headers=auth).status_code, 200)
         self.assertEqual(self.client.get("/download/ScheduleHelper-Android.apk").status_code, 404)
+
+    def test_admin_upload_in_parts(self):
+        auth = {"Authorization": f"Bearer {SETUP}"}
+        url = "/v1/admin/downloads/ScheduleHelper-Android.apk"
+        data = bytes(range(256)) * 40  # 10240
+        reply = self.client.put(f"{url}?offset=0&total={len(data)}", content=data[:4000], headers=auth)
+        self.assertEqual(reply.json(), {"name": "ScheduleHelper-Android.apk", "bytes": 4000, "complete": False})
+        self.assertEqual(self.client.put(f"{url}?offset=3000&total={len(data)}", content=data[3000:], headers=auth).status_code, 409)
+        self.assertEqual(self.client.put(f"{url}?offset=4000", content=data[4000:], headers=auth).status_code, 422)
+        self.signup()
+        self.assertEqual(self.client.get("/download/ScheduleHelper-Android.apk").content, b"PK-apk")  # 다 받기 전에는 그대로
+        self.assertNotIn(".upload", self.client.get("/").text)
+        self.client.put(f"{url}?offset=4000&total={len(data)}", content=data[4000:8000], headers=auth)
+        self.assertEqual(self.client.put(f"{url}?offset=8000&total={len(data)}", content=data[8000:] + b"x", headers=auth).status_code, 413)
+        reply = self.client.put(f"{url}?offset=8000&total={len(data)}", content=data[8000:], headers=auth)
+        self.assertEqual(reply.json()["complete"], True)
+        self.assertEqual(self.client.get("/download/ScheduleHelper-Android.apk").content, data)
+        self.assertEqual([p.name for p in (self.root / "downloads").iterdir() if p.name.startswith(".")], [])
 
     def test_api_routes_still_work(self):
         self.assertEqual(self.client.get("/v1/health").json()["status"], "ok")
