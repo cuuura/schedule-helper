@@ -18,6 +18,9 @@ PAIRING_SECONDS = 600
 LAST_SEEN_INTERVAL = 60  # 기기당 last_seen_utc는 이 초 안에 두 번 쓰지 않는다
 PHONE_KINDS = ("mobile",)  # 휴대폰 기기 종류(claim 본문의 kind 'phone'이 저장되는 값)
 INVITE_DAYS = 7
+CODE_SECONDS = 300  # OAuth 인가 코드
+ACCESS_SECONDS = 3600
+REFRESH_SECONDS = 30 * 86400
 PASSWORD_MIN, PASSWORD_MAX = 8, 256
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 연결 코드와 초대 코드 공용
 _USERNAME = re.compile(r"[A-Za-z0-9._-]{3,32}")
@@ -38,6 +41,18 @@ _SCHEMA = (
         username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, created_utc TEXT, updated_utc TEXT)""",
     """CREATE TABLE IF NOT EXISTS invites(code_hash TEXT PRIMARY KEY, created_utc TEXT, expires_ts REAL, used_by TEXT NULL,
         note TEXT)""",
+    # OAuth (AI 앱 승인 연결). 승인 하나(grant)는 mcp 기기 하나이고, 기기를 지우면 grant와 토큰도 지워진다
+    """CREATE TABLE IF NOT EXISTS oauth_clients(client_id TEXT PRIMARY KEY, secret_hash TEXT, client_name TEXT NOT NULL,
+        auth_method TEXT NOT NULL, redirect_uris TEXT NOT NULL, created_ts REAL NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS oauth_grants(id TEXT PRIMARY KEY, client_id TEXT NOT NULL,
+        device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE)""",
+    """CREATE TABLE IF NOT EXISTS oauth_codes(code_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, account_id TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL, expires_ts REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0,
+        grant_id TEXT)""",
+    """CREATE TABLE IF NOT EXISTS oauth_tokens(token_hash TEXT PRIMARY KEY,
+        grant_id TEXT NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+        expires_ts REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0)""",
+    "CREATE INDEX IF NOT EXISTS oauth_tokens_grant ON oauth_tokens(grant_id)",
 )
 
 
@@ -162,14 +177,28 @@ class ServerStore:
         with self.connect() as db:
             row = db.execute("SELECT id,account_id,kind,name,last_seen_utc FROM devices WHERE token_hash=?",
                              (hash_secret(token),)).fetchone()
-            if row:
-                stamp = now_utc()
-                if _seconds_between(row[4], stamp) >= LAST_SEEN_INTERVAL:  # 요청마다 쓰지 않는다(디스크 쓰기 절감)
-                    db.execute("UPDATE devices SET last_seen_utc=? WHERE id=?", (stamp, row[0]))
-        return dict(id=row[0], account=row[1], kind=row[2], name=row[3]) if row else None
+            return self._seen(db, row)
+
+    def authenticate_access(self, token):
+        """OAuth 접근 토큰의 기기(kind 'mcp'). 만료·해제되었으면 None."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT d.id,d.account_id,d.kind,d.name,d.last_seen_utc FROM oauth_tokens t JOIN oauth_grants g ON g.id=t.grant_id"
+                " JOIN devices d ON d.id=g.device_id WHERE t.token_hash=? AND t.kind='access' AND t.expires_ts>?",
+                (hash_secret(token), time.time())).fetchone()
+            return self._seen(db, row)
+
+    def _seen(self, db, row):
+        if not row:
+            return None
+        stamp = now_utc()
+        if _seconds_between(row[4], stamp) >= LAST_SEEN_INTERVAL:  # 요청마다 쓰지 않는다(디스크 쓰기 절감)
+            db.execute("UPDATE devices SET last_seen_utc=? WHERE id=?", (stamp, row[0]))
+        return dict(id=row[0], account=row[1], kind=row[2], name=row[3])
 
     def devices(self, account_id):
         with self.connect() as db:
+            self._drop_dead_grants(db)
             return [dict(id=r[0], name=r[1], kind=r[2], created_utc=r[3], last_seen_utc=r[4]) for r in db.execute(
                 "SELECT id,name,kind,created_utc,last_seen_utc FROM devices WHERE account_id=? ORDER BY created_utc,rowid",
                 (account_id,))]
@@ -281,6 +310,105 @@ class ServerStore:
         stamp = now_utc()
         db.execute("INSERT INTO users(account_id,username,password_hash,created_utc,updated_utc) VALUES(?,?,?,?,?)",
                    (account_id, username, hashed, stamp, stamp))
+
+    # OAuth
+    def add_client(self, client_id, secret, auth_method, name, redirect_uris, cap):
+        """총수가 ``cap``에 차면 연결이 없고 1시간이 지난 것부터 지운다. 지울 것이 없으면 False."""
+        now = time.time()
+        with self.transaction() as db:
+            self._drop_dead_grants(db)
+            excess = db.execute("SELECT COUNT(*) FROM oauth_clients").fetchone()[0] - cap + 1
+            if excess > 0:
+                removed = db.execute(
+                    "DELETE FROM oauth_clients WHERE client_id IN (SELECT client_id FROM oauth_clients WHERE created_ts<?"
+                    " AND client_id NOT IN (SELECT client_id FROM oauth_grants) ORDER BY created_ts LIMIT ?)",
+                    (now - 3600, excess)).rowcount
+                if removed < excess:
+                    return False
+            db.execute("INSERT INTO oauth_clients(client_id,secret_hash,client_name,auth_method,redirect_uris,created_ts)"
+                       " VALUES(?,?,?,?,?,?)",
+                       (client_id, None if secret is None else hash_secret(secret), name, auth_method,
+                        json.dumps(redirect_uris), now))
+        return True
+
+    def client(self, client_id):
+        with self.connect() as db:
+            row = db.execute("SELECT secret_hash,client_name,redirect_uris FROM oauth_clients WHERE client_id=?",
+                             (client_id,)).fetchone()
+        return dict(client_id=client_id, secret_hash=row[0], name=row[1], redirect_uris=json.loads(row[2])) if row else None
+
+    def add_code(self, client_id, account_id, redirect_uri, challenge):
+        code = secrets.token_urlsafe(32)
+        with self.connect() as db:
+            db.execute("DELETE FROM oauth_codes WHERE expires_ts<?", (time.time() - 86400,))
+            db.execute("INSERT INTO oauth_codes(code_hash,client_id,account_id,redirect_uri,challenge,expires_ts)"
+                       " VALUES(?,?,?,?,?,?)",
+                       (hash_secret(code), client_id, account_id, redirect_uri, challenge, time.time() + CODE_SECONDS))
+        return code
+
+    def exchange_code(self, code, client, redirect_uri, verifier):
+        """``(접근 토큰, 갱신 토큰)`` 또는 None. 코드는 한 번만 시도할 수 있고, 다시 쓰면 그 코드로 만든 연결을 해제한다."""
+        digest = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("utf-8")).digest()).rstrip(b"=").decode("ascii")
+        code_hash = hash_secret(code)
+        with self.transaction() as db:
+            row = db.execute("SELECT client_id,account_id,redirect_uri,challenge,expires_ts,used,grant_id FROM oauth_codes"
+                             " WHERE code_hash=?", (code_hash,)).fetchone()
+            if row is None or row[0] != client["client_id"]:
+                return None
+            if row[5]:
+                self._revoke_grant(db, row[6])
+                return None
+            db.execute("UPDATE oauth_codes SET used=1 WHERE code_hash=?", (code_hash,))
+            if row[4] < time.time() or row[2] != redirect_uri or len(verifier) < 43 or len(verifier) > 128 \
+                    or not hmac.compare_digest(digest, row[3]):
+                return None
+            self._drop_dead_grants(db)
+            device_id, _ = self.add_device(db, row[1], client["name"], "mcp")  # 고정 토큰은 버린다(승인 토큰만 쓴다)
+            grant_id = uuid4().hex
+            db.execute("INSERT INTO oauth_grants(id,client_id,device_id) VALUES(?,?,?)", (grant_id, row[0], device_id))
+            db.execute("UPDATE oauth_codes SET grant_id=? WHERE code_hash=?", (grant_id, code_hash))
+            return self._issue_tokens(db, grant_id)
+
+    def rotate_refresh(self, token, client_id):
+        """새 ``(접근 토큰, 갱신 토큰)`` 또는 None. 이미 쓴 갱신 토큰이 다시 오면 훔친 것으로 보고 연결을 해제한다."""
+        token_hash = hash_secret(token)
+        with self.transaction() as db:
+            row = db.execute("SELECT t.grant_id,t.expires_ts,t.used,g.client_id FROM oauth_tokens t JOIN oauth_grants g"
+                             " ON g.id=t.grant_id WHERE t.token_hash=? AND t.kind='refresh'", (token_hash,)).fetchone()
+            if row is None or row[3] != client_id:
+                return None
+            if row[2]:
+                self._revoke_grant(db, row[0])
+                return None
+            if row[1] < time.time():
+                return None
+            db.execute("UPDATE oauth_tokens SET used=1 WHERE token_hash=?", (token_hash,))
+            db.execute("DELETE FROM oauth_tokens WHERE grant_id=? AND expires_ts<?", (row[0], time.time()))
+            return self._issue_tokens(db, row[0])
+
+    def revoke_token(self, token, client_id):
+        """RFC 7009. 그 클라이언트의 토큰이면 연결 전체를 해제하고, 모르는 토큰은 무시한다."""
+        with self.transaction() as db:
+            row = db.execute("SELECT g.id FROM oauth_tokens t JOIN oauth_grants g ON g.id=t.grant_id"
+                             " WHERE t.token_hash=? AND g.client_id=?", (hash_secret(token), client_id)).fetchone()
+            if row:
+                self._revoke_grant(db, row[0])
+
+    def _issue_tokens(self, db, grant_id):
+        access, refresh = secrets.token_hex(32), secrets.token_hex(32)
+        now = time.time()
+        db.executemany("INSERT INTO oauth_tokens(token_hash,grant_id,kind,expires_ts) VALUES(?,?,?,?)",
+                       [(hash_secret(access), grant_id, "access", now + ACCESS_SECONDS),
+                        (hash_secret(refresh), grant_id, "refresh", now + REFRESH_SECONDS)])
+        return access, refresh
+
+    def _revoke_grant(self, db, grant_id):
+        db.execute("DELETE FROM devices WHERE id IN (SELECT device_id FROM oauth_grants WHERE id=?)", (grant_id,))
+
+    def _drop_dead_grants(self, db):
+        """갱신할 수 없게 된 연결(갱신 토큰 만료)은 기기 목록에서 지운다."""
+        db.execute("DELETE FROM devices WHERE id IN (SELECT g.device_id FROM oauth_grants g WHERE NOT EXISTS"
+                   " (SELECT 1 FROM oauth_tokens t WHERE t.grant_id=g.id AND t.used=0 AND t.expires_ts>?))", (time.time(),))
 
     # 연결 코드
     def create_pairing(self, account_id, device_id, kind=None):

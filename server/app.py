@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import closing
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -19,6 +20,7 @@ from schedule_helper import __version__, sync_journal
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.mcp_server import McpServer
 
+from .oauth import OAuth, normalize_public_url
 from .policy import filter_changes
 from .store import INVITE_DAYS, PHONE_KINDS, AccountError, ServerStore, normalize_code
 
@@ -62,10 +64,14 @@ def _open(path):
     return db
 
 
-def create_app(data_dir, setup_token):
+def create_app(data_dir, setup_token, public_url=None):
     if not isinstance(setup_token, str) or len(setup_token.strip()) < 8:
         raise RuntimeError("SH_SETUP_TOKEN 환경변수에 8자 이상(권장 32자 이상)의 설치 토큰을 설정해야 서버가 시작합니다.")
     setup_token = setup_token.strip()
+    public_url = normalize_public_url(public_url)
+    if public_url is None or not public_url.startswith("https://"):
+        logging.getLogger("uvicorn.error").warning(
+            "SH_PUBLIC_URL이 https 주소가 아닙니다. claude.ai·ChatGPT 연결(OAuth)에는 공개 https 주소를 설정해야 합니다.")
     store = ServerStore(data_dir)
     app = FastAPI(title="ScheduleHelper Sync Server", version=__version__)
     locks, guard = {}, threading.Lock()
@@ -148,6 +154,21 @@ def create_app(data_dir, setup_token):
         except AccountError as error:
             raise HTTPException(error.status, str(error))
 
+    async def check_login(request, username, password):
+        """아이디·비밀번호 확인. 로그인과 OAuth 승인 화면이 같은 실패 한도를 쓴다."""
+        if not username or not password:
+            raise HTTPException(401, LOGIN_FAILED)
+        release = attempts.reserve([(("name", username[:64].lower()), NAME_LIMIT),
+                                    (("login", address(request)), ADDRESS_LIMIT)])
+        account_id = await account_call(store.verify_password, username, password)
+        if account_id is None:
+            raise HTTPException(401, LOGIN_FAILED)
+        release()
+        return account_id
+
+    oauth = OAuth(store, public_url, attempts, check_login, address)
+    oauth.install(app)
+
     @app.post("/v1/invites")
     async def create_invite(request: Request):
         header = request.headers.get("authorization", "")
@@ -186,12 +207,7 @@ def create_app(data_dir, setup_token):
         username, password = body.get("username"), body.get("password")
         if not isinstance(username, str) or not isinstance(password, str) or not username or not password:
             raise HTTPException(401, LOGIN_FAILED)
-        release = attempts.reserve([(("name", username[:64].lower()), NAME_LIMIT),
-                                    (("login", address(request)), ADDRESS_LIMIT)])
-        account_id = await account_call(store.verify_password, username, password)
-        if account_id is None:
-            raise HTTPException(401, LOGIN_FAILED)
-        release()
+        account_id = await check_login(request, username, password)
         device_id, token = store.login_device(account_id, str(body.get("device_name") or "PC"))
         workspace(account_id)
         return {"account_id": account_id, "device_id": device_id, "token": token,
@@ -321,9 +337,7 @@ def create_app(data_dir, setup_token):
         return {"bundle": bundle, "server_seq": seq, **bundle}
 
     @app.post("/mcp")
-    async def mcp(request: Request, device=Depends(current)):
-        if device["kind"] != "mcp":
-            raise HTTPException(403, "/mcp에는 AI 연결용 토큰이 필요합니다.")
+    async def mcp(request: Request, device=Depends(oauth.mcp_device)):
         message = await body_json(request)
         account = device["account"]
 
@@ -352,7 +366,8 @@ def create_app(data_dir, setup_token):
 def __getattr__(name):
     """uvicorn server.app:app 용. 환경변수로 처음 접근할 때 만든다(설치 토큰이 없으면 여기서 시작을 거부)."""
     if name == "app":
-        instance = create_app(os.environ.get("SH_DATA_DIR", "/data"), os.environ.get("SH_SETUP_TOKEN", ""))
+        instance = create_app(os.environ.get("SH_DATA_DIR", "/data"), os.environ.get("SH_SETUP_TOKEN", ""),
+                              os.environ.get("SH_PUBLIC_URL"))
         globals()["app"] = instance
         return instance
     raise AttributeError(name)

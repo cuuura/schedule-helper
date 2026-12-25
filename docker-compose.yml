@@ -6,6 +6,8 @@ services:
     restart: unless-stopped
     environment:
       SH_SETUP_TOKEN: ${SH_SETUP_TOKEN:?SH_SETUP_TOKEN 환경변수(또는 .env)에 긴 설치 토큰을 설정하세요}
+      # claude.ai·ChatGPT 연결(OAuth)에 필요한 공개 https 주소(경로 없이). 예: https://sync.example.com
+      SH_PUBLIC_URL: ${SH_PUBLIC_URL:-}
     ports:
       # HTTPS는 리버스 프록시가 맡는다. 기본값은 프록시를 같은 호스트에 둘 때의 127.0.0.1:8080.
       # 프록시가 다른 VM·호스트에 있으면 SH_BIND에 이 호스트의 사설 IP를 넣는다(.env 또는 Komodo 환경 변수).

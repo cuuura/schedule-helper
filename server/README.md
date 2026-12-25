@@ -41,6 +41,8 @@ Komodo에서 Git 저장소를 원본으로 하는 Stack을 만들면 위 1~2단�
 
 ```
 SH_SETUP_TOKEN=<openssl rand -hex 32 결과>
+# claude.ai·ChatGPT를 연결할 때:
+# SH_PUBLIC_URL=https://sync.example.com
 # 데이터를 호스트 폴더에 둘 때만(아래 "데이터 위치"):
 # SH_DATA_PATH=/srv/schedulehelper
 # 리버스 프록시가 다른 VM·호스트에 있을 때만:
@@ -60,6 +62,7 @@ SH_SETUP_TOKEN=<openssl rand -hex 32 결과>
 | 이름 | 필수 | 기본값 | 설명 |
 | --- | --- | --- | --- |
 | `SH_SETUP_TOKEN` | 필수 | 없음 | 초대 코드 만들기에 쓰는 설치 토큰. 없거나 8자 미만이면 시작하지 않습니다 |
+| `SH_PUBLIC_URL` | AI 앱 연결에 필수 | 없음(요청에서 추정) | 밖에서 접속하는 https 주소(경로 없이, 예 `https://sync.example.com`). claude.ai·ChatGPT 승인 연결(OAuth)이 이 주소를 알립니다 |
 | `SH_DATA_PATH` | 선택 | 도커 볼륨 `schedulehelper-data` | 데이터를 둘 호스트 폴더의 절대 경로 |
 | `SH_BIND` | 선택 | `127.0.0.1` | 호스트에서 포트를 열 주소 |
 | `SH_PORT` | 선택 | `8080` | 호스트에서 열 포트(컨테이너 안은 항상 8080) |
@@ -136,6 +139,7 @@ curl -X POST https://sync.example.com/v1/invites -H "Authorization: Bearer $SH_S
 | PC 기기 토큰 | 계정 만들기·로그인 때 발급 | 동기화, 기기 관리, 연결 코드·AI 토큰 발급 |
 | 휴대폰 기기 토큰 | 연결 코드(10분, 1회)로 발급 | 동기화(`/v1/changes`, `/v1/snapshot`, `/v1/devices` 조회) |
 | AI 연결용 토큰 (`mcp`) | PC 설정에서 만들기 | `<서버 주소>/mcp` 전용. 동기화 API에는 쓸 수 없음 |
+| AI 앱 승인 토큰(OAuth) | 승인 화면에서 아이디·비밀번호로 승인 | `<서버 주소>/mcp` 전용(아래 "원격 AI 클라이언트 연결") |
 
 - 토큰은 32바이트 무작위이고 서버에는 SHA-256만 저장합니다. 발급 응답에서 한 번만 보이므로 잃어버리면 다시 만들어야 합니다.
 - 모든 요청은 `Authorization: Bearer <토큰>`.
@@ -144,7 +148,33 @@ curl -X POST https://sync.example.com/v1/invites -H "Authorization: Bearer $SH_S
 
 ## 원격 AI 클라이언트 연결
 
-MCP 서버 주소에 `https://sync.example.com/mcp`, 인증 헤더에 `Authorization: Bearer <AI 연결용 토큰>`을 넣습니다(Streamable HTTP, JSON 응답).
+MCP 서버 주소는 `https://sync.example.com/mcp`입니다(Streamable HTTP, JSON 응답). 인터넷에서 닿는 HTTPS 주소여야 하고, `.env`에 `SH_PUBLIC_URL=https://sync.example.com`을 넣고 `docker compose up -d`로 다시 시작합니다. 승인에는 아이디·비밀번호 계정이 필요합니다(설치 토큰으로만 연결했다면 PC 앱에서 [로그인 정보 만들기]).
+
+### claude.ai (웹·데스크톱·모바일)
+
+1. claude.ai에서 설정 › 커넥터 › 사용자 지정 커넥터 추가. 팀 요금제는 관리자가 조직 설정에서 먼저 추가해야 할 수 있습니다.
+2. 주소에 `https://sync.example.com/mcp`만 붙여 넣습니다. 클라이언트 ID·비밀은 비워 둡니다.
+3. [연결]을 누르면 열리는 화면에서 업무 비서 아이디·비밀번호를 넣고 [승인].
+
+웹에서 추가한 커넥터는 같은 계정의 데스크톱·모바일 앱에서도 쓸 수 있습니다.
+
+### ChatGPT
+
+1. ChatGPT 웹의 `chatgpt.com/plugins`에서 + › 사용자 지정 MCP 서버 추가. 메뉴 이름과 쓸 수 있는 요금제·권한은 ChatGPT 쪽에서 바뀔 수 있습니다.
+2. 서버 주소에 `https://sync.example.com/mcp`, 인증은 OAuth(클라이언트 정보는 자동 등록).
+3. 위험 안내를 확인하고 만든 뒤, 열리는 화면에서 아이디·비밀번호로 [승인].
+
+### 요청 헤더를 직접 넣는 도구(Claude Code 등)
+
+PC 앱에서 AI 연결용 토큰을 만들어 `Authorization: Bearer <토큰>`을 넣습니다. Claude Code는 토큰 없이 주소만 등록하고 `/mcp`에서 로그인해도 됩니다.
+
+### 연결 관리와 보안
+
+- 승인한 앱은 PC 앱의 '연결된 AI'와 '연결된 기기'에 앱 이름으로 보입니다. [해제]하면 바로 접근과 갱신이 끊깁니다.
+- 접근 토큰은 1시간, 갱신 토큰은 30일(쓸 때마다 교체)입니다. 30일 넘게 쓰지 않으면 다시 승인해야 합니다. 이미 쓴 갱신 토큰이 다시 오면 그 연결을 해제합니다.
+- 승인 화면의 비밀번호 실패는 로그인 실패 한도와 함께 셉니다. 앱 등록은 접속 주소별 10분에 20번, 총 500개까지입니다.
+- 누구나 앱을 등록해 승인 링크를 만들 수 있으니, 직접 시작하지 않은 승인 화면에는 아이디·비밀번호를 넣지 마세요.
+- `SH_PUBLIC_URL`이 없으면 서버는 요청의 Host로 주소를 만듭니다. `X-Forwarded-Proto` 같은 프록시 헤더는 uvicorn이 믿도록 설정한 프록시(`--forwarded-allow-ips`, 기본 127.0.0.1)에서 온 것만 반영되므로, 도커와 리버스 프록시 구성에서는 `http`로 알려 연결이 실패합니다. 반드시 `SH_PUBLIC_URL`을 설정하세요.
 
 ## 운영 메모
 

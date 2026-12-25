@@ -14,8 +14,8 @@ from . import sync_client, theme
 from .qt_common import set_shown
 
 NOT_CONNECTED = "서버·휴대폰 연결에서 서버를 먼저 연결하세요."
-GUIDE = ("claude.ai › 설정 › 커넥터 › 사용자 지정 커넥터 추가 → 위 주소를 붙여 넣기 → 요청 헤더 Authorization에 "
-         "'Bearer <토큰>'을 넣으세요.")
+GUIDE = ("claude.ai·ChatGPT: 커넥터 추가 → 위 주소만 붙여 넣기 → 열리는 화면에서 업무 비서 아이디·비밀번호로 승인하세요.\n"
+         "요청 헤더를 직접 넣는 도구(Claude Code 등)는 토큰을 만들어 Authorization에 'Bearer <토큰>'을 넣으세요.")
 TWO_PATHS = "한 AI 앱에 두 연결을 함께 넣으면 도구가 두 벌 보입니다."
 TOKEN_ONCE = "이 토큰은 지금 한 번만 보입니다. 복사해 AI 앱에 넣으세요."
 
@@ -90,14 +90,14 @@ class ServerConnectionCard(QFrame):
         on.addWidget(self.token_box)
         on.addWidget(self._text(GUIDE, "serverConn.guide", "acMuted"))
         on.addWidget(self._text(TWO_PATHS, "serverConn.twoPaths", "acNote"))
-        self.tokens_title = self._text("만든 AI 토큰", "serverConn.tokensTitle", "acMuted")
+        self.tokens_title = self._text("연결된 AI", "serverConn.tokensTitle", "acMuted")
         on.addWidget(self.tokens_title)
         self.tokens_widget = QWidget()
         self.tokens_widget.setObjectName("serverConn.tokenList")
         self.tokens_box = QVBoxLayout(self.tokens_widget)
         self.tokens_box.setContentsMargins(0, 0, 0, 0)
         on.addWidget(self.tokens_widget)
-        self.empty = self._text("만든 AI 토큰이 없습니다.", "serverConn.tokensEmpty", "acMuted")
+        self.empty = self._text("연결된 AI가 없습니다.", "serverConn.tokensEmpty", "acMuted")
         on.addWidget(self.empty)
         self.message = self._text("", "serverConn.message", "acNote")
         self.message.hide()
@@ -260,7 +260,7 @@ class ServerConnectionCard(QFrame):
     def remove(self, device_id: str) -> None:
         def done(_):
             self.load_tokens()
-            self._say("AI 토큰을 해제했습니다. 그 토큰은 바로 쓸 수 없게 됩니다.")
+            self._say("AI 연결을 해제했습니다. 그 앱은 바로 접근할 수 없게 됩니다.")
 
         self._run(lambda store, **kw: sync_client.remove_device(store, device_id, **kw), done)
 

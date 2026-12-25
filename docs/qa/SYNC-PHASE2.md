@@ -137,3 +137,30 @@ L6의 Qt 시험은 클라우드(Linux, offscreen)에서 통과. 미검증: Windo
 - **한계:** 알림 예정 목록은 한 건이라 업무가 매우 많으면 커진다(8MB를 넘으면 동기화가 멈춘다).
 
 Windows 실기와 Qt 화면 시험은 미실행.
+
+## AI 연결 OAuth (2026-12-25)
+
+claude.ai(웹·데스크톱·모바일)와 ChatGPT에 `https://<서버>/mcp` 주소만 붙여 넣고, 열리는 화면에서 업무 비서 아이디·비밀번호로 승인해 연결한다. 근거: [Claude 커넥터 인증 요건](https://claude.com/docs/connectors/building/authentication.md), [ChatGPT 인증 안내](https://developers.openai.com/apps-sdk/build/auth), MCP 인가 명세 2025-11-25. 시험은 `tests/test_sync_oauth.py`.
+
+| ID | 시작 상태와 조작 | 합격 기준 |
+| --- | --- | --- |
+| O1 | 토큰 없이 / 틀린·만료 토큰으로 `POST /mcp` | 401, `WWW-Authenticate`에 `resource_metadata`와 `scope="mcp"`(토큰을 냈으면 `error="invalid_token"`). PC 토큰은 403 그대로 |
+| O2 | 두 `.well-known` 문서 읽기 | resource `<공개 주소>/mcp`, issuer `<공개 주소>`, S256, DCR 주소 |
+| O3 | DCR: claude.ai·ChatGPT·loopback 주소 / `http://` 외부 주소·fragment·사용자 정의 scheme | 앞의 것만 201. 등록 횟수·총수 제한 |
+| O4 | 인가 화면: 잘못된 client·redirect_uri / PKCE 없음 / CSRF 없음 / 틀린 비밀번호 반복 / 거부 | 화면 오류(이동 없음) / `error=invalid_request` / 400 / 429 / `error=access_denied` |
+| O5 | 승인 → 코드 교환. 틀린 verifier, 다른 redirect_uri, 만료 코드, 코드 재사용 | 정상 한 번만 토큰 발급. 재사용하면 그 연결까지 해제 |
+| O6 | 갱신 토큰 교체, 옛 갱신 토큰 재사용 | 새 토큰 발급 / 재사용하면 연결 전체 해제 |
+| O7 | OAuth 토큰으로 `tools/list`·`/v1/changes` | MCP는 성공, 동기화 API는 401 |
+| O8 | PC에서 `GET /v1/devices` → `DELETE` | 승인한 앱이 `mcp` 기기로 보이고, 해제하면 접근·갱신 모두 실패 |
+| O9 | 옛 서버 DB로 시작 | 표만 추가, 기존 기기 토큰 유지 |
+
+결정:
+
+- **DCR만 지원한다.** CIMD는 서버가 외부 주소를 받아 읽어야 해(SSRF 방어 필요) 넣지 않았고 메타데이터에도 알리지 않는다. 두 앱 모두 DCR로 연결할 수 있다.
+- 인가 코드 5분·1회, 접근 토큰 1시간, 갱신 토큰 30일(쓸 때마다 교체, 유예 없음). 서버에는 SHA-256만 저장한다.
+- 승인한 연결 하나가 `mcp` 기기 하나다. 갱신 토큰이 만료된 연결은 목록에서 지운다.
+- 비밀번호를 새로 정해도 승인한 AI 연결은 남는다(다른 기기와 같음). 의심되면 '연결 해제'한다.
+
+결과(클라우드 Linux, offscreen): `test_sync_oauth`를 포함한 동기화·MCP·설정 화면 시험 82건 통과. PC 안내 문구의 Windows 실제 화면은 미검증.
+
+미검증(실제 HTTPS 서버 필요): claude.ai·ChatGPT·Claude Code의 실제 커넥터 추가와 승인, 휴대폰 앱에서의 승인 화면, 리버스 프록시 뒤 동작.

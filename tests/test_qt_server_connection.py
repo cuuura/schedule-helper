@@ -97,7 +97,9 @@ class ServerConnectionTests(unittest.TestCase):
         self.assertEqual(self.child("serverConn.url", QLineEdit).text(), "http://192.168.0.5:8080/mcp")
         self.assertFalse(self.child("serverConn.notConnected", QLabel).isVisibleTo(self.page))
         self.assertTrue(self.child("serverConn.makeToken").isVisibleTo(self.page))
-        self.assertIn("Authorization", self.child("serverConn.guide", QLabel).text())
+        guide = self.child("serverConn.guide", QLabel).text()
+        self.assertIn("아이디·비밀번호로 승인", guide)
+        self.assertIn("Authorization", guide)
 
     def test_token_shown_once_after_creation(self):
         self.connect()
