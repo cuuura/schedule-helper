@@ -250,6 +250,16 @@ class SyncSettings(QWidget):
         for label in (self.server_label, self.last_label, self.state_label):
             label.setAccessibleName(label.objectName())
             layout.addWidget(label)
+        self.upload_label = QLabel()
+        self.upload_label.setObjectName("sync.upload")
+        self.upload_label.setAccessibleName("서버로 올리기 진행")
+        self.upload_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.upload_label.setWordWrap(True)
+        self.upload_label.setVisible(False)
+        layout.addWidget(self.upload_label)
+        self._progress = QTimer(self)  # 올리는 동안에만 남은 건수를 다시 읽는다
+        self._progress.setInterval(1000)
+        self._progress.timeout.connect(lambda: self._update_upload(sync_client.status(self.store)))
         self.sync_button = QPushButton("지금 동기화")
         self.sync_button.setObjectName("sync.syncNow")
         self.sync_button.clicked.connect(lambda *_: self.sync_now())
@@ -343,11 +353,28 @@ class SyncSettings(QWidget):
             else:
                 self.state_label.setText("상태: 정상" if moment else "상태: 대기 중")
             self.sync_button.setEnabled(not self.controller.running)
+            self._update_upload(info)
+            if self.controller.running:
+                self._progress.start()
+            else:
+                self._progress.stop()
         else:
+            self._progress.stop()
             self._clear_pairing()
             self._fill_devices([])
         self._update_warning()
         self.status_changed.emit()
+
+    def _update_upload(self, info: dict) -> None:
+        pending, total = info["pending"], info["upload_total"]
+        if pending:
+            text = f"서버로 올릴 변경 {pending}건 남음" if info["error"] else f"서버로 올리는 중 · {pending}건 남음"
+        elif info["upload_done"] and total:
+            text = f"기존 데이터를 모두 서버에 올렸습니다 ({total}건)"
+        else:
+            text = ""
+        self.upload_label.setText(text)
+        set_shown(self.upload_label, bool(text))
 
     def _busy(self, on: bool) -> None:
         if on:

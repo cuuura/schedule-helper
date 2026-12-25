@@ -191,6 +191,26 @@ class SyncSettingsScreenTests(unittest.TestCase):
         self.assertNotIn("아직 없음", self.child("sync.lastSync", QLabel).text())
         self.assertIn("정상", self.child("sync.state", QLabel).text())
 
+    def test_upload_line_counts_down_and_reports_completion(self):
+        self.store.add_manual("기존 업무", "2030-05-01")
+        self.connect()
+        line = self.child("sync.upload", QLabel)
+        self.assertIn("서버로 올리는 중", line.text())
+        self.wait_idle()
+        self.assertIn("기존 데이터를 모두 서버에 올렸습니다", line.text())
+
+        def refuse(*_):
+            raise sync_client.SyncError("서버에 연결할 수 없습니다. 주소와 네트워크를 확인하세요.")
+
+        self.window.sync_controller.transport = refuse
+        self.store.add_manual("새 업무", "2030-05-02")
+        from schedule_helper import sync_journal
+        sync_journal.flush(self.store._connection)
+        self.child("sync.syncNow").click()
+        self.wait_idle()
+        self.assertIn("서버로 올릴 변경", line.text())
+        self.assertTrue(line.isVisibleTo(self.screen))
+
     def test_qr_pixmap_is_square_and_nonblank(self):
         pixmap = qr_pixmap("schedulehelper://pair?server=http%3A%2F%2Fx&code=ABC")
         self.assertEqual(pixmap.width(), pixmap.height())

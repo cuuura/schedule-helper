@@ -615,6 +615,58 @@ def export_bundle(db, after_seq=0, now_utc=None):
     return dict(format=FORMAT, device=_meta(db, "device_id"), generation=_meta(db, "generation"), changes=changes)
 
 
+# 나눠 보낼 때의 순서: 가리키는 대상이 먼저 가야 받는 쪽이 참조를 풀 수 있다(묶음 사이에서는 다시 풀지 않는다)
+_SEND_RANK = {"category": 0, "group": 0, "academic": 0, "setting": 0, ENTITY: 1, "repeat": 3, "habit": 3, "alert": 4, PLAN: 5}
+
+
+def order_outbox(db):
+    """여러 묶음으로 나눠 보내기 전에 outbox를 참조 순서로 다시 번호 매긴다. 분류·묶음·학사·설정 -> 업무 -> 업무끼리의 참조
+    (anchor_task 등, 별도 기록으로 뗀다) -> 반복·습관 -> 알림함 -> 알림 예정 목록 -> 삭제(반대 순서). 이미 그 순서면 그대로 둔다."""
+    with _atomic(db):
+        task_refs = {f"{table}.{column}" for table, spec in _layout(db).items()
+                     for column, entity in spec["refs"].items() if entity == ENTITY}
+        rows = db.execute("SELECT generation,gid,entity,op,fields,hlc,created_utc FROM sync_outbox ORDER BY seq").fetchall()
+        wanted, split = [], False
+        for row in map(tuple, rows):
+            entity, op = row[2], row[3]
+            rank = _SEND_RANK.get(entity, 5)
+            if op == "delete":
+                wanted.append(((6, -rank), row))
+                continue
+            fields = json.loads(row[4])
+            late = {name: fields[name] for name in task_refs & set(fields) if fields[name] is not None} if entity == ENTITY else {}
+            if not late:
+                wanted.append(((rank, 0), row))
+            elif len(late) == len(fields):
+                wanted.append(((2, 0), row))
+            else:
+                split = True
+                head = {name: value for name, value in fields.items() if name not in late}
+                wanted.append(((rank, 0), (*row[:4], _json(head), *row[5:])))
+                wanted.append(((2, 0), (*row[:4], _json(late), *row[5:])))
+        keys = [key for key, _ in wanted]
+        if not split and keys == sorted(keys):
+            return
+        db.execute("DELETE FROM sync_outbox")
+        db.executemany("INSERT INTO sync_outbox(generation,gid,entity,op,fields,hlc,created_utc) VALUES (?,?,?,?,?,?,?)",
+                       [row for _, row in sorted(wanted, key=lambda item: item[0])])
+
+
+def drop_superseded(db):
+    """받은 값이 이미 덮은 필드(shadow의 hlc가 더 새것)와 받은 삭제가 있는 항목의 미전송 upsert를 뺀다.
+    전체 상태(snapshot)를 먼저 받은 뒤에 부른다: 빼지 않으면 이 PC는 서버 값을 쓰는데 서버에는 옛 값이 올라가 서로 달라진다."""
+    with _atomic(db):
+        for seq, gid, text, hlc in db.execute("SELECT seq,gid,fields,hlc FROM sync_outbox WHERE op='upsert'").fetchall():
+            known = _shadow(db, gid)
+            fields = json.loads(text)
+            kept = {} if DELETED in known else {name: value for name, value in fields.items()
+                                                if name not in known or known[name][1] <= hlc}
+            if not kept:
+                db.execute("DELETE FROM sync_outbox WHERE seq=?", (seq,))
+            elif len(kept) != len(fields):
+                db.execute("UPDATE sync_outbox SET fields=? WHERE seq=?", (_json(kept), seq))
+
+
 def acknowledge(db, through_seq):
     with _atomic(db):
         db.execute("DELETE FROM sync_outbox WHERE seq<=?", (through_seq,))
@@ -860,6 +912,10 @@ def _adopt(db, entity, local, gid):
         db.execute("UPDATE sync_ids SET gid=? WHERE entity=? AND local_key=?", (gid, entity, local))
         db.execute("DELETE FROM sync_shadow WHERE gid=?", (old[0],))
         db.execute("DELETE FROM sync_outbox WHERE gid=?", (old[0],))
+        # 아직 보내지 않은 업무 기록 등이 옛 ID를 가리키면 받는 쪽이 풀 수 없으므로 새 ID로 바꾼다
+        swap = (_json(old[0]), _json(gid))
+        db.execute("UPDATE sync_outbox SET fields=replace(fields,?,?)", swap)
+        db.execute("UPDATE sync_shadow SET value=replace(value,?,?)", swap)
 
 
 def _apply_row(db, specs, entity, gid, fields, hlc):
@@ -1072,11 +1128,33 @@ def mark_replaced(db, reason):
         _set_meta(db, "hlc", _stamp(*_parse(_meta(db, "hlc")), device))
         _set_meta(db, "generation", generation)
         _set_meta(db, "replaced", reason)
-        for source in _sources(db):
-            db.execute("INSERT OR IGNORE INTO sync_dirty(entity,local_key) " + source["backfill"])
-        db.execute("INSERT OR IGNORE INTO sync_dirty(entity,local_key) SELECT entity,local_key FROM sync_ids WHERE entity<>?", (PLAN,))
+        _mark_all(db)
         _tick(db)
     return generation
+
+
+def _mark_all(db):
+    """지금 있는 모든 entity와 한 번이라도 ID를 받은 항목을 다시 비교하도록 표시한다."""
+    for source in _sources(db):
+        db.execute("INSERT OR IGNORE INTO sync_dirty(entity,local_key) " + source["backfill"])
+    db.execute("INSERT OR IGNORE INTO sync_dirty(entity,local_key) SELECT entity,local_key FROM sync_ids WHERE entity<>?", (PLAN,))
+
+
+def resend_all(db):
+    """새 서버·계정에 붙었을 때: 다음 flush가 지금 있는 모든 항목을 모든 필드와 함께 내보내게 한다.
+
+    - 전역 ID(sync_ids), 기기 ID, generation은 그대로 둔다. 같은 항목은 같은 ID여야 다시 연결해도 겹치지 않고,
+      파일이 바뀐 것이 아니며 outbox 번호(AUTOINCREMENT)는 계속 커지므로 서버의 중복 제거에 걸리지 않는다.
+    - 삭제는 다시 만들지 않는다(새 서버에는 현재 상태만 필요). 이 PC의 삭제 표시(shadow)는 남겨, 받은 값이 지운 항목을
+      되살리거나 지운 번호를 다시 쓴 새 항목이 옛 ID를 물려받지 않게 한다.
+    - 아직 서버가 확인하지 않은 삭제 기록만 남긴다(같은 계정에 다시 붙은 경우 필요. 새 서버에서는 건너뛴다)."""
+    install(db)
+    with _atomic(db):
+        _flush(db)  # 아직 비교하지 않은 삭제를 삭제 기록으로 만든다
+        db.execute("DELETE FROM sync_outbox WHERE op<>'delete'")
+        db.execute("DELETE FROM sync_shadow WHERE field<>?", (DELETED,))
+        _mark_all(db)
+        _flush(db)  # 연결한 시점의 논리 시각을 준다: 이 뒤에 만드는 서버 전체 상태가 같은 ID의 항목에서는 이긴다
 
 
 # ---- 명령줄 ----
