@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton, QRadioButton
@@ -239,12 +240,85 @@ class SyncSettingsScreenTests(unittest.TestCase):
         self.child("sync.loginButton").click()
         self.assertIn("아이디 또는 비밀번호", self.child("sync.message", QLabel).text())
         self.assertFalse(sync_client.is_connected(self.store))
+        self.assertEqual(self.child("sync.password", QLineEdit).text(), "")  # 틀린 비밀번호만 비운다
+        self.assertEqual(self.child("sync.username", QLineEdit).text(), "hong")
+        self.assertIs(self.child("sync.message", QLabel).parentWidget(), self.screen.before)
+        self.child("sync.mode.signup", QRadioButton).click()
+        self.assertFalse(self.child("sync.message", QLabel).isVisibleTo(self.screen))
+        self.child("sync.mode.login", QRadioButton).click()
         self.type("sync.password", "password-1")
         self.child("sync.loginButton").click()
         self.wait_idle()
         self.assertEqual(self.child("sync.account", QLabel).text(), "계정: hong")
         self.assertIn(("GET", "/v1/snapshot", "Bearer pc-token", None), self.server.calls)
         self.assertNoPasswordStored()
+
+    def test_fields_have_labels_and_legacy_hides_login(self):
+        for name, text in (("sync.serverUrl", "서버 주소"), ("sync.invite", "초대 코드"), ("sync.username", "아이디"),
+                           ("sync.password", "비밀번호"), ("sync.password2", "비밀번호 확인"),
+                           ("sync.setupToken", "설치 토큰"), ("sync.newUsername", "아이디"),
+                           ("sync.newPassword", "비밀번호"), ("sync.newPassword2", "비밀번호 확인")):
+            caption = self.child(f"{name}.label", QLabel)
+            self.assertEqual(caption.text(), text)
+            self.assertIs(caption.buddy(), self.child(name, QLineEdit))
+        self.open_legacy()
+        self.assertEqual(self.child("sync.legacyToggle").text(), "아이디로 로그인하기")
+        for name, kind in (("sync.serverUrl", QLineEdit), ("sync.setupToken", QLineEdit), ("sync.connect", QPushButton)):
+            self.assertTrue(self.child(name, kind).isVisibleTo(self.screen), name)
+        for name, kind in (("sync.username", QLineEdit), ("sync.password", QLineEdit), ("sync.loginButton", QPushButton),
+                           ("sync.signupButton", QPushButton), ("sync.mode.login", QRadioButton)):
+            self.assertFalse(self.child(name, kind).isVisibleTo(self.screen), name)
+        self.open_legacy()
+        self.assertTrue(self.child("sync.loginButton").isVisibleTo(self.screen))
+        self.assertFalse(self.child("sync.connect").isVisibleTo(self.screen))
+
+    def test_login_reports_how_many_tasks_arrived_under_the_card(self):
+        real = sync_client.sync_path
+
+        def pulled(path, **kw):
+            return dict(real(path, **kw), tasks=3)
+
+        self.type("sync.serverUrl", "http://192.168.0.5:8080")
+        self.type("sync.username", "hong")
+        self.type("sync.password", "password-1")
+        with mock.patch.object(sync_client, "sync_path", pulled):
+            self.child("sync.loginButton").click()
+            message = self.child("sync.message", QLabel)
+            self.assertIn("받아 옵니다", message.text())
+            self.wait_idle()
+        self.assertEqual(message.text(), "서버에서 업무 3건을 받았습니다.")
+        self.assertIs(message.parentWidget(), self.screen.state_card)
+
+    def test_login_pull_failure_replaces_the_waiting_message(self):
+        def refuse(path, **_):
+            return dict(ok=False, sent=0, received=0, applied=0, tasks=0, error="서버에 연결할 수 없습니다.")
+
+        self.type("sync.serverUrl", "http://192.168.0.5:8080")
+        self.type("sync.username", "hong")
+        self.type("sync.password", "password-1")
+        with mock.patch.object(sync_client, "sync_path", refuse):
+            self.child("sync.loginButton").click()
+            self.wait_idle()
+        self.assertEqual(self.child("sync.message", QLabel).text(),
+                         "서버의 업무를 받지 못했습니다. 서버에 연결할 수 없습니다.")
+
+    def test_pc_name_is_sent_and_ai_rows_named_alike(self):
+        self.server.devices += [dict(id="aaaa1111", name="Claude", kind="mcp"), dict(id="bbbb2222", name="Claude", kind="mcp"),
+                                dict(id="cccc3333", name="ChatGPT", kind="mcp")]
+        self.type("sync.serverUrl", "http://192.168.0.5:8080")
+        self.type("sync.username", "hong")
+        self.type("sync.password", "password-1")
+        with mock.patch("platform.node", return_value="DESKTOP-HOME" + "x" * 40):
+            self.child("sync.loginButton").click()
+        body = next(call[3] for call in self.server.calls if call[1] == "/v1/login")
+        self.assertEqual(body["device_name"], ("DESKTOP-HOME" + "x" * 40)[:40])
+        self.wait_idle()
+        self.card.refresh()
+        self.wait_card()
+        for identifier, text in (("aaaa1111", "Claude · AI 연결 · aaaa"), ("bbbb2222", "Claude · AI 연결 · bbbb"),
+                                 ("cccc3333", "ChatGPT · AI 연결")):
+            self.assertEqual(self.child(f"sync.deviceName.{identifier}", QLabel).text(), text)
+            self.assertEqual(self.child(f"serverConn.tokenName.{identifier}", QLabel).text(), text)
 
     def test_legacy_account_makes_login_information(self):
         self.connect()

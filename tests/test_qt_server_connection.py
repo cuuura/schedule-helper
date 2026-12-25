@@ -1,5 +1,6 @@
 """설정 › AI 연결: 서버 경유 연결 카드와 PC 직접 연결 스위치 (offscreen Qt, 가짜 전송)."""
 import os
+import sqlite3
 import time
 import unittest
 from pathlib import Path
@@ -123,6 +124,30 @@ class ServerConnectionTests(unittest.TestCase):
         self.wait_idle()
         self.assertEqual(sorted(self.card.remove_buttons), ["d-ai2"])
         self.assertIn(("DELETE", "/v1/devices/d-ai1", "Bearer pc-token", None), self.server.calls)
+
+    def test_token_list_loads_while_ui_connection_holds_a_write_lock(self):
+        self.connect()
+        self.store._connection.execute("BEGIN IMMEDIATE")
+        try:
+            self.card.load_tokens()
+            self.wait_idle()
+        finally:
+            self.store._connection.rollback()
+        self.assertFalse(self.child("serverConn.message", QLabel).isVisibleTo(self.page))
+        self.assertEqual(sorted(self.card.remove_buttons), ["d-ai1", "d-ai2"])
+
+    def test_locked_database_is_retried_once(self):
+        self.connect()
+        calls = []
+
+        def locked_first(store):
+            calls.append(1)
+            if len(calls) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return sync_client.server_url(store)
+
+        self.assertEqual(sync_client.run_reading(self.store.path, locked_first), "http://192.168.0.5:8080")
+        self.assertEqual(len(calls), 2)
 
     def test_toggle_off_writes_setting_and_disables_register_buttons(self):
         from schedule_helper import qt_agent_connection as m

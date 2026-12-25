@@ -175,25 +175,16 @@ class ServerConnectionCard(QFrame):
         self._say("")
 
         def work():
-            store = None
             try:
                 if path is None:  # 저장소 경로를 모르는 대용 저장소(시험)만 같은 연결을 쓴다
                     value = action(self.store, transport=transport)
                 else:
-                    from .desktop_store import DesktopStore
-                    store = DesktopStore(path, product_profile=True)
-                    value = action(store, transport=transport)
+                    value = sync_client.run_reading(path, lambda store: action(store, transport=transport))
                 outcome = (on_ok, True, value)
             except sync_client.SyncError as error:
                 outcome = (on_ok, False, str(error))
             except Exception as error:  # noqa: BLE001
                 outcome = (on_ok, False, f"요청 중 오류가 났습니다: {error}")
-            finally:
-                if store is not None:
-                    try:
-                        store.close()
-                    except Exception:  # noqa: BLE001
-                        pass
             try:
                 self._result.done.emit(outcome)
             except RuntimeError:  # 창이 이미 닫혔다
@@ -238,13 +229,14 @@ class ServerConnectionCard(QFrame):
             if widget is not None:
                 widget.setParent(None)
                 widget.deleteLater()
+        labels = sync_client.ai_labels(devices)
         for device in devices:
             row = QWidget()
             row.setObjectName(f"serverConn.token.{device['id']}")
             line = QHBoxLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
-            name = str(device.get("name") or "AI 연결").strip() or "AI 연결"
-            label = QLabel(f"{name} · {str(device['id'])[:8]}")
+            name = labels[str(device["id"])]
+            label = QLabel(name)
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setObjectName(f"serverConn.tokenName.{device['id']}")
             line.addWidget(label, 1)

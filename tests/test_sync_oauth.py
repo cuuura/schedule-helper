@@ -5,6 +5,7 @@ import re
 import sqlite3
 import time
 import unittest
+from contextlib import closing
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
@@ -155,7 +156,7 @@ class RegistrationTests(OAuthBase):
             later = time.time() + 7200
             with mock.patch("server.store.time.time", return_value=later):
                 self.assertEqual(self.register().status_code, 201)
-        with sqlite3.connect(self.data / "server.sqlite3") as db:
+        with closing(sqlite3.connect(self.data / "server.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth_clients").fetchone()[0], 3)
 
     def test_confidential_client(self):
@@ -315,7 +316,7 @@ class TokenTests(OAuthBase):
         self.assertEqual(self.http.delete(f"/v1/devices/{device['id']}", headers=auth(self.pc)).status_code, 200)
         self.assertEqual(self.mcp(tokens["access_token"]).status_code, 401)
         self.assert_oauth_error(self.refresh(client_id, tokens["refresh_token"]), "invalid_grant")
-        with sqlite3.connect(self.data / "server.sqlite3") as db:
+        with closing(sqlite3.connect(self.data / "server.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth_grants").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth_tokens").fetchone()[0], 0)
 
@@ -327,7 +328,7 @@ class TokenTests(OAuthBase):
         self.assertEqual(self.ai_devices(), [])
 
     def test_o9_old_database_gains_tables(self):
-        with sqlite3.connect(self.data / "server.sqlite3") as db:
+        with closing(sqlite3.connect(self.data / "server.sqlite3")) as db:
             for table in ("oauth_tokens", "oauth_grants", "oauth_codes", "oauth_clients"):
                 db.execute(f"DROP TABLE {table}")
         self.http = self.start()

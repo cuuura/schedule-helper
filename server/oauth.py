@@ -111,13 +111,17 @@ def _with_query(uri, values):
     return uri + ("&" if "?" in uri else "?") + urlencode(values)
 
 
-_STYLE = """body{margin:0;background:#f4f5f7;color:#1c2330;font:16px/1.6 system-ui,'Malgun Gothic',sans-serif}
+_STYLE = """body{margin:0;background:#f4f5f7;color:#1c2330;font:16px/1.6 system-ui,'Malgun Gothic',sans-serif;word-break:keep-all;overflow-wrap:anywhere}
 main{max-width:26rem;margin:2rem auto;padding:1.5rem;background:#fff;border:1px solid #d9dde3;border-radius:12px}
 h1{font-size:1.15rem;margin:0 0 1rem}label{display:block;margin:.8rem 0 .2rem}
 input[type=text],input[type=password]{box-sizing:border-box;width:100%;padding:.6rem;font-size:1rem;border:1px solid #b8bec8;border-radius:8px}
 .buttons{display:flex;gap:.6rem;margin-top:1.2rem}button{flex:1;padding:.7rem;font-size:1rem;border-radius:8px;border:1px solid #2b5cd9;cursor:pointer}
 .ok{background:#2b5cd9;color:#fff}.no{background:#fff;color:#2b5cd9}.note{color:#5a6372;font-size:.9rem}
-.error{color:#b3261e}.warn{color:#8a4b00;font-size:.9rem}code{word-break:break-all}"""
+.error{color:#b3261e}.warn{color:#8a4b00;font-size:.9rem}code{word-break:break-all}
+@media (prefers-color-scheme: dark){:root{color-scheme:dark}body{background:#121a24;color:#e3eaf3}
+main{background:#1a2533;border-color:#2c3a4c}input[type=text],input[type=password]{background:#121a24;color:#e3eaf3;border-color:#2c3a4c}
+button{border-color:#336fb0}.ok{background:#336fb0;color:#fff}.no{background:#1a2533;color:#e3eaf3}.note{color:#9aabbf}
+.error{color:#ff9e9e}.warn{color:#ffcd7a}}"""
 
 
 def _page(body, status=200):

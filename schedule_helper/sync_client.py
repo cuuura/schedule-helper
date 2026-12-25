@@ -9,11 +9,14 @@ from __future__ import annotations
 import base64
 import ipaddress
 import json
+import os
+import platform
 import sqlite3
 import sys
 import threading
 import urllib.error
 import urllib.request
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from urllib.parse import quote, urlsplit
@@ -38,7 +41,28 @@ _lock = threading.Lock()
 
 
 class SyncError(Exception):
-    """사용자에게 그대로 보여 줄 수 있는 한국어 오류 문구를 담는다."""
+    """사용자에게 그대로 보여 줄 수 있는 한국어 오류 문구를 담는다. ``status``는 서버가 거절한 경우의 HTTP 상태."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+def device_name() -> str:
+    """서버의 기기 목록에 보일 이 PC의 이름(Windows 컴퓨터 이름)."""
+    name = (platform.node() or "").strip() or os.environ.get("COMPUTERNAME", "").strip()
+    return name[:40].strip() or "PC"
+
+
+def ai_labels(devices: list[dict]) -> dict[str, str]:
+    """AI 연결(``mcp``) 기기의 표시 이름. 두 화면이 같은 규칙을 쓴다. 이름이 겹칠 때만 짧은 ID를 붙인다."""
+    texts = {}
+    for item in devices:
+        if str(item.get("kind")) == "mcp":
+            name = str(item.get("name") or "").strip()
+            texts[str(item["id"])] = f"{name} · AI 연결" if name and name != "AI 연결" else "AI 연결"
+    counts = Counter(texts.values())
+    return {key: f"{text} · {key[:4]}" if counts[text] > 1 else text for key, text in texts.items()}
 
 
 def default_transport(method: str, url: str, headers: dict, body: Any) -> tuple[int, Any]:
@@ -197,7 +221,7 @@ def _call(base: str, token: str | None, method: str, path: str, body: Any = None
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     status_code, payload = (transport or default_transport)(method, base + path, headers, body)
     if not 200 <= status_code < 300:
-        raise SyncError(_error_text(status_code, payload))
+        raise SyncError(_error_text(status_code, payload), status_code)
     return payload
 
 
@@ -215,12 +239,12 @@ def _dict(payload) -> dict:
 
 
 def connect(store, server_url_text: str, setup_token: str, *, transport: Transport | None = None,
-            name: str = "PC") -> dict:
+            name: str | None = None) -> dict:
     """서버에 계정을 만들고 이 PC의 기기 토큰을 저장한다. 실패하면 설정을 바꾸지 않는다."""
     base = normalize_url(server_url_text)
     if not (setup_token or "").strip():
         raise SyncError("설치 토큰을 입력하세요.")
-    payload = _dict(_call(base, None, "POST", "/v1/accounts", {"setup_token": setup_token.strip(), "name": name}, transport))
+    payload = _dict(_call(base, None, "POST", "/v1/accounts", {"setup_token": setup_token.strip(), "name": name or device_name()}, transport))
     token = payload.get("token") or payload.get("device_token")
     if not isinstance(token, str) or not token:
         raise SyncError("서버 응답에 기기 토큰이 없습니다.")
@@ -233,13 +257,14 @@ def connect(store, server_url_text: str, setup_token: str, *, transport: Transpo
     return dict(account=store.get_setting(K_ACCOUNT), device=store.get_setting(K_DEVICE), url=base)
 
 
-def pair(store, server_url_text: str, code: str, *, transport: Transport | None = None, name: str = "PC") -> dict:
+def pair(store, server_url_text: str, code: str, *, transport: Transport | None = None,
+         name: str | None = None) -> dict:
     """다른 기기(두 번째 PC 등)가 연결 코드로 같은 계정에 붙는다. 첫 ``sync_once``가 서버 전체 상태(snapshot)를 먼저 받는다."""
     base = normalize_url(server_url_text)
     if not (code or "").strip():
         raise SyncError("연결 코드를 입력하세요.")
     payload = _dict(_call(base, None, "POST", "/v1/pairings/claim",
-                         {"code": code.strip(), "name": name, "kind": "pc"}, transport))
+                         {"code": code.strip(), "name": name or device_name(), "kind": "pc"}, transport))
     token = payload.get("token")
     if not isinstance(token, str) or not token:
         raise SyncError("서버 응답에 기기 토큰이 없습니다.")
@@ -263,8 +288,8 @@ def _account_call(base: str, token: str | None, method: str, path: str, body: An
     if status_code == 404:
         raise SyncError("서버가 로그인을 지원하지 않습니다. 서버를 새 버전으로 업데이트하세요.")
     if isinstance(detail, str) and status_code < 500 and not (token and status_code == 401):
-        raise SyncError(detail)
-    raise SyncError(_error_text(status_code, payload))
+        raise SyncError(detail, status_code)
+    raise SyncError(_error_text(status_code, payload), status_code)
 
 
 def _require_login(username: str, password: str) -> str:
@@ -290,24 +315,25 @@ def _save_login(store, base: str, payload: dict, username: str, snapshot: bool) 
 
 
 def signup(store, server_url_text: str, invite: str, username: str, password: str, *,
-           transport: Transport | None = None, name: str = "PC") -> dict:
+           transport: Transport | None = None, name: str | None = None) -> dict:
     """초대 코드로 새 계정을 만들고 이 PC를 연결한다. 실패하면 설정을 바꾸지 않는다."""
     base = normalize_url(server_url_text)
     if not (invite or "").strip():
         raise SyncError("초대 코드를 입력하세요.")
     username = _require_login(username, password)
     payload = _account_call(base, None, "POST", "/v1/signup", {"invite": invite.strip(), "username": username,
-                                                              "password": password, "device_name": name}, transport)
+                                                              "password": password, "device_name": name or device_name()},
+                            transport)
     return _save_login(store, base, payload, username, snapshot=False)
 
 
 def login(store, server_url_text: str, username: str, password: str, *, transport: Transport | None = None,
-          name: str = "PC") -> dict:
+          name: str | None = None) -> dict:
     """이미 있는 계정에 이 PC를 붙인다. 첫 ``sync_once``가 서버 전체 상태(snapshot)를 먼저 받는다."""
     base = normalize_url(server_url_text)
     username = _require_login(username, password)
     payload = _account_call(base, None, "POST", "/v1/login",
-                            {"username": username, "password": password, "device_name": name}, transport)
+                            {"username": username, "password": password, "device_name": name or device_name()}, transport)
     return _save_login(store, base, payload, username, snapshot=True)
 
 
@@ -421,8 +447,8 @@ def _too_big(db, change) -> str:
 def sync_once(store, *, transport: Transport | None = None) -> dict:
     """flush → 미확인 변경 보내기 → 확인 처리 → 마지막 위치 이후 받기 → 적용. 예외는 밖으로 내지 않고 ``error``에 담는다.
 
-    돌려주는 값: ``{"ok", "sent", "received", "applied", "error"}``. 실패하면 outbox와 받은 위치는 그대로다."""
-    result = dict(ok=False, sent=0, received=0, applied=0, error=None)
+    돌려주는 값: ``{"ok", "sent", "received", "applied", "tasks"(새로 받은 업무 수), "error"}``. 실패하면 outbox와 받은 위치는 그대로다."""
+    result = dict(ok=False, sent=0, received=0, applied=0, tasks=0, error=None)
     if not is_connected(store):
         result["error"] = "서버에 연결되어 있지 않습니다."
         return result
@@ -444,6 +470,7 @@ def sync_once(store, *, transport: Transport | None = None) -> dict:
             sync_journal.drop_superseded(db)  # 서버 값이 이긴 필드는 옛 값을 올리지 않는다
             result["received"] += len(whole.get("changes") or ())
             result["applied"] += outcome.get("applied", 0)
+            result["tasks"] += len(outcome.get("created") or ())
             store.set_setting(K_SEQ, str(_int(reply.get("server_seq"))))
             store.set_setting(K_SNAPSHOT, None)
         bundle = sync_journal.export_bundle(db)
@@ -480,6 +507,7 @@ def sync_once(store, *, transport: Transport | None = None) -> dict:
                 flag_duplicates(db, outcome.get("created"))
                 result["received"] += len(item.get("changes") or ())
                 result["applied"] += outcome.get("applied", 0)
+                result["tasks"] += len(outcome.get("created") or ())
             if isinstance(last, int) and last > after:
                 after = last
                 store.set_setting(K_SEQ, str(after))
@@ -513,6 +541,26 @@ def sync_path(path, *, transport: Transport | None = None) -> dict:
         return sync_once(store, transport=transport)
     finally:
         store.close()
+
+
+def run_reading(path, action: Callable[[Any], Any]):
+    """다른 스레드의 서버 요청용: 업무 DB를 읽기 전용으로 열어 ``action(store)``을 부른다.
+
+    읽기 전용이라 저장 구조 점검의 쓰기 잠금을 잡지 않는다(잠금 대기는 DesktopStore의 5초). 그래도 잠겨 있으면 한 번 더 한다.
+    ``action``은 업무 DB에 쓰지 않아야 한다."""
+    from .desktop_store import DesktopStore
+
+    for attempt in (1, 2):
+        store = None
+        try:
+            store = DesktopStore(path, read_only=True)
+            return action(store)
+        except sqlite3.OperationalError as error:
+            if attempt == 2 or not any(word in str(error) for word in ("locked", "busy")):
+                raise
+        finally:
+            if store is not None:
+                store.close()
 
 
 # ---- 기기 연결과 관리 ------------------------------------------------------------------------------------------
