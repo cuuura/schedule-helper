@@ -11,6 +11,10 @@ on:
         description: 'Komodo에 배포 요청까지 보냄'
         type: boolean
         default: false
+      webhook_only:
+        description: '빌드 없이 Komodo 배포 요청만 보냄(웹훅 시험)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -20,6 +24,7 @@ env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/schedule-helper-server
 jobs:
   test:
+    if: ${{ !inputs.webhook_only }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -49,6 +54,7 @@ jobs:
 
   image:
     needs: test
+    if: ${{ !inputs.webhook_only }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -79,15 +85,22 @@ jobs:
 
   deploy:
     needs: [test, image]
-    if: github.ref_type == 'tag' || inputs.deploy
+    if: >-
+      ${{ always() && (inputs.webhook_only ||
+      ((github.ref_type == 'tag' || inputs.deploy) && needs.image.result == 'success')) }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: server/VERSION
+          sparse-checkout-cone-mode: false
       - name: Ask Komodo to redeploy
         env:
           URL: ${{ secrets.KOMODO_DEPLOY_URL }}
           SECRET: ${{ secrets.KOMODO_WEBHOOK_SECRET }}
           VERSION: ${{ needs.test.outputs.version }}
         run: |
+          [ -n "$VERSION" ] || VERSION="$(tr -d '[:space:]' < server/VERSION)"
           if [ -z "$URL" ] || [ -z "$SECRET" ]; then
             echo "::error::저장소 Secrets에 KOMODO_DEPLOY_URL 과 KOMODO_WEBHOOK_SECRET 를 넣으세요."
             exit 1
