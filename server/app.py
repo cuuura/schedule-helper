@@ -20,6 +20,7 @@ from schedule_helper import __version__, sync_journal
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.mcp_server import McpServer
 
+from . import downloads
 from .oauth import OAuth, normalize_public_url
 from .policy import filter_changes
 from .store import INVITE_DAYS, PHONE_KINDS, AccountError, ServerStore, normalize_code
@@ -123,6 +124,8 @@ def create_app(data_dir, setup_token, public_url=None):
             return json.loads(raw.decode("utf-8")) if raw.strip() else {}
         except (ValueError, UnicodeDecodeError):
             raise HTTPException(400, "JSON 형식이 아닙니다.")
+
+    downloads.install(app, data_dir)
 
     @app.get("/v1/health")
     def health():

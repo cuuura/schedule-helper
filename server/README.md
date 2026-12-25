@@ -81,6 +81,25 @@ sudo chown 10001:10001 /srv/schedulehelper
 
 소유자를 바꾸지 않으면 도커가 root 소유로 폴더를 만들어 서버가 `PermissionError: '/data/workspaces'`로 계속 재시작합니다. 이미 볼륨에 데이터가 있다면 스택을 멈추고 볼륨 내용(`server.sqlite3`, `workspaces/`)을 그 폴더로 복사한 다음(`chown -R 10001:10001`) 다시 올리세요.
 
+## 앱 내려받기 페이지
+
+서버 주소 그대로(`https://sync.example.com/` 또는 `/download`) 열면 앱 내려받기 페이지가 나옵니다. 로그인은 필요 없습니다.
+
+- **PC**: 설치 파일과 포터블 zip(표준·초롱)을 GitHub 최신 릴리즈(`releases/latest/download/…`)로 연결합니다. 새 RC를 Latest로 올리면 따로 손댈 것이 없습니다. 초롱 판은 '암호 필요'로 표시하고 암호는 보여 주지 않습니다.
+- **안드로이드**: 데이터 폴더의 `downloads/`에 넣은 `.apk` 파일을 목록으로 보여 주고 `/download/<파일 이름>`으로 내려줍니다. 그 폴더의 `.apk`가 아닌 파일은 받을 수 없습니다. 이름에 `chorong`이 들어가면 '업무 비서 초롱'으로 표시합니다.
+
+```sh
+# 호스트 폴더(SH_DATA_PATH)를 쓸 때. TrueNAS는 568:568
+sudo mkdir -p /srv/schedulehelper/downloads
+sudo cp ScheduleHelper-Android.apk ScheduleHelper-Android-Chorong.apk /srv/schedulehelper/downloads/
+sudo chown -R 10001:10001 /srv/schedulehelper/downloads
+# 도커 볼륨을 쓸 때
+docker compose exec schedulehelper mkdir -p /data/downloads
+docker compose cp ScheduleHelper-Android.apk schedulehelper:/data/downloads/
+```
+
+APK를 바꾸면 페이지에 바로 반영되며 서버를 다시 시작하지 않아도 됩니다. 페이지는 누구나 볼 수 있으니 공개하고 싶지 않은 판의 APK는 넣지 마세요.
+
 ## 리버스 프록시 HTTPS
 
 컨테이너는 HTTP 8080만 듣고, compose는 기본으로 `127.0.0.1:8080`에만 엽니다. 인터넷에는 프록시의 443만 여세요. Caddy 예(인증서 자동 발급):
