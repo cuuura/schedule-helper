@@ -1,5 +1,6 @@
 name: Android APK
 # 휴대폰 앱(mobile/)이 main에서 바뀌면 두 판(Standard·Chorong) APK를 빌드해 회원 전용 내려받기 페이지(서버 /download)에 올린다.
+# 휴대폰은 arm64-v8a만 빌드한다(Android 10+ 기기 대부분. 네 아키텍처를 다 넣으면 APK가 130MB라 프록시 업로드 한도를 넘는다).
 # 서명은 Expo 템플릿의 debug 키(로컬 빌드와 같음)라 같은 판끼리 업데이트 설치가 된다. 빌드 번호(versionCode)는 실행 번호.
 # 서버 업로드에는 저장소 Secret SH_SERVER_URL(예: https://schedule.example.com)과 SH_SETUP_TOKEN이 필요하다.
 on:
@@ -47,7 +48,7 @@ jobs:
           mkdir -p ../apk
           for edition in standard chorong; do
             EDITION=$edition npx expo prebuild --platform android --clean --no-install
-            (cd android && ./gradlew --no-daemon assembleRelease)
+            (cd android && ./gradlew --no-daemon assembleRelease -PreactNativeArchitectures=arm64-v8a)
             suffix=$([ "$edition" = chorong ] && echo "-Chorong" || echo "")
             cp android/app/build/outputs/apk/release/app-release.apk "../apk/ScheduleHelper-Android$suffix.apk"
           done
