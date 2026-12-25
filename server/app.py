@@ -21,7 +21,7 @@ from server.version import SERVER_VERSION
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.mcp_server import McpServer
 
-from . import downloads
+from . import web
 from .oauth import OAuth, normalize_public_url
 from .policy import filter_changes
 from .store import INVITE_DAYS, PHONE_KINDS, AccountError, ServerStore, normalize_code
@@ -126,8 +126,6 @@ def create_app(data_dir, setup_token, public_url=None):
         except (ValueError, UnicodeDecodeError):
             raise HTTPException(400, "JSON 형식이 아닙니다.")
 
-    downloads.install(app, data_dir)
-
     @app.get("/v1/health")
     def health():
         return {"status": "ok", "version": __version__, "server_version": SERVER_VERSION}
@@ -188,20 +186,26 @@ def create_app(data_dir, setup_token, public_url=None):
         code, expires = store.create_invite(days, note)
         return {"code": code, "expires_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expires))}
 
-    @app.post("/v1/signup")
-    async def signup(request: Request):
-        body = await body_object(request)
-        invite = normalize_code(body.get("invite") or "")
+    async def do_signup(request, invite, username, password, device_name):
+        """초대 코드 가입(PC 앱과 웹이 같이 쓴다). 코드를 맞히려는 실패만 접속 주소별로 센다."""
         release = attempts.reserve([(("invite", address(request)), ADDRESS_LIMIT)])
         try:
-            account_id, device_id, token = await account_call(
-                store.signup, invite, body.get("username"), body.get("password"), str(body.get("device_name") or "PC"))
+            result = await account_call(store.signup, normalize_code(invite or ""), username, password, device_name)
         except HTTPException as error:
-            if error.status_code not in (403, 410):  # 코드를 맞히려는 시도만 센다
+            if error.status_code not in (403, 410):
                 release()
             raise
         release()
-        workspace(account_id)
+        workspace(result[0])
+        return result
+
+    web.install(app, store, data_dir, public_url, check_login, do_signup, setup_token)
+
+    @app.post("/v1/signup")
+    async def signup(request: Request):
+        body = await body_object(request)
+        account_id, device_id, token = await do_signup(
+            request, body.get("invite"), body.get("username"), body.get("password"), str(body.get("device_name") or "PC"))
         return {"account_id": account_id, "device_id": device_id, "token": token,
                 "username": store.account_username(account_id)}
 

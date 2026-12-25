@@ -105,24 +105,28 @@ sudo chown 10001:10001 /srv/schedulehelper
 
 소유자를 바꾸지 않으면 도커가 root 소유로 폴더를 만들어 서버가 `PermissionError: '/data/workspaces'`로 계속 재시작합니다. 이미 볼륨에 데이터가 있다면 스택을 멈추고 볼륨 내용(`server.sqlite3`, `workspaces/`)을 그 폴더로 복사한 다음(`chown -R 10001:10001`) 다시 올리세요.
 
-## 앱 내려받기 페이지
+## 회원 전용 앱 내려받기 페이지
 
-서버 주소 그대로(`https://sync.example.com/` 또는 `/download`) 열면 앱 내려받기 페이지가 나옵니다. 로그인은 필요 없습니다.
+서버 주소(`https://sync.example.com/` 또는 `/download`)를 열면 로그인 화면이 나오고, 로그인한 회원만 앱을 내려받습니다.
 
-- **PC**: 설치 파일과 포터블 zip(표준·초롱)을 GitHub 최신 릴리즈(`releases/latest/download/…`)로 연결합니다. 새 RC를 Latest로 올리면 따로 손댈 것이 없습니다. 초롱 판은 '암호 필요'로 표시하고 암호는 보여 주지 않습니다.
-- **안드로이드**: 데이터 폴더의 `downloads/`에 넣은 `.apk` 파일을 목록으로 보여 주고 `/download/<파일 이름>`으로 내려줍니다. 그 폴더의 `.apk`가 아닌 파일은 받을 수 없습니다. 이름에 `chorong`이 들어가면 '업무 비서 초롱'으로 표시합니다.
+- **로그인**: PC 앱과 같은 아이디·비밀번호. 쿠키는 30일 유지되고, 비밀번호를 바꾸면 그 전 로그인은 풀립니다. 서명 키는 데이터 폴더의 `web_session.key`(지우면 모두 로그아웃).
+- **회원 가입**(`/signup`): PC 앱과 같은 1회용 초대 코드(`python -m server.admin invite`)가 필요합니다. 웹으로 가입하면 기기 없이 계정만 생기고, 같은 아이디로 PC 앱에 로그인할 수 있습니다.
+- **파일**: 데이터 폴더의 `downloads/`에 있는 `.exe`·`.zip`(PC)과 `.apk`(안드로이드)를 보여 줍니다. 이름에 `chorong`이 있으면 초롱 판으로 표시합니다. GitHub 릴리즈로는 연결하지 않습니다.
 
-```sh
-# 호스트 폴더(SH_DATA_PATH)를 쓸 때. TrueNAS는 568:568
-sudo mkdir -p /srv/schedulehelper/downloads
-sudo cp ScheduleHelper-Android.apk ScheduleHelper-Android-Chorong.apk /srv/schedulehelper/downloads/
-sudo chown -R 10001:10001 /srv/schedulehelper/downloads
-# 도커 볼륨을 쓸 때
-docker compose exec schedulehelper mkdir -p /data/downloads
-docker compose cp ScheduleHelper-Android.apk schedulehelper:/data/downloads/
-```
+### 자동 업로드
 
-APK를 바꾸면 페이지에 바로 반영되며 서버를 다시 시작하지 않아도 됩니다. 페이지는 누구나 볼 수 있으니 공개하고 싶지 않은 판의 APK는 넣지 마세요.
+빌드가 끝나면 GitHub Actions가 서버에 올립니다. 저장소 › Settings › Secrets and variables › Actions에 두 값을 넣어야 합니다.
+
+| Secret | 값 |
+| --- | --- |
+| `SH_SERVER_URL` | 서버 주소, 예 `https://sync.example.com` |
+| `SH_SETUP_TOKEN` | 서버의 설치 토큰 |
+
+- **PC**: `python-v*` 태그 빌드(Python desktop for Windows)의 publish 단계가 설치 EXE·포터블 zip 4개를 올립니다.
+- **안드로이드**: main에서 `mobile/`이 바뀌면 Android APK 워크플로가 두 판 APK를 빌드해 올립니다. Actions에서 수동 실행도 됩니다. 빌드 번호(versionCode)는 실행 번호라 휴대폰에서 업데이트로 설치됩니다.
+- Secret이 없으면 업로드만 건너뛰고(경고) 빌드는 성공합니다. 서버 앞에 해외 IP나 curl 차단 규칙이 있으면 `/v1/admin/downloads/` 경로를 GitHub Actions에서 받도록 예외를 두세요(User-Agent `ScheduleHelper-Upload/1`). 리버스 프록시의 업로드 크기 한도는 100MB 이상이어야 합니다.
+
+손으로 올릴 때(Windows): `.\server\upload-downloads.ps1 -Server https://sync.example.com -Path <파일들>`. API는 설치 토큰(Bearer)으로 `PUT /v1/admin/downloads/<이름>`(본문은 파일 바이트, 같은 이름은 바꿔 씀), `GET /v1/admin/downloads`(목록), `DELETE /v1/admin/downloads/<이름>`입니다.
 
 ## 리버스 프록시 HTTPS
 

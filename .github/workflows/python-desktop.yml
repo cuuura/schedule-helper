@@ -195,6 +195,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
       - uses: actions/download-artifact@v4
         with:
           name: python-desktop-windows
@@ -223,3 +226,10 @@ jobs:
           } else {
             gh release edit $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --draft=false
           }
+      - name: Upload the PC packages to the members' download page
+        env:
+          SERVER: ${{ secrets.SH_SERVER_URL }}
+          TOKEN: ${{ secrets.SH_SETUP_TOKEN }}
+        run: >-
+          bash .github/scripts/upload-downloads.sh release/ScheduleHelper-Python-Setup.exe release/ScheduleHelper-Python-Portable.zip
+          release/ScheduleHelper-Python-Setup-Chorong.exe release/ScheduleHelper-Python-Portable-Chorong.zip

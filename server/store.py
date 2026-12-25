@@ -218,7 +218,7 @@ class ServerStore:
         return code, expires
 
     def signup(self, invite, username, password, device_name):
-        """초대 코드로 계정, 로그인 정보, PC 기기를 한 번에 만든다. ``(account_id, device_id, token)``."""
+        """초대 코드로 계정, 로그인 정보, PC 기기를 한 번에 만든다. ``(account_id, device_id, token)``. ``device_name``이 None이면 기기 없이."""
         check_username(username)
         check_password(password)
         hashed = hash_password(password)  # 느린 계산은 쓰기 잠금 밖에서
@@ -236,8 +236,16 @@ class ServerStore:
             db.execute("INSERT INTO accounts(id,created_utc) VALUES(?,?)", (account_id, now_utc()))
             self._insert_user(db, account_id, username, hashed)
             db.execute("UPDATE invites SET used_by=? WHERE code_hash=?", (account_id, code_hash))
+            if device_name is None:  # 웹 가입: 기기 없이 계정만
+                return account_id, None, None
             device_id, token = self.add_device(db, account_id, device_name, "pc")
         return account_id, device_id, token
+
+    def password_hash(self, account_id):
+        """웹 로그인 쿠키가 비밀번호 변경 뒤 무효가 되도록 서명에 섞는 값. 로그인 정보가 없으면 None."""
+        with self.connect() as db:
+            row = db.execute("SELECT password_hash FROM users WHERE account_id=?", (account_id,)).fetchone()
+        return row[0] if row else None
 
     def login_device(self, account_id, device_name):
         """비밀번호를 확인한 계정에 새 PC 기기를 붙인다. ``(device_id, token)``."""
