@@ -4,6 +4,9 @@ services:
       context: .
       dockerfile: server/Dockerfile
     restart: unless-stopped
+    # 컨테이너를 돌릴 사용자. 기본은 이미지의 10001. TrueNAS에서는 앱 공용 사용자 apps(568:568)로 맞추면
+    # 데이터셋 권한을 TrueNAS 화면(ACL)에서 그대로 관리할 수 있다. 데이터 폴더 소유자와 같아야 한다.
+    user: "${SH_UID:-10001}:${SH_GID:-10001}"
     environment:
       SH_SETUP_TOKEN: ${SH_SETUP_TOKEN:?SH_SETUP_TOKEN 환경변수(또는 .env)에 긴 설치 토큰을 설정하세요}
       # claude.ai·ChatGPT 연결(OAuth)에 필요한 공개 https 주소(경로 없이). 예: https://sync.example.com

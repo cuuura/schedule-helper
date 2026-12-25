@@ -66,8 +66,9 @@ SH_SETUP_TOKEN=<openssl rand -hex 32 결과>
 | `SH_DATA_PATH` | 선택 | 도커 볼륨 `schedulehelper-data` | 데이터를 둘 호스트 폴더의 절대 경로 |
 | `SH_BIND` | 선택 | `127.0.0.1` | 호스트에서 포트를 열 주소 |
 | `SH_PORT` | 선택 | `8080` | 호스트에서 열 포트(컨테이너 안은 항상 8080) |
+| `SH_UID`·`SH_GID` | 선택 | `10001` | 컨테이너를 돌릴 사용자·그룹 번호. 데이터 폴더 소유자와 같아야 합니다. TrueNAS는 `568`(apps) 권장 |
 
-`SH_DATA_PATH`·`SH_BIND`·`SH_PORT`는 compose가 읽는 값입니다. 컨테이너 안의 `SH_DATA_DIR`(`/data`)은 이미지에 고정되어 있으니 바꾸지 마세요.
+`SH_DATA_PATH`·`SH_BIND`·`SH_PORT`·`SH_UID`·`SH_GID`는 compose가 읽는 값입니다. 컨테이너 안의 `SH_DATA_DIR`(`/data`)은 이미지에 고정되어 있으니 바꾸지 마세요.
 
 ## 데이터 위치(호스트 폴더)
 
