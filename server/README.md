@@ -58,6 +58,7 @@
 | Run Build | 끔 (이미지는 GitHub Actions가 만듦) |
 | Pre Pull Images | 켬 |
 | Webhook Secret | `KOMODO_WEBHOOK_SECRET`과 같은 값 (비우면 Core의 `KOMODO_WEBHOOK_SECRET` 사용) |
+| Webhook Force Deploy | 켬. 끄면 웹훅이 compose 파일이 바뀐 때만 배포해서, 이미지만 바뀐 릴리즈는 200 응답 후 건너뜀 |
 | Environment | 아래 |
 
 ```
