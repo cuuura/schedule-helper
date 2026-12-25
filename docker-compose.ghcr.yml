@@ -1,0 +1,19 @@
+# Komodo·서버용: GitHub Actions가 GHCR에 올린 이미지를 받아 실행한다(서버에서 빌드하지 않음).
+# 이미지는 태그 server-v<버전>을 푸시하면 .github/workflows/server-deploy.yml 이 만든다.
+# 직접 빌드해 쓰려면 docker-compose.yml 을 쓴다. 환경 변수는 두 파일이 같다(server/README.md).
+services:
+  schedulehelper:
+    # SH_IMAGE_TAG로 버전을 고정할 수 있다(예: 0.1.0). 비우면 latest = 가장 최근 릴리즈.
+    image: ghcr.io/cuuura/schedule-helper-server:${SH_IMAGE_TAG:-latest}
+    pull_policy: always
+    restart: unless-stopped
+    user: "${SH_UID:-10001}:${SH_GID:-10001}"
+    environment:
+      SH_SETUP_TOKEN: ${SH_SETUP_TOKEN:?SH_SETUP_TOKEN 환경변수(또는 .env)에 긴 설치 토큰을 설정하세요}
+      SH_PUBLIC_URL: ${SH_PUBLIC_URL:-}
+    ports:
+      - "${SH_BIND:-127.0.0.1}:${SH_PORT:-8080}:8080"
+    volumes:
+      - ${SH_DATA_PATH:-schedulehelper-data}:/data
+volumes:
+  schedulehelper-data:

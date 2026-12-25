@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 
-from schedule_helper import __version__
+from server.version import SERVER_VERSION
 
 RELEASES = "https://github.com/cuuura/schedule-helper/releases"
 # (설명, 파일 이름, 암호 필요). 이름은 .github/workflows/python-desktop.yml이 올리는 릴리즈 파일과 같아야 한다.
@@ -67,7 +67,7 @@ def page(folder):
         android = "<p class=\"note\">아직 올려 둔 안드로이드 설치 파일이 없습니다. 관리자에게 문의해 주세요.</p>"
     body = (
         "<h1>업무 비서 내려받기</h1>"
-        f"<p class=\"note\">PC에서 일정을 관리하고 휴대폰으로 확인하는 업무 비서입니다. 서버 버전 {html.escape(__version__)}</p>"
+        f"<p class=\"note\">PC에서 일정을 관리하고 휴대폰으로 확인하는 업무 비서입니다. 서버 버전 {html.escape(SERVER_VERSION)}</p>"
         "<h2>PC (Windows 10·11)</h2>"
         f"<ul>{pcs}</ul>"
         f"<p class=\"note\">GitHub의 최신 릴리즈에서 받습니다. 이전 버전과 변경 내역은 <a href=\"{RELEASES}\">릴리즈 목록</a>에 있습니다. "

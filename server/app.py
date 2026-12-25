@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from schedule_helper import __version__, sync_journal
+from server.version import SERVER_VERSION
 from schedule_helper.desktop_store import DesktopStore
 from schedule_helper.mcp_server import McpServer
 
@@ -74,7 +75,7 @@ def create_app(data_dir, setup_token, public_url=None):
         logging.getLogger("uvicorn.error").warning(
             "SH_PUBLIC_URL이 https 주소가 아닙니다. claude.ai·ChatGPT 연결(OAuth)에는 공개 https 주소를 설정해야 합니다.")
     store = ServerStore(data_dir)
-    app = FastAPI(title="ScheduleHelper Sync Server", version=__version__)
+    app = FastAPI(title="ScheduleHelper Sync Server", version=SERVER_VERSION)
     locks, guard = {}, threading.Lock()
     failures = []  # 연결 코드 대입 공격을 늦추기 위한 최근 실패 시각
     attempts = AttemptLimit()
@@ -129,7 +130,7 @@ def create_app(data_dir, setup_token, public_url=None):
 
     @app.get("/v1/health")
     def health():
-        return {"status": "ok", "version": __version__}
+        return {"status": "ok", "version": __version__, "server_version": SERVER_VERSION}
 
     @app.post("/v1/accounts")
     async def create_account(request: Request):

@@ -26,17 +26,38 @@
 
 3. 리버스 프록시로 HTTPS를 붙입니다(아래). 그다음 초대 코드를 만들고(아래 "계정과 로그인"), PC 앱 설정 › 서버·휴대폰 연결에서 서버 주소(`https://...`)를 입력한 뒤 [새 계정 만들기]로 초대 코드·아이디·비밀번호를 넣습니다.
 
-## Komodo 스택으로 올리기
+## Komodo 스택으로 올리기 (태그 릴리즈 → 자동 배포)
 
-Komodo에서 Git 저장소를 원본으로 하는 Stack을 만들면 위 1~2단계를 대신합니다.
+서버 버전은 앱과 따로 `server/VERSION`에 둡니다(0.1.0부터). 릴리즈 흐름:
+
+1. `server/VERSION`을 올리고 main에 푸시
+2. 태그 `server-v<버전>` 푸시 (예: `git tag server-v0.1.0 && git push origin server-v0.1.0`)
+3. GitHub Actions(`.github/workflows/server-deploy.yml`)가 서버 시험 → 이미지 빌드 →
+   `ghcr.io/cuuura/schedule-helper-server:<버전>`과 `:latest`로 GHCR에 올림 → Komodo에 배포 요청
+4. Komodo가 새 이미지를 받아 컨테이너를 다시 띄움
+
+태그와 `server/VERSION`이 다르면 워크플로가 멈춥니다. 배포된 버전은 `/v1/health`의 `server_version`으로 확인합니다.
+
+**GitHub 저장소 Secrets (Settings › Secrets and variables › Actions)**
+
+| 이름 | 값 |
+| --- | --- |
+| `KOMODO_DEPLOY_URL` | Komodo Stack › Config › Webhooks의 **Deploy** 주소 (`https://<komodo>/listener/github/stack/<스택 ID>/deploy`). GitHub Actions에서 닿는 외부 주소여야 함 |
+| `KOMODO_WEBHOOK_SECRET` | Komodo 쪽 웹훅 비밀값과 같은 값 |
+
+저장소 Settings › Webhooks에 Komodo 웹훅을 따로 만들지 않습니다(만들면 main 푸시마다 배포됨).
+
+**Komodo Stack**
 
 | 항목 | 값 |
 | --- | --- |
 | Server | 컨테이너를 돌릴 호스트(Periphery) |
-| 원본 | Git Repo, `https://github.com/cuuura/schedule-helper`, 브랜치 `main` |
+| 원본 | Git Repo, Repo `cuuura/schedule-helper`, 브랜치 `main` (공개 저장소라 계정 불필요) |
 | Run Directory | 비움(저장소 최상위) |
-| File Paths | `docker-compose.yml` (Komodo 기본값은 `compose.yaml`이라 꼭 지정) |
-| Run Build | 켬. 꺼 두면 처음 한 번만 빌드되고, 저장소가 바뀌어도 새 이미지가 만들어지지 않습니다 |
+| File Paths | `docker-compose.ghcr.yml` |
+| Run Build | 끔 (이미지는 GitHub Actions가 만듦) |
+| Pre Pull Images | 켬 |
+| Webhook Secret | `KOMODO_WEBHOOK_SECRET`과 같은 값 (비우면 Core의 `KOMODO_WEBHOOK_SECRET` 사용) |
 | Environment | 아래 |
 
 ```
@@ -48,13 +69,16 @@ SH_SETUP_TOKEN=<openssl rand -hex 32 결과>
 # 리버스 프록시가 다른 VM·호스트에 있을 때만:
 # SH_BIND=<이 호스트의 사설 IP>
 # SH_PORT=8080
+# 특정 버전에 고정할 때만(비우면 latest):
+# SH_IMAGE_TAG=0.1.0
 ```
 
+- GHCR 패키지는 처음 올라갈 때 비공개입니다. 첫 릴리즈 뒤 GitHub 프로필 › Packages › `schedule-helper-server` › Package settings › Change visibility › **Public**으로 바꾸거나, Komodo Settings › Providers에 ghcr.io 계정(읽기 권한 토큰)을 넣으세요.
+- 되돌리기: Environment에 `SH_IMAGE_TAG=<이전 버전>`을 넣고 Deploy.
+- 호스트에서 직접 빌드하려면 File Paths를 `docker-compose.yml`로, Run Build를 켜면 됩니다(환경 변수는 같음).
 - Komodo는 Environment를 실행 폴더의 `.env`로 써서 compose에 넘깁니다. 설치 토큰은 Komodo Variables의 비밀값(`[[SH_SETUP_TOKEN]]`)으로 둬도 됩니다.
-- 이미지는 호스트에서 빌드하므로 Komodo의 Pull 단계는 "No image to be pulled"로 건너뜁니다. 정상입니다.
 - `SH_DATA_PATH`를 비워 두면 볼륨 이름은 `<스택 이름>_schedulehelper-data`가 됩니다(compose 프로젝트 이름 = 스택 이름). 이것을 백업하세요.
 - `SH_DATA_PATH`에 상대 경로를 쓰지 마세요. Komodo가 저장소를 다시 받을 때 그 폴더가 지워질 수 있습니다.
-- 갱신: Komodo에서 Deploy(또는 저장소 웹훅). Run Build가 켜져 있어야 새 코드가 반영됩니다.
 - 상태: 컨테이너에 헬스체크가 있어 Komodo에 healthy/unhealthy로 보입니다.
 
 ## 환경 변수
