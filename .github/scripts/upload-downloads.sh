@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 회원 전용 내려받기 페이지(서버 /download)에 파일을 올린다: PUT /v1/admin/downloads/<이름>, 설치 토큰 인증.
-# 리버스 프록시의 본문 한도에 걸리지 않게 4MB씩 나눠 보낸다(?offset=&total=).
+# 리버스 프록시의 본문 한도에 걸리지 않게 4MB씩 나눠 보낸다(헤더 X-Upload-Offset·X-Upload-Total).
 # 환경 변수 SERVER(https://주소), TOKEN(SH_SETUP_TOKEN). 둘 중 하나가 없으면 경고만 하고 건너뛴다.
 set -euo pipefail
 CHUNK=$((4 * 1024 * 1024))
@@ -20,7 +20,8 @@ for file in "$@"; do
   for part in "$parts"/p*; do
     curl --fail-with-body --silent --show-error --retry 3 --retry-all-errors -X PUT \
       -A "ScheduleHelper-Upload/1" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/octet-stream" \
-      --data-binary "@$part" "${SERVER%/}/v1/admin/downloads/$name?offset=$offset&total=$total" > "$parts/reply"
+      -H "X-Upload-Offset: $offset" -H "X-Upload-Total: $total" \
+      --data-binary "@$part" "${SERVER%/}/v1/admin/downloads/$name" > "$parts/reply"
     offset=$((offset + $(stat -c %s "$part")))
   done
   cat "$parts/reply"; echo

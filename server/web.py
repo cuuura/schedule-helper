@@ -281,10 +281,17 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
         """관리자(설치 토큰)가 내려받을 파일을 올린다. 같은 이름은 바꿔 쓴다. 본문은 파일 바이트 그대로.
 
         리버스 프록시의 본문 크기 한도(흔히 수 MB)를 넘지 않게 ``?offset=<이미 보낸 바이트>&total=<전체 크기>``로
-        나눠 보낼 수 있다. offset 0이 새로 시작하고, 받은 크기가 total이 되면 파일이 바뀐다."""
+        나눠 보낼 수 있다(헤더 X-Upload-Offset·X-Upload-Total도 같음). offset 0이 새로 시작하고, 받은 크기가 total이 되면 파일이 바뀐다."""
         admin(request)
         target = upload_name(name)
         folder.mkdir(exist_ok=True)
+        try:  # 쿼리 대신 헤더로도 받는다(쿼리 붙은 주소를 막는 방화벽 규칙이 있다)
+            if offset is None and "x-upload-offset" in request.headers:
+                offset = int(request.headers["x-upload-offset"])
+            if total is None and "x-upload-total" in request.headers:
+                total = int(request.headers["x-upload-total"])
+        except ValueError:
+            raise HTTPException(422, "X-Upload-Offset·X-Upload-Total은 정수여야 합니다.")
         if offset is None and total is None:
             partial = folder / f".{name}.{secrets.token_hex(4)}.part"
             size = 0

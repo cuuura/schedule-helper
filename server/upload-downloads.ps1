@@ -30,8 +30,8 @@ foreach ($file in $Path) {
         $offset = 0
         while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
             $part = if ($read -eq $buffer.Length) { $buffer } else { $buffer[0..($read - 1)] }
-            $reply = Invoke-RestMethod -Method Put -Uri "$($uri)?offset=$offset&total=$($item.Length)" -Body ([byte[]]$part) `
-                -ContentType 'application/octet-stream' -Headers @{ Authorization = "Bearer $Token" }
+            $reply = Invoke-RestMethod -Method Put -Uri $uri -Body ([byte[]]$part) -ContentType 'application/octet-stream' `
+                -Headers @{ Authorization = "Bearer $Token"; 'X-Upload-Offset' = "$offset"; 'X-Upload-Total' = "$($item.Length)" }
             $offset += $read
         }
     } finally { $stream.Dispose() }

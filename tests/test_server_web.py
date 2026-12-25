@@ -166,7 +166,7 @@ class WebTest(unittest.TestCase):
         self.signup()
         self.assertEqual(self.client.get("/download/ScheduleHelper-Android.apk").content, b"PK-apk")  # 다 받기 전에는 그대로
         self.assertNotIn(".upload", self.client.get("/").text)
-        self.client.put(f"{url}?offset=4000&total={len(data)}", content=data[4000:8000], headers=auth)
+        self.client.put(url, content=data[4000:8000], headers={**auth, "X-Upload-Offset": "4000", "X-Upload-Total": str(len(data))})
         self.assertEqual(self.client.put(f"{url}?offset=8000&total={len(data)}", content=data[8000:] + b"x", headers=auth).status_code, 413)
         reply = self.client.put(f"{url}?offset=8000&total={len(data)}", content=data[8000:], headers=auth)
         self.assertEqual(reply.json()["complete"], True)
