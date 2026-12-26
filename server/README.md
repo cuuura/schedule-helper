@@ -125,6 +125,7 @@ sudo chown 10001:10001 /srv/schedulehelper
 
 - **PC**: `python-v*` 태그 빌드(Python desktop for Windows)의 publish 단계가 설치 EXE·포터블 zip 4개를 올립니다.
 - **안드로이드**: main에서 `mobile/`이 바뀌면 Android APK 워크플로가 두 판 APK를 빌드해 올립니다. Actions에서 수동 실행도 됩니다. 빌드 번호(versionCode)는 실행 번호라 휴대폰에서 업데이트로 설치됩니다.
+- 서버 앞 프록시가 실행 파일 내용을 막아서, 업로드 스크립트가 `.exe`·`.apk`를 같은 이름의 `.zip`으로 감싸 올립니다(예 `ScheduleHelper-Android.zip`). 페이지는 이름에 `android`가 든 zip을 안드로이드 칸에 둡니다.
 - Secret이 없으면 업로드만 건너뛰고(경고) 빌드는 성공합니다. 서버 앞에 해외 IP나 curl 차단 규칙이 있으면 `/v1/admin/downloads/` 경로를 GitHub Actions에서 받도록 예외를 두세요(User-Agent `ScheduleHelper-Upload/1`). 업로드는 4MB씩 나눠 보내므로 프록시 본문 한도가 그보다 크면 됩니다.
 
 손으로 올릴 때(Windows): `.\server\upload-downloads.ps1 -Server https://sync.example.com -Path <파일들>`. API는 설치 토큰(Bearer)으로 `PUT /v1/admin/downloads/<이름>`(본문은 파일 바이트, 같은 이름은 바꿔 씀. 프록시 본문 한도를 피하려면 헤더 `X-Upload-Offset: <보낸 바이트>`·`X-Upload-Total: <전체 크기>`(또는 같은 이름의 쿼리)로 나눠 보냄, 자동 업로드는 4MB씩), 이름을 주소 대신 헤더 `X-Upload-Name`에 넣고 `PUT /v1/admin/downloads/`로 보내도 됨(주소 끝 `.exe`를 막는 프록시 대비, 자동 업로드가 쓰는 방식), `GET /v1/admin/downloads`(목록), `DELETE /v1/admin/downloads/<이름>`입니다.

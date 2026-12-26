@@ -14,9 +14,17 @@ parts="$(mktemp -d)"
 trap 'rm -rf "$parts"' EXIT
 for file in "$@"; do
   name="$(basename "$file")"
+  case "$name" in
+    *.exe|*.apk)  # 프록시가 실행 파일 내용을 막아 zip으로 감싸 올린다(사용자 결정 2026-12-26)
+      mkdir -p "$parts/zip"
+      zipped="$parts/zip/${name%.*}.zip"
+      rm -f "$zipped"
+      (cd "$(dirname "$file")" && zip -q -j -X "$zipped" "$name")
+      file="$zipped"; name="$(basename "$zipped")" ;;
+  esac
   total="$(stat -c %s "$file")"
   echo "올리는 중: $name ($total bytes)"
-  rm -f "$parts"/*
+  rm -f "$parts"/p* "$parts/reply"
   split -b "$CHUNK" -d -a 4 "$file" "$parts/p"
   offset=0
   for part in "$parts"/p*; do

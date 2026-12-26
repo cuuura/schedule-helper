@@ -189,6 +189,21 @@ class WebTest(unittest.TestCase):
         self.signup()
         self.assertEqual(self.client.get("/download/ScheduleHelper-Python-Setup.exe").content, b"MZ-v2")
 
+    def test_android_and_setup_zips_are_grouped_and_labelled(self):
+        folder = self.root / "downloads"
+        for path in folder.iterdir():
+            path.unlink()
+        for name in ("ScheduleHelper-Python-Setup.zip", "ScheduleHelper-Python-Portable.zip", "ScheduleHelper-Android-Chorong.zip"):
+            (folder / name).write_bytes(b"PK")
+        self.signup()
+        page = self.client.get("/").text
+        pc, android = page.split("안드로이드 (Android 10 이상)")
+        self.assertIn("업무 비서 설치 파일(zip)", pc)
+        self.assertIn("업무 비서 포터블(zip)", pc)
+        self.assertLess(pc.index("Setup"), pc.index("Portable"))
+        self.assertIn("업무 비서 초롱 (zip 안에 APK)", android)
+        self.assertNotIn("Android", pc)
+
     def test_api_routes_still_work(self):
         self.assertEqual(self.client.get("/v1/health").json()["status"], "ok")
 

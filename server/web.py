@@ -24,7 +24,6 @@ from .version import SERVER_VERSION
 
 TYPES = {".apk": "application/vnd.android.package-archive", ".exe": "application/vnd.microsoft.portable-executable",
          ".zip": "application/zip"}
-PC_SUFFIXES = (".exe", ".zip")
 SESSION_COOKIE, CSRF_COOKIE = "sh_web", "sh_web_csrf"
 SESSION_DAYS = 30
 _MAX_FORM = 16 * 1024
@@ -56,7 +55,12 @@ def files(folder):
         found = [p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in TYPES]
     except OSError:
         return []
-    return sorted(found, key=lambda p: (p.suffix.lower() == ".apk", "chorong" in p.name.lower(), p.name))
+    return sorted(found, key=lambda p: (is_android(p), "setup" not in p.name.lower(), "chorong" in p.name.lower(), p.name))
+
+
+def is_android(path):
+    """안드로이드 파일: .apk, 또는 이름에 android가 든 zip(프록시가 APK를 막아 zip으로 감싸 올린다)."""
+    return path.suffix.lower() == ".apk" or "android" in path.name.lower()
 
 
 def download_href(path):
@@ -66,11 +70,13 @@ def download_href(path):
 
 
 def _label(path):
-    name = path.name.lower()
+    name, suffix = path.name.lower(), path.suffix.lower()
     edition = "업무 비서 초롱" if "chorong" in name else "업무 비서"
-    if path.suffix.lower() == ".apk":
-        return edition
-    return edition + (" 설치 파일" if path.suffix.lower() == ".exe" else " 포터블(zip)")
+    if is_android(path):
+        return edition + (" (zip 안에 APK)" if suffix == ".zip" else "")
+    if suffix == ".exe":
+        return edition + " 설치 파일"
+    return edition + (" 설치 파일(zip)" if "setup" in name else " 포터블(zip)")
 
 
 def _meta(path):
@@ -92,8 +98,8 @@ def _row(label, meta, href):
 
 def download_page(folder, username, csrf):
     found = files(folder)
-    pc_files = [p for p in found if p.suffix.lower() in PC_SUFFIXES]
-    apks = [p for p in found if p.suffix.lower() == ".apk"]
+    pc_files = [p for p in found if not is_android(p)]
+    apks = [p for p in found if is_android(p)]
     if pc_files:
         pcs = "<ul>" + "".join(_row(_label(p) + (LOCKED if "chorong" in p.name.lower() else ""), _meta(p),
                                     download_href(p)) for p in pc_files) + "</ul>"
@@ -109,10 +115,10 @@ def download_page(folder, username, csrf):
         f"<span class=\"note\">{html.escape(username or '')}</span> <button class=\"plain\">로그아웃</button></form></div>"
         f"<p class=\"note\">PC에서 일정을 관리하고 휴대폰으로 확인하는 업무 비서입니다. 서버 버전 {html.escape(SERVER_VERSION)}</p>"
         f"<h2>PC (Windows 10·11)</h2>{pcs}"
-        "<p class=\"note\">코드 서명이 없어 Windows가 경고하면 [추가 정보] › [실행]을 누르세요. "
+        "<p class=\"note\">설치 파일(zip)은 압축을 풀고 안의 EXE를 실행하세요. 코드 서명이 없어 Windows가 경고하면 [추가 정보] › [실행]을 누르세요. "
         "초롱 판은 관리자에게 받은 암호가 있어야 설치·압축 해제됩니다.</p>"
         f"<h2>안드로이드 (Android 10 이상)</h2>{android}"
-        "<p class=\"note\">Play 스토어 밖에서 받은 앱이라 설치할 때 '출처를 알 수 없는 앱 설치'를 허용해야 합니다. "
+        "<p class=\"note\">zip으로 받았다면 휴대폰의 파일 앱에서 압축을 풀고 APK를 눌러 설치하세요. Play 스토어 밖에서 받은 앱이라 설치할 때 '출처를 알 수 없는 앱 설치'를 허용해야 합니다. "
         "PC 앱에서 이 계정으로 로그인한 뒤 설정 › 서버·휴대폰 연결의 QR 코드로 휴대폰을 연결하세요.</p>")
     return _html(body)
 
