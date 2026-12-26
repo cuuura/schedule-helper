@@ -59,6 +59,12 @@ def files(folder):
     return sorted(found, key=lambda p: (p.suffix.lower() == ".apk", "chorong" in p.name.lower(), p.name))
 
 
+def download_href(path):
+    """회원 내려받기 주소. 주소 끝이 .exe·.apk면 막는 프록시가 있어 확장자를 경로 마디로 뺀다(/download/<이름>/<확장자>).
+    받는 파일 이름은 Content-Disposition으로 그대로 간다."""
+    return f"/download/{html.escape(path.stem)}/{html.escape(path.suffix[1:])}"
+
+
 def _label(path):
     name = path.name.lower()
     edition = "업무 비서 초롱" if "chorong" in name else "업무 비서"
@@ -90,11 +96,11 @@ def download_page(folder, username, csrf):
     apks = [p for p in found if p.suffix.lower() == ".apk"]
     if pc_files:
         pcs = "<ul>" + "".join(_row(_label(p) + (LOCKED if "chorong" in p.name.lower() else ""), _meta(p),
-                                    f"/download/{html.escape(p.name)}") for p in pc_files) + "</ul>"
+                                    download_href(p)) for p in pc_files) + "</ul>"
     else:
         pcs = "<p class=\"note\">아직 올려 둔 PC 설치 파일이 없습니다. 관리자에게 문의해 주세요.</p>"
     if apks:
-        android = "<ul>" + "".join(_row(_label(p), _meta(p), f"/download/{html.escape(p.name)}") for p in apks) + "</ul>"
+        android = "<ul>" + "".join(_row(_label(p), _meta(p), download_href(p)) for p in apks) + "</ul>"
     else:
         android = "<p class=\"note\">아직 올려 둔 안드로이드 설치 파일이 없습니다. 관리자에게 문의해 주세요.</p>"
     body = (
@@ -255,6 +261,9 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
         response.delete_cookie(SESSION_COOKIE, path="/", secure=secure, httponly=True, samesite="lax")
         return response
 
+    def download_by_parts(request: Request, stem: str, ext: str):
+        return download_file(request, f"{stem}.{ext}")
+
     def download_file(request: Request, name: str):
         if session(request) is None:
             return RedirectResponse("/login", status_code=303)
@@ -284,6 +293,7 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
         나눠 보낼 수 있다(헤더 X-Upload-Offset·X-Upload-Total도 같음). offset 0이 새로 시작하고, 받은 크기가 total이 되면 파일이 바뀐다."""
         admin(request)
         target = upload_name(name)
+        name = target.name
         folder.mkdir(exist_ok=True)
         try:  # 쿼리 대신 헤더로도 받는다(쿼리 붙은 주소를 막는 방화벽 규칙이 있다)
             if offset is None and "x-upload-offset" in request.headers:
@@ -343,6 +353,12 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
 
     app.add_api_route("/v1/admin/downloads", listing, methods=["GET"], include_in_schema=False)
     app.add_api_route("/v1/admin/downloads/{name}", upload, methods=["PUT"], include_in_schema=False)
+
+    async def upload_by_header(request: Request):
+        """주소 끝이 .exe면 막는 프록시 규칙을 피하려고 파일 이름을 헤더 X-Upload-Name으로 받는다."""
+        return await upload(request, request.headers.get("x-upload-name", ""))
+
+    app.add_api_route("/v1/admin/downloads/", upload_by_header, methods=["PUT"], include_in_schema=False)
     app.add_api_route("/v1/admin/downloads/{name}", remove, methods=["DELETE"], include_in_schema=False)
     for path in ("/", "/download"):
         app.add_api_route(path, home, methods=["GET"], response_model=None, include_in_schema=False)
@@ -352,3 +368,4 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
     app.add_api_route("/signup", signup_submit, methods=["POST"], response_model=None, include_in_schema=False)
     app.add_api_route("/logout", logout, methods=["POST"], response_model=None, include_in_schema=False)
     app.add_api_route("/download/{name}", download_file, methods=["GET", "HEAD"], response_model=None, include_in_schema=False)
+    app.add_api_route("/download/{stem}/{ext}", download_by_parts, methods=["GET", "HEAD"], response_model=None, include_in_schema=False)

@@ -63,7 +63,7 @@ class WebTest(unittest.TestCase):
         self.assertIn("업무 비서 로그인", page.text)
         self.assertNotIn("ScheduleHelper-Python-Setup.exe", page.text)
         self.assertNotIn("github.com", page.text)
-        for name in ("ScheduleHelper-Python-Setup.exe", "ScheduleHelper-Android.apk"):
+        for name in ("ScheduleHelper-Python-Setup.exe", "ScheduleHelper-Android.apk", "ScheduleHelper-Android/apk"):
             reply = self.client.get(f"/download/{name}", follow_redirects=False)
             self.assertEqual(reply.status_code, 303)
             self.assertEqual(reply.headers["location"], "/login")
@@ -72,9 +72,14 @@ class WebTest(unittest.TestCase):
         reply = self.signup()
         self.assertEqual(reply.status_code, 303)
         page = self.client.get("/").text
-        self.assertIn('href="/download/ScheduleHelper-Python-Setup.exe"', page)
-        self.assertIn('href="/download/ScheduleHelper-Python-Portable-Chorong.zip"', page)
-        self.assertIn('href="/download/ScheduleHelper-Android.apk"', page)
+        self.assertIn('href="/download/ScheduleHelper-Python-Setup/exe"', page)
+        self.assertIn('href="/download/ScheduleHelper-Python-Portable-Chorong/zip"', page)
+        self.assertIn('href="/download/ScheduleHelper-Android/apk"', page)
+        self.assertNotIn('.exe"', page)  # 주소 끝이 .exe·.apk면 막는 프록시가 있다
+        self.assertNotIn('.apk"', page)
+        reply = self.client.get("/download/ScheduleHelper-Python-Setup/exe")
+        self.assertEqual(reply.content, b"MZ-setup")
+        self.assertIn('filename="ScheduleHelper-Python-Setup.exe"', reply.headers["content-disposition"])
         self.assertIn("암호 필요", page)
         self.assertNotIn("notes.txt", page)
         self.assertNotIn("github.com", page)
@@ -125,7 +130,7 @@ class WebTest(unittest.TestCase):
 
     def test_only_listed_files_can_be_downloaded(self):
         self.signup()
-        for name in ("notes.txt", "server.sqlite3", "web_session.key", "..%2Fserver.sqlite3", "missing.apk"):
+        for name in ("notes.txt", "server.sqlite3", "web_session.key", "..%2Fserver.sqlite3", "missing.apk", "notes/txt", "web_session/key", "server/sqlite3"):
             self.assertEqual(self.client.get(f"/download/{name}").status_code, 404, name)
 
     def test_empty_folder_message(self):
@@ -172,6 +177,17 @@ class WebTest(unittest.TestCase):
         self.assertEqual(reply.json()["complete"], True)
         self.assertEqual(self.client.get("/download/ScheduleHelper-Android.apk").content, data)
         self.assertEqual([p.name for p in (self.root / "downloads").iterdir() if p.name.startswith(".")], [])
+
+    def test_admin_upload_name_in_header(self):
+        auth = {"Authorization": f"Bearer {SETUP}"}
+        reply = self.client.put("/v1/admin/downloads/", content=b"MZ-v2",
+                                headers={**auth, "X-Upload-Name": "ScheduleHelper-Python-Setup.exe", "X-Upload-Offset": "0", "X-Upload-Total": "5"})
+        self.assertEqual(reply.json(), {"name": "ScheduleHelper-Python-Setup.exe", "bytes": 5, "complete": True})
+        self.assertEqual(self.client.put("/v1/admin/downloads/", content=b"x", headers={**auth, "X-Upload-Name": "../x.exe"}).status_code, 422)
+        self.assertEqual(self.client.put("/v1/admin/downloads/", content=b"x", headers=auth).status_code, 422)
+        self.assertEqual(self.client.put("/v1/admin/downloads/", content=b"x", headers={"X-Upload-Name": "a.exe"}).status_code, 401)
+        self.signup()
+        self.assertEqual(self.client.get("/download/ScheduleHelper-Python-Setup.exe").content, b"MZ-v2")
 
     def test_api_routes_still_work(self):
         self.assertEqual(self.client.get("/v1/health").json()["status"], "ok")

@@ -112,7 +112,7 @@ sudo chown 10001:10001 /srv/schedulehelper
 
 - **로그인**: PC 앱과 같은 아이디·비밀번호. 쿠키는 30일 유지되고, 비밀번호를 바꾸면 그 전 로그인은 풀립니다. 서명 키는 데이터 폴더의 `web_session.key`(지우면 모두 로그아웃).
 - **회원 가입**(`/signup`): PC 앱과 같은 1회용 초대 코드(`python -m server.admin invite`)가 필요합니다. 웹으로 가입하면 기기 없이 계정만 생기고, 같은 아이디로 PC 앱에 로그인할 수 있습니다.
-- **파일**: 데이터 폴더의 `downloads/`에 있는 `.exe`·`.zip`(PC)과 `.apk`(안드로이드)를 보여 줍니다. 이름에 `chorong`이 있으면 초롱 판으로 표시합니다. GitHub 릴리즈로는 연결하지 않습니다.
+- **파일**: 데이터 폴더의 `downloads/`에 있는 `.exe`·`.zip`(PC)과 `.apk`(안드로이드)를 보여 줍니다. 이름에 `chorong`이 있으면 초롱 판으로 표시합니다. 내려받기 주소는 `/download/<이름>/<확장자>`(예 `/download/ScheduleHelper-Python-Setup/exe`)로, 주소 끝이 `.exe`·`.apk`면 막는 프록시를 피합니다. 받는 파일 이름은 그대로입니다. GitHub 릴리즈로는 연결하지 않습니다.
 
 ### 자동 업로드
 
@@ -127,7 +127,7 @@ sudo chown 10001:10001 /srv/schedulehelper
 - **안드로이드**: main에서 `mobile/`이 바뀌면 Android APK 워크플로가 두 판 APK를 빌드해 올립니다. Actions에서 수동 실행도 됩니다. 빌드 번호(versionCode)는 실행 번호라 휴대폰에서 업데이트로 설치됩니다.
 - Secret이 없으면 업로드만 건너뛰고(경고) 빌드는 성공합니다. 서버 앞에 해외 IP나 curl 차단 규칙이 있으면 `/v1/admin/downloads/` 경로를 GitHub Actions에서 받도록 예외를 두세요(User-Agent `ScheduleHelper-Upload/1`). 업로드는 4MB씩 나눠 보내므로 프록시 본문 한도가 그보다 크면 됩니다.
 
-손으로 올릴 때(Windows): `.\server\upload-downloads.ps1 -Server https://sync.example.com -Path <파일들>`. API는 설치 토큰(Bearer)으로 `PUT /v1/admin/downloads/<이름>`(본문은 파일 바이트, 같은 이름은 바꿔 씀. 프록시 본문 한도를 피하려면 헤더 `X-Upload-Offset: <보낸 바이트>`·`X-Upload-Total: <전체 크기>`(또는 같은 이름의 쿼리)로 나눠 보냄, 자동 업로드는 4MB씩), `GET /v1/admin/downloads`(목록), `DELETE /v1/admin/downloads/<이름>`입니다.
+손으로 올릴 때(Windows): `.\server\upload-downloads.ps1 -Server https://sync.example.com -Path <파일들>`. API는 설치 토큰(Bearer)으로 `PUT /v1/admin/downloads/<이름>`(본문은 파일 바이트, 같은 이름은 바꿔 씀. 프록시 본문 한도를 피하려면 헤더 `X-Upload-Offset: <보낸 바이트>`·`X-Upload-Total: <전체 크기>`(또는 같은 이름의 쿼리)로 나눠 보냄, 자동 업로드는 4MB씩), 이름을 주소 대신 헤더 `X-Upload-Name`에 넣고 `PUT /v1/admin/downloads/`로 보내도 됨(주소 끝 `.exe`를 막는 프록시 대비, 자동 업로드가 쓰는 방식), `GET /v1/admin/downloads`(목록), `DELETE /v1/admin/downloads/<이름>`입니다.
 
 ## 리버스 프록시 HTTPS
 
