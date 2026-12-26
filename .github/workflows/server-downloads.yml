@@ -9,6 +9,10 @@ on:
         description: '올릴 릴리즈 태그(예: python-v1.0.0-rc90, 비우면 Latest)'
         type: string
         default: ''
+      diagnose:
+        description: '올리지 않고 프록시가 무엇을 막는지만 확인(틀린 토큰으로 보냄: 401이면 서버까지 닿음, 403이면 프록시가 막음)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -34,7 +38,21 @@ jobs:
                       ScheduleHelper-Python-Setup-Chorong.exe ScheduleHelper-Python-Portable-Chorong.zip; do
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir release
           done
+      - name: Check what the proxy blocks
+        if: ${{ inputs.diagnose }}
+        env:
+          SERVER: ${{ secrets.SH_SERVER_URL }}
+        run: |
+          head -c 4096 release/ScheduleHelper-Python-Setup.exe > exe-head.bin
+          printf 'hello' > plain.bin
+          probe() { printf '%-60s %s\n' "$1" "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -A ScheduleHelper-Upload/1 -H 'Authorization: Bearer wrong-token' -H 'Content-Type: application/octet-stream' --data-binary "@$2" "${SERVER%/}$3")"; }
+          probe 'zip name, plain body'      plain.bin    /v1/admin/downloads/probe.zip
+          probe 'exe name, plain body'      plain.bin    /v1/admin/downloads/probe.exe
+          probe 'apk name, plain body'      plain.bin    /v1/admin/downloads/probe.apk
+          probe 'zip name, exe header body' exe-head.bin /v1/admin/downloads/probe.zip
+          printf '%-60s %s\n' 'GET /download/probe.exe' "$(curl -s -o /dev/null -w '%{http_code}' -A Mozilla/5.0 "${SERVER%/}/download/probe.exe")"
       - name: Upload to the sync server
+        if: ${{ !inputs.diagnose }}
         env:
           SERVER: ${{ secrets.SH_SERVER_URL }}
           TOKEN: ${{ secrets.SH_SETUP_TOKEN }}
