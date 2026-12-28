@@ -18,3 +18,5 @@ if [ -z "$pid" ]; then
   exit 1
 fi
 echo "app is alive"
+echo "==== on-screen text ===="
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb shell cat /sdcard/ui.xml | grep -o 'text="[^"]\+"' | head -40
