@@ -56,7 +56,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       ['expo-notifications', { icon: './assets/android-icon-monochrome.png', color: e.primary, defaultChannel: 'general' }],
       'expo-background-task',
       ['expo-camera', { cameraPermission: '업무 비서 연결 QR을 읽기 위해 카메라를 사용합니다.', recordAudioAndroid: false }],
-      ['expo-build-properties', { android: { minSdkVersion: 29 } }], // Android 10+
+      // Android 10+. R8(코드 축소)은 끈다: Expo 58 템플릿은 릴리스에서 켜 두는데, 켜면 WorkManager(expo-background-task)가
+      // 리플렉션으로 만드는 WorkDatabase_Impl 생성자가 지워져 앱이 실행 직후 꺼졌다(2026-12-28, Android smoke test로 재현).
+      ['expo-build-properties', { android: { minSdkVersion: 29, enableMinifyInReleaseBuilds: false } }],
     ],
     experiments: { typedRoutes: true },
     extra: { edition },

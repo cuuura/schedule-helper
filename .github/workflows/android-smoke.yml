@@ -2,7 +2,7 @@ name: Android smoke test
 # 휴대폰 앱을 에뮬레이터(x86_64, Android 14)에 설치하고 실행해 바로 꺼지지 않는지 본다. 꺼지면 logcat 크래시를 로그에 남긴다.
 on:
   push:
-    branches: ['claude/**']
+    branches: [main, 'claude/**']
     paths: ['mobile/**', '.github/workflows/android-smoke.yml']
   workflow_dispatch:
     inputs:
