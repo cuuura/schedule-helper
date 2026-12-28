@@ -1,0 +1,55 @@
+name: Android smoke test
+# 휴대폰 앱을 에뮬레이터(x86_64, Android 14)에 설치하고 실행해 바로 꺼지지 않는지 본다. 꺼지면 logcat 크래시를 로그에 남긴다.
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['mobile/**', '.github/workflows/android-smoke.yml']
+  workflow_dispatch:
+    inputs:
+      edition:
+        description: 'standard 또는 chorong'
+        default: chorong
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build release APK (x86_64)
+        working-directory: mobile
+        env:
+          EDITION: ${{ inputs.edition || 'chorong' }}
+        run: |
+          set -euo pipefail
+          npm ci
+          npx expo prebuild --platform android --clean --no-install
+          (cd android && ./gradlew --no-daemon assembleRelease -PreactNativeArchitectures=x86_64)
+          cp android/app/build/outputs/apk/release/app-release.apk ../app.apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          PKG: ${{ (inputs.edition || 'chorong') == 'chorong' && 'com.cuuura.schedulehelper.chorong' || 'com.cuuura.schedulehelper' }}
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash .github/scripts/android-smoke.sh app.apk
