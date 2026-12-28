@@ -19,7 +19,8 @@ describe('판(edition)별 앱 설정', () => {
   it('standard(기본)', () => {
     const c = config();
     expect([c.name, c.android.package, c.extra.edition]).toEqual(['업무 비서', 'com.cuuura.schedulehelper', 'standard']);
-    expect(c.plugins).toContainEqual(['expo-build-properties', { android: { minSdkVersion: 29 } }]);
+    // R8을 켜면 WorkManager 데이터베이스 생성자가 지워져 실행 직후 꺼진다(2026-12-28).
+    expect(c.plugins).toContainEqual(['expo-build-properties', { android: { minSdkVersion: 29, enableMinifyInReleaseBuilds: false } }]);
   });
   it('chorong', () => {
     const c = config('Chorong');
