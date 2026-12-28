@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import html
+import logging
 import os
 from pathlib import Path
 import re
@@ -32,6 +33,7 @@ _UPLOAD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}
+log = logging.getLogger("uvicorn.error")
 LOCKED = "<span class=\"tag\">암호 필요</span>"
 _STYLE = """body{margin:0;background:#f4f5f7;color:#1c2330;font:16px/1.6 system-ui,'Malgun Gothic',sans-serif;word-break:keep-all;overflow-wrap:anywhere}
 main{max-width:40rem;margin:2rem auto;padding:1.5rem 2rem;background:#fff;border:1px solid #d9dde3;border-radius:12px}
@@ -213,7 +215,7 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
 
     def signed_in(account_id):
         expires = str(int(time.time()) + SESSION_DAYS * 86400)
-        response = RedirectResponse("/download", status_code=303)
+        response = RedirectResponse("/download?login=1", status_code=303)
         response.set_cookie(SESSION_COOKIE, f"{account_id}.{expires}.{sign(account_id, expires)}", max_age=SESSION_DAYS * 86400,
                             path="/", httponly=True, samesite="lax", secure=secure)
         return response
@@ -222,7 +224,17 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
         csrf = csrf_of(request)
         account_id = session(request)
         if account_id is None:
-            return with_csrf(login_page(csrf), csrf)
+            message = ""
+            if request.query_params.get("login") == "1":  # 방금 로그인했는데 로그인 상태가 이어지지 않았다
+                if SESSION_COOKIE not in request.cookies:
+                    message = ("아이디와 비밀번호는 맞았지만 브라우저에 로그인 상태가 저장되지 않았습니다. "
+                               "브라우저의 쿠키 차단이나, 서버 앞 프록시가 로그인 쿠키(Set-Cookie)를 지우는지 확인해 주세요.")
+                    reason = "no cookie came back"
+                else:
+                    message = "로그인 상태를 확인하지 못했습니다. 다시 로그인해 주세요. 계속되면 관리자에게 알려 주세요."
+                    reason = "cookie came back but did not verify"
+                log.warning("web login: password ok but session missing after redirect (%s)", reason)
+            return with_csrf(login_page(csrf, message, status=200), csrf)
         return with_csrf(download_page(folder, store.account_username(account_id), csrf), csrf)
 
     def login_form(request: Request):

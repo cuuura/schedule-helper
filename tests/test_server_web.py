@@ -204,6 +204,16 @@ class WebTest(unittest.TestCase):
         self.assertIn("업무 비서 초롱 (zip 안에 APK)", android)
         self.assertNotIn("Android", pc)
 
+    def test_lost_session_after_login_is_explained(self):
+        self.signup()
+        reply = self.login()
+        self.assertEqual(reply.headers["location"], "/download?login=1")
+        self.client.cookies.delete("sh_web")
+        self.assertIn("브라우저에 로그인 상태가 저장되지 않았습니다", self.client.get("/download?login=1").text)
+        self.client.cookies.set("sh_web", "0" * 32 + ".9999999999.bad")
+        self.assertIn("로그인 상태를 확인하지 못했습니다", self.client.get("/download?login=1").text)
+        self.assertNotIn("class=\"error\"", self.client.get("/download").text)
+
     def test_api_routes_still_work(self):
         self.assertEqual(self.client.get("/v1/health").json()["status"], "ok")
 
