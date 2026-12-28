@@ -70,7 +70,7 @@ class WebTest(unittest.TestCase):
 
     def test_signup_with_invite_then_download(self):
         reply = self.signup()
-        self.assertEqual(reply.status_code, 303)
+        self.assertEqual(reply.status_code, 200)
         page = self.client.get("/").text
         self.assertIn('href="/download/ScheduleHelper-Python-Setup/exe"', page)
         self.assertIn('href="/download/ScheduleHelper-Python-Portable-Chorong/zip"', page)
@@ -98,7 +98,7 @@ class WebTest(unittest.TestCase):
         self.assertIn("초대 코드가 맞지 않습니다", self.signup(invite="WRONGCODE1").text)
         self.assertIn("비밀번호 확인이 다릅니다", self.signup(confirm="different pass").text)
         code = self.invite()
-        self.assertEqual(self.signup(invite=code).status_code, 303)
+        self.assertEqual(self.signup(invite=code).status_code, 200)
         self.client.cookies.clear()
         self.assertIn("이미 쓴 초대 코드입니다", self.signup("other", invite=code).text)
 
@@ -106,7 +106,7 @@ class WebTest(unittest.TestCase):
         self.signup()
         self.client.cookies.clear()
         self.assertIn("아이디 또는 비밀번호가 맞지 않습니다", self.login(password="wrong password").text)
-        self.assertEqual(self.login().status_code, 303)
+        self.assertEqual(self.login().status_code, 200)
         self.assertIn("로그아웃", self.client.get("/").text)
         csrf = self.csrf("/")
         self.client.post("/logout", data={"csrf": csrf}, follow_redirects=False)
@@ -207,12 +207,20 @@ class WebTest(unittest.TestCase):
     def test_lost_session_after_login_is_explained(self):
         self.signup()
         reply = self.login()
-        self.assertEqual(reply.headers["location"], "/download?login=1")
+        self.assertEqual(reply.status_code, 200)  # 리디렉션 없이 바로 내려받기 화면
+        self.assertIn("로그아웃", reply.text)
+        self.assertIn("sh_web=", reply.headers["set-cookie"])
         self.client.cookies.delete("sh_web")
         self.assertIn("브라우저에 로그인 상태가 저장되지 않았습니다", self.client.get("/download?login=1").text)
         self.client.cookies.set("sh_web", "0" * 32 + ".9999999999.bad")
         self.assertIn("로그인 상태를 확인하지 못했습니다", self.client.get("/download?login=1").text)
         self.assertNotIn("class=\"error\"", self.client.get("/download").text)
+
+    def test_download_page_with_and_without_slash_does_not_redirect(self):
+        # 사용자 프록시가 /download를 /download/로 301 보내고 서버가 다시 /download로 307 보내 고리가 생겼다(2026-12-28)
+        for path in ("/download", "/download/", "/download/?login=1"):
+            reply = self.client.get(path, follow_redirects=False)
+            self.assertEqual(reply.status_code, 200, path)
 
     def test_api_routes_still_work(self):
         self.assertEqual(self.client.get("/v1/health").json()["status"], "ok")

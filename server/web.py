@@ -213,9 +213,12 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
             return None
         return form
 
-    def signed_in(account_id):
+    def signed_in(request, account_id):
+        """로그인 성공: 리디렉션 없이 바로 내려받기 화면을 보이며 로그인 쿠키를 심는다.
+        (사용자 서버 앞 프록시를 지나며 303 응답의 Set-Cookie·Location이 이어지지 않는 일이 있었다, 2026-12-28)"""
         expires = str(int(time.time()) + SESSION_DAYS * 86400)
-        response = RedirectResponse("/download?login=1", status_code=303)
+        csrf = csrf_of(request)
+        response = with_csrf(download_page(folder, store.account_username(account_id), csrf), csrf)
         response.set_cookie(SESSION_COOKIE, f"{account_id}.{expires}.{sign(account_id, expires)}", max_age=SESSION_DAYS * 86400,
                             path="/", httponly=True, samesite="lax", secure=secure)
         return response
@@ -239,7 +242,7 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
 
     def login_form(request: Request):
         if session(request):
-            return RedirectResponse("/download", status_code=303)
+            return RedirectResponse("/", status_code=303)
         csrf = csrf_of(request)
         return with_csrf(login_page(csrf), csrf)
 
@@ -253,7 +256,7 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
             account_id = await check_login(request, username, form.get("password", ""))
         except HTTPException as failure:
             return with_csrf(login_page(csrf, str(failure.detail), username, failure.status_code), csrf)
-        return signed_in(account_id)
+        return signed_in(request, account_id)
 
     def signup_form(request: Request):
         csrf = csrf_of(request)
@@ -271,7 +274,7 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
             account_id = (await do_signup(request, invite, username, password, None))[0]
         except HTTPException as failure:
             return with_csrf(signup_page(csrf, str(failure.detail), invite, username, failure.status_code), csrf)
-        return signed_in(account_id)
+        return signed_in(request, account_id)
 
     async def logout(request: Request):
         await checked_form(request)  # 실패해도 로그아웃은 해 준다(해가 없다)
@@ -378,7 +381,7 @@ def install(app, store, data_dir, public_url, check_login, do_signup, setup_toke
 
     app.add_api_route("/v1/admin/downloads/", upload_by_header, methods=["PUT"], include_in_schema=False)
     app.add_api_route("/v1/admin/downloads/{name}", remove, methods=["DELETE"], include_in_schema=False)
-    for path in ("/", "/download"):
+    for path in ("/", "/download", "/download/"):  # 프록시가 /download를 /download/로 보내도 고리가 생기지 않게
         app.add_api_route(path, home, methods=["GET"], response_model=None, include_in_schema=False)
     app.add_api_route("/login", login_form, methods=["GET"], response_model=None, include_in_schema=False)
     app.add_api_route("/login", login_submit, methods=["POST"], response_model=None, include_in_schema=False)
