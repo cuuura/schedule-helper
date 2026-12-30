@@ -39,7 +39,8 @@ export class ServerClient {
   ) {}
 
   private async request<T>(method: string, path: string, body?: unknown, auth = true): Promise<T> {
-    const headers: Record<string, string> = { Accept: 'application/json' };
+    // 서버 앞 프록시·Cloudflare가 기본 값(okhttp/…)을 봇으로 막으므로(403) 앱 이름을 보낸다.
+    const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'ScheduleHelper-Mobile' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (auth) {
       if (!this.token) throw new AuthError('연결 토큰이 없습니다.');

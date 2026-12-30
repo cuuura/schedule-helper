@@ -65,9 +65,15 @@ def ai_labels(devices: list[dict]) -> dict[str, str]:
     return {key: f"{text} · {key[:4]}" if counts[text] > 1 else text for key, text in texts.items()}
 
 
+def _user_agent() -> str:
+    """서버 앞의 Cloudflare가 파이썬 기본 값(Python-urllib)을 봇으로 막으므로(오류 1010) 앱 이름을 보낸다."""
+    from . import __version__
+    return f"ScheduleHelper/{__version__} (Windows)"
+
+
 def default_transport(method: str, url: str, headers: dict, body: Any) -> tuple[int, Any]:
     data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(url, data=data, method=method, headers={"Accept": "application/json", **headers})
+    request = urllib.request.Request(url, data=data, method=method, headers={"Accept": "application/json", "User-Agent": _user_agent(), **headers})
     if data is not None:
         request.add_header("Content-Type", "application/json")
     try:
