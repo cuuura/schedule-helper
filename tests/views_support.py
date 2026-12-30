@@ -66,6 +66,8 @@ class Base(TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(mock.patch("schedule_helper.desktop.today", lambda: self.clock.astimezone(KST).date()))
+        # 반복 업무는 planning.today() 기준으로 미리 만들어지므로 그 시계도 고정한다(실제 날짜가 지나면 시험이 깨졌다).
+        stack.enter_context(mock.patch("schedule_helper.planning.today", lambda: self.clock.astimezone(KST).date()))
         outer = self
 
         class FakeDateTime(datetime):
